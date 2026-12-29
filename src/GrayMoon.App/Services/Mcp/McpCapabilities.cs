@@ -14,8 +14,9 @@ public enum McpCapabilities
     Read = 1,
 
     /// <summary>
-    /// Local changes that commit nothing and push no commits: refresh, pull, feature create, prepare a branch. Creating a
-    /// Feature can publish the name of its parent branch on the remote, at a commit the remote already has.
+    /// Local changes that commit nothing and push no commits: refresh, pull, feature create, add repositories to a
+    /// Feature, prepare a branch. Creating a Feature and adding a repository to one can publish the name of the parent
+    /// branch on the remote, at a commit the remote already has.
     /// </summary>
     LocalMutation = 2,
 

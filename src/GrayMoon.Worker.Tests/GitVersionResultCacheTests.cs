@@ -356,6 +356,24 @@ public sealed class GitVersionResultCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task A_full_cache_takes_results_from_many_requests_at_once()
+    {
+        var full = new GitVersionResultCache(maxEntries: 256);
+        var repo = await InitAsync("repo");
+        var fingerprint = GitVersionInputFingerprint.TryCompute(repo, new RepositoryVersionOptions())!;
+        // The store step on its own: through GetOrRunAsync the file reads of each request keep the writers apart.
+        var keyType = typeof(GitVersionResultCache).GetNestedType("Key", BindingFlags.NonPublic)!;
+        var store = typeof(GitVersionResultCache).GetMethod("Store", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .CreateDelegate(typeof(Action<,,>).MakeGenericType(keyType, typeof(GitVersionInputFingerprint), typeof(GitVersionResult)), full);
+        var result = Success("v").Result!;
+
+        Parallel.For(0, 100_000, new ParallelOptions { MaxDegreeOfParallelism = 16 }, i =>
+            store.DynamicInvoke(Activator.CreateInstance(keyType, $"repo{i}", false, null, null), fingerprint, result));
+
+        Assert.InRange(full.Count, 1, 256);
+    }
+
+    [Fact]
     public async Task A_repository_that_cannot_be_fingerprinted_always_runs_GitVersion()
     {
         var empty = Directory.CreateDirectory(Path.Combine(_root, "unborn")).FullName;

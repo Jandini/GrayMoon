@@ -98,7 +98,7 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
     }
 
     [Fact]
-    public async Task Create_root_failure_leaves_source_rows_pending_and_feature_needs_repair()
+    public async Task Create_root_failure_makes_the_source_rows_and_the_feature_need_repair()
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
         await SeedWorkspaceRepositoryAsync(ctx);
@@ -127,7 +127,75 @@ public sealed class WorkspaceFeatureWorkspaceRepositoryTests
         Assert.Equal(WorkspaceFeatureRepositoryState.NeedsRepair, rootRow.State);
         Assert.Contains("root worktree failed", rootRow.LastError);
         var sourceRow = Assert.Single(rows, r => r.WorkspaceRepositoryId != ctx.WorkspaceRepositoryId);
-        Assert.Equal(WorkspaceFeatureRepositoryState.Pending, sourceRow.State);
+        Assert.Equal(WorkspaceFeatureRepositoryState.NeedsRepair, sourceRow.State);
+    }
+
+    /// <summary>
+    /// The rows an aborted creation did not reach are not "being added": Repair would then call the Feature Ready without them.
+    /// </summary>
+    [Fact]
+    public async Task An_aborted_creation_whose_sources_fail_in_Repair_too_still_needs_repair()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SeedWorkspaceRepositoryAsync(ctx);
+        await AddSourceRepositoriesAsync(ctx, SourceRepoName, "graymoon-ui");
+        await RespondToCreate(ctx, "graymoon-api", "graymoon-web", "graymoon-ui");
+        using var abort = new CancellationTokenSource();
+        ctx.WorkerBridge.RespondAsync(WorkerHubMethods.CreateGitWorktree, (args, ct) =>
+        {
+            if (WorktreePath(args) != FeatureRoot)
+                abort.Cancel();
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult(new WorkerCommandResponse(true, new { success = true, worktreePath = WorktreePath(args) }, null));
+        });
+
+        await using var scope = ctx.CreateScope();
+        var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ops.CreateFeatureAsync(
+            ctx.WorkspaceId, FeatureName, WorkspaceFeatureBaseKindApplication.CurrentWorkspace, cancellationToken: abort.Token));
+        await WaitForTheOperationAsync(ctx);
+
+        var contextId = await ReadFeatureContextIdAsync(ctx);
+        Assert.Equal(
+            [WorkspaceFeatureRepositoryState.Ready, WorkspaceFeatureRepositoryState.NeedsRepair, WorkspaceFeatureRepositoryState.NeedsRepair],
+            await ReadRowStatesAsync(ctx, contextId));
+
+        ctx.WorkerBridge.RespondAsync(WorkerHubMethods.InspectWorktree, (_, _) =>
+            Task.FromResult(new WorkerCommandResponse(true, new { isRegistered = true, exists = true, isFinished = true }, null)));
+        ctx.WorkerBridge.RespondAsync(WorkerHubMethods.CreateGitWorktree, (_, _) =>
+            Task.FromResult(new WorkerCommandResponse(false, null, "disk full")));
+        var repaired = await ops.RepairFeatureAsync(contextId);
+
+        Assert.False(repaired.Success);
+        Assert.Equal(
+            [WorkspaceFeatureRepositoryState.Ready, WorkspaceFeatureRepositoryState.NeedsRepair, WorkspaceFeatureRepositoryState.NeedsRepair],
+            await ReadRowStatesAsync(ctx, contextId));
+        await using var read = ctx.CreateScope();
+        Assert.Equal(
+            WorkspaceFeatureLifecycleState.NeedsRepair,
+            (await read.ServiceProvider.GetRequiredService<AppDbContext>().WorkspaceFeatures.SingleAsync(f => f.Name == FeatureName)).LifecycleState);
+    }
+
+    /// <summary>The caller stops waiting at once; the operation then writes what it leaves behind and ends.</summary>
+    private static async Task WaitForTheOperationAsync(SyncStateTestContext ctx)
+    {
+        if (ctx.Resolve<GrayMoon.App.Services.Jobs.WorkspaceOperationRunner>().GetRunning(ctx.WorkspaceId) is { } running)
+            await running.WhenCompleted.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    private static async Task<WorkspaceFeatureContextId> ReadFeatureContextIdAsync(SyncStateTestContext ctx)
+    {
+        await using var scope = ctx.CreateScope();
+        return new(await scope.ServiceProvider.GetRequiredService<AppDbContext>().WorkspaceFeatureContexts
+            .Where(c => c.WorkspaceFeatureId != null).Select(c => c.WorkspaceFeatureContextId).SingleAsync());
+    }
+
+    private static async Task<List<WorkspaceFeatureRepositoryState>> ReadRowStatesAsync(SyncStateTestContext ctx, WorkspaceFeatureContextId contextId)
+    {
+        await using var scope = ctx.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<AppDbContext>().WorkspaceFeatureRepositories
+            .Where(r => r.WorkspaceFeatureContextId == contextId.Value)
+            .OrderBy(r => r.WorkspaceRepositoryId).Select(r => r.State).ToListAsync();
     }
 
     [Fact]

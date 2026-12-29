@@ -1,6 +1,8 @@
 using GrayMoon.Abstractions.Notifications;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Workspaces;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
@@ -336,7 +338,8 @@ public sealed class RepositoryStateEvidenceTests
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
         var special = await ctx.GetSpecialContextIdAsync();
-        using var reconciler = new RepositoryStateReconciler(ctx.Resolve<IServiceScopeFactory>(), NullLogger<RepositoryStateReconciler>.Instance);
+        using var reconciler = new RepositoryStateReconciler(
+            ctx.Resolve<IServiceScopeFactory>(), ctx.Resolve<IWorkspaceOperationLock>(), ctx.Resolve<FeatureFinalizationCoordinator>(), ctx.Resolve<IWorkspaceOperationRunner>(), NullLogger<RepositoryStateReconciler>.Instance);
 
         Assert.True(reconciler.Request(ctx.WorkspaceId, special, ctx.RepositoryId, "overlapping captures"));
         Assert.False(reconciler.Request(ctx.WorkspaceId, special, ctx.RepositoryId, "overlapping captures"));
@@ -348,6 +351,21 @@ public sealed class RepositoryStateEvidenceTests
         var counts = WorkerCommandCounts.Of(ctx.WorkerBridge);
         counts.AssertCount("RefreshRepositoryVersion", 1);
         Assert.Equal(["RefreshRepositoryVersion"], counts.Commands);
+    }
+
+    /// <summary>A request that is refused is not remembered as queued: the repository can be asked for again.</summary>
+    [Fact]
+    public async Task A_full_queue_says_so()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var special = await ctx.GetSpecialContextIdAsync();
+        using var reconciler = new RepositoryStateReconciler(
+            ctx.Resolve<IServiceScopeFactory>(), ctx.Resolve<IWorkspaceOperationLock>(), ctx.Resolve<FeatureFinalizationCoordinator>(), ctx.Resolve<IWorkspaceOperationRunner>(), NullLogger<RepositoryStateReconciler>.Instance);
+
+        for (var id = 1; id <= RepositoryStateReconciler.Capacity; id++)
+            Assert.True(reconciler.Request(ctx.WorkspaceId, special, id, "test"));
+
+        Assert.False(reconciler.Request(ctx.WorkspaceId, special, RepositoryStateReconciler.Capacity + 1, "test"));
     }
 
     private sealed class RecordingReconciler : IRepositoryStateReconciler

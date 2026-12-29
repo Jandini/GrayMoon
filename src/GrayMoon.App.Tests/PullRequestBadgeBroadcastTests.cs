@@ -145,7 +145,7 @@ public sealed class PullRequestBadgeBroadcastTests
         await using var ctx = await CreateAsync(provider);
         var special = (await ctx.GetSpecialContextIdAsync()).Value;
 
-        await CreateAsync(ctx, contextId: null);
+        await CreateAsync(ctx, new WorkspaceFeatureContextId(special));
 
         Assert.Equal(10, (await ctx.ReadPullRequestAsync())?.PullRequestNumber);
         Assert.Equal([(ctx.WorkspaceId, special)], Changes(ctx));
@@ -169,14 +169,13 @@ public sealed class PullRequestBadgeBroadcastTests
             .RefreshPullRequestsAsync(ctx.WorkspaceId, [ctx.RepositoryId], force: true);
     }
 
-    private static async Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(SyncStateTestContext ctx, WorkspaceFeatureContextId? contextId)
+    private static async Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(SyncStateTestContext ctx, WorkspaceFeatureContextId contextId)
     {
         await using var scope = ctx.CreateScope();
         var operations = new WorkspacePullRequestOperations(
             new OpeningPullRequestService(),
             scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>(),
             scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>(),
             NullLogger<WorkspacePullRequestOperations>.Instance);
         return await operations.CreateAsync(
             ctx.WorkspaceId,

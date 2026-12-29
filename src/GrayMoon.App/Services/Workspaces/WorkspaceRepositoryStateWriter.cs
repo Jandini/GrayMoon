@@ -3,6 +3,7 @@ using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.BranchHistory;
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Workspaces;
 using Microsoft.EntityFrameworkCore;
@@ -63,7 +64,7 @@ public sealed class RepositoryStateWriteOptions
 /// what was different from the stored state. A write that confirms what is stored changes nothing, and what
 /// depends on those facts (versions, dependency levels, file checks, the grid) has nothing to follow.
 /// </summary>
-/// <param name="Applied">False when the context or the link did not exist, so nothing was written.</param>
+/// <param name="Applied">False when the context or the link did not exist, or the Feature does not have the repository, so nothing was written.</param>
 public readonly record struct RepositoryStateWriteResult(bool Applied, RepositoryFactGroups Probed, RepositoryFactGroups Changed)
 {
     public static RepositoryStateWriteResult NotApplied { get; } = new(false, RepositoryFactGroups.None, RepositoryFactGroups.None);
@@ -124,8 +125,8 @@ public sealed class WorkspaceRepositoryStateWriter(
 
     /// <summary>
     /// Applies <paramref name="snapshot"/> to the given context and reports which groups it changed. Not applied
-    /// (converts to false) when the context or the link does not exist: a report for a context that was deleted
-    /// writes nothing and creates no row.
+    /// (converts to false) when the context or the link does not exist, or when the Feature does not have the repository
+    /// (<see cref="FeatureMembership.WithState"/>): a report for it writes nothing and creates no row.
     /// </summary>
     public async Task<RepositoryStateWriteResult> ApplyAsync(
         WorkspaceFeatureContextId contextId,
@@ -152,6 +153,12 @@ public sealed class WorkspaceRepositoryStateWriter(
         if (wr == null)
         {
             logger.LogWarning("State write skipped: workspace {WorkspaceId} repository {RepositoryId} not linked", workspaceId, repositoryId);
+            return RepositoryStateWriteResult.NotApplied;
+        }
+
+        if (!await FeatureMembership.WithState(dbContext, contextId).AnyAsync(l => l.WorkspaceRepositoryId == wr.WorkspaceRepositoryId, cancellationToken))
+        {
+            logger.LogWarning("State write skipped: context {ContextId} does not have repository {RepositoryId}", contextId.Value, repositoryId);
             return RepositoryStateWriteResult.NotApplied;
         }
 
@@ -255,7 +262,7 @@ public sealed class WorkspaceRepositoryStateWriter(
     /// (<paramref name="tags"/> newest first), and whether a newer tag exists. Nothing is written when
     /// <paramref name="tags"/> is null: the refresh did not look at tags. A Feature context writes its own context
     /// state only; the special Workspace also mirrors onto the link. Returns false when the context or the link is
-    /// missing or they belong to different workspaces.
+    /// missing, they belong to different workspaces or the Feature does not have the repository.
     /// </summary>
     public async Task<bool> ApplyTagRefreshAsync(
         WorkspaceFeatureContextId contextId,
@@ -276,6 +283,13 @@ public sealed class WorkspaceRepositoryStateWriter(
             logger.LogWarning(
                 "Tag refresh write skipped: context {ContextId} or workspace repository {WorkspaceRepositoryId} missing, or not in the same workspace",
                 contextId.Value, workspaceRepositoryId);
+            return false;
+        }
+
+        if (!await FeatureMembership.WithState(dbContext, contextId).AnyAsync(l => l.WorkspaceRepositoryId == workspaceRepositoryId, cancellationToken))
+        {
+            logger.LogWarning(
+                "Tag refresh write skipped: context {ContextId} does not have workspace repository {WorkspaceRepositoryId}", contextId.Value, workspaceRepositoryId);
             return false;
         }
 
@@ -499,10 +513,77 @@ public sealed class WorkspaceRepositoryStateWriter(
     }
 
     /// <summary>
+    /// Adds the state rows that the members of a Feature and the repositories <paramref name="workspaceRepositoryIds"/> do not
+    /// have. One of <paramref name="atBaseIds"/> has a worktree that was just created, so its values are those that the Feature
+    /// stored when it took the repository. Nothing comes from the main checkout except whether a pinned tag has a newer one,
+    /// because tags belong to the repository. The version is pending until the sync of the worktree reports it. In any other
+    /// worktree a person can have worked, so every value is unknown. A row that exists is newer than this and stays as it is.
+    /// </summary>
+    /// <returns>The repositories whose values are unknown: the caller has them read.</returns>
+    public async Task<IReadOnlyList<int>> AddMissingStatesAsync(
+        WorkspaceFeatureContextId contextId,
+        string featureName,
+        IReadOnlyCollection<int> workspaceRepositoryIds,
+        IReadOnlyCollection<int> atBaseIds,
+        CancellationToken cancellationToken = default)
+    {
+        var missing = await FeatureMembership.WithState(dbContext, contextId)
+            .Where(l => workspaceRepositoryIds.Contains(l.WorkspaceRepositoryId) || FeatureMembership.Members(dbContext, contextId).Any(m => m.WorkspaceRepositoryId == l.WorkspaceRepositoryId))
+            .Where(l => !dbContext.WorkspaceRepositoryContextStates.Any(s => s.WorkspaceFeatureContextId == contextId.Value && s.WorkspaceRepositoryId == l.WorkspaceRepositoryId))
+            .Join(
+                dbContext.WorkspaceFeatureRepositories.AsNoTracking().Where(r => r.WorkspaceFeatureContextId == contextId.Value),
+                l => l.WorkspaceRepositoryId, r => r.WorkspaceRepositoryId, (link, row) => new { link, row })
+            .ToListAsync(cancellationToken);
+        if (missing.Count == 0)
+            return [];
+
+        var added = new List<WorkspaceRepositoryContextState>();
+        var unknown = new List<int>();
+        foreach (var (link, row) in missing.Select(m => (m.link, m.row)))
+        {
+            if (!atBaseIds.Contains(link.WorkspaceRepositoryId))
+            {
+                unknown.Add(link.RepositoryId);
+                added.Add(new WorkspaceRepositoryContextState
+                {
+                    WorkspaceFeatureContextId = contextId.Value,
+                    WorkspaceRepositoryId = link.WorkspaceRepositoryId,
+                    GitVersionPending = true,
+                    SyncStatus = RepoSyncStatus.NeedsSync,
+                });
+                continue;
+            }
+
+            // There is no branch to count commits for.
+            int? count = row.IsDetached ? null : 0;
+            var state = new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = contextId.Value,
+                WorkspaceRepositoryId = link.WorkspaceRepositoryId,
+                BranchName = row.IsDetached ? null : featureName,
+                CheckedOutTag = row.PinnedTag,
+                HeadCommit = row.BaseCommitSha,
+                HasNewerTag = row.PinnedTag is null ? null : link.HasNewerTag,
+                GitVersionPending = true,
+                OutgoingCommits = count,
+                DefaultBranchBehindCommits = count,
+                DefaultBranchAheadCommits = count,
+                BranchHasUpstream = row.IsDetached ? null : false,
+            };
+            ApplySyncStatus(state, new RepositoryStateSnapshot(), new RepositoryStateWriteOptions { SyncStatus = SyncStatusWrite.Derive }, link.DefaultBranchName, row.IsReferenceSnapshot);
+            added.Add(state);
+        }
+
+        dbContext.WorkspaceRepositoryContextStates.AddRange(added);
+        await SaveStagedAsync(added, _ => { }, cancellationToken);
+        return unknown;
+    }
+
+    /// <summary>
     /// Writes the projects of several repositories of one context as a single projection: project rows, project
     /// counts and dependency edges commit together. For snapshots whose state was written with
     /// <see cref="RepositoryStateWriteOptions.DeferProjects"/>. Snapshots that did not probe projects and
-    /// repositories that are not linked are left out; a workspace that does not discover projects writes nothing.
+    /// repositories that the context does not have are left out; a workspace that does not discover projects writes nothing.
     /// </summary>
     public async Task ApplyProjectsAsync(
         WorkspaceFeatureContextId contextId,
@@ -526,8 +607,8 @@ public sealed class WorkspaceRepositoryStateWriter(
         }
 
         var repoIds = probed.Select(i => i.RepositoryId).Distinct().ToList();
-        var links = await dbContext.WorkspaceRepositories
-            .Where(x => x.WorkspaceId == workspaceId && repoIds.Contains(x.RepositoryId))
+        var links = await FeatureMembership.WithState(dbContext, contextId).AsTracking()
+            .Where(x => repoIds.Contains(x.RepositoryId))
             .ToListAsync(cancellationToken);
         var linkByRepo = links.ToDictionary(l => l.RepositoryId);
         var wrlIds = links.Select(l => l.WorkspaceRepositoryId).ToList();
@@ -663,6 +744,7 @@ public sealed class WorkspaceRepositoryStateWriter(
     /// Applies every snapshot on this writer's context, then one <see cref="AppDbContext.SaveChangesAsync"/>
     /// (or the project-row batch save, which flushes the same context). Does not merge dependency edges;
     /// callers that already have the full graph call <c>MergeWorkspaceProjectDependenciesAsync</c> once after.
+    /// A repository that the context does not have is left out of the batch and of the result.
     /// Only when a batch both stores the first state row of a repository and carries projects, the staged rows are
     /// saved before the project reconcile instead of with it: a first row can lose a race to another writer
     /// (see <see cref="SaveStagedAsync"/>), and a save that failed inside the reconcile cannot be repeated there.
@@ -691,8 +773,8 @@ public sealed class WorkspaceRepositoryStateWriter(
         }
 
         var repoIds = items.Select(i => i.RepositoryId).Distinct().ToList();
-        var links = await dbContext.WorkspaceRepositories
-            .Where(x => x.WorkspaceId == workspaceId && repoIds.Contains(x.RepositoryId))
+        var links = await FeatureMembership.WithState(dbContext, contextId).AsTracking()
+            .Where(x => repoIds.Contains(x.RepositoryId))
             .ToListAsync(cancellationToken);
         var linkByRepo = links.ToDictionary(l => l.RepositoryId);
         var wrlIds = links.Select(l => l.WorkspaceRepositoryId).ToList();
@@ -743,7 +825,7 @@ public sealed class WorkspaceRepositoryStateWriter(
         {
             if (!linkByRepo.TryGetValue(repositoryId, out var wr))
             {
-                logger.LogWarning("State write skipped: workspace {WorkspaceId} repository {RepositoryId} not linked", workspaceId, repositoryId);
+                logger.LogWarning("State write skipped: context {ContextId} does not have repository {RepositoryId}", contextId.Value, repositoryId);
                 continue;
             }
 
@@ -1188,6 +1270,47 @@ public sealed class WorkspaceRepositoryStateWriter(
         }
 
         if (changed > 0)
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await ContextStateRevision.BumpAsync(dbContext, contextId.Value, cancellationToken);
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Stores the version of the branch a member's pull request was merged into, by Workspace repository link id, in place of
+    /// the version of its checkout. Changes stored rows of members only and creates none; returns the links it changed.
+    /// </summary>
+    public async Task<IReadOnlySet<int>> WriteMergedVersionsAsync(
+        WorkspaceFeatureContextId contextId,
+        IReadOnlyDictionary<int, string> versionByLinkId,
+        CancellationToken cancellationToken = default)
+    {
+        var changed = new HashSet<int>();
+        if (versionByLinkId.Count == 0)
+            return changed;
+
+        var linkIds = versionByLinkId.Keys.ToList();
+        // A query of its own: Members is not tracked, which would hold for the states below as well.
+        var memberLinkIds = await FeatureMembership.Members(dbContext, contextId)
+            .Where(l => linkIds.Contains(l.WorkspaceRepositoryId))
+            .Select(l => l.WorkspaceRepositoryId)
+            .ToListAsync(cancellationToken);
+        var states = await dbContext.WorkspaceRepositoryContextStates
+            .Where(s => s.WorkspaceFeatureContextId == contextId.Value && memberLinkIds.Contains(s.WorkspaceRepositoryId))
+            .ToListAsync(cancellationToken);
+        foreach (var state in states)
+        {
+            var version = versionByLinkId[state.WorkspaceRepositoryId];
+            if (string.Equals(state.GitVersion, version, StringComparison.Ordinal))
+                continue;
+
+            state.GitVersion = version;
+            changed.Add(state.WorkspaceRepositoryId);
+        }
+
+        if (changed.Count > 0)
         {
             await dbContext.SaveChangesAsync(cancellationToken);
             await ContextStateRevision.BumpAsync(dbContext, contextId.Value, cancellationToken);

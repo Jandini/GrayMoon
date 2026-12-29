@@ -51,6 +51,10 @@ public sealed partial class WorkspaceFeatureOperations
             {
                 PublishedParentBranches = Published,
                 ParentBranchesFoundOnRemote = FoundThere,
+                Repositories = result.Repositories?.Select(r => r with
+                {
+                    PublishedParent = _published.FirstOrDefault(p => p.RepositoryId == r.RepositoryId)?.BranchName,
+                }).ToList(),
                 Error = result.Success || (_published.IsEmpty && _foundThere.IsEmpty && _unconfirmed.IsEmpty)
                     ? result.Error
                     : Append(result.Error ?? result.Condition ?? "Feature creation failed")

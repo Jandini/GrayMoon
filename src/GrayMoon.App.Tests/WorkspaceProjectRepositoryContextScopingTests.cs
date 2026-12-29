@@ -375,6 +375,7 @@ public sealed class ContextScopingTestContext : IAsyncDisposable
         };
         db.WorkspaceFeatureContexts.Add(featureContext);
         await db.SaveChangesAsync();
+        await FeatureMemberRows.AddAllAsync(db, featureContext.WorkspaceFeatureContextId);
 
         // Workspace-context projects: A depends on B's package at version 1.0.0.
         var wsProjectA = new WorkspaceProject

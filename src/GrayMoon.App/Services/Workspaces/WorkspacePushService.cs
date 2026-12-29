@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.Abstractions.Notifications;
 using GrayMoon.App.Data;
@@ -131,10 +132,6 @@ public sealed partial class WorkspacePushService(
         if (workspace == null)
             throw new InvalidOperationException($"Workspace {workspaceId} not found.");
 
-        var workerArgs = await ResolveWorkerPathArgsAsync(workspace.WorkspaceId, contextId, cancellationToken);
-        var workspaceRoot = workerArgs.WorkspaceRoot;
-        var workspaceFolderName = workerArgs.WorkspaceFolderName;
-        var workspaceRepositoryName = workerArgs.WorkspaceRepositoryName;
         var configuredRoot = await _workspaceService.GetRootPathForWorkspaceAsync(workspace, cancellationToken);
         await _workspaceService.CreateDirectoryAsync(workspace.Name, configuredRoot, cancellationToken);
 
@@ -146,6 +143,10 @@ public sealed partial class WorkspacePushService(
         }
 
         var fullPayload = await _workspaceDependencyService.GetPushPlanPayloadAsync(workspaceId, contextId.Value, cancellationToken);
+        var workerArgs = await ResolveWorkerPathArgsAsync(workspace.WorkspaceId, contextId, cancellationToken);
+        var workspaceRoot = workerArgs.WorkspaceRoot;
+        var workspaceFolderName = workerArgs.WorkspaceFolderName;
+        var workspaceRepositoryName = workerArgs.WorkspaceRepositoryName;
         var payload = repoIdsToPush is { Count: > 0 }
             ? fullPayload.Where(p => repoIdsToPush.Contains(p.RepoId)).ToList()
             : fullPayload;
@@ -1032,6 +1033,9 @@ public sealed partial class WorkspacePushService(
         if (link?.Repository == null)
             return (false, "Repository not in workspace or not found.");
 
+        if (await FeatureMembership.RefusalAsync(_dbContext, contextId, repositoryId, cancellationToken) is { } refusal)
+            return (false, refusal.Message);
+
         // Tag pin and upstream are per-context: a Feature must not be blocked (or labelled) by the Workspace checkout.
         var checkout = (await LoadContextCheckoutsAsync(workspaceId, contextId, [repositoryId], cancellationToken))
             .GetValueOrDefault(repositoryId);
@@ -1717,7 +1721,7 @@ public sealed partial class WorkspacePushService(
         IReadOnlyCollection<int>? repositoryIds,
         CancellationToken cancellationToken)
     {
-        var linkQuery = _dbContext.WorkspaceRepositories.AsNoTracking().Where(wr => wr.WorkspaceId == workspaceId);
+        var linkQuery = FeatureMembership.Members(_dbContext, contextId).Where(wr => wr.WorkspaceId == workspaceId);
         if (repositoryIds != null)
             linkQuery = linkQuery.Where(wr => repositoryIds.Contains(wr.RepositoryId));
         var links = await linkQuery

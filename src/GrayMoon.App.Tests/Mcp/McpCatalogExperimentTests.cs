@@ -233,9 +233,9 @@ public sealed class McpCatalogExperimentTests(ITestOutputHelper output)
     [
         ("Look only", "Read only", 17, Reads),
         ("Work in Features", "Commit, push and ask to merge", 39,
-            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_merge", "gm_return_to_default", "gm_feature_create", "gm_operation", "gm_authorization"]),
+            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_merge", "gm_return_to_default", "gm_feature_create", "gm_feature_add_repositories", "gm_feature_repair", "gm_operation", "gm_authorization"]),
         ("Work everywhere on its own", "Commit, push and ask to merge", 39,
-            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_merge", "gm_return_to_default", "gm_feature_create", "gm_operation"]),
+            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_merge", "gm_return_to_default", "gm_feature_create", "gm_feature_add_repositories", "gm_feature_repair", "gm_operation"]),
     ];
 
     private static JsonNode Snapshot(string variant) =>

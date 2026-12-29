@@ -26,6 +26,17 @@ public interface IDependencyUpdateLane
         string? runId = null,
         Func<DependencyLevelCompletion, Task>? onLevelCompleted = null,
         IReadOnlySet<int>? onlyRepositoryIds = null);
+
+    /// <summary>
+    /// The result of a run that the level hand-off stopped, so <see cref="RunAsync"/> could not return one: no failure, and
+    /// what the run left out. <paramref name="maxLevel"/> is that of the run.
+    /// </summary>
+    Task<DependencyUpdateRunResult> DescribeStoppedRunAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        int? maxLevel,
+        string? runId,
+        CancellationToken cancellationToken);
 }
 
 /// <summary>

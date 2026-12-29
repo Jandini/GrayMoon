@@ -77,7 +77,7 @@ public sealed class McpPausedContextTests
         Assert.True(result.IsError);
         Assert.Contains("RefreshWithCursor", string.Concat(result.Content.OfType<TextContentBlock>().Select(c => c.Text)));
         Assert.Empty(server.Scanner.Scans);
-        Assert.Equal(1, McpToolContract.Version);
+        Assert.Equal(2, McpToolContract.Version);
     }
 
     private static void AssertNotScanned((string Status, JsonElement Payload) answer)

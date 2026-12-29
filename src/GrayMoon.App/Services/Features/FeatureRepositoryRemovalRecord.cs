@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GrayMoon.App.Models;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 
@@ -30,6 +31,32 @@ internal sealed record FeatureRepositoryRemovalRecord
     public int ResidueFileCount { get; init; }
     public List<string>? ResidueSampleFiles { get; init; }
     public string? ResidueMessage { get; init; }
+
+    /// <summary>
+    /// The state of the row before the removal, which it gets back when the removal stops and the worktree is still there.
+    /// Null in a record that an older version wrote.
+    /// </summary>
+    public WorkspaceFeatureRepositoryState? StateBeforeRemoval { get; init; }
+
+    /// <summary>The folder is still there, but git does not know it as a worktree any more. The row stays Removing.</summary>
+    public bool IsWorktreeGone { get; init; }
+
+    /// <summary>The command that removes the worktree was sent, and nobody heard what came of it: the worktree can be there or not.</summary>
+    public bool IsWorktreeInDoubt { get; init; }
+
+    /// <summary>
+    /// The record at the start of a removal. A row that is Removing already is what an earlier removal left (an App stop, or a
+    /// folder that is no worktree any more), so what that one stored still counts.
+    /// </summary>
+    public FeatureRepositoryRemovalRecord Begin(WorkspaceFeatureRepositoryState state) => state == WorkspaceFeatureRepositoryState.Removing
+        ? this
+        : this with { StateBeforeRemoval = state, IsWorktreeGone = false, IsWorktreeInDoubt = false };
+
+    /// <summary>What the row of a repository that was not removed becomes when the removal stops.</summary>
+    public WorkspaceFeatureRepositoryState StateAfterStop() =>
+        IsWorktreeGone ? WorkspaceFeatureRepositoryState.Removing
+        : IsWorktreeInDoubt ? WorkspaceFeatureRepositoryState.NeedsRepair
+        : StateBeforeRemoval ?? WorkspaceFeatureRepositoryState.NeedsRepair;
 
     public OperationStepOutcome? Step(string step)
         => Steps.FirstOrDefault(s => string.Equals(s.Step, step, StringComparison.Ordinal));

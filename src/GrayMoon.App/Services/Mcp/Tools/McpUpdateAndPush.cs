@@ -175,6 +175,7 @@ public sealed class McpUpdateAndPush(McpOperations operations, IServiceScopeFact
             .Concat(repositoryErrors.OrderBy(e => e.Key).Select(e => new OperationTargetResult(lanes.NameOf(e.Key), OperationOutcomeStatus.Failed, e.Value)))
             .Concat(levelErrors.OrderBy(e => e.Key).Select(e => new OperationTargetResult($"level {e.Key}", OperationOutcomeStatus.Failed, e.Value)))
             .Concat(result.Skipped.Select(s => new OperationTargetResult(s.RepositoryName, OperationOutcomeStatus.Skipped, s.Message)))
+            .Concat(McpNonMember.TargetsOf(result.Update))
             .ToList();
         // Only a run that did not complete has commits nothing pushed. They are named so nobody has to work them out,
         // and so a later push is planned for them instead of the whole run being started again.

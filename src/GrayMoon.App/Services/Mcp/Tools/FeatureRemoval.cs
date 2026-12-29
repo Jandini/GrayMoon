@@ -8,7 +8,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// <summary>
 /// The rules of the Feature removal that ends a Feature's complete merge run or wrap, or that is the whole run of a
 /// Feature with nothing left to merge (<c>gm_merge</c>). Agents have no other way to remove a Feature, and a person
-/// authorizes each one; everything else about removing or repairing a Feature is a person's work in GrayMoon.
+/// authorizes each one; everything else about removing a Feature is a person's work in GrayMoon.
 /// </summary>
 internal static class FeatureRemoval
 {

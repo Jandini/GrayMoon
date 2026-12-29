@@ -3,7 +3,9 @@ using System.Text.Json;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchHistory;
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.BranchActivity;
+using GrayMoon.Application.Features;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
@@ -120,7 +122,7 @@ public sealed class BranchActivityProjectionStore(IDbContextFactory<AppDbContext
     public async Task<string?> FindRepositoryNameAsync(int workspaceId, int contextId, int repositoryId, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await ContextMembership.RepositoriesOf(db, workspaceId, contextId)
+        return await FeatureMembership.WithHistory(db, new WorkspaceFeatureContextId(contextId))
             .Where(l => l.RepositoryId == repositoryId
                 && db.WorkspaceFeatureContexts.Any(c => c.WorkspaceFeatureContextId == contextId && c.WorkspaceId == workspaceId))
             .Select(l => l.Repository!.RepositoryName)
@@ -186,7 +188,7 @@ public sealed class BranchActivityProjectionStore(IDbContextFactory<AppDbContext
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         if (!await db.WorkspaceFeatureContexts.AnyAsync(c => c.WorkspaceFeatureContextId == contextId && c.WorkspaceId == workspaceId, cancellationToken))
             return null;
-        return await ContextMembership.RepositoriesOf(db, workspaceId, contextId).Select(l => l.RepositoryId).ToHashSetAsync(cancellationToken);
+        return await FeatureMembership.WithHistory(db, new WorkspaceFeatureContextId(contextId)).Select(l => l.RepositoryId).ToHashSetAsync(cancellationToken);
     }
 
     private static async Task<List<ActivityRepositoryRow>?> LoadRowsAsync(AppDbContext db, int workspaceId, int contextId, CancellationToken cancellationToken)
@@ -200,7 +202,7 @@ public sealed class BranchActivityProjectionStore(IDbContextFactory<AppDbContext
 
         var isFeature = kind != WorkspaceFeatureContextKind.Workspace;
         var rows = await (
-            from link in ContextMembership.RepositoriesOf(db, workspaceId, contextId)
+            from link in FeatureMembership.WithHistory(db, new WorkspaceFeatureContextId(contextId))
             join stored in db.WorkspaceGitContextBranchHistories.AsNoTracking().Where(h => h.WorkspaceFeatureContextId == contextId)
                 on link.WorkspaceRepositoryId equals stored.WorkspaceRepositoryId into histories
             from history in histories.DefaultIfEmpty()

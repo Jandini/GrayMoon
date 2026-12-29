@@ -10,19 +10,19 @@ public interface IWorkspacePullRequestOperations
     /// as a failed result with the reason.
     /// </summary>
     /// <param name="contextId">
-    /// The context whose checkouts the requests come from; its read-only state decides. Null means the special
-    /// Workspace context (the page's pull requests).
+    /// The context whose checkouts the requests come from; its read-only state decides. Required, so that a caller cannot
+    /// have a Feature judged as the main checkouts by leaving it out.
     /// </param>
     Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(
         int workspaceId,
         IReadOnlyList<CreatePullRequestRequest> requests,
         IProgress<CreatePullRequestProgress>? progress,
         CancellationToken cancellationToken,
-        GrayMoon.Application.Features.WorkspaceFeatureContextId? contextId = null);
+        GrayMoon.Application.Features.WorkspaceFeatureContextId contextId);
 
     /// <summary>
     /// Merges one pull request. <paramref name="contextId"/> is the context the request came from (a Feature's
-    /// read only snapshot refuses it there); null means the special Workspace.
+    /// read only snapshot refuses it there); required, as for <see cref="CreateAsync"/>.
     /// </summary>
     Task<MergeResult> MergeAsync(
         int workspaceId,
@@ -31,7 +31,7 @@ public interface IWorkspacePullRequestOperations
         MergeMethod method,
         string? expectedHeadSha,
         CancellationToken cancellationToken,
-        GrayMoon.Application.Features.WorkspaceFeatureContextId? contextId = null);
+        GrayMoon.Application.Features.WorkspaceFeatureContextId contextId);
 
     /// <summary>
     /// The merge methods GitHub permits for each pull request, rulesets of its base branch included. A repository GitHub
@@ -42,11 +42,13 @@ public interface IWorkspacePullRequestOperations
         IReadOnlyList<MergeMethodRequest> requests,
         CancellationToken cancellationToken);
 
+    /// <summary>Merges several pull requests. <paramref name="contextId"/> as for <see cref="MergeAsync"/>.</summary>
     Task<IReadOnlyList<MergePullRequestResult>> MergeManyAsync(
         int workspaceId,
         IReadOnlyList<MergePullRequestRequest> requests,
         IProgress<MergePullRequestProgress>? progress,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        GrayMoon.Application.Features.WorkspaceFeatureContextId contextId);
 
     Task<MergeResult> UpdateTitleAsync(
         int workspaceId,

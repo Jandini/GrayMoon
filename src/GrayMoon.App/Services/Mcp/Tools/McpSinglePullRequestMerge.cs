@@ -25,6 +25,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// </para>
 /// </summary>
 public sealed partial class McpSinglePullRequestMerge(
+    McpWorkspaceAccess access,
     McpContextReads reads,
     McpOperations operations,
     OperationApprovalStore approvals,
@@ -40,11 +41,13 @@ public sealed partial class McpSinglePullRequestMerge(
     public async Task<CallToolResult> RunAsync(McpToolCall call, McpContextRef context, int repositoryId, CancellationToken cancellationToken)
     {
         var requested = McpMerge.RequestedMethod(call.Arguments);
+        if (await access.RefuseWhileNeedsRepairAsync(context, cancellationToken) is { } needsRepair)
+            return needsRepair;
 
         var rows = await reads.LoadAsync(context, null, cancellationToken);
         var row = rows.SingleOrDefault(r => r.RepositoryId == repositoryId);
         if (row is null)
-            return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments, $"Repository {repositoryId} is not in this context.");
+            return await reads.RefuseMissingAsync(context, [repositoryId], " Nothing was requested.", cancellationToken);
         if (row.PullRequest?.Number is not { } number)
             return McpResult.Refused("PullRequestNotFound", McpNextAction.RefreshWorkspace,
                 $"GrayMoon knows no pull request of {row.Name} in this context. Run gm_workspace_refresh, then check gm_workspace_status.");

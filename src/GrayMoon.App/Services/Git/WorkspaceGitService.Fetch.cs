@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using System.Collections.Concurrent;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.Abstractions.Exceptions;
@@ -36,13 +37,13 @@ public sealed partial class WorkspaceGitService
         if (workspace == null)
             throw new InvalidOperationException($"Workspace {workspaceId} not found.");
 
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(_dbContext, contextId, cancellationToken);
         var workerArgs = await ResolveWorkerPathArgsAsync(workspace.WorkspaceId, contextId, cancellationToken);
         var workspaceRoot = workerArgs.WorkspaceRoot;
         var workspaceFolderName = workerArgs.WorkspaceFolderName;
         var workspaceRepositoryName = workerArgs.WorkspaceRepositoryName;
-
         var links = workspace.Repositories
-            .Where(l => l.Repository != null && (repositoryIds == null || repositoryIds.Contains(l.RepositoryId)))
+            .Where(l => l.Repository != null && memberIds.Contains(l.RepositoryId) && (repositoryIds == null || repositoryIds.Contains(l.RepositoryId)))
             .ToList();
 
         if (links.Count == 0)

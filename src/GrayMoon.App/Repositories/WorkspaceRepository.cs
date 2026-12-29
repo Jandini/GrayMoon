@@ -23,11 +23,11 @@ public sealed class WorkspaceRepository(
     private readonly ILogger<WorkspaceRepository> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
     /// <summary>
-    /// Shown when a repository is added or removed while a Feature still exists. A Feature is created
-    /// with one worktree per repository in the Workspace at that moment, and that set is not revised later.
+    /// Shown when a repository is added to the Workspace or removed from it while a Feature still exists. The Feature has
+    /// worktrees of all or some of these repositories, and can get more of them later.
     /// </summary>
     public const string MembershipBlockedWhileFeaturesExist =
-        "Cannot add or remove repositories while a Feature exists. A Feature keeps a worktree for every repository that was in the Workspace when the Feature was created, so that list cannot change until the Feature is removed.";
+        "Cannot add or remove repositories while a Feature exists. A Feature has worktrees of the repositories of this Workspace, so that list cannot change until the Feature is removed.";
 
     public async Task<List<Workspace>> GetAllAsync()
     {

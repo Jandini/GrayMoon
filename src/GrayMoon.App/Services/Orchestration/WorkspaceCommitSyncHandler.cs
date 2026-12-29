@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.Abstractions.Notifications;
 using GrayMoon.Abstractions.Workspaces;
 using GrayMoon.App.Data;
@@ -63,6 +64,12 @@ public sealed class WorkspaceCommitSyncHandler(
         if (repo == null)
         {
             setRepositoryError(repositoryId, "Repository not found.");
+            return;
+        }
+
+        if (await FeatureMembership.RefusalAsync(dbContext, contextId, repositoryId, cancellationToken) is { } refusal)
+        {
+            setRepositoryError(repositoryId, refusal.Message);
             return;
         }
 
@@ -185,8 +192,8 @@ public sealed class WorkspaceCommitSyncHandler(
         var eligibility = await operationPolicy.PartitionAsync(
             workspaceId, contextId, RepositoryOperation.Pull, repositoryIds, cancellationToken: cancellationToken);
         var skippedIds = eligibility.Skipped.Select(skip => skip.RepositoryId).ToHashSet();
-        if (skippedIds.Count > 0)
-            repositoryIds = repositoryIds.Where(id => !skippedIds.Contains(id)).ToList();
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(dbContext, contextId, cancellationToken);
+        repositoryIds = repositoryIds.Where(id => memberIds.Contains(id) && !skippedIds.Contains(id)).ToList();
         if (repositoryIds.Count == 0)
             return eligibility.Skipped;
 
@@ -282,6 +289,12 @@ public sealed class WorkspaceCommitSyncHandler(
             if (cancellationToken.IsCancellationRequested)
             {
                 answers.Add(new PullAnswer(repositoryId, PullAnswerKind.Cancelled));
+                continue;
+            }
+
+            if (await FeatureMembership.RefusalAsync(dbContext, contextId, repositoryId, CancellationToken.None) is { } refusal)
+            {
+                answers.Add(new PullAnswer(repositoryId, PullAnswerKind.NotSent, refusal.Message));
                 continue;
             }
 

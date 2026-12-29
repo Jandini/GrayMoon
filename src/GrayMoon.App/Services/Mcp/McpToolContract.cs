@@ -11,8 +11,12 @@ namespace GrayMoon.App.Services.Mcp;
 /// tool or parameter name; a changed result field or meaning is for the author to notice. The version
 /// informs; it authorizes nothing: the tools enforce every permission whatever a client was told.
 /// </para>
+/// <para>
+/// Version 2: a Feature no longer always has every repository. An agent chooses them, adds what is missing and repairs a
+/// Feature itself, and a refusal or a receipt can say so in <c>nextAction</c>.
+/// </para>
 /// </summary>
 public static class McpToolContract
 {
-    public const int Version = 1;
+    public const int Version = 2;
 }

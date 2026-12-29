@@ -1,3 +1,4 @@
+using System.Text.Json;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Models.Api;
@@ -57,15 +58,20 @@ public sealed class WorkspaceBranchOperationsFeatureBranchListTests
     [InlineData(WorkspaceFeatureRepositoryState.Pending)]
     [InlineData(WorkspaceFeatureRepositoryState.Removing)]
     [InlineData(WorkspaceFeatureRepositoryState.Removed)]
-    public async Task Feature_repository_without_a_live_worktree_does_not_get_a_Feature_branch(WorkspaceFeatureRepositoryState state)
+    [InlineData(WorkspaceFeatureRepositoryState.NeedsRepair)]
+    public async Task The_branches_of_a_repository_without_a_usable_worktree_are_refused_and_not_offered(WorkspaceFeatureRepositoryState state)
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
         await SeedSharedBranchesAsync(ctx, "main");
         var featureContext = await SeedFeatureAsync(ctx, pinnedTag: null, repositoryState: state, currentBranch: "main");
+        await using var scope = ctx.CreateScope();
+        var ops = scope.ServiceProvider.GetRequiredService<IWorkspaceBranchOperations>();
 
-        var snapshot = await GetSnapshotAsync(ctx, featureContext);
+        var one = await ops.GetBranchesAsync(ctx.WorkspaceId, featureContext, ctx.RepositoryId);
 
-        Assert.Equal(["main"], snapshot.LocalBranches);
+        Assert.False(one.IsSuccessStatus);
+        Assert.Contains($"Feature '{FeatureName}'", JsonSerializer.Serialize(one.Body).Replace("\\u0027", "'"));
+        Assert.Empty(await ops.GetBranchesForRepositoriesAsync(ctx.WorkspaceId, featureContext, [ctx.RepositoryId]));
     }
 
     [Fact]

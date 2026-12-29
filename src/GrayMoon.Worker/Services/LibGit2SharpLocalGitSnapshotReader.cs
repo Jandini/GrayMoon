@@ -175,8 +175,8 @@ public sealed class LibGit2SharpLocalGitSnapshotReader(IRepositoryAccess? access
 
     /// <summary>
     /// What <c>ProbeCommitCountsAsync</c> answers for the checked-out branch: ahead/behind against its upstream;
-    /// when it has none or the upstream ref is gone, outgoing against the local divergence base (when that branch
-    /// exists) or else the default origin branch, with no incoming count; unknown counts when there is nothing to
+    /// when it has none or the upstream ref is gone, outgoing against the parent branch, local and on origin (when
+    /// one of them exists), or else the default origin branch, with no incoming count; unknown counts when there is nothing to
     /// compare with or HEAD has no commit.
     /// </summary>
     private static CommitCountsProbeResult ReadCurrentBranchCounts(
@@ -212,41 +212,30 @@ public sealed class LibGit2SharpLocalGitSnapshotReader(IRepositoryAccess? access
             return new CommitCountsProbeResult(divergence.AheadBy, divergence.BehindBy, true, CountsProbed: true, UpstreamProbed: true);
         }
 
-        // No upstream, or one that is gone: the same compare ref either way.
-        var compare = ResolveNoUpstreamCompare(repository, defaultOriginRef, divergenceBaseBranch);
-        if (compare == null)
+        // No upstream, or one that is gone: the same compare commits either way.
+        var compare = ResolveNoUpstreamCompare(repository, defaultOriginRef, divergenceBaseBranch, headRef.TargetIdentifier[HeadsPrefix.Length..]);
+        if (compare.Count == 0)
             return unknown;
 
-        var ahead = repository.ObjectDatabase.CalculateHistoryDivergence(headCommit, compare);
+        var ahead = repository.Commits.QueryBy(new CommitFilter { IncludeReachableFrom = headCommit, ExcludeReachableFrom = compare }).Count();
         graphCalculations++;
-        return new CommitCountsProbeResult(ahead.AheadBy, null, false, CountsProbed: true, UpstreamProbed: true);
+        return new CommitCountsProbeResult(ahead, null, false, CountsProbed: true, UpstreamProbed: true);
     }
 
     /// <summary>
-    /// The local divergence base branch when it exists (a Feature counts ahead of its parent), otherwise the
-    /// default origin branch. The base is normalised the way the divergence base file stores and reads it.
+    /// The tips of the parent branch (<see cref="ParentBranchRefs"/>, the rule of the CLI reader), or the default
+    /// origin branch when there are none. Empty when that does not exist either.
     /// </summary>
-    private static Commit? ResolveNoUpstreamCompare(Repository repository, string? defaultOriginRef, string? divergenceBaseBranch)
+    private static List<Commit> ResolveNoUpstreamCompare(Repository repository, string? defaultOriginRef, string? divergenceBaseBranch, string currentBranch)
     {
-        var divergenceLocal = StripOrigin(StripOrigin(divergenceBaseBranch));
-        if (divergenceLocal != null)
-        {
-            var parent = ResolveCommit(repository, HeadsPrefix + divergenceLocal);
-            if (parent != null)
-                return parent;
-        }
+        var parents = ParentBranchRefs.Candidates(divergenceBaseBranch, currentBranch)
+            .Select(name => ResolveCommit(repository, name))
+            .OfType<Commit>()
+            .ToList();
+        if (parents.Count > 0)
+            return parents;
 
-        return defaultOriginRef == null ? null : ResolveCommit(repository, RemoteTrackingRefName(defaultOriginRef));
-    }
-
-    private static string? StripOrigin(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-            return null;
-        var trimmed = name.Trim();
-        if (trimmed.StartsWith("origin/", StringComparison.OrdinalIgnoreCase))
-            trimmed = trimmed["origin/".Length..].Trim();
-        return trimmed.Length == 0 ? null : trimmed;
+        return defaultOriginRef != null && ResolveCommit(repository, RemoteTrackingRefName(defaultOriginRef)) is { } fallback ? [fallback] : [];
     }
 
     /// <summary><c>origin/&lt;name&gt;</c> (prefix in any case) to <c>refs/remotes/origin/&lt;name&gt;</c>.</summary>

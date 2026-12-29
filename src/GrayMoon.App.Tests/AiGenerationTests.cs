@@ -127,6 +127,8 @@ public sealed class AiGenerationTests
         var local = new LocalSettingsDisk();
         var manifestService = fixture.CreateService(LocalSettingsDisk.CreateService(fixture));
         await using var db = await fixture.Factory.CreateDbContextAsync();
+        db.WorkspaceFeatureContexts.Add(new WorkspaceFeatureContext { WorkspaceFeatureContextId = Context.Value, WorkspaceId = workspace.WorkspaceId, Kind = WorkspaceFeatureContextKind.Workspace, CreatedAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
         var ids = await db.Repositories.ToDictionaryAsync(r => r.RepositoryName, r => r.RepositoryId);
 
         var environment = new AgentEnvironmentStore(fixture.Factory, new TestTokenProtector(), NullLogger<AgentEnvironmentStore>.Instance);

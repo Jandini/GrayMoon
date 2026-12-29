@@ -26,6 +26,8 @@ public sealed class WorkspaceFeatureReconciler(
     internal const string InterruptedCreating = "Interrupted while creating";
     internal const string InterruptedRemoving = "Interrupted while removing";
 
+    public event Action? PassEnded;
+
     private readonly SemaphoreSlim _reconcileGate = new(1, 1);
     private readonly object _throttleLock = new();
     private DateTime _lastReconcileUtc = DateTime.MinValue;
@@ -127,6 +129,7 @@ public sealed class WorkspaceFeatureReconciler(
         finally
         {
             _reconcileGate.Release();
+            Listeners.Tell(PassEnded, listener => listener(), logger);
         }
     }
 
@@ -153,7 +156,7 @@ public sealed class WorkspaceFeatureReconciler(
         // Feature. One that is queued or being removed right now is not interrupted (review 2026-11-10).
         var stuckIds = stuck.Select(f => f.WorkspaceFeatureId).ToList();
         var contextIdByFeatureId = new Dictionary<int, int>();
-        if (removalQueue is not null && stuckIds.Count > 0)
+        if (stuckIds.Count > 0)
         {
             var contexts = await db.WorkspaceFeatureContexts.AsNoTracking()
                 .Where(c => c.WorkspaceFeatureId != null && stuckIds.Contains(c.WorkspaceFeatureId.Value))
@@ -175,6 +178,16 @@ public sealed class WorkspaceFeatureReconciler(
             var message = feature.LifecycleState == WorkspaceFeatureLifecycleState.Creating
                 ? InterruptedCreating
                 : InterruptedRemoving;
+            // The creation was one of the whole Workspace: a repository it did not reach is missing, not "being added". It is
+            // in the same save as the state of the Feature.
+            if (feature.LifecycleState == WorkspaceFeatureLifecycleState.Creating)
+            {
+                foreach (var row in await db.WorkspaceFeatureRepositories
+                    .Where(r => r.WorkspaceFeatureContextId == contextId && r.State != WorkspaceFeatureRepositoryState.Ready)
+                    .ToListAsync(cancellationToken))
+                    row.State = WorkspaceFeatureRepositoryState.NeedsRepair;
+            }
+
             feature.LifecycleState = WorkspaceFeatureLifecycleState.NeedsRepair;
             feature.LastError = message;
             feature.UpdatedAt = DateTime.UtcNow;
@@ -319,10 +332,13 @@ public sealed class WorkspaceFeatureReconciler(
         if (known.Count == 0)
             return;
 
+        var contextId = featureContext.WorkspaceFeatureContextId;
         var stored = new List<(int WorkspaceRepositoryId, WorktreeReadiness Answer)>();
         var isStored = await TryStoreAsync(dbFactory, featureContext, async (db, feature) =>
         {
             var ids = known.Keys.ToList();
+            var withState = await db.WorkspaceRepositoryContextStates.Where(s => s.WorkspaceFeatureContextId == contextId)
+                .Select(s => s.WorkspaceRepositoryId).ToListAsync(cancellationToken);
             foreach (var row in await db.WorkspaceFeatureRepositories.Where(r => ids.Contains(r.WorkspaceFeatureRepositoryId)).ToListAsync(cancellationToken))
             {
                 var answer = answers[row.WorkspaceFeatureRepositoryId];
@@ -331,7 +347,8 @@ public sealed class WorkspaceFeatureReconciler(
 
                 if (answer.State == WorktreeReadinessState.Ready)
                 {
-                    if (row.State == WorkspaceFeatureRepositoryState.Ready)
+                    // Without a state row nothing of the repository is stored. Repair reads it before it is a member.
+                    if (row.State == WorkspaceFeatureRepositoryState.Ready || !withState.Contains(row.WorkspaceRepositoryId))
                         continue;
                     row.State = WorkspaceFeatureRepositoryState.Ready;
                     row.LastError = null;
@@ -444,6 +461,9 @@ public sealed class WorkspaceFeatureReconciler(
         var feature = await db.WorkspaceFeatures.FirstOrDefaultAsync(f => f.WorkspaceFeatureId == read.WorkspaceFeatureId, cancellationToken);
         if (feature is null || feature.LifecycleState != read.LifecycleState || feature.UpdatedAt != read.UpdatedAt)
             return false;
+        // What a failed creation of chosen repositories left is removed as it is, and it never needs repair.
+        if (feature.LifecycleState == WorkspaceFeatureLifecycleState.CreatingScoped)
+            return false;
         if (!await change(db, feature))
             return false;
 
@@ -508,11 +528,12 @@ public sealed class WorkspaceFeatureReconciler(
     /// <summary>
     /// Whether the Worker has to look at the worktree of a row. Git's list marks an entry whose folder or .git file is gone as
     /// prunable (<paramref name="marksMissingFolders"/>), but not when it is locked, so a Ready row with neither costs no
-    /// further call. A row that was never created has no entry; Repair creates it.
+    /// further call. A NeedsRepair row that was never created has no entry; Repair creates it. A Pending row belongs to the
+    /// step that adds the repository, which scans it and knows why it failed: it is neither asked about nor written.
     /// </summary>
     private static bool HasToBeAsked(WorkspaceFeatureRepositoryState state, GitWorktreeInfo? registered, bool marksMissingFolders) => state switch
     {
-        WorkspaceFeatureRepositoryState.Pending or WorkspaceFeatureRepositoryState.NeedsRepair => registered is not null,
+        WorkspaceFeatureRepositoryState.NeedsRepair => registered is not null,
         WorkspaceFeatureRepositoryState.Ready => !marksMissingFolders || registered is null or { IsPrunable: true } or { IsLocked: true },
         _ => false,
     };

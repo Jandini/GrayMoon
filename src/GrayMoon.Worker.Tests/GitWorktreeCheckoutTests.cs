@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using GrayMoon.Common;
 using GrayMoon.Common.Git;
 using GrayMoon.Worker.Commands;
@@ -1140,6 +1143,115 @@ public sealed class GitWorktreeCheckoutTests : IDisposable
         Assert.True(inspected is { IsRegistered: true, IsLocked: true, LockReason: "on the USB drive", IsFinished: false });
     }
 
+    /// <summary>What git left of a create that failed would refuse the next create of that name.</summary>
+    [Fact]
+    public async Task A_failed_add_leaves_no_branch()
+    {
+        var mainPath = Path.Combine(_root, "main");
+        GitScenarios.CommittedRepository(mainPath);
+        var head = (await _reader.GetHeadCommitAsync(mainPath, CancellationToken.None))!;
+        var worktreePath = Path.Combine(_root, "features", "ABC-1", "main");
+        // Git makes the branch first, and then cannot write the entry of the worktree.
+        var entries = Path.Combine(mainPath, ".git", "worktrees");
+        File.WriteAllText(entries, "in the way");
+
+        var failed = await _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, CancellationToken.None);
+
+        Assert.False(failed.Success);
+        Assert.Equal("GitFailed", failed.ErrorCode);
+        Assert.Equal("", GitConfigTestSupport.Git(mainPath, "branch --list ABC-1").Trim());
+
+        File.Delete(entries);
+        var retried = await _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, CancellationToken.None);
+        Assert.True(retried.Success, retried.ErrorMessage);
+    }
+
+    public enum AddCutOff { AfterTheBranch, WhileInitializing, AtTheEnd }
+
+    /// <summary>An abort kills <c>git worktree add</c> between any two of its steps.</summary>
+    [Theory]
+    [InlineData(AddCutOff.AfterTheBranch)]
+    [InlineData(AddCutOff.WhileInitializing)]
+    [InlineData(AddCutOff.AtTheEnd)]
+    public async Task A_cancelled_add_leaves_no_worktree_and_no_branch(AddCutOff cutOff)
+    {
+        var mainPath = Path.Combine(_root, "main");
+        GitScenarios.CommittedRepository(mainPath);
+        var head = (await _reader.GetHeadCommitAsync(mainPath, CancellationToken.None))!;
+        var worktreePath = Path.Combine(_root, "features", "ABC-1", "main");
+        using var cancellation = new CancellationTokenSource();
+        _commandLine.BeforeRun = arguments =>
+        {
+            if (arguments is not ["worktree", "add", ..])
+                return;
+            if (cutOff == AddCutOff.AfterTheBranch)
+                GitConfigTestSupport.Git(mainPath, $"branch ABC-1 {head}");
+            else
+                GitConfigTestSupport.Git(mainPath, $"worktree add --no-checkout -b ABC-1 \"{worktreePath}\" {head}");
+            if (cutOff == AddCutOff.WhileInitializing)
+                File.WriteAllText(Path.Combine(GitDirectoryLocator.TryReadGitDirFromWorkTree(worktreePath)!, "locked"), "initializing");
+            cancellation.Cancel();
+            cancellation.Token.ThrowIfCancellationRequested();
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, cancellation.Token));
+
+        var (_, all, _, _) = await _worktrees.ListWorktreesAsync(mainPath, CancellationToken.None);
+        Assert.Null(GitWorktreeOccupancy.FindByPath(all, Path.GetFullPath(worktreePath)));
+        Assert.Equal("", GitConfigTestSupport.Git(mainPath, "branch --list ABC-1").Trim());
+        Assert.False(File.Exists(Path.Combine(worktreePath, ".git")));
+    }
+
+    /// <summary>An abort in the middle of the checkout: some files are written, one of them in part.</summary>
+    [Fact]
+    public async Task A_checkout_that_is_cancelled_in_the_middle_leaves_no_worktree_and_no_branch()
+    {
+        var mainPath = Path.Combine(_root, "main");
+        GitScenarios.CommittedRepository(mainPath);
+        var head = (await _reader.GetHeadCommitAsync(mainPath, CancellationToken.None))!;
+        var worktreePath = Path.Combine(_root, "features", "ABC-1", "main");
+        using var cancellation = new CancellationTokenSource();
+        _commandLine.BeforeRun = arguments =>
+        {
+            if (arguments is not ["checkout", ..])
+                return;
+            File.WriteAllText(Path.Combine(worktreePath, "README.md"), HalfWritten);
+            cancellation.Cancel();
+            cancellation.Token.ThrowIfCancellationRequested();
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, cancellation.Token));
+
+        var (_, all, _, _) = await _worktrees.ListWorktreesAsync(mainPath, CancellationToken.None);
+        Assert.Null(GitWorktreeOccupancy.FindByPath(all, Path.GetFullPath(worktreePath)));
+        Assert.Equal("", GitConfigTestSupport.Git(mainPath, "branch --list ABC-1").Trim());
+        Assert.False(Directory.Exists(worktreePath));
+    }
+
+    /// <summary>The Feature branch of a worktree that is created again was there before, so an undo never takes it.</summary>
+    [Fact]
+    public async Task A_cancelled_add_of_an_existing_branch_keeps_the_branch()
+    {
+        var (mainPath, worktreePath, head) = await CreateFinishedAsync("ABC-1");
+        var tip = await CommitAsync(worktreePath);
+        TestDirectory.Delete(worktreePath);
+        using var cancellation = new CancellationTokenSource();
+        _commandLine.BeforeRun = arguments =>
+        {
+            if (arguments is not ["worktree", "add", ..])
+                return;
+            cancellation.Cancel();
+            cancellation.Token.ThrowIfCancellationRequested();
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, cancellation.Token));
+
+        Assert.Equal(tip, GitConfigTestSupport.Git(mainPath, "rev-parse refs/heads/ABC-1").Trim());
+    }
+
     /// <summary>Git's own lock is no wish of a person: a killed add leaves it, and somebody then deleted the folder.</summary>
     [Fact]
     public async Task A_killed_add_whose_folder_was_deleted_is_created_again()
@@ -1484,6 +1596,201 @@ public sealed class GitWorktreeCheckoutTests : IDisposable
         }
 
         List<string> WaitLines() => [.. _log.Entries.Where(e => e.Level == LogLevel.Information && e.Message.Contains("its create") || e.Message.Contains("the create of")).Select(e => e.Message)];
+    }
+
+    /// <summary>
+    /// The reply of a create was lost and the call is repeated, while the Worker still writes the files. Taken for one that was
+    /// cut off, the running create would be stopped and its files deleted.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_repeated_create_waits_for_the_one_that_still_writes_the_same_worktree(bool isFirstStopped)
+    {
+        var mainPath = Path.Combine(_root, "main");
+        GitScenarios.CommittedRepository(mainPath);
+        var head = (await _reader.GetHeadCommitAsync(mainPath, CancellationToken.None))!;
+        var worktreePath = Path.Combine(_root, "features", "ABC-1", "main");
+        var atCheckout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var goOn = new ManualResetEventSlim();
+        _commandLine.BeforeRun = arguments =>
+        {
+            if (arguments is not ["checkout", ..])
+                return;
+            _commandLine.BeforeRun = null;
+            atCheckout.TrySetResult();
+            goOn.Wait();
+        };
+        using var stop = new CancellationTokenSource();
+        var first = Task.Run(() => _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, stop.Token));
+        await Task.WhenAny(atCheckout.Task, first);
+        Assert.False(first.IsCompleted);
+        try
+        {
+            var before = _commandLine.Calls.Count;
+            var repeated = _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, CancellationToken.None, requireBranchAtBase: true);
+            using var gaveUp = new CancellationTokenSource();
+            var abandoned = _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, gaveUp.Token);
+            gaveUp.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+            Assert.Equal(before, _commandLine.Calls.Count);
+
+            // Another worktree does not wait.
+            var other = await _worktrees.CreateWorktreeAsync(mainPath, worktreePath + "-2", "ABC-2", head, CancellationToken.None);
+            Assert.True(other.Success, other.ErrorMessage);
+
+            if (isFirstStopped)
+                stop.Cancel();
+            goOn.Set();
+            if (isFirstStopped)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+            else
+                Assert.True((await first).Success);
+            var again = await repeated;
+
+            Assert.True(again.Success, again.ErrorMessage);
+            Assert.Equal(!isFirstStopped, again.AlreadyExisted);
+            Assert.True(File.Exists(Path.Combine(worktreePath, "README.md")));
+        }
+        finally
+        {
+            goOn.Set();
+            await Task.WhenAny(first);
+        }
+    }
+
+    /// <summary>A line can be late or lost, so two of them fit into the window the App ships with.</summary>
+    [Fact]
+    public void A_create_that_waits_says_so_well_within_the_window_of_the_App()
+    {
+        var app = Path.Combine(RepositoryRoot(), "src", "GrayMoon.App");
+        using var settings = JsonDocument.Parse(File.ReadAllText(Path.Combine(app, "appsettings.json")), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip });
+        var shipped = settings.RootElement.GetProperty("WorkerBridge").GetProperty("CommandTimeoutSeconds").GetInt32();
+        var unset = Regex.Match(File.ReadAllText(Path.Combine(app, "Services", "Worker", "WorkerBridgeOptions.cs")), @"int CommandTimeoutSeconds \{ get; init; \} = (\d+);");
+        Assert.True(unset.Success, "The default of CommandTimeoutSeconds is declared in another way now.");
+
+        var window = Math.Min(shipped, int.Parse(unset.Groups[1].Value));
+
+        Assert.InRange(_worktrees.CreateWaitReportInterval.TotalSeconds, 1, window / 2.0);
+    }
+
+    private static string RepositoryRoot([CallerFilePath] string thisFile = "")
+    {
+        // The build output can live outside the repository (--artifacts-path), so fall back to this source file.
+        foreach (var origin in new[] { AppContext.BaseDirectory, Path.GetDirectoryName(thisFile)! })
+        {
+            var folder = new DirectoryInfo(origin);
+            while (folder is not null && !File.Exists(Path.Combine(folder.FullName, "GrayMoon.slnx")))
+                folder = folder.Parent;
+            if (folder is not null)
+                return folder.FullName;
+        }
+
+        throw new InvalidOperationException("GrayMoon.slnx was not found above the test output or the test source.");
+    }
+
+    /// <summary>
+    /// The App gives up on a command that sends nothing for its inactivity window, and the create that runs has no upper limit.
+    /// A path that nobody uses is not remembered, and one that somebody waits for is.
+    /// </summary>
+    [Fact]
+    public async Task A_create_that_waits_says_so_and_the_path_is_forgotten_after_the_last_one()
+    {
+        var mainPath = Path.Combine(_root, "main");
+        GitScenarios.CommittedRepository(mainPath);
+        var head = (await _reader.GetHeadCommitAsync(mainPath, CancellationToken.None))!;
+        var worktreePath = Path.Combine(_root, "features", "ABC-1", "main");
+        _worktrees.CreateWaitReportInterval = TimeSpan.FromMilliseconds(20);
+        var atCheckout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var goOn = new ManualResetEventSlim();
+        _commandLine.BeforeRun = arguments =>
+        {
+            if (arguments is not ["checkout", ..])
+                return;
+            _commandLine.BeforeRun = null;
+            atCheckout.TrySetResult();
+            goOn.Wait();
+        };
+        var first = Task.Run(() => _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, CancellationToken.None));
+        await Task.WhenAny(atCheckout.Task, first);
+        Assert.False(first.IsCompleted);
+        try
+        {
+            var lines = 0;
+            var text = "";
+            var saidTwice = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<(bool Success, GitWorktreeInfo? Worktree, bool AlreadyExisted, string? ErrorCode, string? ErrorMessage)> repeated;
+            using (new CommandLineStreamScope(e =>
+            {
+                text = e.Text;
+                if (Interlocked.Increment(ref lines) == 2)
+                    saidTwice.TrySetResult();
+            }))
+            {
+                repeated = _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, CancellationToken.None);
+            }
+
+            await saidTwice.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Contains(worktreePath, text, StringComparison.Ordinal);
+
+            using var gaveUp = new CancellationTokenSource();
+            var abandoned = _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, gaveUp.Token);
+            gaveUp.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+
+            // The one that gave up took no turn away: a later one still waits for the first.
+            var before = _commandLine.Calls.Count;
+            var late = _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, CancellationToken.None);
+            Assert.Equal((1, before, false, false), (_worktrees.CreateTurnCount, _commandLine.Calls.Count, repeated.IsCompleted, late.IsCompleted));
+
+            goOn.Set();
+            Assert.True((await first).Success);
+            Assert.True((await repeated).AlreadyExisted);
+            Assert.True((await late).AlreadyExisted);
+            Assert.Equal(0, _worktrees.CreateTurnCount);
+        }
+        finally
+        {
+            goOn.Set();
+            await Task.WhenAny(first);
+        }
+    }
+
+    /// <summary>Entries come and go while others ask for the same path: at no time do two creates run in it.</summary>
+    [Fact]
+    public async Task Many_creates_of_one_path_run_one_at_a_time_while_its_entry_comes_and_goes()
+    {
+        var mainPath = Path.Combine(_root, "main");
+        GitScenarios.CommittedRepository(mainPath);
+        var head = (await _reader.GetHeadCommitAsync(mainPath, CancellationToken.None))!;
+        var worktreePath = Path.Combine(_root, "features", "ABC-1", "main");
+        int running = 0, most = 0;
+        // The first step of a create in its turn.
+        _commandLine.BeforeRun = arguments =>
+        {
+            if (arguments is not ["worktree", "list", ..])
+                return;
+            InterlockedMax(ref most, Interlocked.Increment(ref running));
+            Thread.Yield();
+            Interlocked.Decrement(ref running);
+        };
+
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                var created = await _worktrees.CreateWorktreeAsync(mainPath, worktreePath, "ABC-1", head, CancellationToken.None);
+                Assert.True(created.Success, created.ErrorMessage);
+            }
+        })));
+
+        Assert.Equal((1, 0), (most, _worktrees.CreateTurnCount));
+
+        static void InterlockedMax(ref int target, int value)
+        {
+            for (var seen = Volatile.Read(ref target); value > seen; seen = Volatile.Read(ref target))
+                Interlocked.CompareExchange(ref target, value, seen);
+        }
     }
 
     /// <summary>A <c>.git</c> file that leads nowhere is not a finished worktree either.</summary>

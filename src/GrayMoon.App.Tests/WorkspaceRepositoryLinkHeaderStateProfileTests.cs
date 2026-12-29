@@ -63,7 +63,7 @@ public sealed class WorkspaceRepositoryLinkHeaderStateProfileTests
             var query = ctx.CreateWorkspaceRepoLinkQueryFailingOnUnorderedFirst();
 
             var header = await query.GetHeaderStateAsync(
-                workspaceId, new WorkspaceFeatureContextId(987654), isSpecialWorkspace, basic ? BasicNone : null);
+                workspaceId, await CreateFeatureContextAsync(ctx.DbContext, workspaceId), isSpecialWorkspace, basic ? BasicNone : null);
 
             Assert.Equal(30, header.TotalCount);
         }
@@ -196,6 +196,7 @@ public sealed class WorkspaceRepositoryLinkHeaderStateProfileTests
         };
         db.WorkspaceFeatureContexts.Add(context);
         await db.SaveChangesAsync();
+        await FeatureMemberRows.AddAllAsync(db, context.WorkspaceFeatureContextId);
         return new WorkspaceFeatureContextId(context.WorkspaceFeatureContextId);
     }
 

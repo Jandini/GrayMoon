@@ -1,5 +1,6 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Repositories.Policy;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +10,8 @@ namespace GrayMoon.App.Services.Policy;
 /// <summary>
 /// Reads each repository's checkout state and reference flags for a context and applies <see cref="RepositoryOperationPolicy"/>.
 /// The single reader of "which row holds this context's tag". Uses factory-created contexts only, so it is safe
-/// beside a circuit's DbContext and inside parallel work.
+/// beside a circuit's DbContext and inside parallel work. A Feature has the subjects of its members only: any other
+/// repository has no checkout there to decide about.
 /// </summary>
 public sealed class WorkspaceRepositoryOperationPolicyService(
     IDbContextFactory<AppDbContext> dbContextFactory,
@@ -50,6 +52,17 @@ public sealed class WorkspaceRepositoryOperationPolicyService(
                 skipped.Add(new RepositorySkip(row.RepositoryId, row.RepositoryName, decision.Reason, decision.Message ?? string.Empty));
         }
 
+        // A repository the Feature does not have is not work it left out. It is reported when the caller asked for it, and one
+        // that has a row in the Feature and no usable worktree is always reported.
+        await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            foreach (var (repositoryId, hasRow, reason, _) in await FeatureMembership.NonMembersAsync(db, workspaceId, contextId, cancellationToken))
+            {
+                if (repositoryIds?.Contains(repositoryId) ?? hasRow)
+                    skipped.Add(new RepositorySkip(repositoryId, reason.RepositoryName, RepositoryOperationReason.NotInFeature, reason.Message));
+            }
+        }
+
         if (skipped.Count > 0)
         {
             logger.LogDebug(
@@ -73,9 +86,19 @@ public sealed class WorkspaceRepositoryOperationPolicyService(
         CancellationToken cancellationToken = default)
     {
         var row = (await LoadAsync(workspaceId, contextId, source, cancellationToken, repositoryId)).FirstOrDefault();
-        return row is null
-            ? RepositoryOperationDecision.Allowed
-            : RepositoryOperationPolicy.Evaluate(operation, RepositoryOperationScope.Individual, row.Subject);
+        if (row is not null)
+            return RepositoryOperationPolicy.Evaluate(operation, RepositoryOperationScope.Individual, row.Subject);
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await FeatureMembership.NonMembersAsync(db, workspaceId, contextId, cancellationToken, repositoryId) is [var (_, _, reason, _)]
+            ? new RepositoryOperationDecision(RepositoryOperationOutcome.Refused, RepositoryOperationReason.NotInFeature, reason.Message)
+            : RepositoryOperationDecision.Allowed;
+    }
+
+    public async Task<string?> GetPublishingRefusalAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await FeatureMembership.PublishingRefusalAsync(db, contextId, cancellationToken);
     }
 
     private sealed record SubjectRow(int RepositoryId, string RepositoryName, RepositoryPolicySubject Subject);
@@ -89,7 +112,16 @@ public sealed class WorkspaceRepositoryOperationPolicyService(
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        var linkQuery = db.WorkspaceRepositories.AsNoTracking().Where(link => link.WorkspaceId == workspaceId);
+        // A context that does not exist is not the Workspace: it reads state rows and finds none.
+        var kind = await db.WorkspaceFeatureContexts
+            .AsNoTracking()
+            .Where(context => context.WorkspaceFeatureContextId == contextId.Value)
+            .Select(context => (WorkspaceFeatureContextKind?)context.Kind)
+            .FirstOrDefaultAsync(cancellationToken);
+        var isSpecialWorkspace = kind == WorkspaceFeatureContextKind.Workspace;
+
+        var linkQuery = (kind is null ? db.WorkspaceRepositories.AsNoTracking() : FeatureMembership.Members(db, contextId))
+            .Where(link => link.WorkspaceId == workspaceId);
         if (repositoryId is { } id)
             linkQuery = linkQuery.Where(link => link.RepositoryId == id);
         var links = await linkQuery
@@ -109,12 +141,6 @@ public sealed class WorkspaceRepositoryOperationPolicyService(
         if (links.Count == 0)
             return [];
 
-        // A context that does not exist is not the Workspace: it reads state rows and finds none.
-        var isSpecialWorkspace = await db.WorkspaceFeatureContexts
-            .AsNoTracking()
-            .Where(context => context.WorkspaceFeatureContextId == contextId.Value)
-            .Select(context => context.Kind == WorkspaceFeatureContextKind.Workspace)
-            .FirstOrDefaultAsync(cancellationToken);
 
         var readsStates = source == RepositorySubjectSource.ContextStateFirst
             || (source == RepositorySubjectSource.Context && !isSpecialWorkspace);

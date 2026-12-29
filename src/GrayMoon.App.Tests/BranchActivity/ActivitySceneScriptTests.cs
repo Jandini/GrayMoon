@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>What the browser draws (<c>activity-scene.js</c>): the level of detail, the labels, the style of every state, and what is under a point.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivitySceneScriptTests
 {
     private const string Small = """

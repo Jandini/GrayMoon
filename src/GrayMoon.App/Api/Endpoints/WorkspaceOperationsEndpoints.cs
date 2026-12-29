@@ -1,4 +1,4 @@
-﻿using GrayMoon.App.Models;
+using GrayMoon.App.Models;
 using GrayMoon.Application;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Queries;
@@ -360,6 +360,7 @@ public static class WorkspaceOperationsEndpoints
         int workspaceId,
         CreatePullRequestsApiRequest? body,
         IWorkspacePullRequestOperations operations,
+        IWorkspaceFeatureContextResolver contextResolver,
         OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
@@ -368,7 +369,8 @@ public static class WorkspaceOperationsEndpoints
 
         return WorkspaceCommandHttp.RunExclusiveAsync(runner, workspaceId, "Creating pull requests...", async (_, ct) =>
         {
-            var results = await operations.CreateAsync(workspaceId, body.Requests, progress: null, ct);
+            var contextId = await SpecialContextAsync(workspaceId, contextResolver, ct);
+            var results = await operations.CreateAsync(workspaceId, body.Requests, progress: null, ct, contextId);
             return Results.Ok(results);
         }, cancellationToken);
     }
@@ -377,6 +379,7 @@ public static class WorkspaceOperationsEndpoints
         int workspaceId,
         MergePullRequestApiRequest? body,
         IWorkspacePullRequestOperations operations,
+        IWorkspaceFeatureContextResolver contextResolver,
         OperationCoordinator runner,
         CancellationToken cancellationToken)
     {
@@ -385,13 +388,15 @@ public static class WorkspaceOperationsEndpoints
 
         return WorkspaceCommandHttp.RunExclusiveAsync(runner, workspaceId, "Merging pull requests...", async (_, ct) =>
         {
+            var contextId = await SpecialContextAsync(workspaceId, contextResolver, ct);
             var result = await operations.MergeAsync(
                 workspaceId,
                 body.RepositoryId,
                 body.PullRequestNumber,
                 body.Method,
                 body.ExpectedHeadSha,
-                ct);
+                ct,
+                contextId);
             return result.Success ? Results.Ok(result) : Results.BadRequest(result);
         }, cancellationToken);
     }

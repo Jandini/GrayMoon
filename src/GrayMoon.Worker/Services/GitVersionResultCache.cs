@@ -151,8 +151,18 @@ public sealed class GitVersionResultCache(ILogger<GitVersionResultCache>? logger
         _entries[key] = new Entry(fingerprint, Copy(result), Interlocked.Increment(ref _clock));
         while (_entries.Count > maxEntries)
         {
-            var oldest = _entries.OrderBy(e => e.Value.LastUsed).Select(e => e.Key).First();
-            _entries.TryRemove(oldest, out _);
+            // The enumerator is safe while other requests add and remove. LINQ is not: it may count the entries first
+            // and copy them afterwards.
+            KeyValuePair<Key, Entry>? oldest = null;
+            foreach (var candidate in _entries)
+            {
+                if (oldest is null || candidate.Value.LastUsed < oldest.Value.Value.LastUsed)
+                    oldest = candidate;
+            }
+
+            if (oldest is null)
+                return;
+            _entries.TryRemove(oldest.Value.Key, out _);
         }
     }
 

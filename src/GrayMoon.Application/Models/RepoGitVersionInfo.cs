@@ -33,6 +33,12 @@ public class RepoGitVersionInfo
     /// <summary>Error message when sync failed for this repo. Never contains an SSO authorization URL.</summary>
     public string? ErrorMessage { get; init; }
 
+    /// <summary>
+    /// True when a sync of several repositories left this one out, because the Feature does not have it or its worktree is
+    /// not usable. No command was sent for it; <see cref="ErrorMessage"/> says why.
+    /// </summary>
+    public bool Skipped { get; init; }
+
     /// <summary>True when this sync attempt failed (clone or fetch). A GitVersion warning leaves this false.</summary>
     public bool FatalSyncFailure { get; init; }
 

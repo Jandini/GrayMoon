@@ -234,18 +234,34 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
         return new FeatureStartRefs(collisions, tracked);
     }
 
-    public async Task<int?> CountCommitsNotOnOriginAsync(string repoPath, string sha, CancellationToken ct)
+    public async Task<int?> CountCommitsNotOnOriginAsync(string repoPath, string sha, CancellationToken ct, string? exceptBranch = null)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath) || string.IsNullOrWhiteSpace(sha))
             return null;
 
         // --end-of-options would also end --not and --remotes, so the commit id itself is checked by the caller.
+        string[] origin = exceptBranch is null
+            ? ["--remotes=origin"]
+            : [$"--exclude=refs/remotes/origin/{exceptBranch}", "--glob=refs/remotes/origin"];
         var (exitCode, stdout, stderr) = await RunGitReadAsync(
-            ["rev-list", "--count", sha.Trim(), "--not", "--remotes=origin"], repoPath, ct);
+            ["rev-list", "--count", sha.Trim(), "--not", .. origin], repoPath, ct);
         if (exitCode == 0 && int.TryParse((stdout ?? "").Trim(), out var count))
             return count;
 
         logger.LogError("Git rev-list against origin failed for {RepoPath}. ExitCode={ExitCode}, Stderr={Stderr}", repoPath, exitCode, stderr);
+        return null;
+    }
+
+    public async Task<int?> CountCommitsNotOnRefAsync(string repoPath, string sha, string refName, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
+            return null;
+
+        var (exitCode, stdout, stderr) = await RunGitReadAsync(ParentBranchRefs.CountArguments(sha, [refName]), repoPath, ct);
+        if (exitCode == 0 && int.TryParse((stdout ?? "").Trim(), out var count))
+            return count;
+
+        logger.LogError("Git rev-list against {RefName} failed for {RepoPath}. ExitCode={ExitCode}, Stderr={Stderr}", refName, repoPath, exitCode, stderr);
         return null;
     }
 
@@ -293,14 +309,16 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
         return (probe.Outgoing, probe.Incoming, probe.HasUpstream);
     }
 
-    public async Task<string?> GetNoUpstreamCompareRefAsync(string repoPath, CancellationToken ct)
+    public async Task<IReadOnlyList<string>?> GetNoUpstreamCompareRefsAsync(string repoPath, string branchName, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
-            return null;
+            return [];
 
-        var divergenceLocal = await GetDivergenceLocalBranchAsync(repoPath, ct);
-        return await ResolveNoUpstreamCompareRefAsync(repoPath, null, divergenceLocal, null, ct);
+        return await ResolveNoUpstreamCompareRefsAsync(repoPath, null, await GetParentBranchRefsAsync(repoPath, branchName, ct), ct);
     }
+
+    public async Task<IReadOnlyList<string>?> GetParentBranchRefsAsync(string repoPath, string? branchName, CancellationToken ct)
+        => await FindExistingRefsAsync(repoPath, ParentBranchRefs.Candidates(await GetDivergenceBaseBranchAsync(repoPath, ct), branchName), ct);
 
     public async Task<CommitCountsProbeResult> ProbeCommitCountsAsync(string repoPath, string branchName, string? defaultBranchOriginRef, CancellationToken ct, bool skipUpstreamCheck = false)
     {
@@ -312,19 +330,20 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
         // Whether the branch has a configured upstream is only knowable when we actually ask git for it.
         var upstreamProbed = !skipUpstreamCheck;
 
-        // The divergence base is a file read. Its local branch is looked up first because every path without a
-        // usable upstream needs it, and it rides along in the one listing below instead of costing its own
-        // existence probe.
-        var divergenceLocal = await GetDivergenceLocalBranchAsync(repoPath, ct);
+        // The divergence base is a file read. It is looked up first because every path without a usable upstream
+        // needs the refs of that branch, and they ride along in the one listing below instead of costing their own
+        // existence probes.
+        var parentCandidates = ParentBranchRefs.Candidates(await GetDivergenceBaseBranchAsync(repoPath, ct), branchName);
 
         BranchTracking? tracking = skipUpstreamCheck
             ? null
-            : await ReadBranchTrackingAsync(repoPath, branchName, divergenceLocal, ct);
+            : await ReadBranchTrackingAsync(repoPath, branchName, parentCandidates, ct);
         var upstreamRef = tracking?.Upstream;
         if (string.IsNullOrWhiteSpace(upstreamRef))
         {
-            var compareRef = await ResolveNoUpstreamCompareRefAsync(repoPath, defaultBranchOriginRef, divergenceLocal, tracking?.DivergenceLocalExists, ct);
-            return await CountAheadOfCompareRefAsync(repoPath, branchName, compareRef, upstreamProbed, sw, "no upstream", ct);
+            var parentRefs = tracking?.ParentRefs ?? await FindExistingRefsAsync(repoPath, parentCandidates, ct);
+            var compareRefs = await ResolveNoUpstreamCompareRefsAsync(repoPath, defaultBranchOriginRef, parentRefs, ct);
+            return await CountAheadOfCompareRefsAsync(repoPath, branchName, compareRefs, upstreamProbed, sw, "no upstream", ct);
         }
 
         var originBranch = upstreamRef!;
@@ -333,14 +352,15 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
         // pruned or never fetched), so there is no separate existence probe.
         if (tracking!.UpstreamGone)
         {
-            var compareRef = await ResolveNoUpstreamCompareRefAsync(repoPath, defaultBranchOriginRef, divergenceLocal, tracking.DivergenceLocalExists, ct);
-            if (compareRef == null)
+            var parentRefs = tracking.ParentRefs ?? await FindExistingRefsAsync(repoPath, parentCandidates, ct);
+            var compareRefs = await ResolveNoUpstreamCompareRefsAsync(repoPath, defaultBranchOriginRef, parentRefs, ct);
+            if (compareRefs is { Count: 0 })
             {
                 logger.LogDebug("Configured upstream for {Branch}, but remote {OriginBranch} not found and no compare ref for {RepoPath}, skipping commit counts", branchName, originBranch, repoPath);
                 return new CommitCountsProbeResult(null, null, false, CountsProbed: false, UpstreamProbed: upstreamProbed);
             }
 
-            return await CountAheadOfCompareRefAsync(repoPath, branchName, compareRef, upstreamProbed, sw, "missing remote upstream", ct);
+            return await CountAheadOfCompareRefsAsync(repoPath, branchName, compareRefs, upstreamProbed, sw, "missing remote upstream", ct);
         }
 
         // The checked-out branch: its ahead/behind against its upstream is what the rev-list below prints for
@@ -722,53 +742,66 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
     }
 
     /// <summary>
-    /// When a branch has no usable upstream, Features count ahead of the local parent
-    /// (<c>graymoon-divergence-base</c>) so a tip that still matches the parent reports 0.
-    /// Workspace branches without a divergence base keep the default-branch fallback.
+    /// What a branch with no usable upstream is compared with: the refs of its parent branch
+    /// (<see cref="ParentBranchRefs"/>), or the default branch on <c>origin</c> when there is none. Empty when that
+    /// is not known either. Null when <paramref name="parentRefs"/> is: git failed, and the default branch would be a guess.
     /// </summary>
-    /// <param name="divergenceLocal">The divergence base as a local branch name, from <see cref="GetDivergenceLocalBranchAsync"/>.</param>
-    /// <param name="divergenceLocalExists">
-    /// Whether that branch exists when the caller already learned it from a listing; null means "not known",
-    /// and it is probed here.
-    /// </param>
-    private async Task<string?> ResolveNoUpstreamCompareRefAsync(
+    private async Task<IReadOnlyList<string>?> ResolveNoUpstreamCompareRefsAsync(
         string repoPath,
         string? defaultBranchOriginRef,
-        string? divergenceLocal,
-        bool? divergenceLocalExists,
+        IReadOnlyList<string>? parentRefs,
         CancellationToken ct)
     {
-        if (divergenceLocal != null)
-        {
-            var exists = divergenceLocalExists ?? await RefExistsAsync(repoPath, divergenceLocal, ct);
-            if (exists)
-                return divergenceLocal;
-        }
+        if (parentRefs is not { Count: 0 })
+            return parentRefs;
 
-        return defaultBranchOriginRef ?? await GetDefaultBranchAsync(repoPath, ct);
+        return (defaultBranchOriginRef ?? await GetDefaultBranchAsync(repoPath, ct)) is { } defaultRef ? [defaultRef] : [];
     }
 
-    /// <summary>
-    /// The divergence base (a Feature's parent branch) as a local branch name - without the <c>origin/</c> prefix
-    /// - or null when there is none. A file read only; see <see cref="GetDivergenceBaseBranchAsync"/>.
-    /// </summary>
-    private async Task<string?> GetDivergenceLocalBranchAsync(string repoPath, CancellationToken ct)
+    /// <summary>The refs of <paramref name="candidates"/> (full names) that exist, in the same order. Null when git failed.</summary>
+    private async Task<IReadOnlyList<string>?> FindExistingRefsAsync(string repoPath, IReadOnlyList<string> candidates, CancellationToken ct)
     {
-        var divergenceBase = await GetDivergenceBaseBranchAsync(repoPath, ct);
-        if (string.IsNullOrWhiteSpace(divergenceBase))
-            return null;
+        if (candidates.Count == 0)
+            return [];
 
-        var local = divergenceBase.Trim();
-        if (local.StartsWith("origin/", StringComparison.OrdinalIgnoreCase))
-            local = local["origin/".Length..];
-        return string.IsNullOrWhiteSpace(local) ? null : local;
+        // One listing for plain names. Any other name could be read as a pattern, so each gets its own probe.
+        if (candidates.All(OriginDefaultRef.IsPlainRefName))
+        {
+            var (exitCode, stdout, stderr) = await RunGitReadAsync(["for-each-ref", "--format=%(refname)", "--", .. candidates], repoPath, ct);
+            if (exitCode != 0)
+            {
+                logger.LogWarning("Git for-each-ref (parent branch refs) failed for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, exitCode, stdout, stderr);
+                return null;
+            }
+
+            var listed = (stdout ?? "").Split('\n').Select(line => line.Trim()).ToHashSet(StringComparer.Ordinal);
+            return [.. candidates.Where(listed.Contains)];
+        }
+
+        var existing = new List<string>();
+        foreach (var candidate in candidates)
+        {
+            // Exactly 1 is git's "not there"; anything else is a failure.
+            var (exitCode, stdout, stderr) = await RunGitReadAsync(["rev-parse", "--verify", "--quiet", "--end-of-options", candidate], repoPath, ct);
+            if (exitCode == 0)
+            {
+                existing.Add(candidate);
+            }
+            else if (exitCode != 1)
+            {
+                logger.LogWarning("Git rev-parse (parent branch ref {Ref}) failed for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", candidate, repoPath, exitCode, stdout, stderr);
+                return null;
+            }
+        }
+
+        return existing;
     }
 
     /// <summary>
     /// What one <c>for-each-ref</c> says about a branch's upstream. <paramref name="Upstream"/> is null when the
     /// branch has none (or does not exist). <paramref name="Ahead"/>/<paramref name="Behind"/> are only to be used
     /// when <paramref name="CountsKnown"/> is set and the branch is the one HEAD is on.
-    /// <paramref name="DivergenceLocalExists"/> is null when the divergence branch was not part of the listing.
+    /// <paramref name="ParentRefs"/> are the refs of the parent branch that exist, null when they were not part of the listing.
     /// </summary>
     private sealed record BranchTracking(
         string? Upstream,
@@ -777,30 +810,28 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
         bool CountsKnown,
         int Ahead,
         int Behind,
-        bool? DivergenceLocalExists);
+        IReadOnlyList<string>? ParentRefs);
 
     /// <summary>
     /// One <c>for-each-ref</c> for a branch: its configured upstream, whether that upstream is gone, whether HEAD
     /// is on the branch, and - for the checked-out branch - how far ahead and behind it is, which is what the
     /// separate upstream lookup, existence probe and <c>rev-list --left-right</c> used to answer in three
-    /// processes. The divergence-base branch is listed too, so its existence needs no probe either. Null when the
+    /// processes. The refs of the parent branch are listed too, so their existence needs no probe either. Null when the
     /// command fails, which callers treat as "no upstream", exactly as a failed upstream lookup always was.
     /// </summary>
     private async Task<BranchTracking?> ReadBranchTrackingAsync(
         string repoPath,
         string branchName,
-        string? divergenceLocal,
+        IReadOnlyList<string> parentCandidates,
         CancellationToken ct)
     {
         var branchRef = $"refs/heads/{branchName}";
 
-        // The divergence branch only joins the listing when it is a plain name that cannot be mistaken for
-        // several arguments or a pattern; otherwise it keeps its own probe. Patterns match a ref exactly or up
+        // The parent branch only joins the listing when it is a plain name that cannot be mistaken for several
+        // arguments or a pattern; otherwise its refs keep their own probes. Patterns match a ref exactly or up
         // to a slash, so lines are matched on the full ref name below, never taken as they come.
-        var divergenceRef = divergenceLocal != null && OriginDefaultRef.IsPlainRefName(divergenceLocal)
-            ? $"refs/heads/{divergenceLocal}"
-            : null;
-        string[] patterns = divergenceRef == null || divergenceRef == branchRef ? [branchRef] : [branchRef, divergenceRef];
+        var parentListed = parentCandidates.All(OriginDefaultRef.IsPlainRefName);
+        string[] patterns = parentListed ? [branchRef, .. parentCandidates] : [branchRef];
 
         var (exitCode, stdout, _) = await RunGitReadAsync(
             ["for-each-ref", "--format=%(HEAD)%09%(refname)%09%(upstream:short)%09%(upstream:track)", "--", .. patterns],
@@ -815,7 +846,7 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
         var countsKnown = false;
         var ahead = 0;
         var behind = 0;
-        var divergenceExists = false;
+        var listed = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var rawLine in (stdout ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -824,9 +855,7 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
                 continue;
 
             var fullName = parts[1];
-            if (fullName == divergenceRef)
-                divergenceExists = true;
-
+            listed.Add(fullName);
             if (fullName != branchRef)
                 continue;
 
@@ -850,42 +879,46 @@ public sealed partial class GitCliRepositoryReader(GitProcessRunner runner, ILog
             countsKnown = track.Length == 0 || gone || aheadMatch.Success || behindMatch.Success;
         }
 
-        return new BranchTracking(upstream, gone, isHead, countsKnown, ahead, behind, divergenceRef == null ? null : divergenceExists);
+        return new BranchTracking(upstream, gone, isHead, countsKnown, ahead, behind, parentListed ? [.. parentCandidates.Where(listed.Contains)] : null);
     }
 
-    private async Task<CommitCountsProbeResult> CountAheadOfCompareRefAsync(
+    private async Task<CommitCountsProbeResult> CountAheadOfCompareRefsAsync(
         string repoPath,
         string branchName,
-        string? compareRef,
+        IReadOnlyList<string>? compareRefs,
         bool upstreamProbed,
         Stopwatch sw,
         string reason,
         CancellationToken ct)
     {
-        if (compareRef == null)
+        if (compareRefs == null)
+            return new CommitCountsProbeResult(null, null, false, CountsProbed: false, UpstreamProbed: upstreamProbed);
+
+        if (compareRefs.Count == 0)
         {
             logger.LogDebug("No compare ref found for {RepoPath} ({Reason}), skipping commit counts for {Branch}", repoPath, reason, branchName);
             return new CommitCountsProbeResult(null, null, false, CountsProbed: false, UpstreamProbed: upstreamProbed);
         }
 
-        // compareRef may be stale (resolved earlier, or not yet fetched) and simply not exist locally -
+        // A compare ref may be stale (resolved earlier, or not yet fetched) and simply not exist locally -
         // that is an expected, already-handled miss here, not a real command failure, so it must not be
         // mirrored to the overlay as a red stderr line (see RefExistsAsync for the same policy).
         var (exitDefault, stdoutDefault, stderrDefault) = await RunGitReadAsync(
-            ["rev-list", "--count", "--end-of-options", $"{compareRef}..HEAD"],
+            ParentBranchRefs.CountArguments("HEAD", compareRefs),
             repoPath,
             ct,
             streamStderrAsStdout: true,
             mirrorFailureOutputAsStderr: false);
+        var compared = string.Join(", ", compareRefs);
         if (exitDefault != 0)
         {
-            logger.LogWarning("Git rev-list (outgoing vs {CompareRef}) failed for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", compareRef, repoPath, exitDefault, stdoutDefault, stderrDefault);
+            logger.LogWarning("Git rev-list (outgoing vs {CompareRef}) failed for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", compared, repoPath, exitDefault, stdoutDefault, stderrDefault);
             return new CommitCountsProbeResult(null, null, false, CountsProbed: false, UpstreamProbed: upstreamProbed);
         }
 
         var aheadCount = int.TryParse((stdoutDefault ?? "").Trim(), out var ahead) ? ahead : (int?)null;
         sw.Stop();
-        logger.LogDebug("GetCommitCounts (vs {CompareRef}, {Reason}) completed in {ElapsedMs}ms for {RepoPath}", compareRef, reason, sw.ElapsedMilliseconds, repoPath);
+        logger.LogDebug("GetCommitCounts (vs {CompareRef}, {Reason}) completed in {ElapsedMs}ms for {RepoPath}", compared, reason, sw.ElapsedMilliseconds, repoPath);
         return new CommitCountsProbeResult(aheadCount, null, false, CountsProbed: true, UpstreamProbed: upstreamProbed);
     }
 }

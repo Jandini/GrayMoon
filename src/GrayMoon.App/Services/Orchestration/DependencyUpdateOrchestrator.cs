@@ -107,17 +107,16 @@ public sealed class DependencyUpdateOrchestrator(
         if (await RefreshCommitTokenHeadsAsync(workspaceId, contextId, setProgress, cancellationToken) is { } commitError)
         {
             OnLevelError(0, commitError);
-            return DependencyUpdateRunResult.Failed();
+            return await FailedAsync();
         }
 
-        var capabilities = await capabilitiesResolver.GetAsync(workspaceId, cancellationToken);
-        if (!capabilities.UsesDependencyAwareUpdate)
+        if (!(await capabilitiesResolver.GetAsync(workspaceId, cancellationToken)).UsesDependencyAwareUpdate)
         {
             var versionFilesOk = await RunVersionFileUpdateAsync(
                 workspaceId, contextId, cancellationToken, setProgress, onAppSideComplete, OnRepoError, OnLevelError, commitMessage, runId, onlyRepositoryIds);
-            return await WithSkippedAsync(
+            return await WithLeftOutAsync(
                 versionFilesOk && !hadError ? DependencyUpdateRunResult.Ok() : DependencyUpdateRunResult.Failed(),
-                RepositoryOperation.UpdateVersionFiles, workspaceId, contextId, runId, cancellationToken);
+                workspaceId, contextId, repoIdsToUpdate, onlyRepositoryIds, maxLevel, runId, cancellationToken);
         }
 
         // Step 1: Refresh project data from .csproj files on disk.
@@ -132,7 +131,7 @@ public sealed class DependencyUpdateOrchestrator(
         if (hadError)
         {
             logger.LogWarning("[UpdateOrchestrator {RunId}] Workspace {WorkspaceId}: aborting after RefreshWorkspaceProjectsAsync error.", runId, workspaceId);
-            return DependencyUpdateRunResult.Failed();
+            return await FailedAsync();
         }
 
         // Start check (effective versions, D3): with fresh registry answers, decide which repositories reuse their parent's
@@ -142,7 +141,7 @@ public sealed class DependencyUpdateOrchestrator(
         if (startCheck.StopMessage is { } stopMessage)
         {
             OnLevelError(0, stopMessage);
-            return DependencyUpdateRunResult.Failed();
+            return await FailedAsync();
         }
 
         foreach (var notice in startCheck.Decisions.Where(d => d.ReasonCode == EffectiveVersionReasonCodes.PackageNotPublished && d.Message != null))
@@ -157,7 +156,7 @@ public sealed class DependencyUpdateOrchestrator(
         if (levelRepoIds.Count == 0)
             hadError = true;
         if (hadError)
-            return DependencyUpdateRunResult.Failed();
+            return await FailedAsync();
 
         logger.LogInformation(
             "[UpdateOrchestrator {RunId}] Workspace {WorkspaceId}: {LevelCount} level(s) to walk: {Levels}",
@@ -371,22 +370,53 @@ public sealed class DependencyUpdateOrchestrator(
             "[UpdateOrchestrator {RunId}] Workspace {WorkspaceId}: run finished. HadError={HadError}, TotalSyncedRepos={SyncedCount}",
             runId, workspaceId, hadError, hadError ? 0 : allSyncedRepoIds.Count);
 
-        return await WithSkippedAsync(
+        return await WithLeftOutAsync(
             hadError ? DependencyUpdateRunResult.Failed() : DependencyUpdateRunResult.Ok(allSyncedRepoIds),
-            RepositoryOperation.UpdateDependencies, workspaceId, contextId, runId, cancellationToken);
+            workspaceId, contextId, repoIdsToUpdate, onlyRepositoryIds, maxLevel, runId, cancellationToken);
+
+        // Every end of a run names what it left out, also one that stopped at a check.
+        Task<DependencyUpdateRunResult> FailedAsync() => WithLeftOutAsync(
+            DependencyUpdateRunResult.Failed(), workspaceId, contextId, repoIdsToUpdate, onlyRepositoryIds, maxLevel, runId, cancellationToken);
     }
 
-    /// <summary>Adds the repositories the policy left out of the run to its result and logs them.</summary>
-    private async Task<DependencyUpdateRunResult> WithSkippedAsync(
+    public Task<DependencyUpdateRunResult> DescribeStoppedRunAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int? maxLevel, string? runId, CancellationToken cancellationToken)
+        => WithLeftOutAsync(
+            DependencyUpdateRunResult.Ok(), workspaceId, contextId, repoIdsToUpdate: null, onlyRepositoryIds: null, maxLevel, runId, cancellationToken);
+
+    /// <summary>
+    /// Adds to the result of a run what it left out: the repositories of the policy, and the repositories the Feature does
+    /// not have that a repository in the scope of the run depends on. The scope is what the run was asked to do, also when it
+    /// stopped before it got there.
+    /// </summary>
+    private async Task<DependencyUpdateRunResult> WithLeftOutAsync(
         DependencyUpdateRunResult result,
-        RepositoryOperation operation,
         int workspaceId,
         WorkspaceFeatureContextId contextId,
+        IReadOnlySet<int>? repoIdsToUpdate,
+        IReadOnlySet<int>? onlyRepositoryIds,
+        int? maxLevel,
         string? runId,
         CancellationToken cancellationToken)
     {
+        var updatesProjects = (await capabilitiesResolver.GetAsync(workspaceId, cancellationToken)).UsesDependencyAwareUpdate;
         var skipped = await workspaceGitService.GetSkippedRepositoriesAsync(
-            workspaceId, contextId, operation, RepositorySubjectSource.Context, cancellationToken);
+            workspaceId, contextId, updatesProjects ? RepositoryOperation.UpdateDependencies : RepositoryOperation.UpdateVersionFiles,
+            RepositorySubjectSource.Context, cancellationToken);
+        var skippedIds = skipped.Select(s => s.RepositoryId).ToHashSet();
+        var outside = await workspaceProjectRepository.GetOutsideDependenciesAsync(workspaceId, contextId, cancellationToken);
+        // An update of version files only has no levels.
+        var levelOf = updatesProjects && maxLevel is not null && outside.Repositories.Count > 0
+            ? (await workspaceProjectRepository.GetContextVersionAndLevelByRepoAsync(workspaceId, contextId.Value, cancellationToken)).Item2
+            : null;
+        var absent = AbsentDependenciesOf(
+            outside,
+            (dependentId, kind) => !skippedIds.Contains(dependentId)
+                && (onlyRepositoryIds == null || onlyRepositoryIds.Contains(dependentId))
+                && (levelOf == null || (levelOf.GetValueOrDefault(dependentId) ?? 0) <= maxLevel)
+                && (kind == RepositoryDependencyCauseKind.VersionFile
+                    || (updatesProjects && (repoIdsToUpdate == null || repoIdsToUpdate.Contains(dependentId)))));
+        result = result with { AbsentDependencies = absent.Count == 0 ? null : absent };
         if (skipped.Count == 0)
             return result;
 
@@ -395,6 +425,39 @@ public sealed class DependencyUpdateOrchestrator(
             runId, workspaceId, skipped.Count, string.Join(", ", skipped.Select(skip => $"{skip.RepositoryName} ({skip.Reason})")));
         return result with { Skipped = skipped };
     }
+
+    /// <summary>
+    /// The absent repositories that a member in the run depends on. One that is being added or needs repair is not absent: the
+    /// policy names it already.
+    /// </summary>
+    private static List<AbsentDependency> AbsentDependenciesOf(OutsideDependencies outside, Func<int, RepositoryDependencyCauseKind, bool> isInRun)
+    {
+        var outsideIds = outside.Repositories.Select(r => r.RepositoryId).ToHashSet();
+        var edgesTo = outside.Edges
+            .Where(e => !outsideIds.Contains(e.DependentRepositoryId))
+            .Select(e => e with { Kinds = [.. e.Kinds.Where(kind => isInRun(e.DependentRepositoryId, kind))] })
+            .Where(e => e.Kinds.Count > 0)
+            .ToLookup(e => e.ReferencedRepositoryId);
+        return
+        [
+            .. outside.Repositories
+                .Where(r => r.Reason.Membership == FeatureRepositoryMembership.Absent && edgesTo.Contains(r.RepositoryId))
+                .Select(r => new AbsentDependency(
+                    r.RepositoryId,
+                    r.Reason.RepositoryName,
+                    [.. edgesTo[r.RepositoryId].SelectMany(e => e.Kinds).Distinct().Order().Select(DescribeKind)],
+                    [.. edgesTo[r.RepositoryId].Select(e => e.DependentName).Order(StringComparer.OrdinalIgnoreCase)])),
+        ];
+    }
+
+    private static string DescribeKind(RepositoryDependencyCauseKind kind) => kind switch
+    {
+        RepositoryDependencyCauseKind.Project => "package reference",
+        RepositoryDependencyCauseKind.GeneratedPackage => "generated package",
+        RepositoryDependencyCauseKind.VersionFile => "version file",
+        RepositoryDependencyCauseKind.Custom => "custom dependency",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "The kind has no name."),
+    };
 
     /// <summary>
     /// Update for a workspace without dependency-aware update: no project refresh, no dependency levels and no
@@ -509,13 +572,14 @@ public sealed class DependencyUpdateOrchestrator(
         // Repositories pinned to a tag (detached HEAD) must never participate in update: sync/commit/version refresh corrupts persisted branch/tag state and can yield "(no branch)".
         var skippedIds = await workspaceGitService.GetSkippedRepositoryIdsAsync(
             workspaceId, contextId, RepositoryOperation.UpdateDependencies, RepositorySubjectSource.Context, cancellationToken);
-        bool IsLeftOut(WorkspaceRepositoryLink link) => skippedIds.Contains(link.RepositoryId);
 
         // Dependency level is per-context (a Feature's own graph can differ from the Workspace's), so read
         // it via WorkspaceRepositoryContextState when a row exists for that context, falling back to the
         // shared WorkspaceRepositoryLink.DependencyLevel only for the special Workspace - same rule as
         // WorkspaceProjectRepository.GetSyncDependenciesPayloadAsync/GetPushPlanPayloadAsync use for GitVersion.
+        // Only a repository of the context is in the answer: a Feature updates its members.
         var (_, levelByRepo) = await workspaceProjectRepository.GetContextVersionAndLevelByRepoAsync(workspaceId, contextId.Value, cancellationToken);
+        bool IsLeftOut(WorkspaceRepositoryLink link) => skippedIds.Contains(link.RepositoryId) || !levelByRepo.ContainsKey(link.RepositoryId);
 
         var levelRepoIds = workspace.Repositories
             .Where(link => link.Repository != null)

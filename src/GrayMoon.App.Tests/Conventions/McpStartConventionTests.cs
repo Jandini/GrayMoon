@@ -24,7 +24,7 @@ public sealed partial class McpStartConventionTests
     {
         var starts = ConventionSource.Files(McpDirectory, ".cs").SelectMany(f => Starts(File.ReadAllText(f)).Select(s => (File: ConventionSource.Relative(f), Arguments: s))).ToList();
 
-        Assert.Equal(11, starts.Count);
+        Assert.Equal(13, starts.Count);
         Assert.Equal(7, starts.Count(s => CommitsOrPushes().IsMatch(s.Arguments)));
         Assert.DoesNotContain(starts, WithoutContext);
         // Create Feature is the one start whose context does not exist yet; it commits and pushes nothing.

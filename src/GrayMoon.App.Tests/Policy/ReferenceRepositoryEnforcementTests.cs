@@ -296,7 +296,6 @@ public sealed class ReferenceRepositoryEnforcementTests
             null!,
             scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>(),
             scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>(),
             NullLogger<WorkspacePullRequestOperations>.Instance);
 
         var created = await operations.CreateAsync(
@@ -313,8 +312,9 @@ public sealed class ReferenceRepositoryEnforcementTests
                 },
             ],
             progress: null,
-            CancellationToken.None);
-        var merged = await operations.MergeAsync(ctx.WorkspaceId, graph.ProducerId, 12, MergeMethod.Squash, expectedHeadSha: null, CancellationToken.None);
+            CancellationToken.None,
+            await ctx.GetSpecialContextIdAsync());
+        var merged = await operations.MergeAsync(ctx.WorkspaceId, graph.ProducerId, 12, MergeMethod.Squash, expectedHeadSha: null, CancellationToken.None, await ctx.GetSpecialContextIdAsync());
 
         var result = Assert.Single(created);
         Assert.False(result.Success);
@@ -338,7 +338,6 @@ public sealed class ReferenceRepositoryEnforcementTests
             null!,
             scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>(),
             scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>(),
             NullLogger<WorkspacePullRequestOperations>.Instance);
 
         var created = await operations.CreateAsync(
@@ -378,7 +377,6 @@ public sealed class ReferenceRepositoryEnforcementTests
             null!,
             null!,
             scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
-            scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>(),
             NullLogger<WorkspacePullRequestOperations>.Instance);
 
         var merged = await operations.MergeAsync(ctx.WorkspaceId, graph.ConsumerId, 7, MergeMethod.Squash, new string('a', 40), CancellationToken.None, feature);

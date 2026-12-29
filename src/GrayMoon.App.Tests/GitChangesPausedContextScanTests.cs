@@ -144,6 +144,8 @@ public sealed class GitChangesPausedContextScanTests
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var paused = await WorkspaceRoleTestHelpers.CreateFeatureContextAsync(db, ctx.WorkspaceId, PausedFeature);
             var open = await WorkspaceRoleTestHelpers.CreateFeatureContextAsync(db, ctx.WorkspaceId, OpenFeature);
+            foreach (var (context, name) in new[] { (paused, PausedFeature), (open, OpenFeature) })
+                await WorkspaceRoleTestHelpers.AddFeatureRowAsync(db, context, ctx.WorkspaceRepositoryId, $@"C:\Users\test\.graymoon\test-ws\features\{name}\graymoon-api");
             return new ScanRig(ctx, paused, open);
         }
 

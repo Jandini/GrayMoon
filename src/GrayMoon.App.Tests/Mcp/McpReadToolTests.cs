@@ -1,10 +1,12 @@
 ﻿using System.Text.Json;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Mcp.Tools;
 using GrayMoon.Application.Documents;
 using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
@@ -264,6 +266,38 @@ public sealed class McpReadToolTests
         Assert.Equal("ready", contexts[1].GetProperty("state").GetString());
         Assert.Equal(1, contexts[1].GetProperty("repositoryCount").GetInt32());
         Assert.True(contexts[1].GetProperty("removeIncomplete").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(true, "creating")]
+    [InlineData(false, "creation_failed")]
+    public async Task A_creation_of_chosen_repositories_is_creating_while_it_runs_and_failed_afterwards(bool isRunning, string state)
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await using (var db = await server.Services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        {
+            await db.WorkspaceFeatures.ExecuteUpdateAsync(s => s
+                .SetProperty(f => f.LifecycleState, WorkspaceFeatureLifecycleState.CreatingScoped)
+                .SetProperty(f => f.LastError, "It has commits."));
+        }
+
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        GrayMoon.Application.Features.IWorkspaceLockedOperation? creation = null;
+        if (isRunning)
+        {
+            Assert.True(server.Services.GetRequiredService<GrayMoon.Application.Features.IWorkspaceOperationLock>().TryStartStructural(
+                seed.WorkspaceId, "create-feature", "test", "Creating...", (_, _) => release.Task, out creation));
+        }
+
+        var (_, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "contexts" }));
+        release.SetResult();
+        if (creation is not null)
+            await creation.WhenCompleted;
+
+        var feature = payload.GetProperty("contexts").EnumerateArray().Single(c => c.GetProperty("kind").GetString() == "feature");
+        Assert.Equal((state, "It has commits."), (feature.GetProperty("state").GetString(), feature.GetProperty("lastError").GetString()));
     }
 
     [Fact]

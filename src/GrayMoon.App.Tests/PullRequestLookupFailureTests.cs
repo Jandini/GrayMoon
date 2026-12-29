@@ -608,6 +608,15 @@ public sealed class PullRequestLookupFailureTests
         };
         db.WorkspaceFeatureContexts.Add(context);
         await db.SaveChangesAsync();
+        db.WorkspaceFeatureRepositories.Add(new WorkspaceFeatureRepository
+        {
+            WorkspaceFeatureContextId = context.WorkspaceFeatureContextId,
+            WorkspaceRepositoryId = ctx.WorkspaceRepositoryId,
+            WorktreePath = @"C:\wt\stored",
+            BaseCommitSha = "abc123",
+            State = WorkspaceFeatureRepositoryState.Ready,
+            CreatedAt = DateTime.UtcNow,
+        });
         db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
         {
             WorkspaceFeatureContextId = context.WorkspaceFeatureContextId,

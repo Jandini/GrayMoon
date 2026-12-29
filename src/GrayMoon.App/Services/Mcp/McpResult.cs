@@ -99,4 +99,19 @@ public enum McpNextAction
     AskUser,
     Wait,
     CheckOperation,
+
+    /// <summary>The same arguments again, with a new idempotency key.</summary>
+    RetrySameCall,
+
+    /// <summary>The commits of the parent branch have to be on the remote first.</summary>
+    PushParentBranch,
+
+    /// <summary>The Feature has to be repaired first, with <c>gm_feature_repair</c>.</summary>
+    Repair,
+
+    /// <summary>The Feature was not created, and its name is taken by what is left of it.</summary>
+    CreateWithDifferentName,
+
+    /// <summary>The Feature is there without some of the repositories: <c>gm_feature_add_repositories</c> adds them.</summary>
+    AddRepositories,
 }

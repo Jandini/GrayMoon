@@ -1,7 +1,9 @@
 using GrayMoon.Abstractions.Notifications;
 using GrayMoon.App.Data;
 using GrayMoon.App.Hubs;
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.GitChanges;
+using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Workspaces;
 using GrayMoon.Application.Features;
 using GrayMoon.Common.Git;
@@ -179,7 +181,8 @@ public sealed class RepositoryStateDriftMonitorTests
         var request = Assert.Single(rig.Reconciler.Requests);
 
         // What the reconciler does with the request: one read of that one repository.
-        using var reconciler = new RepositoryStateReconciler(rig.Ctx.Resolve<IServiceScopeFactory>(), NullLogger<RepositoryStateReconciler>.Instance);
+        using var reconciler = new RepositoryStateReconciler(
+            rig.Ctx.Resolve<IServiceScopeFactory>(), rig.Ctx.Resolve<IWorkspaceOperationLock>(), rig.Ctx.Resolve<FeatureFinalizationCoordinator>(), rig.Ctx.Resolve<IWorkspaceOperationRunner>(), NullLogger<RepositoryStateReconciler>.Instance);
         await reconciler.RunAsync(
             new RepositoryStateReconciler.ReadRequest(request.WorkspaceId, new WorkspaceFeatureContextId(request.ContextId), request.RepositoryId, request.Reason),
             CancellationToken.None);

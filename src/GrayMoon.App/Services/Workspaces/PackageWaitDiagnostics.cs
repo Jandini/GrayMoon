@@ -1,6 +1,8 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Connectors;
+using GrayMoon.App.Services.Features;
+using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -128,8 +130,7 @@ internal static class PackageWaitDiagnostics
             .Select(c => c.Kind == WorkspaceFeatureContextKind.Workspace)
             .FirstOrDefaultAsync(cancellationToken);
 
-        var links = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(db, new WorkspaceFeatureContextId(workspaceFeatureContextId))
             .Include(link => link.Repository)
             .ThenInclude(repository => repository!.Connector)
             .Where(link => link.WorkspaceId == workspaceId)

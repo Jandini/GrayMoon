@@ -1,9 +1,12 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.Abstractions.Worker;
+using GrayMoon.App.Data;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.GitChanges;
 using GrayMoon.Common.Git;
+using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.GitChanges;
 
@@ -11,7 +14,8 @@ namespace GrayMoon.App.Services.GitChanges;
 /// The three reads of commits the historical Changes view needs from the Worker. The commands take full commit ids and
 /// repository paths and read Git objects only; there is none here that reads or changes a checkout.
 /// </summary>
-public sealed class GitRevisionWorkerClient(IWorkerBridge workerBridge, IWorkspaceContextPathResolver pathResolver, ILogger<GitRevisionWorkerClient> logger)
+public sealed class GitRevisionWorkerClient(
+    IWorkerBridge workerBridge, IWorkspaceContextPathResolver pathResolver, IDbContextFactory<AppDbContext> dbContextFactory, ILogger<GitRevisionWorkerClient> logger)
 {
     /// <summary>All files that differ, whatever the number of pages.</summary>
     public async Task<HistoricalAnswer<List<GitRevisionFileChange>>> CompareAsync(
@@ -22,7 +26,7 @@ public sealed class GitRevisionWorkerClient(IWorkerBridge workerBridge, IWorkspa
         {
             var at = offset;
             var answer = await SendAsync<CompareResult, GitRevisionComparison>(
-                contextId, WorkerHubMethods.CompareGitRevisions,
+                contextId, range.RepositoryName, WorkerHubMethods.CompareGitRevisions,
                 w => new
                 {
                     workspaceRoot = w.WorkspaceRoot, workspaceName = w.WorkspaceFolderName, workspaceRepositoryName = w.WorkspaceRepositoryName,
@@ -44,7 +48,7 @@ public sealed class GitRevisionWorkerClient(IWorkerBridge workerBridge, IWorkspa
     public Task<HistoricalAnswer<GitRevisionFileDiff>> GetFileDiffAsync(
         WorkspaceFeatureContextId contextId, HistoricalFile file, CancellationToken cancellationToken) =>
         SendAsync<DiffResult, GitRevisionFileDiff>(
-            contextId, WorkerHubMethods.GetGitRevisionFileDiff,
+            contextId, file.Range.RepositoryName, WorkerHubMethods.GetGitRevisionFileDiff,
             w => new
             {
                 workspaceRoot = w.WorkspaceRoot, workspaceName = w.WorkspaceFolderName, workspaceRepositoryName = w.WorkspaceRepositoryName,
@@ -56,7 +60,7 @@ public sealed class GitRevisionWorkerClient(IWorkerBridge workerBridge, IWorkspa
     public Task<HistoricalAnswer<HistoricalFileContent>> GetFileAsync(
         WorkspaceFeatureContextId contextId, string repositoryName, HistoricalSide side, CancellationToken cancellationToken) =>
         SendAsync<FileResult, HistoricalFileContent>(
-            contextId, WorkerHubMethods.GetGitRevisionFile,
+            contextId, repositoryName, WorkerHubMethods.GetGitRevisionFile,
             w => new
             {
                 workspaceRoot = w.WorkspaceRoot, workspaceName = w.WorkspaceFolderName, workspaceRepositoryName = w.WorkspaceRepositoryName,
@@ -66,7 +70,7 @@ public sealed class GitRevisionWorkerClient(IWorkerBridge workerBridge, IWorkspa
             cancellationToken);
 
     private async Task<HistoricalAnswer<TValue>> SendAsync<TResult, TValue>(
-        WorkspaceFeatureContextId contextId, string command, Func<WorkerWorkspaceArgs, object> arguments, Func<TResult, TValue?> valueOf, CancellationToken cancellationToken)
+        WorkspaceFeatureContextId contextId, string repositoryName, string command, Func<WorkerWorkspaceArgs, object> arguments, Func<TResult, TValue?> valueOf, CancellationToken cancellationToken)
         where TResult : RevisionResult
         where TValue : class
     {
@@ -75,6 +79,12 @@ public sealed class GitRevisionWorkerClient(IWorkerBridge workerBridge, IWorkspa
 
         try
         {
+            await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+            {
+                if (await FeatureMembership.RefusalByNameAsync(db, contextId, repositoryName, cancellationToken) is { } refusal)
+                    return new(HistoricalOutcome.Failed, Error: refusal.Message);
+            }
+
             var workspace = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
             // The content of files, not the log of a command: it never goes to the terminal of a job.
             using var quiet = TerminalSinkContext.Suppress();

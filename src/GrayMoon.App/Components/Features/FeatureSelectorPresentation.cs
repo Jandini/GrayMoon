@@ -5,7 +5,11 @@ namespace GrayMoon.App.Components.Features;
 /// <summary>Pure label / selectable mapping for the Feature selector (C3).</summary>
 internal static class FeatureSelectorPresentation
 {
-    public static string? FriendlyLabel(string? lifecycleState, bool isRemoveIncomplete)
+    /// <param name="isStructurallyBusy">
+    /// Whether an operation holds the Workspace of the Feature: it tells a creation of chosen repositories that runs from what a
+    /// failed one left.
+    /// </param>
+    public static string? FriendlyLabel(string? lifecycleState, bool isRemoveIncomplete, bool isStructurallyBusy)
     {
         if (string.IsNullOrWhiteSpace(lifecycleState)
             || string.Equals(lifecycleState, "Ready", StringComparison.OrdinalIgnoreCase))
@@ -16,6 +20,9 @@ internal static class FeatureSelectorPresentation
         if (string.Equals(lifecycleState, "Creating", StringComparison.OrdinalIgnoreCase))
             return "Setting up...";
 
+        if (string.Equals(lifecycleState, "CreatingScoped", StringComparison.OrdinalIgnoreCase))
+            return isStructurallyBusy ? "Setting up..." : "Not created";
+
         if (string.Equals(lifecycleState, "Removing", StringComparison.OrdinalIgnoreCase))
             return "Removing...";
 
@@ -25,8 +32,8 @@ internal static class FeatureSelectorPresentation
         return lifecycleState;
     }
 
-    public static string? FriendlyLabel(WorkspaceFeatureContextInfo option) =>
-        option.IsSpecialWorkspace ? null : FriendlyLabel(option.LifecycleState, option.IsRemoveIncomplete);
+    public static string? FriendlyLabel(WorkspaceFeatureContextInfo option, bool isStructurallyBusy) =>
+        option.IsSpecialWorkspace ? null : FriendlyLabel(option.LifecycleState, option.IsRemoveIncomplete, isStructurallyBusy);
 
     public static bool CanSelect(WorkspaceFeatureContextInfo option) =>
         option.IsSpecialWorkspace

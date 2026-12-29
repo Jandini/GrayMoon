@@ -4,6 +4,7 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// Where the browser puts things (<c>activity-layout.js</c>). What a person already knows has to stay where it is. The numbers here are the promise:
 /// a commit moves nothing inside a repository, and other repositories only when an area needs more than the gap around it.
 /// </summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityLayoutScriptTests
 {
     [Fact]

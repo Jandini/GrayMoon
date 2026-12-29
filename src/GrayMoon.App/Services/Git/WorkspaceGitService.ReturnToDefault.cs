@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using System.Collections.Concurrent;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.Abstractions.Exceptions;
@@ -29,6 +30,7 @@ public sealed partial class WorkspaceGitService
         if (workspace == null)
             return Array.Empty<(int, int?, bool?)>();
 
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(_dbContext, contextId, cancellationToken);
         var workerArgs = await ResolveWorkerPathArgsAsync(workspace.WorkspaceId, contextId, cancellationToken);
         var workspaceRoot = workerArgs.WorkspaceRoot;
         var workspaceFolderName = workerArgs.WorkspaceFolderName;
@@ -36,7 +38,7 @@ public sealed partial class WorkspaceGitService
         var maxParallel = _maxConcurrent;
 
         using var semaphore = new SemaphoreSlim(maxParallel, maxParallel);
-        var tasks = repos.Select(async tuple =>
+        var tasks = repos.Where(r => memberIds.Contains(r.RepoId)).Select(async tuple =>
         {
             var (repoId, repoName) = tuple;
             await semaphore.WaitAsync(cancellationToken);
@@ -99,6 +101,9 @@ public sealed partial class WorkspaceGitService
             .FirstOrDefaultAsync(x => x.WorkspaceId == workspaceId && x.RepositoryId == repositoryId, cancellationToken);
         if (wr == null)
             return new ReturnToDefaultOutcome(false, "Repository is not in the given workspace.");
+
+        if (await FeatureMembership.RefusalAsync(_dbContext, contextId, repositoryId, cancellationToken) is { } refusal)
+            return new ReturnToDefaultOutcome(false, refusal.Message);
 
         if (_connectorHealthService != null)
             await _connectorHealthService.EnsureConnectorHealthyForRepositoryAsync(repo.RepositoryId, cancellationToken);

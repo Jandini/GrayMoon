@@ -204,7 +204,8 @@
                 _actionError = result.Error;
             await LoadAsync(keepActionFeedback: true);
             await OnChanged.InvokeAsync();
-            if (result.Success && Shows(contextId))
+            // A repository that could not be added is told here and nowhere else.
+            if (result is { Success: true, StillAdmitting.Count: 0 } && Shows(contextId))
                 await CloseAsync();
         }
         catch (Exception ex)

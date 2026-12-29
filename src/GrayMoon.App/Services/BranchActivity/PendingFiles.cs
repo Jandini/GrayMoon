@@ -2,8 +2,10 @@ using System.Globalization;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchHistory;
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.BranchActivity;
+using GrayMoon.Application.Features;
 using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
 
@@ -73,7 +75,7 @@ public sealed class PendingFilesReader(
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var scans = await (
-            from link in ContextMembership.RepositoriesOf(db, workspaceId, contextId)
+            from link in FeatureMembership.WithHistory(db, new WorkspaceFeatureContextId(contextId))
             where db.WorkspaceFeatureContexts.Any(c => c.WorkspaceFeatureContextId == contextId && c.WorkspaceId == workspaceId)
             join status in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Where(s => s.WorkspaceFeatureContextId == contextId)
                 on link.WorkspaceRepositoryId equals status.WorkspaceRepositoryId into statuses

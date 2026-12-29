@@ -7,6 +7,7 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// the work is a number of statements and not a time, so it is the same on a slow machine. The interpreter of these tests is about a hundred times slower than
 /// a browser, so the layout is measured in its two parts: one repository of that Workspace, and 200 small repositories.
 /// </summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityLimitScriptTests(ITestOutputHelper output)
 {
     private const string Workspace = """

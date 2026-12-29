@@ -10,6 +10,7 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// What <c>activity-renderer.js</c> sends to the graphics card, when, and what it does when the card is gone. The card here only writes down the calls;
 /// that the shaders work and how it looks is checked in a browser.
 /// </summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityRendererScriptTests
 {
     private static readonly string Source = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-renderer.js"));

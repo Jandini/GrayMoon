@@ -6,8 +6,8 @@ namespace GrayMoon.App.Data;
 /// <summary>
 /// Maintains <see cref="WorkspaceFeatureContext.StateRevision"/>. The two writers of per-context facts
 /// (<c>WorkspaceRepositoryStateWriter</c> and the Git Changes snapshot handler) call <see cref="BumpAsync"/> after a save
-/// that changed a context's rows, with a single <c>UPDATE ... SET StateRevision = StateRevision + 1</c>, so concurrent
-/// writers never lose an increment. The bump runs after the data is stored: a reader can at worst see new data under
+/// that changed a context's rows, and <c>FeatureAdmissionService</c> when a repository becomes a member, with a single
+/// <c>UPDATE ... SET StateRevision = StateRevision + 1</c>, so concurrent writers never lose an increment. The bump runs after the data is stored: a reader can at worst see new data under
 /// the old revision and be told "changed" once more, never "unchanged" for data that changed.
 /// </summary>
 public static class ContextStateRevision

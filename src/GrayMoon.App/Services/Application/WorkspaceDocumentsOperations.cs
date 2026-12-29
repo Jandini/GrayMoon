@@ -191,8 +191,7 @@ public sealed class WorkspaceDocumentsOperations(
         var contextRoot = WorkerPath.Normalize(await pathResolver.GetContextRootAsync(contextId, cancellationToken));
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var links = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(db, contextId)
             .Where(l => l.WorkspaceId == workspaceId)
             .Select(l => new { l.WorkspaceRepositoryId, l.RepositoryId, RepositoryName = l.Repository!.RepositoryName })
             .ToListAsync(cancellationToken);
@@ -206,7 +205,7 @@ public sealed class WorkspaceDocumentsOperations(
             .Select(s => new { s.WorkspaceRepositoryId, s.WorkerScannedAt })
             .ToDictionaryAsync(s => s.WorkspaceRepositoryId, s => s.WorkerScannedAt.UtcTicks, cancellationToken);
 
-        var paths = await pathResolver.GetRepositoryPathsAsync(
+        var paths = await pathResolver.GetMemberPathsAsync(
             contextId, links.Select(l => l.WorkspaceRepositoryId).ToList(), cancellationToken);
 
         var repositories = new List<DocumentRepositoryRoot>(links.Count);
@@ -279,10 +278,12 @@ public sealed class WorkspaceDocumentsOperations(
                 .Where(l => l.WorkspaceRepositoryId == workspaceRepositoryId)
                 .Select(l => l.Repository!.RepositoryName)
                 .FirstOrDefaultAsync(cancellationToken);
-        }
 
-        if (string.IsNullOrEmpty(repositoryName))
-            return new DocumentDiffResult(false, "The repository of this document is no longer part of the Workspace.", null);
+            if (string.IsNullOrEmpty(repositoryName))
+                return new DocumentDiffResult(false, "The repository of this document is no longer part of the Workspace.", null);
+            if (await FeatureMembership.RefusalByLinkAsync(db, contextId, workspaceRepositoryId, cancellationToken) is { } refusal)
+                return new DocumentDiffResult(false, refusal.Message, null);
+        }
 
         var args = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
         GitChangesDiffResult result;

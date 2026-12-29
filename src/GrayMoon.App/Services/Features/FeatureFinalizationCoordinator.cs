@@ -1,4 +1,5 @@
 using GrayMoon.App.Data;
+using GrayMoon.App.Services.Jobs;
 
 namespace GrayMoon.App.Services.Features;
 
@@ -20,10 +21,13 @@ namespace GrayMoon.App.Services.Features;
 /// (context, repository, name) index is never raced by a lookup-then-insert on the same context.
 /// </para>
 /// </remarks>
-public sealed class FeatureFinalizationCoordinator
+public sealed class FeatureFinalizationCoordinator(ILogger<FeatureFinalizationCoordinator> logger)
 {
     /// <summary>Upper bound for a waiting sync, so a missed release can never stall the sync queue forever.</summary>
     internal static readonly TimeSpan MaxBarrierWait = TimeSpan.FromMinutes(15);
+
+    /// <summary>A context is no longer finalizing. Raised on the thread that ended it; a handler is short.</summary>
+    public event Action? Finalized;
 
     private readonly object _gate = new();
     private readonly Dictionary<int, Barrier> _barriers = [];
@@ -109,7 +113,11 @@ public sealed class FeatureFinalizationCoordinator
             }
         }
 
-        done?.Completion.TrySetResult();
+        if (done is null)
+            return;
+
+        done.Completion.TrySetResult();
+        Listeners.Tell(Finalized, listener => listener(), logger);
     }
 
     private sealed class ArmScope(FeatureFinalizationCoordinator owner, int contextId) : IDisposable

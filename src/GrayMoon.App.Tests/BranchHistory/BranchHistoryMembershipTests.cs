@@ -114,7 +114,7 @@ public sealed class BranchHistoryMembershipTests
         await using var rig = await CreateAsync();
         var feature = await rig.AddFeatureAsync("feat");
         // Another repository is there and has a history, so the context is watched.
-        await rig.AddRepositoryAsync("other");
+        await rig.AddMemberAsync(feature, "other");
         await rig.Cache.RequestRefreshAsync(feature);
         await rig.SettleAsync();
         await using (var db = await rig.OpenDbAsync())
@@ -131,6 +131,36 @@ public sealed class BranchHistoryMembershipTests
 
         // A removal that stopped halfway leaves the others in Removing, and the page shows them.
         Assert.Equal(state == WorkspaceFeatureRepositoryState.Removing ? 1 : 0, (await RowsAsync(rig, rig.Ctx.WorkspaceRepositoryId)).Count);
+    }
+
+    /// <summary>
+    /// A repository the Feature does not have, and one that is still being added, have no checkout to read: they are not
+    /// waited for and not shown. One that is being removed is shown as before, because the removal can stop halfway.
+    /// </summary>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(WorkspaceFeatureRepositoryState.Pending, false)]
+    [InlineData(WorkspaceFeatureRepositoryState.Ready, true)]
+    [InlineData(WorkspaceFeatureRepositoryState.NeedsRepair, true)]
+    [InlineData(WorkspaceFeatureRepositoryState.Removing, true)]
+    [InlineData(WorkspaceFeatureRepositoryState.Removed, false)]
+    public async Task Branch_Activity_shows_and_reads_the_repositories_that_have_a_history_in_the_Feature(WorkspaceFeatureRepositoryState? state, bool isShown)
+    {
+        await using var rig = await CreateAsync();
+        var feature = await rig.AddFeatureAsync("feat");
+        var other = state is { } row ? await rig.AddMemberAsync(feature, "other", row) : await rig.AddRepositoryAsync("other");
+
+        await rig.OpenAsync(feature);
+        // The other repository moves in the main checkout while Activity of the Feature is open.
+        rig.Hydrator.RefsMayHaveMoved(other.WorkspaceRepositoryId);
+        await rig.SettleAsync();
+
+        await using var scope = rig.Ctx.CreateScope();
+        var manifest = (await scope.ServiceProvider.GetRequiredService<IWorkspaceBranchActivityQueries>().GetManifestAsync(rig.Ctx.WorkspaceId, feature)).Value!;
+        int[] expected = isShown ? [rig.Ctx.RepositoryId, other.RepositoryId] : [rig.Ctx.RepositoryId];
+        Assert.Equal(expected.Order(), manifest.Repositories.Select(r => r.Id).Order());
+        Assert.Equal(isShown ? 1 : 0, (await RowsAsync(rig, other.WorkspaceRepositoryId)).Count);
+        Assert.Equal(isShown, rig.Checkout("feat", "other").Requests.Count > 0);
     }
 
     [Fact]

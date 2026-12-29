@@ -1,7 +1,10 @@
-﻿using GrayMoon.App.Data;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.Mcp.Tools;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
+using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp;
 
@@ -68,5 +71,31 @@ public sealed class McpWorkspaceAccess(
         return row is null
             ? null
             : new McpContextRef(workspace, row.WorkspaceFeatureContextId, row.Kind == WorkspaceFeatureContextKind.Workspace, row.FeatureName, row.StateRevision);
+    }
+
+    /// <summary>
+    /// The refusal of a merge, a publish or an Update while a member of the Feature has lost its worktree, or null. The text
+    /// names each such repository.
+    /// </summary>
+    /// <param name="orFeature">Also refuse when only the Feature needs repair, as Update and Push does.</param>
+    public async Task<CallToolResult?> RefuseWhileNeedsRepairAsync(McpContextRef context, CancellationToken cancellationToken, bool orFeature = false)
+    {
+        var contextId = new WorkspaceFeatureContextId(context.ContextId);
+        string? refusal;
+        await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+            refusal = await FeatureMembership.PublishingRefusalAsync(db, contextId, cancellationToken);
+        if (refusal is null && orFeature)
+            refusal = FeatureMembership.FeatureRefusal(await contextResolver.GetRequiredAsync(contextId, cancellationToken: cancellationToken));
+        return refusal is null ? null : await NeedsRepairAsync(context, $"{refusal} Nothing was changed.", cancellationToken);
+    }
+
+    /// <summary>The refusal with the next action: Repair, or the user when a removal of the Feature did not finish, which Repair refuses.</summary>
+    public async Task<CallToolResult> NeedsRepairAsync(McpContextRef context, string message, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var isRemovalIncomplete = await FeatureMembership.IsRemovalIncompleteAsync(db, new WorkspaceFeatureContextId(context.ContextId), cancellationToken);
+        return isRemovalIncomplete
+            ? McpResult.Refused(RepositoryNotInFeatureException.NeedsRepairCode, McpNextAction.AskUser, message)
+            : McpResult.Refused(RepositoryNotInFeatureException.NeedsRepairCode, McpNextAction.Repair, $"{message} Call gm_feature_repair with contextId {context.ContextId}.");
     }
 }

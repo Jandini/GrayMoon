@@ -70,7 +70,7 @@ public sealed class WorkspaceBranchOperations(
         int repositoryId,
         CancellationToken cancellationToken)
     {
-        var resolved = await TryResolveLinkedRepoAsync(workspaceId, repositoryId, requireWorker: false, cancellationToken);
+        var resolved = await TryResolveLinkedRepoAsync(workspaceId, contextId, repositoryId, requireWorker: false, cancellationToken);
         if (resolved.Error != null)
             return resolved.Error;
 
@@ -115,8 +115,7 @@ public sealed class WorkspaceBranchOperations(
 
         var ids = repositoryIds.Distinct().ToList();
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var links = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(db, contextId)
             .Where(x => x.WorkspaceId == workspaceId && ids.Contains(x.RepositoryId))
             .ToListAsync(cancellationToken);
         if (links.Count == 0)
@@ -250,7 +249,7 @@ public sealed class WorkspaceBranchOperations(
 
     public async Task<BranchHttpOutcome> RefreshBranchesAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default)
     {
-        var resolved = await TryResolveLinkedRepoAsync(workspaceId, repositoryId, requireWorker: true, cancellationToken);
+        var resolved = await TryResolveLinkedRepoAsync(workspaceId, contextId, repositoryId, requireWorker: true, cancellationToken);
         if (resolved.Error != null)
             return resolved.Error;
 
@@ -343,7 +342,7 @@ public sealed class WorkspaceBranchOperations(
         if (policyRefusal != null)
             return policyRefusal;
 
-        var resolved = await TryResolveLinkedRepoAsync(workspaceId, repositoryId, requireWorker: true, cancellationToken);
+        var resolved = await TryResolveLinkedRepoAsync(workspaceId, contextId, repositoryId, requireWorker: true, cancellationToken);
         if (resolved.Error != null)
             return resolved.Error;
 
@@ -521,7 +520,7 @@ public sealed class WorkspaceBranchOperations(
         if (!cleanup.IsAllowed)
             return await SwitchToDefaultBranchAsync(workspaceId, contextId, repositoryId, cancellationToken);
 
-        var resolved = await TryResolveLinkedRepoAsync(workspaceId, repositoryId, requireWorker: true, cancellationToken);
+        var resolved = await TryResolveLinkedRepoAsync(workspaceId, contextId, repositoryId, requireWorker: true, cancellationToken);
         if (resolved.Error != null)
             return resolved.Error;
 
@@ -561,7 +560,7 @@ public sealed class WorkspaceBranchOperations(
         int repositoryId,
         CancellationToken cancellationToken)
     {
-        var resolved = await TryResolveLinkedRepoAsync(workspaceId, repositoryId, requireWorker: true, cancellationToken);
+        var resolved = await TryResolveLinkedRepoAsync(workspaceId, contextId, repositoryId, requireWorker: true, cancellationToken);
         if (resolved.Error != null)
             return resolved.Error;
 
@@ -728,7 +727,7 @@ public sealed class WorkspaceBranchOperations(
         if (policyRefusal != null)
             return policyRefusal;
 
-        var resolved = await TryResolveLinkedRepoAsync(workspaceId, repositoryId, requireWorker: true, cancellationToken);
+        var resolved = await TryResolveLinkedRepoAsync(workspaceId, contextId, repositoryId, requireWorker: true, cancellationToken);
         if (resolved.Error != null)
             return resolved.Error;
 
@@ -839,7 +838,7 @@ public sealed class WorkspaceBranchOperations(
         if (policyRefusal != null)
             return policyRefusal;
 
-        var resolved = await TryResolveLinkedRepoAsync(workspaceId, repositoryId, requireWorker: true, cancellationToken);
+        var resolved = await TryResolveLinkedRepoAsync(workspaceId, contextId, repositoryId, requireWorker: true, cancellationToken);
         if (resolved.Error != null)
             return resolved.Error;
 
@@ -905,7 +904,7 @@ public sealed class WorkspaceBranchOperations(
         if (policyRefusal != null)
             return policyRefusal;
 
-        var resolved = await TryResolveLinkedRepoAsync(workspaceId, repositoryId, requireWorker: false, cancellationToken);
+        var resolved = await TryResolveLinkedRepoAsync(workspaceId, contextId, repositoryId, requireWorker: false, cancellationToken);
         if (resolved.Error != null)
             return resolved.Error;
 
@@ -1125,6 +1124,7 @@ public sealed class WorkspaceBranchOperations(
 
     private async Task<(BranchHttpOutcome? Error, Workspace? Workspace, Repository? Repo, WorkspaceRepositoryLink? Link)> TryResolveLinkedRepoAsync(
         int workspaceId,
+        WorkspaceFeatureContextId? contextId,
         int repositoryId,
         bool requireWorker,
         CancellationToken cancellationToken)
@@ -1141,6 +1141,10 @@ public sealed class WorkspaceBranchOperations(
             .FirstOrDefaultAsync(w => w.WorkspaceId == workspaceId && w.RepositoryId == repositoryId, cancellationToken);
         if (wr == null)
             return (BranchHttpOutcome.NotFound("Repository is not in the given workspace."), null, null, null);
+
+        if (contextId is { } askedContextId
+            && await FeatureMembership.RefusalAsync(dbContext, askedContextId, repositoryId, cancellationToken) is { } refusal)
+            return (BranchHttpOutcome.BadRequest(refusal.Message), null, null, null);
 
         if (requireWorker && !workerBridge.IsWorkerConnected)
             return (BranchHttpOutcome.Problem("Worker not connected.", 503), null, null, null);

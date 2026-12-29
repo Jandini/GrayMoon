@@ -508,21 +508,18 @@ public sealed class WorkspaceFeatureReconcilerTests
     [InlineData("forgotten", "Its folder is missing and Git no longer knows its worktree. Remove the Feature or roll it back. Both say what happens to its branch.")]
     public async Task A_registered_worktree_that_is_not_finished_needs_Repair(string found, string reason)
     {
-        foreach (var state in new[] { WorkspaceFeatureRepositoryState.Pending, WorkspaceFeatureRepositoryState.Ready })
-        {
-            await using var ctx = await SyncStateTestContext.CreateAsync();
-            await SeedFeatureAsync(ctx, WorkspaceFeatureLifecycleState.Ready, state);
-            StubList(ctx, isPrunable: true);
-            ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Found(found));
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SeedFeatureAsync(ctx, WorkspaceFeatureLifecycleState.Ready, WorkspaceFeatureRepositoryState.Ready);
+        StubList(ctx, isPrunable: true);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Found(found));
 
-            await ReconcileAsync(ctx);
+        await ReconcileAsync(ctx);
 
-            var row = await ReadRepoRowAsync(ctx);
-            Assert.Equal((WorkspaceFeatureRepositoryState.NeedsRepair, reason), (row.State, row.LastError));
-            var feature = await ReadFeatureAsync(ctx);
-            Assert.Equal((WorkspaceFeatureLifecycleState.NeedsRepair, reason), (feature.LifecycleState, feature.LastError));
-            Assert.All(ctx.WorkerBridge.Calls, c => Assert.Contains(c.Command, new[] { WorkerHubMethods.GetHostInfo, WorkerHubMethods.ListGitWorktrees, WorkerHubMethods.InspectWorktree }));
-        }
+        var row = await ReadRepoRowAsync(ctx);
+        Assert.Equal((WorkspaceFeatureRepositoryState.NeedsRepair, reason), (row.State, row.LastError));
+        var feature = await ReadFeatureAsync(ctx);
+        Assert.Equal((WorkspaceFeatureLifecycleState.NeedsRepair, reason), (feature.LifecycleState, feature.LastError));
+        Assert.All(ctx.WorkerBridge.Calls, c => Assert.Contains(c.Command, new[] { WorkerHubMethods.GetHostInfo, WorkerHubMethods.ListGitWorktrees, WorkerHubMethods.InspectWorktree }));
     }
 
     [Theory]
@@ -532,7 +529,7 @@ public sealed class WorkspaceFeatureReconcilerTests
     [InlineData("older Worker")]
     public async Task Without_an_answer_every_row_stays_as_it_is(string found)
     {
-        foreach (var state in new[] { WorkspaceFeatureRepositoryState.Pending, WorkspaceFeatureRepositoryState.NeedsRepair, WorkspaceFeatureRepositoryState.Ready })
+        foreach (var state in new[] { WorkspaceFeatureRepositoryState.NeedsRepair, WorkspaceFeatureRepositoryState.Ready })
         {
             await using var ctx = await SyncStateTestContext.CreateAsync();
             await SeedFeatureAsync(ctx, WorkspaceFeatureLifecycleState.Ready, state);
@@ -759,7 +756,7 @@ public sealed class WorkspaceFeatureReconcilerTests
         Assert.Equal(featureIsGone ? [] : ["What the operation said."], features);
     }
 
-    /// <summary>GrayMoon stopped in the middle of a create: nothing is Ready after the restart until Repair finished the worktree.</summary>
+    /// <summary>GrayMoon stopped in the middle of a create: nothing is Ready after the restart until Repair finished the worktree. The row is left to Repair.</summary>
     [Fact]
     public async Task A_create_that_was_cut_off_is_finished_by_one_Repair()
     {
@@ -817,25 +814,84 @@ public sealed class WorkspaceFeatureReconcilerTests
         Assert.Equal(WorkspaceFeatureRepositoryState.Ready, (await ReadRepoRowAsync(ctx)).State);
     }
 
-    [Fact]
-    public async Task Pending_repo_with_a_finished_worktree_becomes_Ready()
+    /// <summary>Its worktree is complete, but nothing of it is stored: only Repair reads it before it is a member.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_finished_worktree_becomes_Ready_only_when_its_state_is_stored(bool hasState)
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
-        await SeedFeatureAsync(ctx, WorkspaceFeatureLifecycleState.NeedsRepair, WorkspaceFeatureRepositoryState.Pending);
-        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Found("finished"));
-        ctx.WorkerBridge.Respond(WorkerHubMethods.ListGitWorktrees, new
+        await SeedFeatureAsync(ctx, WorkspaceFeatureLifecycleState.NeedsRepair, WorkspaceFeatureRepositoryState.NeedsRepair);
+        await using (var db = await ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
         {
-            worktrees = new[]
-            {
-                new { worktreePath = WorktreePath, branchName = FeatureName, isBare = false },
-            },
-        });
+            await db.WorkspaceFeatureRepositories.ExecuteUpdateAsync(u => u.SetProperty(r => r.LastError, "The scan failed."));
+            if (!hasState)
+                await db.WorkspaceRepositoryContextStates.Where(s => s.WorkspaceFeatureContext!.Kind == WorkspaceFeatureContextKind.Feature).ExecuteDeleteAsync();
+        }
+        StubHealthyList(ctx);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Found("finished"));
 
         await ReconcileAsync(ctx);
 
         var row = await ReadRepoRowAsync(ctx);
-        Assert.Equal(WorkspaceFeatureRepositoryState.Ready, row.State);
-        Assert.Null(row.LastError);
+        Assert.Equal(
+            hasState ? (WorkspaceFeatureRepositoryState.Ready, null) : (WorkspaceFeatureRepositoryState.NeedsRepair, "The scan failed."),
+            (row.State, row.LastError));
+    }
+
+    /// <summary>
+    /// Repair refuses a Feature with a removal record, so the reconciler is what brings such a repository back after strict step 41.
+    /// </summary>
+    [Fact]
+    public async Task A_repository_that_a_stopped_removal_of_an_older_version_left_behind_becomes_Ready()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SeedFeatureAsync(ctx, WorkspaceFeatureLifecycleState.NeedsRepair, WorkspaceFeatureRepositoryState.Removing);
+        await using (var db = await ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        {
+            await db.WorkspaceFeatureRepositories.ExecuteUpdateAsync(u => u
+                .SetProperty(r => r.RemovalOutcomeJson, """{"steps":[{"step":"worktree","status":3}]}""")
+                .SetProperty(r => r.LastError, "The folder is in use."));
+            await Migrations.StrictSteps.Single(s => s.Version == 41).Action(db);
+        }
+
+        Assert.Equal(WorkspaceFeatureRepositoryState.NeedsRepair, (await ReadRepoRowAsync(ctx)).State);
+        StubHealthyList(ctx);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Found("finished"));
+
+        await ReconcileAsync(ctx);
+
+        var row = await ReadRepoRowAsync(ctx);
+        Assert.Equal((WorkspaceFeatureRepositoryState.Ready, null), (row.State, row.LastError));
+        Assert.NotNull(row.RemovalOutcomeJson);
+    }
+
+    /// <summary>
+    /// The repository is being added, or its addition failed. Only that step has the scan and the reason that belong to the row,
+    /// and the Feature stays usable meanwhile (R37).
+    /// </summary>
+    [Theory]
+    [InlineData(WorkspaceFeatureLifecycleState.Ready, "finished")]
+    [InlineData(WorkspaceFeatureLifecycleState.Ready, "cut off")]
+    [InlineData(WorkspaceFeatureLifecycleState.NeedsRepair, "finished")]
+    [InlineData(WorkspaceFeatureLifecycleState.NeedsRepair, "cut off")]
+    public async Task A_Pending_row_and_its_Feature_are_left_as_they_are(WorkspaceFeatureLifecycleState lifecycle, string found)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SeedFeatureAsync(ctx, lifecycle, WorkspaceFeatureRepositoryState.Pending);
+        await using (var db = await ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+            await db.WorkspaceFeatureRepositories.ExecuteUpdateAsync(u => u.SetProperty(r => r.LastError, "The disk is full."));
+        StubList(ctx, isPrunable: true);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, Found(found));
+        var before = await ReadFeatureAsync(ctx);
+
+        await ReconcileAsync(ctx);
+
+        var row = await ReadRepoRowAsync(ctx);
+        Assert.Equal((WorkspaceFeatureRepositoryState.Pending, "The disk is full."), (row.State, row.LastError));
+        var after = await ReadFeatureAsync(ctx);
+        Assert.Equal((before.LifecycleState, before.LastError, before.UpdatedAt), (after.LifecycleState, after.LastError, after.UpdatedAt));
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command == WorkerHubMethods.InspectWorktree);
     }
 
     [Fact]
@@ -992,6 +1048,16 @@ public sealed class WorkspaceFeatureReconcilerTests
             BaseCommitSha = "abc123",
             CreatedAt = DateTime.UtcNow,
         });
+        // A repository that was a member has a state.
+        if (repoState != WorkspaceFeatureRepositoryState.Pending)
+        {
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = context.WorkspaceFeatureContextId,
+                WorkspaceRepositoryId = ctx.WorkspaceRepositoryId,
+                BranchName = FeatureName,
+            });
+        }
         await db.SaveChangesAsync();
     }
 

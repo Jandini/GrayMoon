@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>While something is searched, the lists of the outline hold only that (<c>activity-host.js</c>). The map marks the same.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityOutlineFilterScriptTests
 {
     private static HostScripts Host(string kind = "files") => new HostScripts("""

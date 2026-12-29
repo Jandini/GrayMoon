@@ -17,6 +17,7 @@ public sealed class WorkspaceSyncOperations(
     IWorkspaceFeatureContextResolver contextResolver,
     IWorkspaceRepositoryLinkListQueryService linkListQueryService,
     IWorkspaceIncomingRepositories incomingRepositories,
+    IWorkspaceRepositoryOperationPolicy operationPolicy,
     ILogger<WorkspaceSyncOperations> logger) : IWorkspaceSyncOperations
 {
     public async Task<IReadOnlyDictionary<int, RepoGitVersionInfo>> SyncAsync(
@@ -345,16 +346,22 @@ public sealed class WorkspaceSyncOperations(
         // context those fields live in WorkspaceRepositoryContextState instead, so without this overlay the
         // handler's "has outgoing commits" filter sees stale/zero values and silently undoes nothing.
         var contextInfo = await contextResolver.GetRequiredAsync(contextId, workspaceId, cancellationToken);
+        IReadOnlyList<RepositorySkip> skipped = [];
         if (!contextInfo.IsSpecialWorkspace)
         {
+            // Read-only repositories and those on a tag have nothing to undo and stay unnamed, as before.
+            skipped = [.. (await operationPolicy.PartitionAsync(workspaceId, contextId, RepositoryOperation.UndoPush, cancellationToken: cancellationToken)).Skipped
+                .Where(skip => skip.Reason == RepositoryOperationReason.NotInFeature)];
             var liveByRepoId = (await linkListQueryService.GetAllSnapshotsAsync(
                     workspaceId, contextId, isSpecialWorkspace: false, cancellationToken))
                 .ToDictionary(dto => dto.RepositoryId);
 
+            // The snapshots are the members of the Feature. Any other repository would keep the outgoing commits of the main
+            // checkout, and they are not this Feature's to undo.
+            repos.RemoveAll(wr => !liveByRepoId.ContainsKey(wr.RepositoryId));
             foreach (var wr in repos)
             {
-                if (!liveByRepoId.TryGetValue(wr.RepositoryId, out var live))
-                    continue;
+                var live = liveByRepoId[wr.RepositoryId];
                 wr.BranchName = live.BranchName;
                 wr.CheckedOutTag = live.CheckedOutTag;
                 wr.OutgoingCommits = live.OutgoingCommits;
@@ -373,9 +380,9 @@ public sealed class WorkspaceSyncOperations(
             .Where(r => !r.Success && !string.IsNullOrWhiteSpace(r.Error))
             .ToDictionary(r => r.RepositoryId, r => r.Error!);
 
-        return errors.Count == 0
+        return (errors.Count == 0
             ? OperationResult.Ok()
-            : OperationResult.Fail("Undo push failed for one or more repositories.", errors);
+            : OperationResult.Fail("Undo push failed for one or more repositories.", errors)) with { Skipped = skipped };
     }
 
     public async Task<OperationResult> QuickFetchAsync(

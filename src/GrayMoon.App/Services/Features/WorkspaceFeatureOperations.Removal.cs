@@ -185,9 +185,11 @@ public sealed partial class WorkspaceFeatureOperations
             var plan = options.AnalyzedPlan is { Success: true } reviewed ? reviewed : null;
             return await RemoveFeatureCoreAsync(featureContextId, info, options, plan, operationId, progress, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        // The token is the stop of the App: then the rows stay Removing, and the next start asks for another Remove.
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Feature Remove threw. WorkspaceId={WorkspaceId} FeatureName={FeatureName}", info.WorkspaceId, info.FeatureName);
+            await StoreStoppedRemovalAsync(featureContextId, ex.Message);
             return RemovalRun.Failed(OperationResult.Fail(ex.Message) with
             {
                 Outcome = new OperationOutcome(operationId, RemoveFeatureSteps.OperationName, info.WorkspaceId, featureContextId.Value, [])
@@ -231,7 +233,12 @@ public sealed partial class WorkspaceFeatureOperations
             feature.LifecycleState = WorkspaceFeatureLifecycleState.Removing;
             feature.UpdatedAt = DateTime.UtcNow;
             foreach (var row in tracked.Where(r => r.State != WorkspaceFeatureRepositoryState.Removed))
+            {
+                // Stored with the state, so a removal after an App stop still knows it.
+                row.RemovalOutcomeJson = FeatureRepositoryRemovalRecord.Parse(row.RemovalOutcomeJson).Begin(row.State).ToJson();
                 row.State = WorkspaceFeatureRepositoryState.Removing;
+            }
+
             await db.SaveChangesAsync(cancellationToken);
 
             var wrIds = tracked.Select(r => r.WorkspaceRepositoryId).ToList();
@@ -373,16 +380,8 @@ public sealed partial class WorkspaceFeatureOperations
         var summary = DescribeIncompleteRemoval(rows, linkByWrId, records, removedWrIds.Count, rootRow);
         if (keptFolder is not null)
             summary = $"{summary} {keptFolder.Message}";
-        await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
-        {
-            // The Feature still owns worktrees or branches that were asked to go: keep everything for a retry.
-            var feature = await db.WorkspaceFeatures
-                .FirstAsync(f => f.WorkspaceFeatureId == info.WorkspaceFeatureId, cancellationToken);
-            feature.LifecycleState = WorkspaceFeatureLifecycleState.NeedsRepair;
-            feature.LastError = summary;
-            feature.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync(cancellationToken);
-        }
+        // The Feature still owns worktrees or branches that were asked to go: keep everything for a retry.
+        await StoreStoppedRemovalAsync(featureContextId, summary);
 
         return RemovalRun.Failed(OperationResult.Fail(summary) with
         {
@@ -390,6 +389,34 @@ public sealed partial class WorkspaceFeatureOperations
             RemoveFeaturePendingDeletionFolder = pendingDeletionFolder,
             Outcome = outcome,
         });
+    }
+
+    /// <summary>
+    /// A removal that came to a stop: the Feature can be used again, and each repository whose worktree is still there is
+    /// what it was before the removal. One whose folder is no worktree any more stays as the removal left it, and one that
+    /// nobody knows about needs repair (<see cref="FeatureRepositoryRemovalRecord.StateAfterStop"/>). Nothing is stored when the
+    /// removal had not begun, or when its Feature is gone. Not cancelled: the removal is over.
+    /// </summary>
+    private async Task StoreStoppedRemovalAsync(WorkspaceFeatureContextId featureContextId, string reason)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(CancellationToken.None);
+        var feature = await db.WorkspaceFeatureContexts
+            .Where(c => c.WorkspaceFeatureContextId == featureContextId.Value)
+            .Select(c => c.WorkspaceFeature)
+            .FirstOrDefaultAsync(CancellationToken.None);
+        if (feature is not { LifecycleState: WorkspaceFeatureLifecycleState.Removing })
+            return;
+
+        feature.LifecycleState = WorkspaceFeatureLifecycleState.NeedsRepair;
+        feature.LastError = reason;
+        feature.UpdatedAt = DateTime.UtcNow;
+        var rows = await db.WorkspaceFeatureRepositories
+            .Where(r => r.WorkspaceFeatureContextId == featureContextId.Value && r.State == WorkspaceFeatureRepositoryState.Removing)
+            .ToListAsync(CancellationToken.None);
+        foreach (var row in rows)
+            row.State = FeatureRepositoryRemovalRecord.Parse(row.RemovalOutcomeJson).StateAfterStop();
+
+        await db.SaveChangesAsync(CancellationToken.None);
     }
 
     // ---------------------------------------------------------------- the worktree step
@@ -427,6 +454,9 @@ public sealed partial class WorkspaceFeatureOperations
         }
 
         var mainPath = await pathResolver.GetRepositoryPathAsync(context.SpecialContextId, row.WorkspaceRepositoryId, cancellationToken);
+        // Before the command: when its end is never heard, the row says so.
+        context.Records[row.WorkspaceRepositoryId] = context.Records[row.WorkspaceRepositoryId] with { IsWorktreeInDoubt = true };
+        await PersistRowAsync(row, context.Records[row.WorkspaceRepositoryId], state: null, row.LastError, cancellationToken);
         // Force needs both values: a consent is for one commit with one set of changes.
         var response = await workerBridge.SendCommandAsync(
             WorkerHubMethods.RemoveGitWorktree,
@@ -466,7 +496,8 @@ public sealed partial class WorkspaceFeatureOperations
                     _ => OperationStepOutcome.Unknown(
                         RemoveFeatureSteps.Worktree, $"{cause} Whether the folder was removed could not be checked.", facts),
                 };
-                await StoreStepAsync(context, row, step, lastError: step.Message, cancellationToken);
+                await StoreStepAsync(context, row, step, lastError: step.Message, cancellationToken,
+                    isWorktreeGone: left switch { WorktreeLeft.UnknownContent => true, WorktreeLeft.Worktree => false, _ => null });
                 return false;
             }
 
@@ -477,7 +508,10 @@ public sealed partial class WorkspaceFeatureOperations
         {
             var refusal = MapWorktreeRefusal(result, response.Error, repoName, row.WorktreePath, planRow);
             logger.FeatureRepositoryFailed("Remove", context.Info.WorkspaceId, context.Info.FeatureName, repoName, refusal.Message ?? refusal.ReasonCode);
-            await StoreStepAsync(context, row, refusal, lastError: refusal.Message, cancellationToken);
+            await StoreStepAsync(
+                context, row, refusal, lastError: refusal.Message, cancellationToken,
+                // Files that are left after a refusal: the folder is not a worktree any more, whatever is in it.
+                isWorktreeGone: result?.ResidueRemaining == true || refusal.ReasonCode == OperationReasonCodes.DisconnectedFolder);
             return false;
         }
 
@@ -494,6 +528,8 @@ public sealed partial class WorkspaceFeatureOperations
                 : null;
         var record = context.Records[row.WorkspaceRepositoryId] with
         {
+            IsWorktreeGone = false,
+            IsWorktreeInDoubt = false,
             KeptBranchName = keptBranchName,
             ResidueRemaining = result?.ResidueRemaining ?? false,
             ResidueFileCount = result?.ResidueFileCount ?? 0,
@@ -1073,10 +1109,14 @@ public sealed partial class WorkspaceFeatureOperations
     }
 
     /// <summary>Stores the outcome of a step that left the worktree in place: the row keeps its state and gets the reason.</summary>
+    /// <param name="isWorktreeGone">Null when this step did not find out: what an earlier one found stays.</param>
     private Task StoreStepAsync(
-        RemovalContext context, WorkspaceFeatureRepository row, OperationStepOutcome step, string? lastError, CancellationToken cancellationToken)
+        RemovalContext context, WorkspaceFeatureRepository row, OperationStepOutcome step, string? lastError, CancellationToken cancellationToken,
+        bool? isWorktreeGone = null)
     {
         var record = context.Records[row.WorkspaceRepositoryId].With(step);
+        if (isWorktreeGone is { } gone)
+            record = record with { IsWorktreeGone = gone, IsWorktreeInDoubt = false };
         context.Records[row.WorkspaceRepositoryId] = record;
         return PersistRowAsync(row, record, state: null, lastError, cancellationToken);
     }

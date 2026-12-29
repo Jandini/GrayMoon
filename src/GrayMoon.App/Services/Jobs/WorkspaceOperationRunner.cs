@@ -142,6 +142,8 @@ public sealed class WorkspaceOperationRunner(ILogger<WorkspaceOperationRunner> l
             if (_closingByContextId.TryGetValue(contextId.Value, out var current) && ReferenceEquals(current, closing))
                 _closingByContextId.Remove(contextId.Value);
         }
+
+        Listeners.Tell(Changed, listener => listener(), logger);
     }
 
     /// <summary>
@@ -405,8 +407,9 @@ public sealed class WorkspaceOperationRunner(ILogger<WorkspaceOperationRunner> l
             }
 
             // A failure after a Worker command was sent and its reply lost may have changed something: Unknown, and
-            // the operation needs recovery (contract section 6). A user's cancel keeps its own classification.
-            if (report.Status == OperationOutcomeStatus.Failed && created.ReplyLost)
+            // the operation needs recovery (contract section 6). A user's cancel keeps its own classification. An intent that
+            // is safe to repeat needs none: the next call settles what the lost command did.
+            if (report.Status == OperationOutcomeStatus.Failed && created.ReplyLost && !created.Descriptor.IsSafeToRepeat)
                 report = report with { Status = OperationOutcomeStatus.Unknown };
 
             try

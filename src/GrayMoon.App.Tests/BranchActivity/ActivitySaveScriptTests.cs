@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>A listed file that is saved again: a ring around its dot, and the camera that follows goes to what was saved in the last seconds.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivitySaveScriptTests
 {
     [Fact]

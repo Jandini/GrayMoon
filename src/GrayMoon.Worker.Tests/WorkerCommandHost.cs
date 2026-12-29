@@ -27,6 +27,9 @@ internal sealed class WorkerCommandHost : IDisposable
 {
     private readonly ServiceProvider _services;
 
+    /// <summary>The connector token of every repository, or null when GrayMoon has none.</summary>
+    public string? Token { get; set; } = "not-a-real-token";
+
     public WorkerCommandHost(string? codeGraphExecutable = null)
     {
         var configuration = new ConfigurationBuilder().Build();
@@ -41,7 +44,7 @@ internal sealed class WorkerCommandHost : IDisposable
 
         services.AddSingleton<IHostApplicationLifetime, Lifetime>();
         services.AddSingleton<IHubConnectionProvider, DisconnectedHubProvider>();
-        services.AddSingleton<IWorkerTokenProvider, LocalToken>();
+        services.AddSingleton<IWorkerTokenProvider>(new LocalToken(this));
         services.AddSingleton<IWorkspaceCapabilityProvider>(new FakeWorkspaceCapabilityProvider(RepositoryOperationCapabilities.LegacyFullEnrichment));
         services.AddSingleton<IAiCliExecutableLocator, NoAiProgram>();
         services.AddSingleton(provider => new CodeGraphCli(
@@ -130,9 +133,9 @@ internal sealed class WorkerCommandHost : IDisposable
     }
 
     /// <summary>Commands that push ask for a token first. The remotes of the tests are folders, so nobody reads it.</summary>
-    private sealed class LocalToken : IWorkerTokenProvider
+    private sealed class LocalToken(WorkerCommandHost host) : IWorkerTokenProvider
     {
-        public Task<string?> GetTokenForRepositoryAsync(int repositoryId, CancellationToken cancellationToken) => Task.FromResult<string?>("not-a-real-token");
+        public Task<string?> GetTokenForRepositoryAsync(int repositoryId, CancellationToken cancellationToken) => Task.FromResult(host.Token);
 
         public void InvalidateByConnectorId(int connectorId)
         {

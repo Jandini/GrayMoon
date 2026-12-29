@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
+using GrayMoon.Abstractions.Worker;
 using GrayMoon.Common;
 using GrayMoon.Common.Git;
 using GrayMoon.Worker.Abstractions;
@@ -30,6 +31,18 @@ public sealed class GitWorktreeService(
 
     /// <summary>The creates that run right now, with the path of the worktree each one writes. The task ends with the create.</summary>
     private readonly ConcurrentDictionary<TaskCompletionSource, string> _runningCreates = new();
+
+    /// <summary>One create at a time for each worktree path, see <see cref="CreateWorktreeAsync"/>.</summary>
+    private readonly CreateTurns _createTurns = new();
+
+    /// <summary>
+    /// How often a create that waits for another one says so. The App gives up on a command that sends no line for
+    /// <c>WorkerBridge:CommandTimeoutSeconds</c> (240 by default), and the create it waits for has no upper limit.
+    /// </summary>
+    internal TimeSpan CreateWaitReportInterval { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>The worktree paths that a create holds or waits for.</summary>
+    internal int CreateTurnCount => _createTurns.Count;
 
     private static readonly char[] PathSeparators = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
     private static readonly int[] ResidueDeleteRetryDelaysMs = [200, 400, 800, 1600, 3200];
@@ -68,13 +81,13 @@ public sealed class GitWorktreeService(
         string worktreePath,
         string? branchName,
         string baseCommitSha,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool requireBranchAtBase = false)
     {
         if (string.IsNullOrWhiteSpace(mainRepositoryPath) || !Directory.Exists(mainRepositoryPath))
             return (false, null, false, "RepositoryNotFound", "Repository not found.");
         if (string.IsNullOrWhiteSpace(worktreePath))
             return (false, null, false, "InvalidWorktreePath", "worktreePath is required.");
-        var detach = string.IsNullOrWhiteSpace(branchName);
         if (string.IsNullOrWhiteSpace(baseCommitSha))
             return (false, null, false, "InvalidBaseCommit", "baseCommitSha is required.");
 
@@ -88,6 +101,26 @@ public sealed class GitWorktreeService(
             return (false, null, false, "InvalidWorktreePath", ex.Message);
         }
 
+        // The App repeats a create whose answer it lost, and the first one can still be writing the files. To the checks below
+        // it looks like one that was cut off, so they would stop it and delete its files. The repeat takes what it leaves.
+        using var turn = await _createTurns.TakeAsync(
+            RepositoryPathKey.Normalize(canonicalWorktreePath),
+            CreateWaitReportInterval,
+            () => CommandLineStreamAmbient.Current.Value?.Invoke(new CommandLineStreamEvent(
+                WorkerCommandStreamKind.Stdout, $"Waiting for the create of '{canonicalWorktreePath}' that still runs...\n")),
+            ct);
+        return await CreateWorktreeInTurnAsync(mainRepositoryPath, canonicalWorktreePath, branchName, baseCommitSha, requireBranchAtBase, ct);
+    }
+
+    private async Task<(bool Success, GitWorktreeInfo? Worktree, bool AlreadyExisted, string? ErrorCode, string? ErrorMessage)> CreateWorktreeInTurnAsync(
+        string mainRepositoryPath,
+        string canonicalWorktreePath,
+        string? branchName,
+        string baseCommitSha,
+        bool requireBranchAtBase,
+        CancellationToken ct)
+    {
+        var detach = string.IsNullOrWhiteSpace(branchName);
         var timingStartedAt = Stopwatch.GetTimestamp();
         var (listOk, worktrees, listCode, listError) = await ListWorktreesAsync(mainRepositoryPath, ct);
         if (!listOk)
@@ -109,6 +142,16 @@ public sealed class GitWorktreeService(
             {
                 return (false, existingAtPath, false, "WorktreePathConflict",
                     $"Path already hosts a worktree on branch '{existingAtPath.BranchName ?? "(detached)"}'.");
+            }
+
+            // Only this entry lets a branch that exists be taken over; every other one is refused below, whatever its commit.
+            if (requireBranchAtBase && !detach
+                && await GetRevisionShaAsync(mainRepositoryPath, $"refs/heads/{branchName}", ct) is { } tip
+                && !string.Equals(tip, baseCommitSha, StringComparison.OrdinalIgnoreCase))
+            {
+                return (false, existingAtPath, false, CreateGitWorktreeErrorCodes.BranchNotAtBase,
+                    $"Branch '{branchName}' in '{mainRepositoryPath}' is at {tip}, not at {baseCommitSha} where this repository joins the Feature. "
+                    + "Nothing was changed. Keep its commits on another branch and set it back to that commit. Then try again.");
             }
 
             var (state, stateError) = await ReadCreateStateAsync(mainRepositoryPath, canonicalWorktreePath, ct);
@@ -275,12 +318,24 @@ public sealed class GitWorktreeService(
         var addStartedAt = Stopwatch.GetTimestamp();
         // A removal that outwaits its grace period cancels the lease; the add then stops instead of racing the delete.
         using var addCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, addLease.Yield);
-        var (exitCode, stdout, stderr) = await runner.RunAsync(
-            "git",
-            addArgs,
-            mainRepositoryPath,
-            null,
-            addCancellation.Token);
+        int exitCode;
+        string? stdout;
+        string? stderr;
+        try
+        {
+            (exitCode, stdout, stderr) = await runner.RunAsync(
+                "git",
+                addArgs,
+                mainRepositoryPath,
+                null,
+                addCancellation.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            await UndoAddAsync();
+            throw;
+        }
+
         var addMs = (long)Stopwatch.GetElapsedTime(addStartedAt).TotalMilliseconds;
 
         if (exitCode != 0)
@@ -289,7 +344,10 @@ public sealed class GitWorktreeService(
             logger.LogError(
                 "Git worktree add failed for {RepoPath}. Branch={Branch}, Path={WorktreePath}, ExitCode={ExitCode}",
                 mainRepositoryPath, branchName, canonicalWorktreePath, exitCode);
-            return (false, null, false, "GitFailed", error);
+            var leftError = await UndoAddAsync();
+            return (false, null, false, "GitFailed", leftError == null
+                ? error
+                : $"{error} Removing what git had created before that failed too ({leftError}).");
         }
 
         // From here on the folder is a live worktree. The marker of a removed Feature that had this path, or a folder above it,
@@ -372,6 +430,48 @@ public sealed class GitWorktreeService(
         async Task<string?> UndoAsync() => useExistingBranch
             ? null
             : await RemoveUnfilledWorktreeAsync(mainRepositoryPath, canonicalWorktreePath, branchName, baseCommitSha);
+
+        async Task<string?> UndoAddAsync()
+        {
+            if (useExistingBranch)
+                return null;
+            // Given back first: the removal claims the folder for itself.
+            addLease.Dispose();
+            return await RemoveWhatAddLeftAsync(mainRepositoryPath, canonicalWorktreePath, branchName, baseCommitSha);
+        }
+    }
+
+    /// <summary>
+    /// Undoes a <c>git worktree add</c> that failed or was killed. Git makes the branch first and registers the worktree after
+    /// that, so either can be there without the rest, and a branch that belongs to no worktree refuses every later create of
+    /// that name. The branch did not exist right before the add, and it goes only while it is at the base commit and no worktree
+    /// uses it. Runs uncancellable, since it also runs after a cancellation. Returns null on success, else what failed.
+    /// </summary>
+    private async Task<string?> RemoveWhatAddLeftAsync(string mainRepositoryPath, string worktreePath, string? createdBranch, string baseCommitSha)
+    {
+        string? error;
+        try
+        {
+            var (listOk, worktrees, _, listError) = await ListWorktreesAsync(mainRepositoryPath, CancellationToken.None);
+            if (!listOk)
+                error = listError ?? "The worktrees could not be read.";
+            else if (GitWorktreeOccupancy.FindByPath(worktrees, worktreePath) is not null)
+                error = await RemoveUnfinishedExistingWorktreeAsync(mainRepositoryPath, worktreePath, createdBranch, baseCommitSha, CancellationToken.None);
+            else
+                error = string.IsNullOrWhiteSpace(createdBranch)
+                    ? null
+                    : await DeleteBranchAtBaseAsync(mainRepositoryPath, createdBranch, baseCommitSha, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+
+        if (error is null)
+            logger.LogInformation("Nothing is left of the worktree add at {WorktreePath} (branch {Branch})", worktreePath, createdBranch ?? "(detached)");
+        else
+            logger.LogError("Could not remove what the worktree add left at {WorktreePath} (branch {Branch}): {Error}", worktreePath, createdBranch ?? "(detached)", error);
+        return error;
     }
 
     /// <summary>
@@ -1187,15 +1287,17 @@ public sealed class GitWorktreeService(
             return (false, false, "CannotRemovePrimary", "Cannot remove the primary repository worktree.", WorktreeResidueResult.None);
         }
 
-        // A forced removal discards what the user reviewed. A worktree that is on another commit since then (new
-        // commits, a checkout) is not what was reviewed, and is kept. The commit is the one of the inventory just read.
-        if (force
-            && !string.IsNullOrWhiteSpace(expectedHeadSha)
+        // A forced removal discards what the user reviewed, and an unforced one that names a commit is for a worktree
+        // without work of its own. A worktree that is on another commit since then (new commits, a checkout) is neither,
+        // and is kept. The commit is the one of the inventory just read.
+        if (!string.IsNullOrWhiteSpace(expectedHeadSha)
             && !string.Equals(existing.HeadSha, expectedHeadSha.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             return (
                 false, false, WorktreeRemovalErrorCodes.ChangedSinceReview,
-                "The folder is on another commit than when its changes were reviewed, so nothing was discarded.",
+                force
+                    ? "The folder is on another commit than when its changes were reviewed, so nothing was discarded."
+                    : "The folder is on another commit than expected, so it was kept.",
                 WorktreeResidueResult.None);
         }
 
@@ -2165,9 +2267,9 @@ public sealed class GitWorktreeService(
         // even though those commits stay reachable from the parent branch and are never actually
         // lost. Falls back to the repository's true default branch when no divergence base was
         // recorded, or it no longer resolves to an existing ref.
-        var (aheadOfDefaultCompareRef, compareRefExists) = await ResolveAheadOfDefaultCompareRefAsync(canonicalWorktreePath, defaultBranch, ct);
+        var aheadOfDefaultCompareRefs = await ResolveAheadOfDefaultCompareRefsAsync(canonicalWorktreePath, branch, defaultBranch, ct);
 
-        var aheadOfDefault = await ProbeAheadOfDefaultAsync(canonicalWorktreePath, aheadOfDefaultCompareRef, compareRefExists, ct);
+        var aheadOfDefault = await ProbeAheadOfDefaultForRefAsync(canonicalWorktreePath, aheadOfDefaultCompareRefs, "HEAD", ct);
 
         bool? featureBranchExists = null;
         string? featureBranchSha = null;
@@ -2193,8 +2295,9 @@ public sealed class GitWorktreeService(
             featureBranchExists = featureBranchSha != null;
             if (featureBranchExists == true)
             {
+                var featureCompareRefs = await ResolveAheadOfDefaultCompareRefsAsync(canonicalWorktreePath, featureBranch, defaultBranch, ct);
                 featureBranchAheadOfDefault = await ProbeAheadOfDefaultForRefAsync(
-                    canonicalWorktreePath, aheadOfDefaultCompareRef, compareRefExists, $"refs/heads/{featureBranch}", ct);
+                    canonicalWorktreePath, featureCompareRefs, $"refs/heads/{featureBranch}", ct);
                 var (featureUpstreamKnown, featureAhead) = await ProbeFeatureBranchUpstreamCountAsync(
                     canonicalWorktreePath, featureBranch, ct);
                 featureBranchHasUpstream = featureUpstreamKnown;
@@ -2301,45 +2404,34 @@ public sealed class GitWorktreeService(
     }
 
     /// <summary>
-    /// Resolves the ref to count "ahead of default" against: this worktree's own persisted
-    /// divergence base (<see cref="IGitRepositoryReader.GetDivergenceBaseBranchAsync"/>, the Feature's actual parent
-    /// branch) when one was recorded and still exists - checked as a local branch name first since a
-    /// parent that is itself an unmerged, unpushed Feature branch never has an <c>origin/</c> ref -
-    /// falling back to <see cref="OriginDefaultRef.ToOriginBranchRef"/> of <paramref name="defaultBranch"/> otherwise
-    /// (same resolution order as <see cref="ResolveNoUpstreamCompareRefAsync"/>/GetCommitCountsCommand).
+    /// The refs to count "ahead of default" of <paramref name="branch"/> (null on a detached HEAD) against: those of the worktree's own parent branch
+    /// (<see cref="IGitRepositoryReader.GetParentBranchRefsAsync"/>, the rule the commit counts use too), or
+    /// <see cref="OriginDefaultRef.ToOriginBranchRef"/> of <paramref name="defaultBranch"/> when there are none.
+    /// Empty when that does not exist here either, null when git could not say which refs exist.
     /// </summary>
-    /// <returns>The ref, and whether it was already found to exist here (the default-branch fallback is not checked).</returns>
-    private async Task<(string? Ref, bool Exists)> ResolveAheadOfDefaultCompareRefAsync(string repoPath, string? defaultBranch, CancellationToken ct)
+    private async Task<IReadOnlyList<string>?> ResolveAheadOfDefaultCompareRefsAsync(string repoPath, string? branch, string? defaultBranch, CancellationToken ct)
     {
-        var divergenceBase = await reader.GetDivergenceBaseBranchAsync(repoPath, ct);
-        if (!string.IsNullOrWhiteSpace(divergenceBase))
-        {
-            var local = divergenceBase.Trim();
-            if (local.StartsWith("origin/", StringComparison.OrdinalIgnoreCase))
-                local = local["origin/".Length..];
-            if (await reader.RefExistsAsync(repoPath, local, ct))
-                return (local, true);
+        var parentRefs = await reader.GetParentBranchRefsAsync(repoPath, branch, ct);
+        if (parentRefs is not { Count: 0 })
+            return parentRefs;
 
-            var originRef = $"origin/{local}";
-            if (await reader.RefExistsAsync(repoPath, originRef, ct))
-                return (originRef, true);
-        }
-
-        return (OriginDefaultRef.ToOriginBranchRef(defaultBranch), false);
+        return OriginDefaultRef.ToOriginBranchRef(defaultBranch) is { } defaultRef && await reader.RefExistsAsync(repoPath, defaultRef, ct)
+            ? [defaultRef]
+            : [];
     }
 
     /// <summary>
-    /// Like <see cref="ProbeAheadOfDefaultAsync"/> but against an arbitrary ref instead of always
-    /// HEAD, so a Feature branch can be judged without checking it out (09 SB-2, plan unit I1).
+    /// The commits of <paramref name="tip"/> (HEAD, or a Feature branch that is not checked out) that are on none of
+    /// <paramref name="compareRefs"/>. Null when there is nothing to compare with or git fails.
     /// </summary>
-    private async Task<int?> ProbeAheadOfDefaultForRefAsync(string repoPath, string? defaultRef, bool defaultRefExists, string compareRef, CancellationToken ct)
+    private async Task<int?> ProbeAheadOfDefaultForRefAsync(string repoPath, IReadOnlyList<string>? compareRefs, string tip, CancellationToken ct)
     {
-        if (defaultRef == null || (!defaultRefExists && !await reader.RefExistsAsync(repoPath, defaultRef, ct)))
+        if (compareRefs is null or { Count: 0 })
             return null;
 
         var (exitCode, stdout, stderr) = await runner.RunAsync(
             "git",
-            ["rev-list", "--count", "--end-of-options", $"{defaultRef}..{compareRef}"],
+            ParentBranchRefs.CountArguments(tip, compareRefs),
             repoPath,
             null,
             ct,
@@ -2513,27 +2605,70 @@ public sealed class GitWorktreeService(
             entries);
     }
 
-    private async Task<int?> ProbeAheadOfDefaultAsync(string repoPath, string? defaultRef, bool defaultRefExists, CancellationToken ct)
+    /// <summary>One turn at a time for each path. A path is known only while somebody holds its turn or waits for it.</summary>
+    private sealed class CreateTurns
     {
-        if (defaultRef == null || (!defaultRefExists && !await reader.RefExistsAsync(repoPath, defaultRef, ct)))
-            return null;
+        private readonly Dictionary<string, Turn> _turns = new(StringComparer.OrdinalIgnoreCase);
 
-        var (exitCode, stdout, stderr) = await runner.RunAsync(
-            "git",
-            ["rev-list", "--count", "--end-of-options", $"{defaultRef}..HEAD"],
-            repoPath,
-            null,
-            ct,
-            GitLockIntent.Read,
-            streamStderrAsStdout: true,
-            mirrorFailureOutputAsStderr: false);
-        if (exitCode != 0)
+        public int Count
         {
-            logger.LogWarning("Git rev-list (InspectWorktree ahead of default) failed for {RepoPath}. ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}", repoPath, exitCode, stdout, stderr);
-            return null;
+            get
+            {
+                lock (_turns)
+                    return _turns.Count;
+            }
         }
 
-        return int.TryParse((stdout ?? "").Trim(), out var count) ? count : (int?)null;
+        /// <param name="reportWait">Called each time <paramref name="reportInterval"/> has passed and the turn is not free yet.</param>
+        public async Task<IDisposable> TakeAsync(string path, TimeSpan reportInterval, Action reportWait, CancellationToken ct)
+        {
+            Turn? turn;
+            lock (_turns)
+            {
+                if (!_turns.TryGetValue(path, out turn))
+                    _turns[path] = turn = new Turn();
+                turn.Users++;
+            }
+
+            try
+            {
+                while (!await turn.Free.WaitAsync(reportInterval, ct))
+                    reportWait();
+            }
+            catch
+            {
+                Leave(path, turn);
+                throw;
+            }
+
+            return new Held(this, path, turn);
+        }
+
+        /// <summary>Counted under the lock that hands out the turn, so nobody can get one that is being forgotten.</summary>
+        private void Leave(string path, Turn turn)
+        {
+            lock (_turns)
+            {
+                if (--turn.Users == 0)
+                    _turns.Remove(path);
+            }
+        }
+
+        private sealed class Turn
+        {
+            public SemaphoreSlim Free { get; } = new(1, 1);
+
+            public int Users { get; set; }
+        }
+
+        private sealed class Held(CreateTurns turns, string path, Turn turn) : IDisposable
+        {
+            public void Dispose()
+            {
+                turn.Free.Release();
+                turns.Leave(path, turn);
+            }
+        }
     }
 
     private sealed class RunningCreate : IDisposable

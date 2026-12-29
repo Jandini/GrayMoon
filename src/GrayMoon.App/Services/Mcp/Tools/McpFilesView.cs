@@ -26,10 +26,7 @@ public sealed class McpFilesView(
         // The view names paths a caller goes on to work with, so a repository that is not in the context stops it.
         var notFound = repositoryIds?.Except(rows.Select(r => r.RepositoryId)).ToList() ?? [];
         if (notFound.Count > 0)
-        {
-            return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments,
-                $"Not in this context: {string.Join(", ", notFound)}.", new { repositoryIds = notFound });
-        }
+            return await reads.RefuseMissingAsync(context, notFound, "", cancellationToken);
 
         var refreshed = false;
         if (call.Arguments.BoolOrNull("refresh") == true)

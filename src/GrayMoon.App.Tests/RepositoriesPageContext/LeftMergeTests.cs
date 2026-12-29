@@ -3,6 +3,7 @@ using GrayMoon.App.Components.Modals;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application;
+using GrayMoon.Application.Features;
 using GrayMoon.Application.Workspaces;
 
 namespace GrayMoon.App.Tests.RepositoriesPageContext;
@@ -35,6 +36,29 @@ public sealed class LeftMergeTests
         Assert.Equal((title, "graymoon-api: The branch is protected."), (said.Title, said.Lines.Single().ToString()));
         Assert.EndsWith("Workspace " + page.Field<Workspace?>("workspace")!.Name, said.Text);
         Assert.Empty(page.Toasts.Toasts);
+    }
+
+    /// <summary>
+    /// Without its context the merge of a Feature was judged as one of the main checkouts, so a Feature with a repository
+    /// that needs repair could merge a single pull request.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task One_merge_is_asked_for_in_the_context_it_was_confirmed_in(bool isInFeature)
+    {
+        await using var page = await RepositoriesPageFixture.CreateAsync();
+        await page.OpenAsync();
+        var context = isInFeature ? page.Feature : await page.Ctx.GetSpecialContextIdAsync();
+        if (isInFeature)
+            await page.SelectAsync(page.Feature);
+        await page.CallAsync("OpenMergeDialogAsync", page.Field<Dictionary<int, WorkspaceRepositoryLink>>("_linkByRepoId")[page.Ctx.RepositoryId]);
+        page.PullRequests.Answers["MergeAsync"] = _ => Task.FromResult(new MergeResult(true, null));
+
+        await page.CallAsync("ExecuteMergeAsync", MergeMethod.Squash, false);
+        await page.UntilIdleAsync();
+
+        Assert.Equal([context], Assert.Single(page.PullRequests.Named("MergeAsync")).OfType<WorkspaceFeatureContextId>());
     }
 
     [Theory]

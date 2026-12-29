@@ -1,6 +1,9 @@
-﻿using GrayMoon.App.Data;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
+using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
+using ModelContextProtocol.Protocol;
 
 namespace GrayMoon.App.Services.Mcp;
 
@@ -35,7 +38,7 @@ public sealed record McpPullRequestRow(int? Number, string? State, bool? Mergeab
 
 /// <summary>
 /// The stored facts of a context's repositories, for the read tools. The special Workspace context holds every linked
-/// repository; a Feature holds the repositories of its worktrees that are not removed. A repository with no stored
+/// repository; a Feature holds its members, so not one that is still being added, needs repair or is being removed. A repository with no stored
 /// state or no stored Git status gets null there, which every tool reports as unknown, never as clean or in sync.
 /// </summary>
 public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFactory)
@@ -51,8 +54,7 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
         Dictionary<int, (bool IsReferenceSnapshot, string? BaseCommitSha)>? featureMembers = null;
         if (!context.IsWorkspace)
         {
-            featureMembers = await db.WorkspaceFeatureRepositories.AsNoTracking()
-                .Where(r => r.WorkspaceFeatureContextId == context.ContextId && r.State != WorkspaceFeatureRepositoryState.Removed)
+            featureMembers = await FeatureMembership.MemberRows(db, new WorkspaceFeatureContextId(context.ContextId))
                 .ToDictionaryAsync(r => r.WorkspaceRepositoryId, r => (r.IsReferenceSnapshot, (string?)r.BaseCommitSha), cancellationToken);
             var memberIds = featureMembers.Keys.ToList();
             links = links.Where(l => memberIds.Contains(l.WorkspaceRepositoryId));
@@ -115,6 +117,33 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
             .OrderBy(r => r.State?.DependencyLevel ?? int.MaxValue)
             .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// The repositories of the Workspace that are not members of the Feature, or those among <paramref name="repositoryIds"/>.
+    /// Empty for the main checkouts.
+    /// </summary>
+    public async Task<IReadOnlyList<McpNonMember>> LoadNonMembersAsync(McpContextRef context, IReadOnlyCollection<int>? repositoryIds, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return (await FeatureMembership.NonMembersAsync(db, context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), cancellationToken))
+            .Where(r => repositoryIds?.Contains(r.RepositoryId) ?? true)
+            .Select(r => McpNonMember.Of(r.RepositoryId, r.Reason, r.LastError))
+            .ToList();
+    }
+
+    /// <summary>
+    /// The refusal of a call that names repositories <see cref="LoadAsync"/> did not find. An id the Workspace does not have
+    /// comes first; else it says what each one is to the Feature and what to do about it.
+    /// </summary>
+    public async Task<CallToolResult> RefuseMissingAsync(McpContextRef context, IReadOnlyCollection<int> missing, string nothingDone, CancellationToken cancellationToken)
+    {
+        var nonMembers = await LoadNonMembersAsync(context, missing, cancellationToken);
+        var unknown = missing.Except(nonMembers.Select(n => n.Id)).ToList();
+        return unknown.Count == 0
+            ? McpNonMember.Refuse(nonMembers, nothingDone)
+            : McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments,
+                $"Not in this context: {string.Join(", ", unknown)}.{nothingDone}", new { repositoryIds = unknown });
     }
 
     /// <summary>The compact state of a repository the status and details tools share. Unknown facts are null and omitted.</summary>

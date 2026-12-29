@@ -1,6 +1,6 @@
 # Dependency explorer
 
-The Dependencies page answers what uses a repository, what it depends on, and why. It stops at projects: classes, methods and call graphs belong to the IDE and to CodeGraph. Everything comes from GrayMoon's own data (`WorkspaceProjectRepository`) for the selected context, and needs no code index and no Worker call.
+The Dependencies page answers what uses a repository, what it depends on, and why. It stops at projects: classes, methods and call graphs belong to the IDE and to CodeGraph. Everything comes from GrayMoon's own data (`WorkspaceProjectRepository`) for the selected context, and needs no code index and no Worker call. In a Feature it shows the repositories the Feature has, and a dependency counts only between two of them.
 
 ## Views
 

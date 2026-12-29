@@ -17,6 +17,7 @@
 @inject IConfiguration Configuration
 @inject IToastService ToastService
 @inject IFeatureRemovalQueue RemovalQueue
+@inject IWorkspaceOperationLock OperationLock
 
 <div class="btn-group position-relative workspace-feature-selector">
     <button type="button"
@@ -177,7 +178,7 @@
                             @onclick="() => SelectAsync(option)">
                         <span class="workspace-feature-selector__feature-name">@DisplayName(option)</span>
                         @{
-                            var label = FeatureSelectorPresentation.FriendlyLabel(option);
+                            var label = FeatureSelectorPresentation.FriendlyLabel(option, IsStructurallyBusy(option));
                         }
                         @if (!string.IsNullOrEmpty(label))
                         {
@@ -362,7 +363,7 @@
                                             @onclick:stopPropagation>
                                         <span class="workspace-feature-selector__feature-name">@(featureOption.FeatureName?.Trim() ?? string.Empty)</span>
                                         @{
-                                            var crossLabel = FeatureSelectorPresentation.FriendlyLabel(featureOption);
+                                            var crossLabel = FeatureSelectorPresentation.FriendlyLabel(featureOption, IsStructurallyBusy(featureOption));
                                         }
                                         @if (!string.IsNullOrEmpty(crossLabel))
                                         {
@@ -685,10 +686,12 @@
             ? (WorkspaceName?.Trim() ?? string.Empty)
             : (option.FeatureName?.Trim() ?? string.Empty);
 
-    private static string FeatureTitle(WorkspaceFeatureContextInfo option)
+    private bool IsStructurallyBusy(WorkspaceFeatureContextInfo option) => OperationLock.IsWorkspaceStructurallyBusy(option.WorkspaceId);
+
+    private string FeatureTitle(WorkspaceFeatureContextInfo option)
     {
         var name = option.FeatureName?.Trim() ?? string.Empty;
-        var label = FeatureSelectorPresentation.FriendlyLabel(option);
+        var label = FeatureSelectorPresentation.FriendlyLabel(option, IsStructurallyBusy(option));
         return string.IsNullOrEmpty(label) ? name : $"{name} {label}";
     }
 

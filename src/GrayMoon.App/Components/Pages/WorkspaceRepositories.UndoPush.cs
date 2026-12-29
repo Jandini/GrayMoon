@@ -65,6 +65,7 @@ public sealed partial class WorkspaceRepositories
                     SayFailed(confirmed, errors);
                 else if (!result.Success)
                     SayFailed(confirmed, result.Error ?? "The push was not undone.");
+                ShowSkippedRepositories(result.Skipped);
             }
             catch (OperationCanceledException)
             {

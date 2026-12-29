@@ -250,6 +250,7 @@ public class WorkspaceRepositoryLinkListQueryServiceRoleTests
         };
         db.WorkspaceFeatureContexts.Add(context);
         await db.SaveChangesAsync();
+        await FeatureMemberRows.AddAllAsync(db, context.WorkspaceFeatureContextId);
         return new WorkspaceFeatureContextId(context.WorkspaceFeatureContextId);
     }
 }

@@ -35,8 +35,8 @@ public sealed class RemoveGitWorktreeRequest
     public bool Unlock { get; set; }
 
     /// <summary>
-    /// Optional, only read together with <see cref="Force"/>: the HEAD commit the worktree had when its changes were
-    /// reviewed. A worktree that is on another commit now is kept and reported as <c>ChangedSinceReview</c>.
+    /// Optional: the HEAD commit the worktree had when its changes were reviewed, or without <see cref="Force"/> the commit
+    /// it has when it holds no work. A worktree that is on another commit now is kept and reported as <c>ChangedSinceReview</c>.
     /// </summary>
     [JsonPropertyName("expectedHeadSha")]
     public string? ExpectedHeadSha { get; set; }

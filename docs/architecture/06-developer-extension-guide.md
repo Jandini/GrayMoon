@@ -698,6 +698,14 @@ A Workspace repository can be checked out in several contexts at once (the speci
 
 When adding a context-aware overload, update every call site that already has a context in scope.
 
+**Which repositories a context has.** A Feature can lack repositories of its Workspace, so a list by `WorkspaceId` is not the list of a Feature. `FeatureMembership` answers (02, "Repositories of a context"). For a new operation:
+
+1. for many repositories, take them from `FeatureMembership.Members`, or partition them with the operation policy, which skips the others with `NotInFeature`;
+2. for one named repository, ask `FeatureMembership.RefusalAsync` (or `EvaluateAsync` of the policy) before a command is sent. `IWorkspaceContextPathResolver` throws `RepositoryNotInFeatureException` for its path; do not catch it to use another folder;
+3. a method that calls `GetWorkerArgsAsync` gets the folder of the context without a repository, so it is listed in `FeatureMembershipConventionTests` with what keeps an absent repository out;
+4. work that merges, publishes or updates the whole Feature asks `GetPublishingRefusalAsync` first;
+5. an MCP answer names a repository that is not a member with `McpNonMember`, so it carries a code and a next action.
+
 **One writer.** `WorkspaceRepositoryStateWriter` is the only code that writes per-context checkout state (branch, tag, counts, upstream, sync status), and the only code that mirrors it onto the shared link. Operation code never assigns those columns on a `WorkspaceRepositoryLink` itself, not even "just the error flag": build a `RepositoryStateSnapshot` with the probed group set (an empty snapshot plus `SyncStatusWrite.Error` marks a failure) and call `ApplyAsync` / `ApplyBatchAsync` with the context id. Reading follows the same split: `WorkspacePushService.LoadContextCheckoutsAsync` is the push-side example (link for the special Workspace, context state for a Feature, unknown when the Feature has no row). Reference tests: `WorkspacePushStrategyTests.After_a_Feature_push_the_upstream_goes_on_the_Feature_state_and_the_shared_link_is_untouched`, `CommitSyncPullStateTests.Pull_failure_in_a_Feature_marks_the_Feature_state_and_leaves_the_shared_link_alone`.
 
 Reference test: `WorkspaceRepositoryLinkListQueryServiceTests.Feature_context_sort_keyset_and_level_grouping_use_context_state_not_shared_link`.
@@ -730,7 +738,7 @@ unpreserved commits  detached HEAD on a commit no branch, remote-tracking branch
                      only when the inventory says detached); refused with or without force
 unfinished operation MERGE_HEAD, CHERRY_PICK_HEAD, rebase-merge, rebase-apply in the worktree's git directory;
                      refused without force
-changed since review with force: HEAD is another commit than expectedHeadSha, or the working tree fingerprint
+changed since review HEAD is another commit than expectedHeadSha (with and without force), or with force the working tree fingerprint
                      is not expectedWorkingTreeFingerprint; refused
 folder               no .git file, a link, an unreadable .git file, moved nearby, on a missing drive; refused
 ```
@@ -834,6 +842,8 @@ The defect-prevention rules in `AGENTS.md` are checked by tests in `GrayMoon.App
 | Change page state on the dispatcher | `JobLambdaConventionTests` | The same lambdas write `_slots`, `_linkByRepoId`, `prByRepositoryId` and `repoSyncStatus` only inside `InvokeAsync` / `SafeInvoke`. |
 | No scoped service in a singleton | `ServiceContainerConventionTests` | Builds the real container (`GrayMoonServiceRegistration.AddGrayMoonServices`) with `ValidateScopes` and `ValidateOnBuild`. |
 | Per-context state goes through the state writer | `SharedLinkWriteConventionTests` | Reads the IL of `GrayMoon.App` and lists every type that calls the `BranchName`, `CheckedOutTag`, `BranchHasUpstream`, `SyncStatus`, `OutgoingCommits`, `IncomingCommits` or `GitVersion` setter of `WorkspaceRepositoryLink`; each type and property must be in the allowed list. |
+| A Feature has only its members | `FeatureMembershipConventionTests` | Every method that calls `GetWorkerArgsAsync` is listed with the number of its calls and with what keeps a repository out that the Feature does not have. |
+| State rows only for repositories the context has | `ContextStateWriteConventionTests` | Every method that creates a `WorkspaceRepositoryContextState` row and every type that sets a checkout fact is listed. |
 | Validate every path from the App | `RequestPathValidationConventionTests` (Worker) | Every string path property of a request DTO (found by reflection) is read by a command that calls `GitRepositoryPathValidator`. Repository names need no test of their own: every command resolves the name through `WorkerRepositoryPaths.Resolve`, which throws `ArgumentException` for anything that is not one folder name. |
 | A best-effort step always reports | `BestEffortCatchConventionTests` | Every `catch` / `catch (Exception)` in the App's `Services/Workspaces`, `Services/Git`, `Services/Connectors`, `Services/Features` and `Hubs`, and in the whole Worker, logs, rethrows, or uses the exception. A filter that only lists exception types (`when (ex is IOException or ...)`) is a typed catch and is not checked. The rest of the App is not scanned. |
 | Tests do not change process-wide state | `TestProcessStateConventionTests` (Worker) | No file in a `*.Tests` project sets an environment variable or the current directory. Tests of one assembly run in parallel in one process, and a `GIT_CONFIG_*` variable set by one test fails every git process another test starts. |

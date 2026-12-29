@@ -22,6 +22,7 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
     private ExecutionState _executionState = ExecutionState.Running;
     private OperationOutcomeStatus? _outcome;
     private string? _outcomeMessage;
+    private OperationReportDetail? _outcomeDetail;
     private bool _unclassified;
     private OperationCancelRequest? _cancelRequest;
     private DateTimeOffset? _settledAt;
@@ -217,6 +218,7 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
         {
             _outcome = report.Status;
             _outcomeMessage = report.Message;
+            _outcomeDetail = report.Detail;
             _unclassified = report.Unclassified;
             _fault = fault;
             if (report.Targets is { Count: > 0 } targets)
@@ -284,6 +286,15 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
         }
     }
 
+    internal OperationReportDetail? OutcomeDetail
+    {
+        get
+        {
+            lock (_sync)
+                return _outcomeDetail;
+        }
+    }
+
     internal bool Unclassified
     {
         get
@@ -345,7 +356,8 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
                 StartedAt,
                 _settledAt,
                 _targets.ToArray(),
-                _progress);
+                _progress,
+                _outcomeDetail);
         }
     }
 

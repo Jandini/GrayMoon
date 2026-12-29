@@ -1,6 +1,7 @@
-﻿using GrayMoon.App.Data;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Worker;
+using GrayMoon.Application.Features;
 using GrayMoon.Application.Workspaces;
 using Microsoft.EntityFrameworkCore;
 using ModelContextProtocol.Protocol;
@@ -9,15 +10,18 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 
 /// <summary>
 /// The contexts of a workspace as the contexts view of <c>gm_workspace_status</c> lists them: its own checkouts first (kind workspace), then
-/// each Feature by name. A Feature counts only the repositories that are not removed; <c>removeIncomplete</c> marks
+/// each Feature by name. A Feature counts its members, the repositories a bulk operation works on; <c>removeIncomplete</c> marks
 /// one whose removal did not finish.
 /// </summary>
 internal static class McpContextList
 {
     public sealed record Item(int ContextId, string Kind, string? Name, string? State, bool? RemoveIncomplete, string? LastError, int RepositoryCount, long StateRevision);
 
-    public static async Task<IReadOnlyList<Item>> LoadAsync(AppDbContext db, int workspaceId, int linkCount, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<Item>> LoadAsync(
+        AppDbContext db, int workspaceId, int linkCount, IWorkspaceOperationLock operationLock, CancellationToken cancellationToken)
     {
+        // Asked before and after the read: a creation that starts or ends in between is one that runs, not one that failed.
+        var isStructurallyBusy = operationLock.IsWorkspaceStructurallyBusy(workspaceId);
         var contexts = await db.WorkspaceFeatureContexts.AsNoTracking()
             .Where(c => c.WorkspaceId == workspaceId)
             .Select(c => new
@@ -28,10 +32,11 @@ internal static class McpContextList
                 Name = c.WorkspaceFeature != null ? c.WorkspaceFeature.Name : null,
                 State = c.WorkspaceFeature != null ? (WorkspaceFeatureLifecycleState?)c.WorkspaceFeature.LifecycleState : null,
                 LastError = c.WorkspaceFeature != null ? c.WorkspaceFeature.LastError : null,
-                Repositories = c.FeatureRepositories.Count(r => r.State != WorkspaceFeatureRepositoryState.Removed),
-                Removing = c.FeatureRepositories.Any(r => r.State == WorkspaceFeatureRepositoryState.Removing || r.State == WorkspaceFeatureRepositoryState.Removed),
+                Repositories = c.FeatureRepositories.Count(r => r.State == WorkspaceFeatureRepositoryState.Ready),
+                Removing = c.FeatureRepositories.Any(r => r.RemovalOutcomeJson != null || r.State == WorkspaceFeatureRepositoryState.Removing || r.State == WorkspaceFeatureRepositoryState.Removed),
             })
             .ToListAsync(cancellationToken);
+        isStructurallyBusy |= operationLock.IsWorkspaceStructurallyBusy(workspaceId);
 
         return contexts
             .OrderBy(c => c.Kind == WorkspaceFeatureContextKind.Workspace ? 0 : 1)
@@ -44,6 +49,8 @@ internal static class McpContextList
                 {
                     null => null,
                     WorkspaceFeatureLifecycleState.NeedsRepair => "needs_repair",
+                    // One stored state: a creation of chosen repositories that runs, or what a failed one left.
+                    WorkspaceFeatureLifecycleState.CreatingScoped => isStructurallyBusy ? "creating" : "creation_failed",
                     var state => state.Value.ToString().ToLowerInvariant(),
                 },
                 c.Removing ? true : null,
@@ -61,7 +68,8 @@ internal static class McpContextList
 /// <list type="bullet">
 /// <item>status (default): the repositories that need attention, or all; <c>sinceRevision</c> answers "unchanged" without
 /// a list when nothing was written since. <c>repositoryIds</c> is the third selection: exactly the named repositories,
-/// clean or not, each with its full stored detail, and the ids that are not in the context as <c>notFound</c>.</item>
+/// clean or not, each with its full stored detail; <c>notInFeature</c> has those that are no member of the Feature, each with
+/// its state and next action, and <c>notFound</c> the ids the Workspace does not have.</item>
 /// <item>files: the changed files (<see cref="McpFilesView"/>).</item>
 /// <item>evidence: what a commit would contain, to write its message from (<see cref="McpEvidenceView"/>).</item>
 /// <item>dependencies: the levels and the impact of named repositories (<see cref="McpDependenciesView"/>).</item>
@@ -81,7 +89,8 @@ public sealed class WorkspaceStatusTool(
     IWorkspaceCapabilitiesResolver capabilitiesResolver,
     IWorkerBridge workerBridge,
     IDbContextFactory<AppDbContext> dbContextFactory,
-    McpEffectiveAccess effective) : IMcpTool
+    McpEffectiveAccess effective,
+    IWorkspaceOperationLock operationLock) : IMcpTool
 {
     private const int DefaultLimit = 25;
     private const int MaxLimit = 500;
@@ -196,7 +205,7 @@ public sealed class WorkspaceStatusTool(
             .Where(l => l.WorkspaceId == workspaceId && l.Role == WorkspaceRepositoryRole.Workspace)
             .Select(l => new { l.RepositoryId, Name = l.Repository!.RepositoryName, Role = "workspace" })
             .FirstOrDefaultAsync(cancellationToken);
-        var contexts = await McpContextList.LoadAsync(db, workspaceId, repositoryCount, cancellationToken);
+        var contexts = await McpContextList.LoadAsync(db, workspaceId, repositoryCount, operationLock, cancellationToken);
         var workerUnavailable = workerBridge.GetUnavailableReason();
         return McpResult.Query(McpQueryState.Matches, McpCoverage.Complete, new
         {
@@ -270,6 +279,7 @@ public sealed class WorkspaceStatusTool(
         var state = rows.Count == 0 ? McpQueryState.EmptyScope : selected.Count == 0 ? McpQueryState.NoMatch : McpQueryState.Matches;
         // The first page also says where the agent is and what it may do, so finding the context costs no extra call.
         var about = offset == 0 ? await AboutAsync(call.Caller, context, rows, cancellationToken) : null;
+        var gaps = McpFeatureGaps.Of(offset == 0 ? await reads.LoadNonMembersAsync(context, null, cancellationToken) : []);
         return McpResult.Query(state, McpCoverage.Complete, new
         {
             mcpContract = about is null ? (int?)null : McpToolContract.Version,
@@ -291,6 +301,12 @@ public sealed class WorkspaceStatusTool(
             unknownCount,
             refresh = refreshNote,
             repositories = page,
+            absentCount = gaps.AbsentCount,
+            absentRepositories = gaps.AbsentRepositories,
+            absentMoreIds = gaps.AbsentMoreIds,
+            moreNote = McpCutList.NoteFor(gaps.AbsentMoreIds),
+            addAbsentWith = gaps.AddAbsentWith,
+            unfinishedRepositories = gaps.UnfinishedRepositories,
             nextCursor = next,
         });
     }
@@ -318,13 +334,16 @@ public sealed class WorkspaceStatusTool(
 
     /// <summary>
     /// The named repositories, whatever their state: a clean one is listed like any other, one with no stored state
-    /// stays "unknown", and an id that is not in the context is reported, never dropped.
+    /// stays "unknown", and one that is not in the context is reported, never dropped: with its state and next action when the
+    /// Workspace has it.
     /// </summary>
     private async Task<CallToolResult> TargetedAsync(McpContextRef context, IReadOnlyList<int> repositoryIds, string? refreshNote, CancellationToken cancellationToken)
     {
         var rows = await reads.LoadAsync(context, repositoryIds.ToList(), cancellationToken);
         var found = rows.Select(r => r.RepositoryId).ToHashSet();
-        var notFound = repositoryIds.Where(id => !found.Contains(id)).ToList();
+        var missing = repositoryIds.Where(id => !found.Contains(id)).Distinct().ToList();
+        var nonMembers = missing.Count == 0 ? [] : await reads.LoadNonMembersAsync(context, missing, cancellationToken);
+        var notFound = missing.Except(nonMembers.Select(n => n.Id)).ToList();
         return McpResult.Query(
             rows.Count == 0 ? McpQueryState.NoMatch : McpQueryState.Matches,
             McpCoverage.Complete,
@@ -336,6 +355,7 @@ public sealed class WorkspaceStatusTool(
                 unknownCount = rows.Count(r => r.State is null || r.Changes is null),
                 refresh = refreshNote,
                 repositories = rows.Select(r => McpContextReads.Project(r) with { Details = McpContextReads.Details(r) }),
+                notInFeature = nonMembers.Count == 0 ? null : nonMembers,
                 notFound = notFound.Count == 0 ? null : notFound,
             });
     }

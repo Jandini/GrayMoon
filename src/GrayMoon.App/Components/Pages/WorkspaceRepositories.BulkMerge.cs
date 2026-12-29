@@ -492,7 +492,7 @@ public sealed partial class WorkspaceRepositories
                     IReadOnlyList<MergePullRequestResult> results = Array.Empty<MergePullRequestResult>();
                     try
                     {
-                        results = await PullRequestOperations.MergeManyAsync(WorkspaceId, requests, progress, ct);
+                        results = await PullRequestOperations.MergeManyAsync(WorkspaceId, requests, progress, ct, jobContextId);
                         ApplyAlso(() =>
                         {
                             foreach (var result in results)

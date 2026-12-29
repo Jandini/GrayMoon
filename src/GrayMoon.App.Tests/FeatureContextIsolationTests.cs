@@ -413,7 +413,11 @@ public sealed class FeatureContextIsolationTests
         });
         WorkspaceFeatureContextId feature;
         await using (var seedScope = ctx.CreateScope())
-            feature = await CreateFeatureContextAsync(seedScope.ServiceProvider.GetRequiredService<AppDbContext>(), ctx.WorkspaceId, "feat-type");
+        {
+            var db = seedScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            feature = await CreateFeatureContextAsync(db, ctx.WorkspaceId, "feat-type");
+            await WorkspaceRoleTestHelpers.AddFeatureRowAsync(db, feature, ctx.WorkspaceRepositoryId, @"C:\wt\feat-type\graymoon-api");
+        }
 
         await using (var scope = ctx.CreateScope())
         {

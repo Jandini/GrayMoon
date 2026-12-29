@@ -4,6 +4,7 @@ using GrayMoon.App.Tests.Conventions;
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary><c>activity-state.js</c>: what is remembered between visits, and what becomes of it when it is damaged or the history changed.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityStateScriptTests
 {
     internal static ActivityScripts Scripts() => PlaybackScripts.Create()

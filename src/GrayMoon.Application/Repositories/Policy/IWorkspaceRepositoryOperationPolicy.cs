@@ -31,7 +31,7 @@ public static class RepositorySubjectSources
 /// </summary>
 public interface IWorkspaceRepositoryOperationPolicy
 {
-    /// <summary>The subject of every repository of the Workspace, by repository id.</summary>
+    /// <summary>The subject of every repository of the context, by repository id: every repository of the Workspace, or the members of a Feature.</summary>
     Task<IReadOnlyDictionary<int, RepositoryPolicySubject>> GetSubjectsAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
@@ -40,7 +40,9 @@ public interface IWorkspaceRepositoryOperationPolicy
 
     /// <summary>
     /// Splits the candidates of a bulk operation. <paramref name="repositoryIds"/> null means every repository of
-    /// the Workspace. Ids that are not in the Workspace are dropped.
+    /// the context. Ids that are not in the Workspace are dropped. A repository that is not a member of the Feature is never
+    /// eligible: it is skipped with <see cref="RepositoryOperationReason.NotInFeature"/> when the caller asked for it or when
+    /// it has a row there, and not mentioned otherwise.
     /// </summary>
     Task<RepositoryEligibility> PartitionAsync(
         int workspaceId,
@@ -52,7 +54,8 @@ public interface IWorkspaceRepositoryOperationPolicy
 
     /// <summary>
     /// Decides one operation the user asked for on one repository. A repository that is not in the Workspace has
-    /// no state to object with and is allowed; the caller reports the missing repository itself.
+    /// no state to object with and is allowed; the caller reports the missing repository itself. One that is not a member of
+    /// the Feature is refused with <see cref="RepositoryOperationReason.NotInFeature"/>.
     /// </summary>
     Task<RepositoryOperationDecision> EvaluateAsync(
         int workspaceId,
@@ -61,4 +64,10 @@ public interface IWorkspaceRepositoryOperationPolicy
         int repositoryId,
         RepositorySubjectSource source = RepositorySubjectSource.Context,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Why the Feature cannot be merged, published or updated now, or null: a member lost its worktree and can hold work, so
+    /// the operation is refused and not narrowed to the others. The text names each such repository and what to do.
+    /// </summary>
+    Task<string?> GetPublishingRefusalAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default);
 }

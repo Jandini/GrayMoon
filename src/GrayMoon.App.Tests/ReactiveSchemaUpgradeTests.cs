@@ -39,7 +39,8 @@ public sealed class ReactiveSchemaUpgradeTests
         var feature = await db.WorkspaceFeatures.AsNoTracking().SingleAsync();
         Assert.Equal((WorkspaceFeatureLifecycleState.NeedsRepair, "Interrupted while removing"), (feature.LifecycleState, feature.LastError));
         var rows = await db.WorkspaceFeatureRepositories.AsNoTracking().OrderBy(r => r.WorkspaceFeatureRepositoryId).ToListAsync();
-        Assert.Equal([WorkspaceFeatureRepositoryState.Removed, WorkspaceFeatureRepositoryState.Removing], rows.Select(r => r.State));
+        // Step 41: nothing stored what the second one was before, and no operation takes a Removing repository.
+        Assert.Equal([WorkspaceFeatureRepositoryState.Removed, WorkspaceFeatureRepositoryState.NeedsRepair], rows.Select(r => r.State));
         Assert.Equal([@"C:\features\feat\api", @"C:\features\feat\web"], rows.Select(r => r.WorktreePath));
         Assert.All(rows, r => Assert.Null(r.RemovalOutcomeJson));
         var state = await db.WorkspaceRepositoryContextStates.AsNoTracking()
@@ -50,7 +51,7 @@ public sealed class ReactiveSchemaUpgradeTests
         Assert.Null(state.EffectiveVersionEvidenceKey);
 
         // The upgraded database takes what the new code writes.
-        var tracked = await db.WorkspaceFeatureRepositories.SingleAsync(r => r.State == WorkspaceFeatureRepositoryState.Removing);
+        var tracked = await db.WorkspaceFeatureRepositories.SingleAsync(r => r.State == WorkspaceFeatureRepositoryState.NeedsRepair);
         tracked.RemovalOutcomeJson = """{"worktree":"Blocked"}""";
         var trackedState = await db.WorkspaceRepositoryContextStates.SingleAsync(s => s.WorkspaceRepositoryContextStateId == state.WorkspaceRepositoryContextStateId);
         trackedState.EffectiveVersionEvidenceKey = "0123456789ABCDEF0123456789ABCDEF";

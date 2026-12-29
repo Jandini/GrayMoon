@@ -1,5 +1,7 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
+using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Repositories;
@@ -36,7 +38,7 @@ public sealed partial class WorkspaceProjectRepository
         await PersistRepositoryDependencyLevelAndDependenciesAsync(workspaceId, workspaceFeatureContextId, workspaceProjects, uniqueEdges, cancellationToken);
     }
 
-    /// <summary>Computes dependency level and dependency count per repo for the given context and persists them onto <see cref="WorkspaceRepositoryContextState"/> (and, for the special Workspace context, onto <see cref="WorkspaceRepositoryLink"/> as well). Merges project-derived repo edges with file-config repo edges (version pattern tokens).</summary>
+    /// <summary>Computes dependency level and dependency count per member of the given context (<see cref="FeatureMembership.Members"/>) and persists them onto <see cref="WorkspaceRepositoryContextState"/> (and, for the special Workspace context, onto <see cref="WorkspaceRepositoryLink"/> as well). Merges project-derived repo edges with file-config repo edges (version pattern tokens).</summary>
     private async Task PersistRepositoryDependencyLevelAndDependenciesAsync(
         int workspaceId,
         int workspaceFeatureContextId,
@@ -50,9 +52,8 @@ public sealed partial class WorkspaceProjectRepository
             .Select(c => c.Kind == WorkspaceFeatureContextKind.Workspace)
             .FirstOrDefaultAsync(cancellationToken);
 
-        var links = await dbContext.WorkspaceRepositories
+        var links = await FeatureMembership.Members(dbContext, new WorkspaceFeatureContextId(workspaceFeatureContextId)).AsTracking()
             .Include(wr => wr.Repository)
-            .Where(wr => wr.WorkspaceId == workspaceId)
             .ToListAsync(cancellationToken);
         if (links.Count == 0) return;
 

@@ -285,7 +285,7 @@ public sealed class AiOperationsControls : IDisposable
         var contextIds = authorizations.Select(a => a.ContextId).Distinct().ToList();
         var repositories = (await (
                 from row in db.WorkspaceFeatureRepositories.AsNoTracking()
-                where contextIds.Contains(row.WorkspaceFeatureContextId)
+                where contextIds.Contains(row.WorkspaceFeatureContextId) && row.State == WorkspaceFeatureRepositoryState.Ready
                 join link in db.WorkspaceRepositories on row.WorkspaceRepositoryId equals link.WorkspaceRepositoryId
                 from state in db.WorkspaceRepositoryContextStates
                     .Where(s => s.WorkspaceFeatureContextId == row.WorkspaceFeatureContextId && s.WorkspaceRepositoryId == row.WorkspaceRepositoryId)

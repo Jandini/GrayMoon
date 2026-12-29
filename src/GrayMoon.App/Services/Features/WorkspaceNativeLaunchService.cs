@@ -17,21 +17,19 @@ public sealed class WorkspaceNativeLaunchService(
         var root = await pathResolver.GetContextRootAsync(contextId, cancellationToken);
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var links = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(db, contextId)
             .Include(l => l.Repository)
             .Where(l => l.WorkspaceId == info.WorkspaceId)
             .ToListAsync(cancellationToken);
 
         var linkedIds = links.Where(l => l.Repository is not null).Select(l => l.WorkspaceRepositoryId).ToList();
-        var paths = await pathResolver.GetRepositoryPathsAsync(contextId, linkedIds, cancellationToken);
+        var paths = await pathResolver.GetMemberPathsAsync(contextId, linkedIds, cancellationToken);
 
         var repos = new List<NativeLaunchRepositoryPath>();
         foreach (var link in links)
         {
-            if (link.Repository is null)
+            if (link.Repository is null || !paths.TryGetValue(link.WorkspaceRepositoryId, out var path))
                 continue;
-            var path = paths[link.WorkspaceRepositoryId];
             repos.Add(new NativeLaunchRepositoryPath
             {
                 WorkspaceRepositoryId = link.WorkspaceRepositoryId,

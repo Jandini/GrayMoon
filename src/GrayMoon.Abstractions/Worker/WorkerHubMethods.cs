@@ -47,6 +47,12 @@ public static class WorkerHubMethods
     /// </summary>
     public const string PublishBranchName = "PublishBranchName";
 
+    /// <summary>
+    /// App -> Worker: the parent branch and the base commit of a repository that joins an existing Feature. Fetches one
+    /// branch and changes no checkout. A refusal is one of <see cref="ResolveFeatureBaseRefusals"/>.
+    /// </summary>
+    public const string ResolveFeatureBase = "ResolveFeatureBase";
+
     /// <summary>App → Worker: for configured .csproj version files, resolve which PackageReference Include name each version-pattern line refers to (read-only, no file writes).</summary>
     public const string ResolveGeneratedPackageReferences = "ResolveGeneratedPackageReferences";
 

@@ -33,4 +33,7 @@ internal sealed class AllowAllRepositoryOperationPolicy : IWorkspaceRepositoryOp
         RepositorySubjectSource source = RepositorySubjectSource.Context,
         CancellationToken cancellationToken = default) =>
         Task.FromResult(RepositoryOperationDecision.Allowed);
+
+    public Task<string?> GetPublishingRefusalAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<string?>(null);
 }

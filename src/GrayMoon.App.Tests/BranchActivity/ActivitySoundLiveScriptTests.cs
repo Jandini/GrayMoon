@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>The sound in Live: a small note for a save, the full voice for a commit, and an atmosphere that comes with the work and goes with it. BA-39.2, .7, .10 and .11.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivitySoundLiveScriptTests
 {
     // The score: a branch at its live end. `saves`: 'modified 1/src/a.cs'. `commit`: a step of the branch arrives.

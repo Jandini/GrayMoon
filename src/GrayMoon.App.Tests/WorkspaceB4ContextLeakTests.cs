@@ -428,6 +428,7 @@ public sealed class B4ContextLeakTestContext : IAsyncDisposable
         };
         db.WorkspaceFeatureContexts.Add(featureContext);
         await db.SaveChangesAsync();
+        await FeatureMemberRows.AddAllAsync(db, featureContext.WorkspaceFeatureContextId);
 
         WorkspaceId = workspace.WorkspaceId;
         RepoAId = repoA.RepositoryId;
@@ -484,6 +485,7 @@ public sealed class B4ContextLeakTestContext : IAsyncDisposable
             fileRepository,
             null!,
             fileVersionService,
+            null!,
             null!,
             null!);
     }

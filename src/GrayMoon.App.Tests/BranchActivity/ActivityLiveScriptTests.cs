@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>Live: the map shows where work is going on. What stands out and how, <c>activity-scene.js</c> says; what is live and where the camera goes, <c>activity-host.js</c>.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityLiveScriptTests
 {
     // The scene. `all()`: the levels of the marks of api, src/core, one, two, new, read, more, web, pages, pages/a.ts, lib.

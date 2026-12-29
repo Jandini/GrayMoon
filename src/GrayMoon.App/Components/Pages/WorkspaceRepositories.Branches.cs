@@ -252,7 +252,8 @@ public sealed partial class WorkspaceRepositories
             .Where(wr => !skipReposOnTags || !wr.IsOnTag)
             .ToList();
         var repoIds = selectedLinks.Select(wr => wr.RepositoryId).Distinct().ToList();
-        if (repoIds.Count == 0)
+        // A context without any repository is a Feature that was removed meanwhile: starting the job says so.
+        if (repoIds.Count == 0 && allLinks.Count > 0)
             return;
         var workspaceRepositoryIdsByRepositoryId = selectedLinks
             .GroupBy(wr => wr.RepositoryId)

@@ -175,8 +175,7 @@ public sealed class RepositoryStateDriftMonitor(
 
                 // An operation is changing this checkout and reports its own result: compare when it has ended. A Feature that
                 // is being removed is compared only when it is still there afterwards.
-                if (operationLock.IsWorkspaceStructurallyBusy(observation.WorkspaceId) || operationLock.IsContextBusy(observation.ContextId)
-                    || operationLock.IsContextClosing(observation.ContextId))
+                if (RepositoryStateReconciler.IsBeingChanged(operationLock, observation.WorkspaceId, observation.ContextId))
                     continue;
 
                 var stored = await ReadStoredAsync(observation, _stopping.Token);

@@ -276,6 +276,25 @@ internal sealed class Rig : IAsyncDisposable
         return link;
     }
 
+    /// <summary>Another repository, with a row in the Feature.</summary>
+    public async Task<WorkspaceRepositoryLink> AddMemberAsync(
+        WorkspaceFeatureContextId feature, string name, WorkspaceFeatureRepositoryState state = WorkspaceFeatureRepositoryState.Ready)
+    {
+        var link = await AddRepositoryAsync(name);
+        await using var db = await OpenDbAsync();
+        db.WorkspaceFeatureRepositories.Add(new WorkspaceFeatureRepository
+        {
+            WorkspaceFeatureContextId = feature.Value,
+            WorkspaceRepositoryId = link.WorkspaceRepositoryId,
+            WorktreePath = $@"C:\Users\test\.graymoon\test-ws\features\feat\{name}",
+            BaseCommitSha = "",
+            ParentBranchName = "main",
+            State = state,
+        });
+        await db.SaveChangesAsync();
+        return link;
+    }
+
     public Task<AppDbContext> OpenDbAsync() => Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
 
     public async Task<WorkspaceGitContextBranchHistory> RowAsync(WorkspaceFeatureContextId contextId)

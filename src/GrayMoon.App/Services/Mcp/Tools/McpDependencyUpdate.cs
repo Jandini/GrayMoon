@@ -59,6 +59,7 @@ public sealed class McpDependencyUpdate(McpOperations operations, IServiceScopeF
                 .Concat(repositoryErrors.OrderBy(e => e.Key).Select(e => new OperationTargetResult($"repository {e.Key}", OperationOutcomeStatus.Failed, e.Value)))
                 .Concat(levelErrors.OrderBy(e => e.Key).Select(e => new OperationTargetResult($"level {e.Key}", OperationOutcomeStatus.Failed, e.Value)))
                 .Concat(result.Skipped.Select(s => new OperationTargetResult(s.RepositoryName, OperationOutcomeStatus.Skipped, s.Message)))
+                .Concat(McpNonMember.TargetsOf(result))
                 .ToList();
             var status = result.Success && repositoryErrors.IsEmpty && levelErrors.IsEmpty ? OperationOutcomeStatus.Succeeded
                 : result.SyncedRepoIds.Count > 0 ? OperationOutcomeStatus.Partial

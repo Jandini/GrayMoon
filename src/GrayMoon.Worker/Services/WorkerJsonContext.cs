@@ -98,6 +98,8 @@ namespace GrayMoon.Worker.Services;
 [JsonSerializable(typeof(GetHeadCommitsResponse))]
 [JsonSerializable(typeof(PublishBranchNameRequest))]
 [JsonSerializable(typeof(PublishBranchNameResponse))]
+[JsonSerializable(typeof(ResolveFeatureBaseRequest))]
+[JsonSerializable(typeof(ResolveFeatureBaseResponse))]
 [JsonSerializable(typeof(ResolveGeneratedPackageReferencesRequest))]
 [JsonSerializable(typeof(ResolveGeneratedPackageReferencesResponse))]
 [JsonSerializable(typeof(UpdateBranchFromDefaultRequest))]

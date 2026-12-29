@@ -108,6 +108,7 @@ public sealed class WorkspacePrepareTool(
                 .Select(id => new OperationTargetResult(NameOf(id), OperationOutcomeStatus.Succeeded, "dependencies updated and committed")))
             .Concat(onTag.Select(name => new OperationTargetResult(name, OperationOutcomeStatus.Skipped, "On a tag; left as it is.")))
             .Concat(result.Skipped.Where(s => selected.Contains(s.RepositoryId)).Select(s => new OperationTargetResult(s.RepositoryName, OperationOutcomeStatus.Skipped, s.Message)))
+            .Concat(McpNonMember.TargetsOf(result.Update))
             .Concat(result.BranchAlreadyExisted.Select(n => new OperationTargetResult(n, OperationOutcomeStatus.Succeeded, $"{branchName} already existed and was checked out as it is.")))
             .ToList();
         var stop = levelErrors.TryGetValue(0, out var level) ? level : null;

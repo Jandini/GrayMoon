@@ -35,10 +35,7 @@ public sealed class McpEvidenceView(
             var known = (await reads.LoadAsync(context, repositoryIds, cancellationToken)).Select(r => r.RepositoryId).ToHashSet();
             var notFound = repositoryIds.Where(id => !known.Contains(id)).ToList();
             if (notFound.Count > 0)
-            {
-                return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments,
-                    $"Not in this context: {string.Join(", ", notFound)}.", new { repositoryIds = notFound });
-            }
+                return await reads.RefuseMissingAsync(context, notFound, "", cancellationToken);
         }
 
         if (!await scan.ScanAsync(context, repositoryIds, cancellationToken))

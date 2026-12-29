@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>Folders with nothing in them but one other folder are one row of the outline (<c>activity-host.js</c>).</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityOutlineChainScriptTests
 {
     private static HostScripts Host(int rows = 30) => new HostScripts("""

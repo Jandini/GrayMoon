@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models.Operations;
 using GrayMoon.App.Services.Jobs;
@@ -27,7 +28,8 @@ public sealed record OperationReceiptView(
     DateTime? CancelRequestedAt,
     DateTime AcceptedAt,
     DateTime? SettledAt,
-    string? AuthorizationId = null);
+    string? AuthorizationId = null,
+    OperationReportDetail? Detail = null);
 
 /// <summary>
 /// The durable journal of AI (MCP) operations (coordinator contract, step C). The coordinator writes a row when an MCP
@@ -50,7 +52,7 @@ public sealed class OperationJournal(
     internal const string RecoveryText =
         "GrayMoon stopped while this operation ran. What it changed is not known; check the repositories before you run it again.";
 
-    private static readonly JsonSerializerOptions TargetJson = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions TargetJson = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     /// <summary>The first write: the operation is Running and nothing has happened yet. Throws when the row cannot be written.</summary>
     public async Task RecordStartedAsync(WorkspaceOperation operation, CancellationToken cancellationToken = default)
@@ -90,7 +92,7 @@ public sealed class OperationJournal(
         row.Outcome = outcome is null ? null : (int)outcome.Value;
         row.Unclassified = operation.Unclassified;
         row.Summary = Bound(operation.OutcomeMessage, SummaryLimit);
-        row.TargetsJson = SerializeTargets(operation.Targets);
+        row.TargetsJson = SerializeResults(operation.Targets, operation.OutcomeDetail);
         if (operation.CancelRequest is { } cancel)
         {
             row.CancelOrigin = (int)cancel.Actor.Origin;
@@ -225,7 +227,9 @@ public sealed class OperationJournal(
             ? id
             : null;
 
-    private static OperationReceiptView ToView(OperationReceipt row) => new(
+    private static OperationReceiptView ToView(OperationReceipt row) => ToView(row, DeserializeResults(row.TargetsJson));
+
+    private static OperationReceiptView ToView(OperationReceipt row, StoredResults results) => new(
         new OperationId(row.OperationId),
         row.Intent,
         row.ContextId is { } c ? OperationScope.Context(row.WorkspaceId, new WorkspaceFeatureContextId(c)) : OperationScope.Structural(row.WorkspaceId),
@@ -236,26 +240,49 @@ public sealed class OperationJournal(
         row.Outcome is { } o ? (OperationOutcomeStatus)o : null,
         row.Unclassified,
         row.Summary,
-        DeserializeTargets(row.TargetsJson),
+        results.Targets,
         row.CancelOrigin is { } co ? (OperationOrigin)co : null,
         row.CancelActorLabel,
         row.CancelReason,
         row.CancelRequestedAt,
         row.AcceptedAt,
         row.SettledAt,
-        row.AuthorizationId);
+        row.AuthorizationId,
+        results.Detail);
 
-    private static string? SerializeTargets(IReadOnlyList<OperationTargetResult> targets) =>
-        targets.Count == 0
-            ? null
-            : JsonSerializer.Serialize(
-                targets.Take(TargetLimit).Select(t => t with { Target = Bound(t.Target, 200)!, Message = Bound(t.Message, TargetMessageLimit) }).ToArray(),
-                TargetJson);
+    private sealed record StoredResults(OperationTargetResult[] Targets, OperationReportDetail? Detail);
 
-    private static IReadOnlyList<OperationTargetResult> DeserializeTargets(string? json) =>
-        string.IsNullOrEmpty(json)
-            ? []
-            : JsonSerializer.Deserialize<OperationTargetResult[]>(json, TargetJson) ?? [];
+    /// <summary>
+    /// The targets as a list, or with the detail of the report as an object that holds both. Each is a format of its own: most
+    /// operations have no detail, and the rows of an earlier GrayMoon are lists.
+    /// </summary>
+    private static string? SerializeResults(IReadOnlyList<OperationTargetResult> targets, OperationReportDetail? detail)
+    {
+        if (targets.Count == 0 && detail is null)
+            return null;
+        var bounded = targets.Take(TargetLimit).Select(t => t with { Target = Bound(t.Target, 200)!, Message = Bound(t.Message, TargetMessageLimit), Detail = Bound(t.Detail) }).ToArray();
+        return detail is null
+            ? JsonSerializer.Serialize(bounded, TargetJson)
+            : JsonSerializer.Serialize(new StoredResults(bounded, detail), TargetJson);
+    }
+
+    private static StoredResults DeserializeResults(string? json) =>
+        string.IsNullOrEmpty(json) ? new StoredResults([], null)
+        : json[0] == '{' ? JsonSerializer.Deserialize<StoredResults>(json, TargetJson)!
+        : new StoredResults(JsonSerializer.Deserialize<OperationTargetResult[]>(json, TargetJson) ?? [], null);
+
+    private static OperationTargetDetail? Bound(OperationTargetDetail? detail) => detail is null ? null : detail with
+    {
+        Folder = Bound(detail.Folder, TargetMessageLimit),
+        Branch = Bound(detail.Branch, TargetMessageLimit),
+        ParentBranch = Bound(detail.ParentBranch, TargetMessageLimit),
+        BaseCommit = Bound(detail.BaseCommit, TargetMessageLimit),
+        Reason = Bound(detail.Reason, TargetMessageLimit),
+        NextAction = Bound(detail.NextAction, TargetMessageLimit),
+        UsedDefaultBranch = Bound(detail.UsedDefaultBranch, TargetMessageLimit),
+        PublishedParent = Bound(detail.PublishedParent, TargetMessageLimit),
+        UnpublishedParent = Bound(detail.UnpublishedParent, TargetMessageLimit),
+    };
 
     private static string? Bound(string? text, int limit) =>
         text is null || text.Length <= limit ? text : text[..(limit - 3)] + "...";

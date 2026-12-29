@@ -40,7 +40,8 @@ public sealed class CreateGitWorktreeCommand(IGitService git, IGitWorktreeServic
             worktreePath,
             branchName,
             baseCommitSha,
-            cancellationToken);
+            cancellationToken,
+            request.RequireBranchAtBase);
 
         var worktreeMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(worktreeStartedAt).TotalMilliseconds;
         var divergenceStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();

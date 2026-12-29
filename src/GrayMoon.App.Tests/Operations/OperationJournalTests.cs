@@ -80,6 +80,53 @@ public sealed class OperationJournalTests : IAsyncLifetime
         return await table(db).CountAsync();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_results_are_read_back_as_they_were_reported(bool withDetail)
+    {
+        OperationTargetResult[] targets =
+        [
+            new("example-api", OperationOutcomeStatus.Succeeded) { Detail = withDetail ? new OperationTargetDetail(7) { Folder = "C:/features/example/api", LocalOnlyCommits = 2 } : null },
+            new("example-web", OperationOutcomeStatus.Failed, "No worktree."),
+        ];
+        var detail = withDetail ? new OperationReportDetail("retry_same_call", new OperationFeature("C:/features/example", true)) : null;
+        var admitted = _coordinator.TryAdmit(
+            Request(Commit, OperationScope.Context(WorkspaceId, ContextA), GrantOne),
+            (_, _) => Task.FromResult(new OperationOutcomeReport(OperationOutcomeStatus.Partial, "One of two.", targets) { Detail = detail }));
+        var settled = await SettledAsync(admitted.Id!.Value);
+
+        var view = (await _journal.GetAsync(admitted.Id!.Value, CancellationToken.None))!;
+        await using var db = await _factory.CreateDbContextAsync();
+        var stored = (await db.OperationReceipts.SingleAsync()).TargetsJson!;
+
+        Assert.Equal(detail, settled!.Detail);
+        Assert.Equal(detail, view.Detail);
+        Assert.Equal(targets, view.Targets);
+        // A list is also what the rows of an earlier GrayMoon hold.
+        Assert.StartsWith(withDetail ? "{" : "[", stored);
+    }
+
+    /// <summary>Every text of the detail, so a new one is bounded too.</summary>
+    [Fact]
+    public async Task The_texts_of_a_target_detail_are_bounded_like_its_message()
+    {
+        var texts = typeof(OperationTargetDetail).GetProperties().Where(p => p.PropertyType == typeof(string)).ToList();
+        var detail = new OperationTargetDetail(7);
+        foreach (var text in texts)
+            text.SetValue(detail, new string('x', 5000));
+        var admitted = _coordinator.TryAdmit(
+            Request(Commit, OperationScope.Context(WorkspaceId, ContextA), GrantOne),
+            (_, _) => Task.FromResult(new OperationOutcomeReport(OperationOutcomeStatus.Succeeded, null, [new("example-api", OperationOutcomeStatus.Succeeded, new string('m', 5000)) { Detail = detail }])));
+        await SettledAsync(admitted.Id!.Value);
+
+        var stored = Assert.Single((await _journal.GetAsync(admitted.Id!.Value, CancellationToken.None))!.Targets);
+
+        Assert.NotEmpty(texts);
+        Assert.Equal(OperationJournal.TargetMessageLimit, stored.Message!.Length);
+        Assert.All(texts, t => Assert.Equal((t.Name, OperationJournal.TargetMessageLimit), (t.Name, ((string)t.GetValue(stored.Detail)!).Length)));
+    }
+
     [Fact]
     public async Task An_AI_operation_is_journaled_before_its_work_runs_and_settled_before_its_lock_is_released()
     {

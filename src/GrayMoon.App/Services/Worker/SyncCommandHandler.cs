@@ -346,8 +346,11 @@ public sealed class SyncCommandHandler(
         if (context is null)
             return;
 
+        // A repository that is still being added can have a row already; it says nothing about the Feature.
+        var members = FeatureMembership.Members(dbContext, contextId);
         var states = await dbContext.WorkspaceRepositoryContextStates
-            .Where(s => s.WorkspaceFeatureContextId == contextId.Value)
+            .Where(s => s.WorkspaceFeatureContextId == contextId.Value
+                && members.Any(l => l.WorkspaceRepositoryId == s.WorkspaceRepositoryId))
             .Select(s => s.SyncStatus)
             .ToListAsync();
 

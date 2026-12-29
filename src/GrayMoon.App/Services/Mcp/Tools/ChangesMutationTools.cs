@@ -66,7 +66,7 @@ internal static class McpChangesMutation
             : (null, McpResult.Refused("RepositoryRepeated", McpNextAction.FixArguments, $"Repository {duplicate.Key} is named more than once."));
     }
 
-    /// <summary>The rows of the named repositories in the context, or the refusal naming every id that is not in it.</summary>
+    /// <summary>The rows of the named repositories in the context, or the refusal naming each one that is not in it.</summary>
     public static async Task<(IReadOnlyDictionary<int, McpRepositoryRow>? Rows, CallToolResult? Refusal)> RowsAsync(
         McpContextReads reads, McpContextRef context, IReadOnlyList<int> repositoryIds, CancellationToken cancellationToken)
     {
@@ -74,8 +74,7 @@ internal static class McpChangesMutation
         var missing = repositoryIds.Where(id => !rows.ContainsKey(id)).ToList();
         return missing.Count == 0
             ? (rows, null)
-            : (null, McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments,
-                $"Not in this context: {string.Join(", ", missing)}. Nothing was changed.", new { repositoryIds = missing }));
+            : (null, await reads.RefuseMissingAsync(context, missing, " Nothing was changed.", cancellationToken));
     }
 
     /// <summary>What a commit of one repository did. <paramref name="Status"/> is Unknown when it may have committed.</summary>

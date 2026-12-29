@@ -133,6 +133,18 @@ public sealed class WorkspaceFileVersionService(
     }
 
     /// <summary>
+    /// The version files of the repositories the context has. The file of a repository that is not in the Feature is
+    /// neither checked nor written there.
+    /// </summary>
+    private async Task<List<WorkspaceFileVersionConfig>> GetMemberConfigsAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
+    {
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(dbContext, contextId, cancellationToken);
+        return (await versionConfigRepository.GetByWorkspaceIdAsync(workspaceId, cancellationToken))
+            .Where(c => c.File is null || memberIds.Contains(c.File.RepositoryId))
+            .ToList();
+    }
+
+    /// <summary>
     /// For every file in the workspace that has a version pattern configured:
     ///   1. Resolves the current version for each repo from the workspace's repository links (DB state); no GitVersion is run.
     ///   2. Calls UpdateFileVersions on the worker with those versions in the request to perform the in-place substitution.
@@ -166,7 +178,7 @@ public sealed class WorkspaceFileVersionService(
         if (workspace == null) return (0, 0, "Workspace not found.", []);
         if (!workerBridge.IsWorkerConnected) return (0, 0, "Worker is not connected.", []);
 
-        var configs = await versionConfigRepository.GetByWorkspaceIdAsync(workspaceId, cancellationToken);
+        var configs = await GetMemberConfigsAsync(workspaceId, contextId, cancellationToken);
         if (configs.Count == 0) return (0, 0, "No version configurations found. Use Configure on a file first.", []);
 
         var missingFlags = await GetMissingFlagsByFileIdAsync(workspaceId, contextId, cancellationToken);
@@ -412,7 +424,8 @@ public sealed class WorkspaceFileVersionService(
     /// Resolves all token values for the given patterns: GitVersion and branch from this context's stored state, and
     /// commit SHAs from <paramref name="commitSource"/>.
     /// GitVersion tokens get no value when <paramref name="usesRepositoryVersioning"/> is false, so they are
-    /// neither substituted nor checked - not applicable, rather than a missing version.
+    /// neither substituted nor checked - not applicable, rather than a missing version. The same holds for every token
+    /// of a repository the Feature does not have.
     /// A stored commit that is missing is reported in <see cref="TokenResolution.NotChecked"/>; it is never read from
     /// another context, the link or the Worker.
     /// </summary>
@@ -454,6 +467,7 @@ public sealed class WorkspaceFileVersionService(
         var tokenValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var notChecked = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var liveCommitRepos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(dbContext, contextId, cancellationToken);
 
         foreach (var token in tokensByKey.Values)
         {
@@ -462,6 +476,14 @@ public sealed class WorkspaceFileVersionService(
                 logger.LogWarning(
                     "No workspace repository named {RepoName}; file-version token {TokenKey} will be skipped.",
                     token.RepositoryName, token.TokenKey);
+                continue;
+            }
+
+            if (!memberIds.Contains(link.RepositoryId))
+            {
+                logger.LogDebug(
+                    "Token {TokenKey} names a repository that context {ContextId} does not have; it is not applicable and will be skipped.",
+                    token.TokenKey, contextId.Value);
                 continue;
             }
 
@@ -629,13 +651,14 @@ public sealed class WorkspaceFileVersionService(
         if (workspace == null)
             return (empty, "Workspace not found.");
 
-        var configs = await versionConfigRepository.GetByWorkspaceIdAsync(workspaceId, cancellationToken);
+        var configs = await GetMemberConfigsAsync(workspaceId, contextId, cancellationToken);
         ApplyMissingFlagOverlay(configs, await GetMissingFlagsByFileIdAsync(workspaceId, contextId, cancellationToken));
 
         var repositoryIdByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(dbContext, contextId, cancellationToken);
         foreach (var link in workspace.Repositories)
         {
-            if (!string.IsNullOrEmpty(link.Repository?.RepositoryName))
+            if (memberIds.Contains(link.RepositoryId) && !string.IsNullOrEmpty(link.Repository?.RepositoryName))
                 repositoryIdByName.TryAdd(link.Repository.RepositoryName, link.RepositoryId);
         }
 
@@ -719,19 +742,25 @@ public sealed class WorkspaceFileVersionService(
             && !deferDependencyRecompute)
             await workspaceProjectRepository.RecomputeAndPersistRepositoryDependencyStatsAsync(workspaceId, contextId.Value, cancellationToken);
 
-        var configs = await versionConfigRepository.GetByWorkspaceIdAsync(workspaceId, cancellationToken);
+        var configs = await GetMemberConfigsAsync(workspaceId, contextId, cancellationToken);
         ApplyMissingFlagOverlay(configs, await GetMissingFlagsByFileIdAsync(workspaceId, contextId, cancellationToken));
         var trackedFiles = await dbContext.WorkspaceFiles
             .Where(f => f.WorkspaceId == workspaceId)
             .ToListAsync(cancellationToken);
 
+        // A line that names a repository the Feature does not have is not applicable: it is not compared, not reported
+        // and not counted.
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(dbContext, contextId, cancellationToken);
         var nameToRepoId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var absentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var link in workspace.Repositories)
         {
             if (link.Repository != null && !string.IsNullOrEmpty(link.Repository.RepositoryName))
             {
                 var name = link.Repository.RepositoryName.Trim();
-                if (!nameToRepoId.ContainsKey(name))
+                if (!memberIds.Contains(link.RepositoryId))
+                    absentNames.Add(name);
+                else if (!nameToRepoId.ContainsKey(name))
                     nameToRepoId[name] = link.RepositoryId;
             }
         }
@@ -914,7 +943,7 @@ public sealed class WorkspaceFileVersionService(
                 {
                     foreach (var cfg in configs.Where(c => c.File is { Repository: not null } f && f.RepositoryId == repoId && f.FilePath == fileResult.FilePath))
                     {
-                        foreach (var token in ExtractTokens(cfg.VersionPattern))
+                        foreach (var token in ExtractTokens(cfg.VersionPattern).Where(t => !absentNames.Contains(t.RepositoryName)))
                             AddNotChecked(cfg.File!, token.TokenKey, fileResult.ErrorMessage);
                     }
 
@@ -1011,7 +1040,7 @@ public sealed class WorkspaceFileVersionService(
         var capabilities = await capabilitiesResolver.GetAsync(workspaceId, cancellationToken);
         if (!capabilities.UsesGeneratedPackagesFromVersionFiles) return false;
 
-        var configs = await versionConfigRepository.GetByWorkspaceIdAsync(workspaceId, cancellationToken);
+        var configs = await GetMemberConfigsAsync(workspaceId, contextId, cancellationToken);
         var missingFlags = await GetMissingFlagsByFileIdAsync(workspaceId, contextId, cancellationToken);
         ApplyMissingFlagOverlay(configs, missingFlags);
         var csprojConfigs = configs
@@ -1177,11 +1206,10 @@ public sealed class WorkspaceFileVersionService(
         var totalConfigRepos = BuildTotalFileConfigReposByDependentRepo(configs, nameToRepoId);
         var selfReferencingRepoIds = BuildSelfReferencingRepoIds(configs, nameToRepoId);
 
-        var allLinks = await dbContext.WorkspaceRepositories
-            .Where(wr => wr.WorkspaceId == workspaceId)
-            .ToListAsync(cancellationToken);
+        // Read in the transaction of the caller: a repository that left the Feature while the check ran gets no row.
+        var members = await FeatureMembership.Members(dbContext, contextId).AsTracking().ToListAsync(cancellationToken);
 
-        foreach (var link in allLinks)
+        foreach (var link in members)
         {
             var outOfDate = repoOutOfDateTokens.TryGetValue(link.RepositoryId, out var tokens) && tokens.Count > 0
                 ? tokens.Count
@@ -1422,6 +1450,12 @@ public sealed class WorkspaceFileVersionService(
 
         var workspace = await workspaceRepository.GetByIdAsync(workspaceId);
         if (workspace == null) return [];
+
+        if (await FeatureMembership.RefusalByNameAsync(dbContext, contextId, repositoryName, cancellationToken) is { } refusal)
+        {
+            logger.LogWarning("Version pattern not validated: {Reason}", refusal.Message);
+            return [];
+        }
 
         try
         {

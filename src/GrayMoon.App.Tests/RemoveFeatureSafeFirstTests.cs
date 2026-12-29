@@ -68,7 +68,7 @@ public sealed class RemoveFeatureSafeFirstTests
         // Durable: the Feature and its rows say the same after the run, from the database alone.
         var rows = await s.ReadRowsAsync();
         Assert.Equal(37, rows.Count(r => r.State == WorkspaceFeatureRepositoryState.Removed));
-        Assert.Equal(3, rows.Count(r => r.State == WorkspaceFeatureRepositoryState.Removing));
+        Assert.Equal(3, rows.Count(r => r.State == WorkspaceFeatureRepositoryState.Ready));
         Assert.All(rows, r => Assert.False(string.IsNullOrWhiteSpace(r.RemovalOutcomeJson)));
         Assert.Equal(WorkspaceFeatureLifecycleState.NeedsRepair, await s.ReadFeatureStateAsync());
     }
@@ -891,7 +891,8 @@ public sealed class RemoveFeatureSafeFirstTests
 
         var rows = await s.ReadRowsAsync();
         Assert.Equal(WorkspaceFeatureRepositoryState.Removed, rows.Single(r => r.WorktreePath == s.WorktreePath("source-00")).State);
-        Assert.Equal(WorkspaceFeatureRepositoryState.Removing, rows.Single(r => r.WorktreePath == s.WorktreePath("source-03")).State);
+        Assert.Equal(WorkspaceFeatureRepositoryState.Ready, rows.Single(r => r.WorktreePath == s.WorktreePath("source-01")).State);
+        Assert.Equal(WorkspaceFeatureRepositoryState.NeedsRepair, rows.Single(r => r.WorktreePath == s.WorktreePath("source-03")).State);
 
     }
 
@@ -971,6 +972,99 @@ public sealed class RemoveFeatureSafeFirstTests
         Assert.EndsWith($"he Feature folder {folder}{said}", result.RemoveFeatureKeptFolder?.Message, StringComparison.Ordinal);
         Assert.Equal([result.RemoveFeatureKeptFolder!.Message], result.Warnings!);
     }
+
+    [Fact]
+    public async Task A_removal_that_fails_halfway_puts_back_what_it_did_not_remove()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: false);
+        s.Worktree["source-01"] = () => throw new InvalidOperationException("The database is locked.");
+
+        var result = await s.RemoveAsync(new RemoveFeatureOptions());
+
+        Assert.False(result.Success);
+        Assert.Equal(WorkspaceFeatureRepositoryState.Removed, await StateAsync(s, "source-00"));
+        // The command was sent and nobody heard its end, so nobody knows whether this worktree is still there.
+        Assert.Equal(WorkspaceFeatureRepositoryState.NeedsRepair, await StateAsync(s, "source-01"));
+        Assert.Equal(WorkspaceFeatureLifecycleState.NeedsRepair, await s.ReadFeatureStateAsync());
+    }
+
+    /// <summary>Nothing was sent for it, so it is what it was.</summary>
+    [Fact]
+    public async Task A_repository_whose_command_was_never_sent_goes_back_to_its_state()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: false);
+        s.MaxParallel = 1;
+        s.Worktree["source-00"] = () =>
+        {
+            s.Ctx.WorkerBridge.IsWorkerConnected = false;
+            return Scenario.Refused("UncommittedChanges", "changes")();
+        };
+
+        Assert.False((await s.RemoveAsync(new RemoveFeatureOptions())).Success);
+
+        WorkerCommandCounts.Of(s.Ctx.WorkerBridge).AssertCount(WorkerHubMethods.RemoveGitWorktree, 1);
+        Assert.Equal(WorkspaceFeatureRepositoryState.Ready, await StateAsync(s, "source-00"));
+        Assert.Equal(WorkspaceFeatureRepositoryState.Ready, await StateAsync(s, "source-01"));
+    }
+
+    /// <summary>A removal of an older version that the App stop cut off, or a record nobody can read.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not json")]
+    public async Task A_refused_removal_makes_a_repository_NeedsRepair_when_nobody_knows_its_state_before(string? record)
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        await s.MutateRowAsync("source-00", r => { r.State = WorkspaceFeatureRepositoryState.Removing; r.RemovalOutcomeJson = record; });
+        s.Worktree["source-00"] = Scenario.Refused("UncommittedChanges", "changes");
+
+        Assert.False((await s.RemoveAsync(new RemoveFeatureOptions())).Success);
+
+        Assert.Equal(WorkspaceFeatureRepositoryState.NeedsRepair, await StateAsync(s, "source-00"));
+    }
+
+    /// <summary>The App stopped in the first removal. The second one still knows what the repository was before the first.</summary>
+    [Fact]
+    public async Task An_interrupted_removal_leaves_Removing_and_a_refusal_of_the_next_one_puts_the_first_state_back()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        using var shutdown = new CancellationTokenSource();
+        s.Worktree["source-00"] = () =>
+        {
+            shutdown.Cancel();
+            throw new OperationCanceledException(shutdown.Token);
+        };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s.RemoveAsync(new RemoveFeatureOptions(), shutdown.Token));
+        Assert.Equal(WorkspaceFeatureRepositoryState.Removing, await StateAsync(s, "source-00"));
+
+        s.Worktree["source-00"] = Scenario.Refused("UncommittedChanges", "changes");
+        Assert.False((await s.RemoveAsync(new RemoveFeatureOptions())).Success);
+
+        Assert.Equal(WorkspaceFeatureRepositoryState.Ready, await StateAsync(s, "source-00"));
+    }
+
+    /// <summary>Git does not know the folder any more, so no operation may work in it as in a repository of the Feature.</summary>
+    [Theory]
+    [InlineData("DisconnectedFolder")]
+    [InlineData("NestedRepository")]
+    public async Task A_folder_that_git_does_not_know_any_more_stays_as_the_removal_left_it(string errorCode)
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 1, withRoot: false);
+        s.Worktree["source-00"] = () => new WorkerCommandResponse(
+            false, new { success = false, errorCode, errorMessage = "Kept.", failureKind = errorCode, residueRemaining = true }, "Kept.");
+
+        Assert.False((await s.RemoveAsync(new RemoveFeatureOptions())).Success);
+
+        Assert.Equal(WorkspaceFeatureRepositoryState.Removing, await StateAsync(s, "source-00"));
+
+        // A second removal that finds nothing out does not forget it.
+        s.Worktree["source-00"] = Scenario.NoAnswer("The connection to the Worker was lost.");
+        s.Found["source-00"] = () => null;
+        Assert.False((await s.RemoveAsync(new RemoveFeatureOptions())).Success);
+        Assert.Equal(WorkspaceFeatureRepositoryState.Removing, await StateAsync(s, "source-00"));
+    }
+
+    private static async Task<WorkspaceFeatureRepositoryState> StateAsync(Scenario s, string repositoryName) =>
+        (await s.ReadRowsAsync()).Single(r => r.WorktreePath == s.WorktreePath(repositoryName)).State;
 
     [Fact]
     public async Task A_removal_cut_short_keeps_what_it_removed_and_the_next_one_continues_from_there()

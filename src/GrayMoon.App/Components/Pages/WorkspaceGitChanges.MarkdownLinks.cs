@@ -101,7 +101,7 @@ public sealed partial class WorkspaceGitChanges
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to open the linked markdown file {Path}", path);
-            ToastService.ShowError($"Could not open {path}.");
+            ToastService.ShowError(ex is GrayMoon.Application.Features.RepositoryNotInFeatureException ? ex.Message : $"Could not open {path}.");
         }
     }
 
@@ -121,7 +121,7 @@ public sealed partial class WorkspaceGitChanges
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to go back to the markdown file {Path}", previous.FilePath);
-            ToastService.ShowError($"Could not open {previous.FilePath}.");
+            ToastService.ShowError(ex is GrayMoon.Application.Features.RepositoryNotInFeatureException ? ex.Message : $"Could not open {previous.FilePath}.");
         }
 
         StateHasChanged();

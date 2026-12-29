@@ -25,6 +25,7 @@
 @inject IServiceScopeFactory ServiceScopeFactory
 @inject WorkspaceService WorkspaceService
 @inject IWorkspaceContextPathResolver PathResolver
+@inject Microsoft.EntityFrameworkCore.IDbContextFactory<GrayMoon.App.Data.AppDbContext> DbContextFactory
 @inject IWorkspaceCapabilitiesResolver CapabilitiesResolver
 @inject WorkspaceContextNavigationService ContextNavigation
 @inject IToastService ToastService
@@ -530,10 +531,16 @@
             var versioning = (await CapabilitiesResolver.GetAsync(WorkspaceId)).UsesRepositoryVersioning;
             if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
+            HashSet<int> memberIds;
+            await using (var db = await DbContextFactory.CreateDbContextAsync())
+                memberIds = await GrayMoon.App.Services.Features.FeatureMembership.MemberRepositoryIdsAsync(db, contextId.Value, CancellationToken.None);
+            if (!_contextBinding.IsCurrent(generation, _disposed))
+                return;
             var workerArgs = await PathResolver.GetWorkerArgsAsync(contextId.Value);
             if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
-            var list = await WorkspaceFileRepository.GetByWorkspaceIdAsync(WorkspaceId);
+            // The page shows the repositories of the context: a file of any other one has no folder to be read from.
+            var list = (await WorkspaceFileRepository.GetByWorkspaceIdAsync(WorkspaceId)).Where(f => memberIds.Contains(f.RepositoryId)).ToList();
             if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
             // Context-scoped (§7/AGENTS.md "Feature-context scoping"): IsMissingOnDisk is per-context state, not
@@ -552,7 +559,7 @@
             workspaceRepositoryName = workerArgs.WorkspaceRepositoryName;
             contextFolderName = workerArgs.WorkspaceFolderName;
             workspaceRepos = workspace.Repositories
-                .Where(r => r.Repository != null)
+                .Where(r => r.Repository != null && memberIds.Contains(r.RepositoryId))
                 .Select(r => new WorkspaceRepoItem { RepositoryId = r.RepositoryId, RepositoryName = r.Repository!.RepositoryName })
                 .ToList();
             files = list.Select(f => new WorkspaceFileDto

@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>With "This commit" the tree of the outline holds only what the shown commit changed (<c>ofCommit</c> in <c>activity-host.js</c>).</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityOutlineCommitScriptTests
 {
     private static HostScripts Host() => new HostScripts("""

@@ -4,6 +4,7 @@ using GrayMoon.Common.Git;
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>Uncommitted files on the map: each is one mark in the letter and color of its uncommitted change (<c>activity-scene.js</c>), and nothing else stands out while they are shown (<c>activity-host.js</c>).</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityUncommittedScriptTests
 {
     /// <summary>The letter that a mark has on the screen, by its style and its sign.</summary>

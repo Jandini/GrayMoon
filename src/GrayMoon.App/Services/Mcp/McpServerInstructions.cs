@@ -13,10 +13,10 @@ public static class McpServerInstructions
 {
     public const string Text =
         "GrayMoon runs Git across the repositories of a Workspace and its Features; in one, \"workspace\" or \"feature\" means all of them, not only the Workspace repository (graymoon.json). "
-        + "One gm_ call covers them all: never loop over repositories. "
+        + "One gm_ call covers them all: never loop over them. "
         + "Start with gm_workspace_status, path=your working directory; never pick another Workspace. "
         + "In one repository git may read; never run git commit or git push yourself. "
-        + "Commit, push, pull requests, CI results, merge and branches use gm_ tools. Tell the user about uncommitted changes; keep notes in .graymoon/. "
+        + "Commit, push, pull requests, CI results, merge and branches use gm_ tools. Tell the user of uncommitted changes; keep notes in .graymoon/. "
         + "Follow a receipt with gm_operation; never repeat an uncertain change. "
-        + "On a refusal, hold or missing tool, ask the user. In a Feature commit each finished step unasked if access allows; else commit, push or merge only when asked.";
+        + "On a refusal do its nextAction; on ask_user, a hold or missing tool, ask the user. In a Feature commit each finished step unasked if access allows; else commit, push or merge only when asked.";
 }

@@ -169,6 +169,26 @@ public sealed class DialogAnswerTests
         Assert.Equal("f2", rig.Field("_featureName"));
     }
 
+    /// <summary>The Feature is repaired without a repository that was being added. The dialog is the only place that says so.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_repair_that_could_not_add_a_repository_keeps_the_status_open(bool isStillAdmitting)
+    {
+        await using var rig = new Rig(typeof(FeatureStatusPanel));
+        rig.Features.Answers["RepairFeatureAsync"] = _ => Task.FromResult(new RepairFeatureResult(true, null, []) { StillAdmitting = isStillAdmitting ? ["web"] : [] });
+        rig.Features.Answers["GetFeatureStatusAsync"] = _ => Task.FromResult<FeatureStatusSnapshot?>(new("f", null, false, []));
+        var closed = 0;
+        await rig.Renderer.RenderAsync<FeatureStatusPanel>(new()
+        {
+            ["IsVisible"] = true, ["FeatureContextId"] = A, ["OnClose"] = new EventCallback(null, () => { closed++; }),
+        });
+
+        await await rig.CallAsync("RepairAsync");
+
+        Assert.Equal(isStillAdmitting ? 0 : 1, closed);
+    }
+
     private sealed class Rig : IAsyncDisposable
     {
         private readonly Type _dialog;

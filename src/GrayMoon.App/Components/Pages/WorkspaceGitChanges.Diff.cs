@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services;
@@ -304,6 +305,18 @@ public sealed partial class WorkspaceGitChanges
             if (link?.Workspace == null || link.Repository == null || contextId is null)
             {
                 _diffError = "Repository not found.";
+                return;
+            }
+
+            var refusal = await FeatureMembership.RefusalByLinkAsync(db, contextId.Value, link.WorkspaceRepositoryId, CancellationToken.None);
+            if (requestVersion != _diffRequestVersion)
+            {
+                return;
+            }
+
+            if (refusal is not null)
+            {
+                _diffError = refusal.Message;
                 return;
             }
 

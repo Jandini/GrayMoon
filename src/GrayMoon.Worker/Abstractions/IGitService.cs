@@ -39,6 +39,12 @@ public interface IGitService
     /// </summary>
     Task<(bool Success, string? ErrorMessage)> FetchMinimalAsync(string repoPath, string branchName, string? defaultBranchOriginRef, string? bearerToken, CancellationToken ct, bool skipUpstreamCheck = false);
     /// <summary>
+    /// Fetches <paramref name="branchName"/> from origin into its remote-tracking ref, and nothing else: no other branch and
+    /// no tag. False when origin has no such branch; the remote-tracking ref is then left as it is. Null, with a message,
+    /// when the fetch failed for any other reason.
+    /// </summary>
+    Task<(bool? OnOrigin, string? ErrorMessage)> FetchBranchAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct);
+    /// <summary>
     /// The unfinished merge, rebase or cherry-pick of the checkout (<see cref="Services.GitOperationInProgress"/>), or
     /// null. <c>Known</c> is false when the git directory could not be found.
     /// </summary>
@@ -127,7 +133,7 @@ public interface IGitService
     Task SetDivergenceBaseBranchAsync(string repoPath, string? divergenceBaseBranch, CancellationToken ct);
     /// <summary>Stages the given paths (relative to repo root) and creates a commit with the given message. Returns (success, committed, errorMessage). When <paramref name="skipHooks"/> is true, hooks are disabled for add and commit (orchestrated flows such as dependency update that persist state themselves).</summary>
     Task<(bool Success, bool Committed, string? ErrorMessage)> StageAndCommitAsync(string repoPath, IReadOnlyList<string> pathsToStage, string commitMessage, CancellationToken ct, bool skipHooks = false);
-    /// <summary>Resets the current branch to origin/<paramref name="branchName"/>. When <paramref name="keepChanges"/> is true uses --mixed (changes remain in working tree); otherwise --hard. If the remote branch does not exist (never pushed), resets to the merge base with the ref its outgoing commits are counted against (<see cref="IGitRepositoryReader.GetNoUpstreamCompareRefAsync"/>) and fails without changing anything when there is none. Never contacts the remote, so it takes no connector token. Returns (success, errorMessage).</summary>
+    /// <summary>Resets the current branch to origin/<paramref name="branchName"/>. When <paramref name="keepChanges"/> is true uses --mixed (changes remain in working tree); otherwise --hard. If the remote branch does not exist (never pushed), resets to the nearest merge base with the refs its outgoing commits are counted against (<see cref="IGitRepositoryReader.GetNoUpstreamCompareRefsAsync"/>) and fails without changing anything when there is none, or no single one. Never contacts the remote, so it takes no connector token. Returns (success, errorMessage).</summary>
     Task<(bool Success, string? ErrorMessage)> ResetToRemoteAsync(string repoPath, string branchName, bool keepChanges, CancellationToken ct);
     /// <summary>Runs <c>git clone &lt;url&gt; .</c> inside <paramref name="targetDir"/> (an empty directory), so the repository root is that directory. Failure carries a sanitized message.</summary>
     Task<GitCloneResult> CloneIntoAsync(string targetDir, string cloneUrl, string? bearerToken, CancellationToken ct);
