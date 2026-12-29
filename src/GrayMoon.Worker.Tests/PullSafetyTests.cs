@@ -483,6 +483,28 @@ public sealed class PullSafetyTests : IDisposable
     }
 
     [Fact]
+    public async Task A_turn_that_comes_together_with_the_cancellation_is_not_taken()
+    {
+        var repo = GitScenarios.CloneBehindRemote(_root);
+        var runner = new GitProcessRunner(_commandLine, Options.Create(new GitProcessOptions()), _runnerLog);
+        using var job = new CancellationTokenSource();
+        var turn = Turn(repo);
+        await turn.WaitAsync();
+        var ran = false;
+        var waiting = runner.WithRepoWriteLockAsync(repo, _ => Task.FromResult(ran = true), job.Token);
+        await _runnerLog.Waits.Task.WaitAsync(Hung);
+
+        // Callbacks of a token run last registered first: the turn is given away before the wait hears of the cancellation.
+        using (job.Token.Register(() => turn.Release()))
+            job.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        Assert.False(ran, "the cancelled caller took its turn");
+        Assert.True(await turn.WaitAsync(Hung), "the cancelled caller kept the repository");
+        turn.Release();
+    }
+
+    [Fact]
     public async Task A_cancelled_pull_does_not_abort_the_merge_of_a_command_that_waited_for_its_turn()
     {
         // The pull conflicts and is cancelled. While it undoes its merge, a person aborts that merge and returns to the

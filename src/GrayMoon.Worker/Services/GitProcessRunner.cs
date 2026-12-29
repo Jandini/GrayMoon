@@ -404,13 +404,21 @@ public sealed class GitProcessRunner(ICommandLineService commandLine, IOptions<G
         }
     }
 
-    /// <summary>The log line comes after the call has queued, so everything that asks later goes later.</summary>
-    private Task WaitForTurnAsync(SemaphoreSlim repoLock, string workingDirectory, CancellationToken ct)
+    /// <summary>
+    /// The log line comes after the call has queued, so everything that asks later goes later. A cancelled caller never
+    /// keeps a turn: a semaphore can still grant one when it is released before the wait has heard of the cancellation.
+    /// </summary>
+    private async Task WaitForTurnAsync(SemaphoreSlim repoLock, string workingDirectory, CancellationToken ct)
     {
         var turn = repoLock.WaitAsync(ct);
         if (!turn.IsCompleted)
             logger.LogDebug("Waiting for the turn of a git command in {WorkingDirectory}", workingDirectory);
-        return turn;
+        await turn;
+        if (ct.IsCancellationRequested)
+        {
+            repoLock.Release();
+            ct.ThrowIfCancellationRequested();
+        }
     }
 
     private static SemaphoreSlim GetRepoLock(string repoPath)
