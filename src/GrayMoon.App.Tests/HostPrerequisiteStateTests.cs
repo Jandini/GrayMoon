@@ -94,6 +94,18 @@ public sealed class HostPrerequisiteStateTests
             HostPrerequisiteState.Note(versions, HostPrerequisiteRequirements.All));
     }
 
+    /// <summary>An install of Grok Build that was running when Cursor Agent was chosen is not judged by the check for Cursor Agent.</summary>
+    [Fact]
+    public void A_chosen_Cursor_Agent_is_missing_but_not_installable()
+    {
+        var versions = new HostPrerequisiteVersions("10.0.100", "2.47.0", "5.12.0", null, null, "0.98.0", "1.6.7") { CursorCliName = "cursor-agent" };
+
+        Assert.Equal([HostPrerequisiteIds.Claude, HostPrerequisiteIds.CursorAgent], HostPrerequisiteState.GetMissingIds(versions));
+        Assert.Equal([HostPrerequisiteIds.Claude], HostPrerequisiteState.GetInstallableMissingIds(versions));
+        Assert.Empty(HostPrerequisiteInstallService.StillMissing(versions, [HostPrerequisiteIds.CursorAgent]));
+        Assert.Equal([HostPrerequisiteIds.CursorAgent], HostPrerequisiteInstallService.StillMissing(versions with { CursorCliName = "grok" }, [HostPrerequisiteIds.CursorAgent]));
+    }
+
     [Fact]
     public void A_missing_Claude_CLI_is_optional_and_never_needs_attention()
     {

@@ -242,7 +242,7 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
     public async Task The_startup_host_check_lists_the_known_variables_already_set_on_the_host()
     {
         var store = NewStore();
-        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, store);
+        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice, store);
         var bridge = BridgeAnswering(() => HostInfoWith("--max-old-space-size=4096", claudeReap: "1"));
 
         var query = await cache.GetAsync(bridge, refresh: true, CancellationToken.None);
@@ -259,7 +259,7 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
     public async Task A_variable_that_is_not_set_on_the_host_or_whose_cli_is_not_installed_is_not_listed()
     {
         var store = NewStore();
-        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, store);
+        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice, store);
 
         await cache.GetAsync(BridgeAnswering(() => HostInfoWith("--trace-warnings", claudeReap: null, cursorInstalled: false)), refresh: true, CancellationToken.None);
 
@@ -271,7 +271,7 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
     {
         var store = NewStore();
         await store.SaveAsync([new(AiProviderIds.Cursor, "node_options", "--mine")]);
-        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, store);
+        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice, store);
 
         await cache.GetAsync(BridgeAnswering(() => HostInfoWith("--from-the-host")), refresh: true, CancellationToken.None);
 
@@ -282,7 +282,7 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
     public async Task Only_the_first_host_check_lists_them_so_a_removed_row_stays_removed()
     {
         var store = NewStore();
-        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, store);
+        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice, store);
         var bridge = BridgeAnswering(() => HostInfoWith("--max-old-space-size=4096"));
         await cache.GetAsync(bridge, refresh: true, CancellationToken.None);
         Assert.Single(await store.GetAsync());
@@ -298,7 +298,7 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
     public async Task A_worker_that_was_offline_at_startup_is_read_at_the_first_check_that_succeeds()
     {
         var store = NewStore();
-        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, store);
+        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice, store);
         var bridge = BridgeAnswering(() => HostInfoWith("--max-old-space-size=4096"));
 
         bridge.IsWorkerConnected = false;
@@ -329,7 +329,7 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
     [Fact]
     public async Task A_host_check_without_a_store_still_answers()
     {
-        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance);
+        var cache = new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice);
 
         var query = await cache.GetAsync(BridgeAnswering(() => HostInfoWith("--a")), refresh: true, CancellationToken.None);
 
@@ -364,11 +364,12 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
     [Fact]
     public void Only_the_ai_open_in_tools_take_environment_variables()
     {
-        Assert.All(FeatureOpenInTools.Agents, a => Assert.Equal(a.ProviderId, a.Cli.AgentScope));
+        // Every command line, so Cursor Agent gets the same Cursor variables as Grok CLI.
+        Assert.All(FeatureOpenInTools.Agents, a => Assert.All(a.Ways.Where(w => w.Id != OpenInWayIds.App), w => Assert.Equal(a.ProviderId, w.Tool.AgentScope)));
         Assert.All(FeatureOpenInTools.Others, t => Assert.Null(t.AgentScope));
 
         // Desktop starts Cursor itself; Windows starts the Claude and Codex apps from a link, which carries no variables.
-        Assert.Equal(["cursor"], FeatureOpenInTools.Agents.Where(a => a.App.AgentScope is not null).Select(a => a.App.AgentScope!));
+        Assert.Equal(["cursor"], FeatureOpenInTools.Agents.Select(a => a.Ways.Single(w => w.Id == OpenInWayIds.App).Tool.AgentScope).OfType<string>());
     }
 
     [Fact]

@@ -444,8 +444,8 @@ public sealed partial class WorkspaceAiGenerationOperations(
     }
 
     /// <summary>
-    /// One Worker <c>GenerateAiText</c> call with the variables listed for the provider (Worker page, Environment), read
-    /// fresh each time so a variable stored a moment ago is part of the next call.
+    /// One Worker <c>GenerateAiText</c> call with the variables listed for the provider (Worker page, Environment) and the
+    /// chosen Cursor CLI, read fresh each time so what was stored a moment ago is part of the next call.
     /// </summary>
     private async Task<(WorkerCommandResponse Response, GenerateAiTextWorkerResponse? Answer)> SendGenerationAsync(
         string providerId,
@@ -465,6 +465,7 @@ public sealed partial class WorkspaceAiGenerationOperations(
                 jsonSchema = prompt.JsonSchema,
                 timeoutSeconds = Math.Clamp(aiOptions.Value.TimeoutSeconds, 10, 600),
                 environment = environment.Count == 0 ? null : environment,
+                cursorCliName = await availability.GetCliNameAsync(providerId, cancellationToken),
             },
             cancellationToken);
         return (response, response.Success

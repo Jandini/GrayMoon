@@ -1,45 +1,52 @@
 using GrayMoon.App.Data;
+using GrayMoon.App.Components.Features;
 using GrayMoon.App.Repositories;
+using GrayMoon.App.Services.Worker;
 using GrayMoon.Common.Ai;
 using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.Ui;
 
 /// <summary>
-/// Which AI agents the user wants the Open-in buttons to open in their Windows app instead of the command line
-/// (Settings, Open in...). One choice per agent for every Workspace. Read once per circuit, so a later page has it in
-/// its first paint; Settings saves through the same instance.
+/// The way the user wants each AI agent opened by its Open-in button (Settings, Open in...). One choice per agent for
+/// every Workspace. Read once per circuit, so a later page has it in its first paint; Settings saves through the same
+/// instance.
 /// </summary>
-public sealed class AgentOpenInPreferences(IDbContextFactory<AppDbContext> dbContextFactory)
+public sealed class AgentOpenInPreferences(IDbContextFactory<AppDbContext> dbContextFactory, HostInfoCache hostInfo)
 {
-    private IReadOnlySet<string>? _session;
+    private IReadOnlyDictionary<string, string>? _session;
 
-    /// <summary>Provider ids (<see cref="AiProviderIds"/>) of the agents that open in their Windows app. Empty by default.</summary>
-    public async ValueTask<IReadOnlySet<string>> GetAsync(CancellationToken cancellationToken = default)
+    /// <summary>The saved way (<see cref="OpenInWayIds"/>) by provider id (<see cref="AiProviderIds"/>). An agent with no saved choice is not in it.</summary>
+    public async ValueTask<IReadOnlyDictionary<string, string>> GetAsync(CancellationToken cancellationToken = default)
     {
         if (_session is { } known)
             return known;
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var settings = new AppSettingRepository(db);
-        var inApp = new HashSet<string>(StringComparer.Ordinal);
+        var ways = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var providerId in AiProviderIds.All)
         {
-            if (await settings.GetBoolAsync(AppSettingRepository.OpenAgentInAppKey(providerId)))
-                inApp.Add(providerId);
+            if (OpenInWayIds.FromStored(await settings.GetValueAsync(AppSettingRepository.OpenAgentInAppKey(providerId))) is { } way)
+                ways[providerId] = way;
         }
 
-        return _session = inApp;
+        return _session = ways;
     }
 
-    public async Task SetAsync(string providerId, bool inApp, CancellationToken cancellationToken = default)
+    public async Task SetAsync(string providerId, string way, CancellationToken cancellationToken = default)
     {
-        if (!AiProviderIds.IsKnown(providerId))
-            throw new ArgumentException($"Unknown agent '{providerId}'.", nameof(providerId));
+        var agent = FeatureOpenInTools.Agents.FirstOrDefault(a => a.ProviderId == providerId)
+            ?? throw new ArgumentException($"Unknown agent '{providerId}'.", nameof(providerId));
+        if (agent.Ways.All(w => w.Id != way))
+            throw new ArgumentException($"{agent.Name} cannot be opened with '{way}'.", nameof(way));
 
         await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
-            await new AppSettingRepository(db).SetBoolAsync(AppSettingRepository.OpenAgentInAppKey(providerId), inApp);
+            await new AppSettingRepository(db).SetValueAsync(AppSettingRepository.OpenAgentInAppKey(providerId), way);
 
         _session = null;
+        // The choice also names the CLI that AI text uses, and the last host check may have looked at the other one.
+        if (providerId == AiProviderIds.Cursor)
+            hostInfo.CursorCliChanged();
     }
 }

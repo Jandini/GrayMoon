@@ -217,7 +217,7 @@ public sealed class HostPrerequisiteInstallService(
     /// against every probed tool, so an optional tool the user did not install never reads as a failure.
     /// </summary>
     internal static string[] StillMissing(HostPrerequisiteVersions versions, IReadOnlyList<string> requestedIds) =>
-        HostPrerequisiteState.GetMissingIds(versions)
+        HostPrerequisiteState.GetInstallableMissingIds(versions)
             .Where(id => requestedIds.Contains(id, StringComparer.Ordinal))
             .ToArray();
 

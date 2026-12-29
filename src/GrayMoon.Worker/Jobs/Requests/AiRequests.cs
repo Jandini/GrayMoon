@@ -41,4 +41,8 @@ public sealed class GenerateAiTextRequest
     /// </summary>
     [JsonPropertyName("environment")]
     public Dictionary<string, string>? Environment { get; set; }
+
+    /// <summary>The only CLI to run for the <c>cursor</c> provider, as in <see cref="GetHostInfoRequest.CursorCliName"/>. Ignored for the others.</summary>
+    [JsonPropertyName("cursorCliName")]
+    public string? CursorCliName { get; set; }
 }

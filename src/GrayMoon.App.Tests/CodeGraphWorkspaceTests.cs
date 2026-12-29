@@ -421,7 +421,7 @@ public sealed class CodeGraphWorkspaceTests
     {
         var ctx = await SyncStateTestContext.CreateAsync(configureServices: services =>
         {
-            services.AddSingleton(new HostInfoCache(NullLogger<HostInfoCache>.Instance));
+            services.AddSingleton(new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice));
             services.AddScoped<FeatureCodeGraphService>();
             services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>(_ => manifest);
         });
@@ -455,7 +455,7 @@ public sealed class CodeGraphWorkspaceTests
         new RootPathResolver(),
         new FakeFeatureContextResolver(),
         NullLogger<FeatureCodeGraphService>.Instance,
-        new HostInfoCache(NullLogger<HostInfoCache>.Instance));
+        new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice));
 
     /// <summary>Context 1 is the special Workspace; any other context is the Feature <c>feat</c>.</summary>
     private sealed class RootPathResolver : IWorkspaceContextPathResolver

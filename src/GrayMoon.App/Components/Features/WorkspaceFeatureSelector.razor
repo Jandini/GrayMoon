@@ -292,7 +292,7 @@
     private bool _switchWorkspacesLoaded;
     private int? _lastKnownSelectedValue;
     private IReadOnlySet<string> _installedTools = new HashSet<string>();
-    private IReadOnlySet<string> _agentsInApp = new HashSet<string>();
+    private IReadOnlyDictionary<string, string> _savedOpenInWays = new Dictionary<string, string>();
     private OpenInToolLaunch? _launch;
     private bool _disposed;
 
@@ -304,9 +304,9 @@
     private IReadOnlyList<OpenInTool> VisibleOpenInTools =>
         FeatureOpenInTools.VisibleButtons(_recentOpenInTools, AvailableOpenInTools);
 
-    /// <summary>The installed tools, each agent in the way chosen in Settings (command line or Windows app).</summary>
+    /// <summary>The installed tools, each agent in the way chosen in Settings (<see cref="OpenInAgent.Ways"/>).</summary>
     private IReadOnlyList<OpenInTool> AvailableOpenInTools =>
-        FeatureOpenInTools.Available(_installedTools, _agentsInApp);
+        FeatureOpenInTools.Available(_installedTools, _savedOpenInWays);
 
     private RenderFragment SwitchWorkspaceRow(WorkspaceCatalogItem ws) => __builder =>
     {
@@ -1033,7 +1033,7 @@
     {
         try
         {
-            _agentsInApp = await AgentPreferences.GetAsync();
+            _savedOpenInWays = await AgentPreferences.GetAsync();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
