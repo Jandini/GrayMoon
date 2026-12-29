@@ -1,6 +1,9 @@
+using GrayMoon.App.Services.Features;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models.Api;
 using GrayMoon.App.Repositories;
 using GrayMoon.Application.Features;
+using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.Workspaces;
 
@@ -18,7 +21,8 @@ public interface IWorkspaceFileSearchService
 public sealed class WorkspaceFileSearchService(
     IWorkerBridge workerBridge,
     WorkspaceRepository workspaceRepository,
-    IWorkspaceContextPathResolver pathResolver) : IWorkspaceFileSearchService
+    IWorkspaceContextPathResolver pathResolver,
+    IDbContextFactory<AppDbContext> dbContextFactory) : IWorkspaceFileSearchService
 {
     public async Task<WorkerSearchFilesResponse?> SearchAsync(
         int workspaceId,
@@ -30,6 +34,13 @@ public sealed class WorkspaceFileSearchService(
         var workspace = await workspaceRepository.GetByIdAsync(workspaceId);
         if (workspace == null || !workerBridge.IsWorkerConnected)
             return null;
+
+        if (!string.IsNullOrWhiteSpace(repositoryName))
+        {
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            if (await FeatureMembership.RefusalByNameAsync(db, contextId, repositoryName, cancellationToken) is { } refusal)
+                throw refusal;
+        }
 
         var workerArgs = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
         var workspaceRoot = workerArgs.WorkspaceRoot;

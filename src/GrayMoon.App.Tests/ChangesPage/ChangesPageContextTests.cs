@@ -129,6 +129,34 @@ public sealed class ChangesPageContextTests
         Assert.Equal((checkout.WorkspaceRoot, checkout.WorkspaceFolderName), (page.Worker.Named("GetDiffAsync")[1][0], page.Worker.Named("GetDiffAsync")[1][1]));
     }
 
+    /// <summary>The list can still show a repository that the Feature does not have: it is the state of the last scan.</summary>
+    [Theory]
+    [InlineData("difference")]
+    [InlineData("copy path")]
+    [InlineData("stage")]
+    public async Task What_is_clicked_in_a_repository_the_Feature_does_not_have_is_refused_with_the_reason(string what)
+    {
+        const string reason = "Repository 'graymoon-api' is not in Feature 'other'. Call gm_feature_add_repositories to add it.";
+        await using var page = await OpenFeatureAsync("stage file");
+        await using (var db = await page.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+            await db.WorkspaceFeatureRepositories.ExecuteDeleteAsync();
+        var row = page.Tree.Rows.Single(r => r.FilePath == "src/a.cs");
+
+        if (what == "difference")
+        {
+            await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(row, false, false)));
+            await page.UntilAsync(() => page.Field<string?>("_diffError") == reason, "the reason");
+        }
+        else
+        {
+            await (what == "stage" ? ClickAsync(page, "stage file") : page.OnPageAsync(() => page.Tree.OnCopyPath.InvokeAsync(row)));
+            await page.UntilAsync(() => page.Toasts.Toasts.Any(t => t.Message.Contains(reason)), "the reason");
+        }
+
+        Assert.Empty(page.Worker.Named("GetDiffAsync"));
+        Assert.Empty(page.Mutations);
+    }
+
     /// <summary>The file before it says nothing any more, whether it was read or not.</summary>
     [Fact]
     public async Task A_file_that_could_not_be_read_says_so_only_while_it_is_the_chosen_one()

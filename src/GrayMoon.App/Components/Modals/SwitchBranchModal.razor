@@ -1358,6 +1358,11 @@
             if (opening == _opening)
                 _occupancy = occupancy;
         }
+        catch (RepositoryNotInFeatureException refusal)
+        {
+            if (opening == _opening)
+                errorMessage = refusal.Message;
+        }
         catch (Exception ex)
         {
             Logger.LogDebug(ex, "Worktree occupancy load failed for repo {RepositoryId}", RepositoryId);

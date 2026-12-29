@@ -1,7 +1,10 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.Policy;
 using GrayMoon.Application.Repositories.Policy;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 using GrayMoon.Application.Features;
@@ -14,6 +17,7 @@ public sealed class WorkspaceUndoPushHandler(
     WorkspaceRepository workspaceRepo,
     IOptions<WorkspaceOptions> options,
     IWorkspaceContextPathResolver pathResolver,
+    IDbContextFactory<AppDbContext> dbContextFactory,
     IWorkspaceCapabilitiesResolver capabilitiesResolver,
     ILogger<WorkspaceUndoPushHandler> logger)
 {
@@ -25,8 +29,12 @@ public sealed class WorkspaceUndoPushHandler(
         IProgress<OperationProgress>? progress,
         CancellationToken ct)
     {
+        HashSet<int> memberIds;
+        await using (var db = await dbContextFactory.CreateDbContextAsync(ct))
+            memberIds = await FeatureMembership.MemberRepositoryIdsAsync(db, contextId, ct);
+
         var targets = repos
-            .Where(wr => wr.Allows(RepositoryOperation.UndoPush) && (wr.OutgoingCommits ?? 0) > 0 && !string.IsNullOrWhiteSpace(wr.BranchName))
+            .Where(wr => memberIds.Contains(wr.RepositoryId) && wr.Allows(RepositoryOperation.UndoPush) && (wr.OutgoingCommits ?? 0) > 0 && !string.IsNullOrWhiteSpace(wr.BranchName))
             .ToList();
 
         if (targets.Count == 0)

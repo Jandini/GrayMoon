@@ -49,6 +49,9 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
     /// Reducing the set to the work GrayMoon does across repositories (2026-12-20) left 11 tools and 4,435 in
     /// total, 44% less. The median is 410 and p95 515, because each tool that is left has the arguments of several that are
     /// gone: the limit for one tool went up, and the limit for the total, which is what a session pays, came down to 4,500.
+    /// gm_feature_add_repositories (2026-12-29) is a capability of its own and adds 318: measured 4,677 in total, and 5,031
+    /// for a client that may ask for an authorization. repositoryIds of gm_feature_create adds 38: measured 4,715 and 5,069.
+    /// gm_feature_repair (2026-12-29) adds 233: measured 4,948 and 5,302. The limits for the total are 4,975 and 5,325.
     /// McpCatalogExperimentTests compares the same catalogs in bytes against the stored earlier variants.
     /// </summary>
     [Theory]
@@ -78,7 +81,7 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
         Assert.True((client.ServerInstructions?.Length ?? 0) <= 800, "instructions over 200 est. tokens");
         Assert.True(median <= 420, $"median {median}");
         Assert.True(p95 <= 520, $"p95 {p95}");
-        Assert.True(total <= 4500, $"catalog {total}");
+        Assert.True(total <= 4975, $"catalog {total}");
     }
 
     /// <summary>
@@ -97,11 +100,11 @@ public sealed class McpPayloadBenchmarkTests(ITestOutputHelper output)
         output.WriteLine($"tools: {sizes.Count}; catalog est. {sizes.Values.Sum()} tokens; gm_authorization {sizes["gm_authorization"]}");
 
         Assert.True(sizes["gm_authorization"] <= 520, $"gm_authorization {sizes["gm_authorization"]}");
-        Assert.True(sizes.Where(s => s.Key != "gm_authorization").Sum(s => s.Value) <= 4500);
-        // What a session of such a client pays: every tool, gm_merge included. Measured 4,788.
+        Assert.True(sizes.Where(s => s.Key != "gm_authorization").Sum(s => s.Value) <= 4975);
+        // What a session of such a client pays: every tool, gm_merge included. Measured 5,302.
         Assert.Contains("gm_merge", sizes.Keys);
         var total = sizes.Values.Sum();
-        Assert.True(total <= 4900, $"The catalog of an opted-in client that may ask to merge is est. {total} tokens; the limit is 4900.");
+        Assert.True(total <= 5325, $"The catalog of an opted-in client that may ask to merge is est. {total} tokens; the limit is 5325.");
     }
 
     [Fact]

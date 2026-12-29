@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>Next and Previous file of the map: the order in <c>activity-model.js</c>, and what a press does in <c>activity-host.js</c>.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityFileWalkScriptTests
 {
     /// <summary>c1 has files in another order than the tree, c2 is a merge without files, c3 renames one, c4 is in the other repository.</summary>

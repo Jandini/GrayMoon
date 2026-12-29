@@ -17,6 +17,7 @@ Each section named here holds rules that exist because of a real defect. Read th
 |---|---|
 | Anything that reads or writes the database | "DbContext handling", "Database schema changes", "Migrations" |
 | Feature / worktree data, per-repository state | "Feature-context scoping" (`WorkspaceRepositoryStateWriter` is the only writer of per-context state) |
+| Which repositories a Feature has, an operation on its repositories | "Feature membership" |
 | Blazor pages, modals, job bodies, hubs in components | "Blazor page jobs: page state only on the dispatcher" |
 | DI registrations, events, singletons | "Service lifetimes and event subscriptions" |
 | Sync, merge, unlink, remove, rollback, backup | "Destructive and merge operations" |
@@ -342,6 +343,28 @@ mixes every context's data into one answer, or persists onto the wrong row.
     removal of a configured file and Update are refused until the user chose
     one (`CheckVersionFilesAsync`). Every other authoritative write keeps the
     section of the existing file.
+
+### Feature membership
+
+A Feature can have only some of the repositories of its Workspace.
+
+1. **`FeatureMembership` is the only code that decides which repositories a
+   context has.** Do not list `WorkspaceRepositories` by `WorkspaceId` for a
+   Feature, and do not read `WorkspaceFeatureRepositories.State` for an answer
+   of your own.
+2. **Work on many repositories takes the members and leaves the others out.
+   Work on one named repository is refused** with
+   `RepositoryNotInFeatureException` before anything reaches the Worker.
+   Never use the main checkout or a calculated folder in its place.
+3. **An absent repository is not an error.** Nothing repairs it, counts it or
+   adds it by itself, also not when a member depends on it.
+4. **`Pending` never was a member and refuses nothing; `NeedsRepair` was one
+   and can hold work,** so merge, publish and Update of the whole Feature are
+   refused until Repair has run.
+
+The steps for a new operation:
+`docs/architecture/06-developer-extension-guide.md`, section 20A, the
+paragraph "Which repositories a context has".
 
 ### Before merging a change that touches Feature/worktree data
 

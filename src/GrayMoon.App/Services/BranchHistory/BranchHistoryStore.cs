@@ -565,19 +565,20 @@ public sealed class BranchHistoryStore(
     }
 
     /// <summary>
-    /// The repositories of every context (<see cref="ContextMembership"/>) that have no history row yet. A removal deletes the
+    /// The repositories of every context (<see cref="FeatureMembership.WithHistory"/>) that have no history row yet. A removal deletes the
     /// row when the repository leaves. A row that is added at that moment stays, empty and not shown, until the next start of
     /// the App.
     /// </summary>
     private static IQueryable<CheckoutWithoutRow> WithoutRow(AppDbContext db)
     {
-        var removed = ContextMembership.RemovedRepositories(db);
+        var rows = FeatureMembership.RowsWithHistory(db);
         return from context in db.WorkspaceFeatureContexts
             join link in db.WorkspaceRepositories on context.WorkspaceId equals link.WorkspaceId
             where !db.WorkspaceGitContextBranchHistories.Any(h => h.WorkspaceFeatureContextId == context.WorkspaceFeatureContextId
                     && h.WorkspaceRepositoryId == link.WorkspaceRepositoryId)
-                && !removed.Any(r => r.WorkspaceFeatureContextId == context.WorkspaceFeatureContextId
-                    && r.WorkspaceRepositoryId == link.WorkspaceRepositoryId)
+                && (context.Kind == WorkspaceFeatureContextKind.Workspace
+                    || rows.Any(r => r.WorkspaceFeatureContextId == context.WorkspaceFeatureContextId
+                        && r.WorkspaceRepositoryId == link.WorkspaceRepositoryId))
             select new CheckoutWithoutRow
             {
                 ContextId = context.WorkspaceFeatureContextId,
@@ -613,12 +614,13 @@ public sealed class BranchHistoryStore(
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    /// <summary>Not tracked. Without the repositories that a removal took out of a Feature: there is no checkout to read.</summary>
+    /// <summary>Not tracked. Only the repositories their context has (<see cref="FeatureMembership.WithHistory"/>): any other one has no checkout there to read.</summary>
     private static IQueryable<WorkspaceGitContextBranchHistory> InUse(AppDbContext db)
     {
-        var removed = ContextMembership.RemovedRepositories(db);
+        var rows = FeatureMembership.RowsWithHistory(db);
         return db.WorkspaceGitContextBranchHistories.AsNoTracking()
-            .Where(h => !removed.Any(r => r.WorkspaceFeatureContextId == h.WorkspaceFeatureContextId && r.WorkspaceRepositoryId == h.WorkspaceRepositoryId));
+            .Where(h => db.WorkspaceFeatureContexts.Any(c => c.WorkspaceFeatureContextId == h.WorkspaceFeatureContextId && c.Kind == WorkspaceFeatureContextKind.Workspace)
+                || rows.Any(r => r.WorkspaceFeatureContextId == h.WorkspaceFeatureContextId && r.WorkspaceRepositoryId == h.WorkspaceRepositoryId));
     }
 
     private static ScannedCheckout Scanned(WorkspaceGitContextRepositoryStatus status) => new(

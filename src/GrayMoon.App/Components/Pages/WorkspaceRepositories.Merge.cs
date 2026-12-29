@@ -512,7 +512,7 @@ public sealed partial class WorkspaceRepositories
                 try
                 {
                     result = await ScopedExecutor.ExecuteAsync<IWorkspacePullRequestOperations, MergeResult>(
-                        svc => svc.MergeAsync(WorkspaceId, repositoryId, prNumber, method, headSha, ct));
+                        svc => svc.MergeAsync(WorkspaceId, repositoryId, prNumber, method, headSha, ct, jobContextId));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

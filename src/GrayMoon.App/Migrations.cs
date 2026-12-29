@@ -73,6 +73,8 @@ public static partial class Migrations
         (38, "Branch history", dbContext => MigrateBranchHistoryAsync(dbContext)),
         (39, "Git Changes file stamps and content version", dbContext => MigrateGitChangesFileStampsAsync(dbContext)),
         (40, "AI client permissions to the three choices", dbContext => MigrateMcpPermissionChoicesAsync(dbContext)),
+        (41, "Repositories a stopped Feature removal left behind", dbContext => MigrateFeatureRemovingRowsAsync(dbContext)),
+        (42, "Repositories a stopped Feature creation did not try", dbContext => MigrateFeatureUntriedRowsAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>

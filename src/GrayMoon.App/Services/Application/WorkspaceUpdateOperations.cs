@@ -1,6 +1,7 @@
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Orchestration;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.Repositories.Policy;
 
 namespace GrayMoon.App.Services.Application;
 
@@ -8,7 +9,8 @@ public sealed class WorkspaceUpdateOperations(
     WorkspaceUpdateHandler updateHandler,
     UpdateAndPushOrchestrator updateAndPushOrchestrator,
     WorkspaceGitService workspaceGitService,
-    WorkspaceOperationOutcomeStore outcomes) : IWorkspaceUpdateOperations
+    WorkspaceOperationOutcomeStore outcomes,
+    IWorkspaceRepositoryOperationPolicy operationPolicy) : IWorkspaceUpdateOperations
 {
     public Task<(IReadOnlyList<SyncDependenciesRepoPayload> Payload, bool IsMultiLevel)> GetUpdatePlanAsync(
         int workspaceId,
@@ -17,7 +19,7 @@ public sealed class WorkspaceUpdateOperations(
         CancellationToken cancellationToken = default)
         => workspaceGitService.GetUpdatePlanAsync(workspaceId, contextId, repositoryIds, cancellationToken);
 
-    public Task<DependencyUpdateRunResult> UpdateAsync(
+    public async Task<DependencyUpdateRunResult> UpdateAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         CancellationToken cancellationToken,
@@ -31,7 +33,10 @@ public sealed class WorkspaceUpdateOperations(
         string? runId = null)
     {
         var recorder = outcomes.Begin(workspaceId, contextId, "Update", runId);
-        return updateHandler.RunUpdateAsync(
+        if (await RefuseWhileNeedsRepairAsync(contextId, recorder, setLevelError, cancellationToken))
+            return DependencyUpdateRunResult.Failed();
+
+        return await updateHandler.RunUpdateAsync(
             workspaceId,
             contextId,
             cancellationToken,
@@ -45,7 +50,7 @@ public sealed class WorkspaceUpdateOperations(
             runId: runId);
     }
 
-    public Task<UpdateAndPushResult> UpdateAndPushAsync(
+    public async Task<UpdateAndPushResult> UpdateAndPushAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         CancellationToken cancellationToken,
@@ -60,7 +65,11 @@ public sealed class WorkspaceUpdateOperations(
         Action<UpdateAndPushLevelProgress>? onLevel = null)
     {
         var recorder = outcomes.Begin(workspaceId, contextId, "Update and Push", runId);
-        return updateAndPushOrchestrator.RunAsync(
+        // Pipelined: the run ends here, there is no sequential one to do instead.
+        if (await RefuseWhileNeedsRepairAsync(contextId, recorder, setLevelError, cancellationToken))
+            return new UpdateAndPushResult(true, DependencyUpdateRunResult.Failed(), null);
+
+        return await updateAndPushOrchestrator.RunAsync(
             workspaceId,
             contextId,
             cancellationToken,
@@ -95,20 +104,42 @@ public sealed class WorkspaceUpdateOperations(
             progress.ToMessageAction(),
             cancellationToken);
 
-    public Task UpdateSingleRepositoryAsync(
+    /// <summary>
+    /// A member of the Feature that lost its worktree can hold work and versions the others use, so nothing of the Feature is
+    /// updated without it. True when the run was refused and the reason was reported.
+    /// </summary>
+    private async Task<bool> RefuseWhileNeedsRepairAsync(
+        WorkspaceFeatureContextId contextId, WorkspaceOperationOutcomeStore.Recorder recorder, Action<int, string> setLevelError, CancellationToken cancellationToken)
+    {
+        if (await operationPolicy.GetPublishingRefusalAsync(contextId, cancellationToken) is not { } refusal)
+            return false;
+        recorder.Level(0, refusal);
+        setLevelError(0, refusal);
+        return true;
+    }
+
+    public async Task UpdateSingleRepositoryAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         int repositoryId,
         Action<string>? onProgressMessage = null,
         Action<int, string>? onRepoError = null,
         CancellationToken cancellationToken = default)
-        => workspaceGitService.RunUpdateSingleRepositoryAsync(
+    {
+        if (await operationPolicy.GetPublishingRefusalAsync(contextId, cancellationToken) is { } refusal)
+        {
+            (onRepoError ?? throw new InvalidOperationException(refusal))(repositoryId, refusal);
+            return;
+        }
+
+        await workspaceGitService.RunUpdateSingleRepositoryAsync(
             workspaceId,
             contextId,
             repositoryId,
             onProgressMessage: onProgressMessage,
             onRepoError: onRepoError,
             cancellationToken: cancellationToken);
+    }
 
     public Task RecomputeAndBroadcastWorkspaceSyncedAsync(
         int workspaceId,

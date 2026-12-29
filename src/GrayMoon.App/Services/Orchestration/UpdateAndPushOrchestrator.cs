@@ -99,7 +99,7 @@ public sealed class UpdateAndPushOrchestrator(
             }
         }, CancellationToken.None);
 
-        DependencyUpdateRunResult update;
+        DependencyUpdateRunResult? update = null;
         try
         {
             update = await updateOrchestrator.RunAsync(
@@ -135,7 +135,6 @@ public sealed class UpdateAndPushOrchestrator(
         catch (PushLaneStoppedException)
         {
             // Stopped on purpose. The push result below carries the whole account, so the update is not a failure.
-            update = DependencyUpdateRunResult.Ok();
             logger.LogWarning(
                 "[UpdateAndPushOrchestrator {RunId}] Workspace {WorkspaceId}: push lane stopped; update stopped after level {Level}.",
                 runId, workspaceId, updateStoppedAfterLevel);
@@ -164,6 +163,9 @@ public sealed class UpdateAndPushOrchestrator(
             laneFault = ex;
             logger.LogError(ex, "[UpdateAndPushOrchestrator {RunId}] Workspace {WorkspaceId}: push lane failed.", runId, workspaceId);
         }
+
+        // Read only now, so a read that fails cannot leave the lane running. The run is over: an Abort does not stop its account.
+        update ??= await updateOrchestrator.DescribeStoppedRunAsync(workspaceId, contextId, maxLevel, runId, CancellationToken.None);
 
         var push = BuildPushResult(
             pushRepoErrors, pushLevelErrors, laneFault, laneReader.LastTakenLevel, laneReader.TakenCount, handedLevels, updateStoppedAfterLevel, setLevelError) with

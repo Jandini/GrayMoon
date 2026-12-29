@@ -1,4 +1,5 @@
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
 
@@ -125,6 +126,45 @@ public sealed partial class WorkspaceProjectRepository
         return causes;
     }
 
+    /// <summary>
+    /// The repositories that a Feature does not have as members, and every dependency with one of them at an end. A Feature
+    /// knows no project of them, so the edges are those of the main checkouts. None for the special Workspace context, and for
+    /// a Feature with every repository.
+    /// </summary>
+    public async Task<OutsideDependencies> GetOutsideDependenciesAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default)
+    {
+        var outside = await FeatureMembership.NonMembersAsync(dbContext, workspaceId, contextId, cancellationToken);
+        if (outside.Count == 0)
+            return OutsideDependencies.None;
+
+        var special = await dbContext.WorkspaceFeatureContexts.AsNoTracking()
+            .Where(c => c.WorkspaceId == workspaceId && c.Kind == WorkspaceFeatureContextKind.Workspace)
+            .Select(c => (int?)c.WorkspaceFeatureContextId)
+            .FirstOrDefaultAsync(cancellationToken);
+        // Without the context of the main checkouts nothing is known about a repository outside.
+        var main = special is { } id ? await LoadContextDependencyEdgesAsync(workspaceId, new WorkspaceFeatureContextId(id), cancellationToken) : null;
+        // A generated package comes from the settings of a version file, so it does not say that the projects were read.
+        var withProjects = main?.ProjectsById.Values.Where(p => !p.IsGenerated).Select(p => p.RepositoryId).ToHashSet() ?? [];
+        var repositories = outside.ConvertAll(o => new OutsideRepository(o.RepositoryId, o.Reason, o.LastError));
+        var names = await dbContext.WorkspaceRepositories.AsNoTracking()
+            .Where(l => l.WorkspaceId == workspaceId)
+            .Select(l => new { l.RepositoryId, Name = l.Repository!.RepositoryName })
+            .ToDictionaryAsync(l => l.RepositoryId, l => l.Name, cancellationToken);
+        // Also a member: what it uses outside the Feature is known only from its projects in the main checkouts.
+        var unread = names.Where(n => !withProjects.Contains(n.Key)).OrderBy(n => n.Key).Select(n => (n.Key, n.Value)).ToList();
+        if (main is null)
+            return new OutsideDependencies(repositories, [], unread);
+
+        var outsideIds = repositories.Select(r => r.RepositoryId).ToHashSet();
+        var edges = main.EdgeSets.All
+            .Where(e => outsideIds.Contains(e.DepRepoId) || outsideIds.Contains(e.RefRepoId))
+            .Select(e => new OutsideDependencyEdge(e.DepRepoId, names[e.DepRepoId], e.RefRepoId, main.EdgeSets.KindsOf(e)))
+            .OrderBy(e => e.DependentRepositoryId)
+            .ThenBy(e => e.ReferencedRepositoryId)
+            .ToList();
+        return new OutsideDependencies(repositories, edges, unread);
+    }
+
     private sealed record ContextDependencyEdges(
         List<WorkspaceRepositoryLink> Links,
         Dictionary<int, WorkspaceProject> ProjectsById,
@@ -133,8 +173,8 @@ public sealed partial class WorkspaceProjectRepository
     /// <summary>The repositories, projects and edge sets of one context. Null when the workspace has no repositories.</summary>
     private async Task<ContextDependencyEdges?> LoadContextDependencyEdgesAsync(int workspaceId, WorkspaceFeatureContextId? contextId, CancellationToken cancellationToken)
     {
-        var links = await dbContext.WorkspaceRepositories
-            .AsNoTracking()
+        // Both ends of an edge are repositories of the context: a repository a Feature does not have is not in its graph.
+        var links = await (contextId is { } id ? FeatureMembership.Members(dbContext, id) : dbContext.WorkspaceRepositories.AsNoTracking())
             .Include(wr => wr.Repository)
             .Where(wr => wr.WorkspaceId == workspaceId)
             .ToListAsync(cancellationToken);
@@ -369,7 +409,22 @@ public sealed partial class WorkspaceProjectRepository
         HashSet<(int DepRepoId, int RefRepoId)> FileConfig,
         List<(int DepRepoId, int RefRepoId, string FilePath)> VersionFiles,
         HashSet<(int DepRepoId, int RefRepoId)> Custom,
-        List<(int DepRepoId, int RefRepoId)> All);
+        List<(int DepRepoId, int RefRepoId)> All)
+    {
+        public IReadOnlyList<RepositoryDependencyCauseKind> KindsOf((int DepRepoId, int RefRepoId) edge)
+        {
+            var kinds = new List<RepositoryDependencyCauseKind>();
+            if (ProjectDerived.Contains(edge))
+                kinds.Add(RepositoryDependencyCauseKind.Project);
+            if (GeneratedPackage.Contains(edge))
+                kinds.Add(RepositoryDependencyCauseKind.GeneratedPackage);
+            if (FileConfig.Contains(edge))
+                kinds.Add(RepositoryDependencyCauseKind.VersionFile);
+            if (Custom.Contains(edge))
+                kinds.Add(RepositoryDependencyCauseKind.Custom);
+            return kinds;
+        }
+    }
 
     /// <summary>
     /// Every repository of the Workspace takes part in the dependency graph, the Workspace-role repository too: its own
@@ -491,7 +546,8 @@ public sealed partial class WorkspaceProjectRepository
         }
 
         var customRepoEdges = (await customDependencyRepository.GetRepoEdgesByWorkspaceIdAsync(workspaceId, cancellationToken))
-            .Where(e => !IsEdgeIntoWorkspaceRole(workspaceRoleRepoIds, e.RefRepoId))
+            .Where(e => repoIdsInWorkspace.Contains(e.DepRepoId) && repoIdsInWorkspace.Contains(e.RefRepoId)
+                && !IsEdgeIntoWorkspaceRole(workspaceRoleRepoIds, e.RefRepoId))
             .ToHashSet();
 
         var allRepoEdges = projectDerivedRepoEdges

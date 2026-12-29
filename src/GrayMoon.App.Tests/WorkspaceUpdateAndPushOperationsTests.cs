@@ -1,4 +1,4 @@
-﻿using System.Reflection;
+using System.Reflection;
 using System.Text.Json;
 using GrayMoon.App.Api.Endpoints;
 using GrayMoon.App.Services.Git;
@@ -258,10 +258,12 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
         Assert.Empty(h.Calls);
     }
 
-    [Fact]
-    public async Task Feature_that_needs_repair_is_refused_without_falling_back_to_the_workspace()
+    [Theory]
+    [InlineData("NeedsRepair")]
+    [InlineData("CreatingScoped")]
+    public async Task Feature_that_needs_repair_or_was_not_created_is_refused_without_falling_back_to_the_workspace(string lifecycleState)
     {
-        var h = new Harness { LifecycleState = "NeedsRepair", IsSpecialWorkspace = false };
+        var h = new Harness { LifecycleState = lifecycleState, IsSpecialWorkspace = false };
 
         var result = await h.Run(Start());
 
@@ -573,6 +575,7 @@ public sealed class WorkspaceUpdateAndPushOperationsTests
                 LinkProxy.Create(() => { LinkReads++; return Links; }),
                 Outcomes,
                 new UpdateAndPushApprovalStore(),
+                new GrayMoon.App.Tests.Policy.AllowAllRepositoryOperationPolicy(),
                 NullLogger<WorkspaceUpdateAndPushOperations>.Instance);
         }
 

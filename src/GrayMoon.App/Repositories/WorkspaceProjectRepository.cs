@@ -1,5 +1,6 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
 
@@ -27,10 +28,11 @@ public sealed partial class WorkspaceProjectRepository(
             .ToListAsync(cancellationToken);
     }
 
-    /// <summary>Gets packages scoped to a single Feature context, same fallback rule as <see cref="GetByWorkspaceIdAsync(int, int, CancellationToken)"/>: a real package is included only for that context (or legacy null-context rows for the special Workspace), while generated/virtual package rows (<see cref="WorkspaceProject.IsGenerated"/>) are workspace-global and always included.</summary>
+    /// <summary>Gets packages scoped to a single Feature context, same fallback rule as <see cref="GetByWorkspaceIdAsync(int, int, CancellationToken)"/>: a real package is included only for that context (or legacy null-context rows for the special Workspace), while generated/virtual package rows (<see cref="WorkspaceProject.IsGenerated"/>) are workspace-global and included for every context. A Feature has the packages of its members only.</summary>
     public async Task<List<WorkspaceProject>> GetPackagesByWorkspaceIdAsync(int workspaceId, int workspaceFeatureContextId, CancellationToken cancellationToken = default)
     {
         var isSpecialWorkspace = await IsSpecialWorkspaceContextAsync(workspaceFeatureContextId, cancellationToken);
+        var members = FeatureMembership.Members(dbContext, new WorkspaceFeatureContextId(workspaceFeatureContextId));
         return await dbContext.WorkspaceProjects
             .AsNoTracking()
             .Include(p => p.MatchedConnector)
@@ -39,6 +41,7 @@ public sealed partial class WorkspaceProjectRepository(
                 p.IsGenerated
                 || p.WorkspaceFeatureContextId == workspaceFeatureContextId
                 || (isSpecialWorkspace && p.WorkspaceFeatureContextId == null)))
+            .Where(p => members.Any(l => l.RepositoryId == p.RepositoryId))
             .OrderBy(p => p.PackageId)
             .ThenBy(p => p.TargetFramework)
             .ToListAsync(cancellationToken);
@@ -126,10 +129,11 @@ public sealed partial class WorkspaceProjectRepository(
             .ToListAsync(cancellationToken);
     }
 
-    /// <summary>Gets all projects for repositories linked to the given workspace, scoped to a single Feature context so a Feature's project graph never mixes with the Workspace's (or another Feature's) rows for the same repo/path. Generated/virtual package rows (<see cref="WorkspaceProject.IsGenerated"/>) are workspace-global (owned by the special Workspace context) so they are always included via <c>IsGenerated</c>. For the special Workspace context, legacy rows written before this project started stamping a context id (<see cref="WorkspaceProject.WorkspaceFeatureContextId"/> is null) are also included, so an upgraded database that has not resynced yet does not lose its own projects.</summary>
+    /// <summary>Gets all projects for repositories linked to the given workspace, scoped to a single Feature context so a Feature's project graph never mixes with the Workspace's (or another Feature's) rows for the same repo/path. Generated/virtual package rows (<see cref="WorkspaceProject.IsGenerated"/>) are workspace-global (owned by the special Workspace context) so they are included for every context via <c>IsGenerated</c>. A Feature has the projects of its members only, generated ones too. For the special Workspace context, legacy rows written before this project started stamping a context id (<see cref="WorkspaceProject.WorkspaceFeatureContextId"/> is null) are also included, so an upgraded database that has not resynced yet does not lose its own projects.</summary>
     public async Task<List<WorkspaceProject>> GetByWorkspaceIdAsync(int workspaceId, int workspaceFeatureContextId, CancellationToken cancellationToken = default)
     {
         var isSpecialWorkspace = await IsSpecialWorkspaceContextAsync(workspaceFeatureContextId, cancellationToken);
+        var members = FeatureMembership.Members(dbContext, new WorkspaceFeatureContextId(workspaceFeatureContextId));
         return await dbContext.WorkspaceProjects
             .AsNoTracking()
             .Include(p => p.Repository)
@@ -137,6 +141,7 @@ public sealed partial class WorkspaceProjectRepository(
                 p.IsGenerated
                 || p.WorkspaceFeatureContextId == workspaceFeatureContextId
                 || (isSpecialWorkspace && p.WorkspaceFeatureContextId == null)))
+            .Where(p => members.Any(l => l.RepositoryId == p.RepositoryId))
             .OrderBy(p => p.ProjectType == ProjectType.Service ? 0 : p.ProjectType == ProjectType.Library ? 1 : p.ProjectType == ProjectType.Package ? 2 : p.ProjectType == ProjectType.Test ? 3 : 4)
             .ThenBy(p => p.ProjectName)
             .ToListAsync(cancellationToken);

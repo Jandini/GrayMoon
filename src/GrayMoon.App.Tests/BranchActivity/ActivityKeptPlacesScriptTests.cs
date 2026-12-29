@@ -4,6 +4,7 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// The places of files that no commit has yet (<c>keep</c> in <c>activity-layout.js</c>). A file that is committed later stays where a person saw it,
 /// and what was committed in between is where it was, in the session and after a reload.
 /// </summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityKeptPlacesScriptTests
 {
     // 'c3' and later are the commits that a test adds. `all` has the paths of everything that is seen, relative to its repository: another one can make room.

@@ -123,7 +123,7 @@ public sealed class WorkspaceFeatureContextResolver(IDbContextFactory<AppDbConte
         LifecycleState = row.WorkspaceFeature?.LifecycleState.ToString(),
         LastError = row.WorkspaceFeature?.LastError,
         IsRemoveIncomplete = row.FeatureRepositories.Any(r =>
-            r.State is WorkspaceFeatureRepositoryState.Removing or WorkspaceFeatureRepositoryState.Removed),
+            r.RemovalOutcomeJson != null || r.State is WorkspaceFeatureRepositoryState.Removing or WorkspaceFeatureRepositoryState.Removed),
         LastSyncedAt = row.LastSyncedAt,
         IsInSync = row.IsInSync
     };

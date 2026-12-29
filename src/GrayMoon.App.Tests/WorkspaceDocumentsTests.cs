@@ -980,7 +980,14 @@ public sealed class WorkspaceDocumentsOperationsTests
         Assert.Equal(scannedAt.UtcTicks, overlay.NewestStatusUtcTicks);
 
         // Another context of the same Workspace has no stored status: its files are "unknown", and it sees no change.
-        var other = await operations.GetGitOverlayAsync(ctx.WorkspaceId, new WorkspaceFeatureContextId(contextId + 1000), CancellationToken.None);
+        WorkspaceFeatureContextId feature;
+        await using (var db = factory.CreateDbContext())
+        {
+            feature = await WorkspaceRoleTestHelpers.CreateFeatureContextAsync(db, ctx.WorkspaceId, "other");
+            await WorkspaceRoleTestHelpers.AddFeatureRowAsync(db, feature, ctx.WorkspaceRepositoryId, @"C:\gm-test-root\test-workspace\graymoon-api");
+        }
+
+        var other = await operations.GetGitOverlayAsync(ctx.WorkspaceId, feature, CancellationToken.None);
         Assert.False(Assert.Single(other.Repositories).HasStoredStatus);
         Assert.Empty(other.Changes);
         Assert.Null(other.NewestStatusUtcTicks);
@@ -992,9 +999,15 @@ public sealed class WorkspaceDocumentsOperationsTests
         await using var ctx = await GitChangesTestDbContext.CreateAsync();
         var factory = new GitChangesTestDbContext.TestDbContextFactory(ctx.Options);
         var resolver = new PathResolver(@"C:\gm-test-root\test-workspace", new() { [ctx.WorkspaceRepositoryId] = @"D:\external\graymoon-api" });
+        WorkspaceFeatureContextId feature;
+        await using (var db = factory.CreateDbContext())
+        {
+            feature = await WorkspaceRoleTestHelpers.CreateFeatureContextAsync(db, ctx.WorkspaceId, "outside");
+            await WorkspaceRoleTestHelpers.AddFeatureRowAsync(db, feature, ctx.WorkspaceRepositoryId, @"D:\external\graymoon-api");
+        }
 
         var overlay = await Operations(new FakeWorkerBridge(), factory, resolver)
-            .GetGitOverlayAsync(ctx.WorkspaceId, Context, CancellationToken.None);
+            .GetGitOverlayAsync(ctx.WorkspaceId, feature, CancellationToken.None);
 
         Assert.Empty(overlay.Repositories);
         Assert.Empty(overlay.Changes);

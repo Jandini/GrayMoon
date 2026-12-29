@@ -137,6 +137,7 @@ public sealed class CreateFeatureModalPublicationTests
             return Task.FromResult(results[Math.Min(Consents.Count, results.Length) - 1]);
         }
 
+        public Task<CreateFeatureResult> CreateFeatureWithRepositoriesAsync(int w, string n, IReadOnlyCollection<int> r, IProgress<OperationProgress>? p = null, CancellationToken t = default, bool? i = null, bool b = true, bool s = true, ParentPublicationConsent? c = null) => throw new NotSupportedException();
         public Task<RemoveFeatureSummary> GetRemoveFeatureSummaryAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
         public Task<RemoveFeaturePlan> AnalyzeRemoveFeatureAsync(WorkspaceFeatureContextId c, CancellationToken t = default, IProgress<OperationProgress>? p = null) => throw new NotSupportedException();
         public Task<OperationResult> RemoveFeatureAsync(WorkspaceFeatureContextId c, RemoveFeatureOptions o, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
@@ -144,7 +145,10 @@ public sealed class CreateFeatureModalPublicationTests
         public Task<IReadOnlyDictionary<int, string?>> GetParentBranchNamesByRepositoryIdAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
         public Task<bool> IsRemoveIncompleteAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
         public Task<FeatureStatusSnapshot?> GetFeatureStatusAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
-        public Task<RepairFeatureResult> RepairFeatureAsync(WorkspaceFeatureContextId c, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<RepairFeatureResult> RepairFeatureAsync(WorkspaceFeatureContextId c, IProgress<OperationProgress>? p = null, CancellationToken t = default, bool w = true) => throw new NotSupportedException();
+        public Task<RepairFeatureResult?> GetRepairRefusalAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<FeatureAdditionResult?> AnswerAdditionWithoutLockAsync(int w, WorkspaceFeatureContextId c, IReadOnlyCollection<int> r, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<FeatureAdditionResult> AddRepositoriesAsync(int w, WorkspaceFeatureContextId c, IReadOnlyCollection<int> r, bool b, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
         public Task<RollbackFeatureResult> RollbackFeatureAsync(WorkspaceFeatureContextId c, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
     }
 }

@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Repositories.Policy;
 using System.Collections.Concurrent;
 using GrayMoon.Abstractions.Worker;
@@ -32,7 +33,8 @@ public sealed partial class WorkspaceGitService
 
         var skippedIds = await GetSkippedRepositoryIdsAsync(
             workspaceId, contextId, RepositoryOperation.Commit, RepositorySubjectSource.Context, cancellationToken);
-        reposToCommit = reposToCommit.Where(r => !skippedIds.Contains(r.RepoId)).ToList();
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(_dbContext, contextId, cancellationToken);
+        reposToCommit = reposToCommit.Where(r => memberIds.Contains(r.RepoId) && !skippedIds.Contains(r.RepoId)).ToList();
         if (reposToCommit.Count == 0)
             return Array.Empty<(int, bool, string?)>();
 
@@ -129,7 +131,8 @@ public sealed partial class WorkspaceGitService
 
         var skippedIds = await GetSkippedRepositoryIdsAsync(
             workspaceId, contextId, RepositoryOperation.Commit, RepositorySubjectSource.Context, cancellationToken);
-        reposAndPaths = reposAndPaths.Where(r => !skippedIds.Contains(r.RepoId)).ToList();
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(_dbContext, contextId, cancellationToken);
+        reposAndPaths = reposAndPaths.Where(r => memberIds.Contains(r.RepoId) && !skippedIds.Contains(r.RepoId)).ToList();
         if (reposAndPaths.Count == 0)
             return Array.Empty<(int, bool, string?)>();
 

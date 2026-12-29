@@ -7,7 +7,15 @@ public interface IWorkspaceRepositoryLinkListQueryService
 {
     const int DefaultChunkSize = 50;
 
-    Task<int> CountAsync(WorkspaceRepositoryLinkListFilter filter, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// How many rows <see cref="GetPageAsync"/> has for the filter. <paramref name="contextId"/> and
+    /// <paramref name="isSpecialWorkspace"/> as there: a Feature counts only the repositories it has.
+    /// </summary>
+    Task<int> CountAsync(
+        WorkspaceRepositoryLinkListFilter filter,
+        WorkspaceFeatureContextId? contextId = null,
+        bool isSpecialWorkspace = true,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// <paramref name="contextId"/>/<paramref name="isSpecialWorkspace"/> select which context's checkout/PR/

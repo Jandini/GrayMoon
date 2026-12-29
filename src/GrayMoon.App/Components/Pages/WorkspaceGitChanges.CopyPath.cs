@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
 using Microsoft.JSInterop;
@@ -14,6 +15,27 @@ public sealed partial class WorkspaceGitChanges
     {
         if (_workspace == null || _treeContextId is not { } contextId)
         {
+            return;
+        }
+
+        // A path is copied only for a repository the context has: any other one has no folder there.
+        HashSet<string> memberNames;
+        try
+        {
+            await using var db = await DbContextFactory.CreateDbContextAsync();
+            if (row.Kind != GitChangesTreeRowKind.Section
+                && await FeatureMembership.RefusalByLinkAsync(db, contextId, row.WorkspaceRepositoryId, CancellationToken.None) is { } refusal)
+            {
+                ToastService.ShowError(refusal.Message);
+                return;
+            }
+
+            memberNames = await FeatureMembership.MemberNamesAsync(db, contextId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to read which repositories context {ContextId} has", contextId.Value);
+            ToastService.ShowError("Could not read the paths to copy.");
             return;
         }
 
@@ -49,7 +71,7 @@ public sealed partial class WorkspaceGitChanges
         List<(string RepositoryName, string Path)> entries;
         try
         {
-            entries = await GetContainedFileEntriesAsync(row, contextId);
+            entries = (await GetContainedFileEntriesAsync(row, contextId)).Where(e => memberNames.Contains(e.RepositoryName)).ToList();
         }
         catch (Exception ex)
         {

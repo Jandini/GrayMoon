@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Repositories.Policy;
 using System.Collections.Concurrent;
 using GrayMoon.Abstractions.Worker;
@@ -35,9 +36,10 @@ public sealed partial class WorkspaceGitService
         if (workspace == null)
             throw new InvalidOperationException($"Workspace {workspaceId} not found.");
 
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(_dbContext, contextId, cancellationToken);
         var repos = workspace.Repositories
             .Select(link => link.Repository)
-            .Where(r => r != null)
+            .Where(r => r != null && memberIds.Contains(r.RepositoryId))
             .Cast<Repository>()
             .ToList();
 
@@ -140,6 +142,12 @@ public sealed partial class WorkspaceGitService
         var repo = workspace.Repositories.Select(l => l.Repository).FirstOrDefault(r => r != null && r.RepositoryId == repositoryId);
         if (repo == null)
             throw new InvalidOperationException($"Repository {repositoryId} not found in workspace.");
+
+        if (await FeatureMembership.RefusalAsync(_dbContext, contextId, repositoryId, cancellationToken) is { } refusal)
+        {
+            onRepoError?.Invoke(repositoryId, refusal.Message);
+            return false;
+        }
 
         var refreshDecision = await _operationPolicy.EvaluateAsync(
             workspaceId, contextId, RepositoryOperation.RefreshProjects, repositoryId, RepositorySubjectSource.Context, cancellationToken);
@@ -258,8 +266,9 @@ public sealed partial class WorkspaceGitService
         var skippedIds = await GetSkippedRepositoryIdsAsync(
             workspaceId, contextId, RepositoryOperation.UpdateDependencies, RepositorySubjectSource.Context, cancellationToken);
 
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(_dbContext, contextId, cancellationToken);
         var toSync = payloads
-            .Where(p => p.ProjectUpdates.Count > 0 && (repoIdsToSync == null || repoIdsToSync.Contains(p.RepoId)))
+            .Where(p => memberIds.Contains(p.RepoId) && p.ProjectUpdates.Count > 0 && (repoIdsToSync == null || repoIdsToSync.Contains(p.RepoId)))
             .Where(p => !skippedIds.Contains(p.RepoId))
             .ToList();
 

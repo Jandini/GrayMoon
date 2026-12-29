@@ -1,5 +1,7 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
+using GrayMoon.Application.Features;
 using GrayMoon.Common.FileVersions;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,7 +23,7 @@ public sealed record VersionConsumers(IReadOnlyList<RequiredPackage> RequiredPac
 /// Reads, for one context, which repositories have version consumers and which of their packages are required: csproj
 /// package edges (physical and generated packages, <c>PackageId</c> else <c>ProjectName</c>, as the push plan names
 /// them) and version-file <c>{@Repo}</c> token edges. Custom ordering edges do not count. Edges into the Workspace-role
-/// repository are dropped, as everywhere else. Keyed by RepositoryId.
+/// repository are dropped, as everywhere else, and so is an edge to a repository that is not in the context. Keyed by RepositoryId.
 /// </summary>
 public static class VersionConsumerReader
 {
@@ -32,8 +34,7 @@ public static class VersionConsumerReader
         bool isSpecialWorkspace,
         CancellationToken cancellationToken)
     {
-        var links = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(db, new WorkspaceFeatureContextId(workspaceFeatureContextId))
             .Where(wr => wr.WorkspaceId == workspaceId)
             .Select(wr => new { wr.RepositoryId, wr.Role, Name = wr.Repository!.RepositoryName })
             .ToListAsync(cancellationToken);

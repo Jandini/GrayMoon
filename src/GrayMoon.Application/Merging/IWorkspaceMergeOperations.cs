@@ -1,4 +1,4 @@
-﻿using GrayMoon.App.Models;
+using GrayMoon.App.Models;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
 
@@ -205,6 +205,9 @@ public sealed record MergeTarget(
 /// <param name="IsWorkspaceContext">The main checkouts: merged repositories return to the default branch.</param>
 public sealed record MergePlan(string? Refusal, IReadOnlyList<MergeTarget> Targets, bool IsWorkspaceContext = false)
 {
+    /// <summary>The code of <see cref="Refusal"/> for a caller that reads data (<see cref="GrayMoon.Application.Features.RepositoryNotInFeatureException.NeedsRepairCode"/>), or null when it has none.</summary>
+    public string? RefusalCode { get; init; }
+
     /// <summary>
     /// True when the plan can start: a pull request to merge (or, in the main checkouts, a repository to return to the
     /// default branch), and no repository that needs a pull request first.

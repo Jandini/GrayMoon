@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Data;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
@@ -110,6 +111,7 @@ public sealed class WorkspaceGitChangesOperations(
         using var _ = use;
         bool workspaceExists;
         string? repoName;
+        RepositoryNotInFeatureException? refusal;
         await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
         {
             workspaceExists = await db.Workspaces.AsNoTracking()
@@ -120,6 +122,9 @@ public sealed class WorkspaceGitChangesOperations(
                     .Select(l => l.Repository!.RepositoryName)
                     .FirstOrDefaultAsync(cancellationToken)
                 : null;
+            refusal = string.IsNullOrWhiteSpace(repoName)
+                ? null
+                : await FeatureMembership.RefusalAsync(db, contextId, repositoryId, cancellationToken);
         }
 
         if (!workspaceExists)
@@ -127,6 +132,9 @@ public sealed class WorkspaceGitChangesOperations(
 
         if (string.IsNullOrWhiteSpace(repoName))
             return Fail<T>("Repository is not in the given workspace.");
+
+        if (refusal is not null)
+            return Fail<T>(refusal.Message);
 
         var workerArgs = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
         var root = workerArgs.WorkspaceRoot;

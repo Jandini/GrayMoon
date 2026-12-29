@@ -20,6 +20,26 @@ public static class McpWorkspaceIntents
 
     /// <summary>Create Feature: new worktrees and rows; the facade locks the whole Workspace and the MCP start joins it.</summary>
     public static OperationDescriptor FeatureCreate { get; } = new("feature.create", OperationRisk.Local, Structural: true, "Creating feature...");
+
+    /// <summary>
+    /// Create Feature with chosen repositories. It takes itself back when it stops, and a repository that failed keeps its
+    /// row for <see cref="FeatureAddRepositories"/>, so after a lost Worker reply nobody has to look at it.
+    /// </summary>
+    public static OperationDescriptor FeatureCreateScoped { get; } = FeatureCreate with { IsSafeToRepeat = true };
+
+    /// <summary>Add repositories to a Feature: new worktrees and rows of that one Feature.</summary>
+    public static OperationDescriptor FeatureAddRepositories { get; } = new("feature.add-repositories", OperationRisk.Local, Structural: false, "Adding repositories to feature...",
+        "Creates worktrees and rows of this Feature only. In the main checkouts it writes only refs of the parent branch, and the shared branch rows the way the lock-free hook sync does.")
+    {
+        // The stored row keeps the intent, and the Worker lets a repeated create of a worktree wait for the first one.
+        IsSafeToRepeat = true,
+    };
+
+    /// <summary>
+    /// Repair a Feature: worktrees and rows that are missing. It locks the Workspace as the page does. After a lost Worker reply
+    /// each repository has its own next action, so nobody has to look at the operation.
+    /// </summary>
+    public static OperationDescriptor FeatureRepair { get; } = new("feature.repair", OperationRisk.Local, Structural: true, "Repairing feature...") { IsSafeToRepeat = true };
 }
 
 internal static class McpMutationStarts
@@ -105,8 +125,12 @@ public sealed class WorkspaceRefreshTool(
             var (targets, refreshed) = await RefreshAsync(op, context!, repositoryIds, ct);
             var failed = targets.Count(t => t.Value.Status == OperationOutcomeStatus.Failed);
             var summary = $"Refreshed {refreshed} repositories; {failed} failed.";
+            // What the Feature does not have was left out of the fetch, and a pull has nothing to do there either.
+            var skipped = targets.Where(t => t.Value.Status == OperationOutcomeStatus.Skipped).Select(t => t.Key).ToHashSet();
+            if (skipped.Count > 0)
+                summary += $" Skipped {skipped.Count}.";
             if (pull)
-                summary += await PullAsync(op, context!, repositoryIds, targets, ct);
+                summary += await PullAsync(op, context!, repositoryIds?.Where(id => !skipped.Contains(id)).ToList(), targets, ct);
 
             var results = targets.OrderBy(t => t.Key).Select(t => t.Value).ToList();
             var problems = results.Count(t => t.Status is OperationOutcomeStatus.Failed or OperationOutcomeStatus.Unknown or OperationOutcomeStatus.Cancelled);
@@ -127,10 +151,13 @@ public sealed class WorkspaceRefreshTool(
         var versions = await sync.SyncAsync(
             context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), repositoryIds,
             skipDependencyLevelPersistence: false, cancellationToken, op.ToOperationProgress(), (_, _) => { }, (id, status) => statuses[id] = status);
-        return (statuses.ToDictionary(s => s.Key, s => new OperationTargetResult(
+        var targets = statuses.ToDictionary(s => s.Key, s => new OperationTargetResult(
             $"repository {s.Key}",
             s.Value == RepoSyncStatus.Error ? OperationOutcomeStatus.Failed : OperationOutcomeStatus.Succeeded,
-            s.Value.ToString())), versions.Count);
+            s.Value.ToString()));
+        foreach (var (repositoryId, info) in versions.Where(v => v.Value.Skipped))
+            targets[repositoryId] = new OperationTargetResult($"repository {repositoryId}", OperationOutcomeStatus.Skipped, info.ErrorMessage);
+        return (targets, versions.Count(v => !v.Value.Skipped));
     }
 
     /// <summary>
@@ -163,16 +190,18 @@ public sealed class WorkspaceRefreshTool(
 /// <summary>
 /// <c>gm_feature_create</c>: a new Feature from the Workspace's current branches, as New Feature does. The facade
 /// takes the structural lock itself; inside the admitted MCP operation it joins it (coordinator contract 8.5).
+/// With <c>repositoryIds</c> the Feature has only these and the Workspace repository, and the receipt lists them.
 /// </summary>
 public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations operations, IServiceScopeFactory scopeFactory, IWorkerBridge worker) : IMcpTool
 {
     public McpToolDefinition Definition { get; } = new(
         "gm_feature_create",
         "Create feature",
-        "Create a Feature: a worktree of every repository on a new branch named after it, in its own folder with its own contextId (in the receipt). Use for isolated work instead of git worktree add each; a branch in the current checkouts is gm_workspace_prepare. Indexes CodeGraph as New Feature does. A parent branch missing on GitHub is published by name, without commits.",
+        "Create a Feature: a worktree of every repository, or only of repositoryIds, on a new branch named after it, with its own folder and contextId (in the receipt). Use for isolated work instead of git worktree add; a branch in the current checkouts is gm_workspace_prepare. Indexes CodeGraph. A parent branch missing on GitHub is published by name, without commits.",
         McpSchema.Object(
             McpToolArguments.WorkspaceId,
             McpProperty.String("name", "Feature name; also the branch name.", required: true, maxLength: 100),
+            McpProperty.IntegerArray("repositoryIds", "Only these, plus the Workspace repository. Omit for all.", maxItems: 200),
             McpOperationArguments.IdempotencyKey,
             McpOperationArguments.WaitMs),
         McpCapabilities.LocalMutation,
@@ -188,10 +217,14 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
         var name = call.Arguments.StringOrNull("name")!.Trim();
         if (name.Length == 0)
             return McpResult.Refused("NameRequired", McpNextAction.FixArguments, "The feature name is empty.");
+        var repositoryIds = call.Arguments.IntListOrNull("repositoryIds");
+        if (repositoryIds is { Count: 0 })
+            return McpResult.Refused("EmptyScope", McpNextAction.FixArguments, "repositoryIds is empty. Omit it to create the Feature with every repository.");
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;
 
-        return await operations.StartAsync(McpMutationStarts.Start(call, McpWorkspaceIntents.FeatureCreate, OperationScope.Structural(workspaceId), context: null, McpCapabilities.LocalMutation), async (op, ct) =>
+        var descriptor = repositoryIds is null ? McpWorkspaceIntents.FeatureCreate : McpWorkspaceIntents.FeatureCreateScoped;
+        return await operations.StartAsync(McpMutationStarts.Start(call, descriptor, OperationScope.Structural(workspaceId), context: null, McpCapabilities.LocalMutation), async (op, ct) =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var features = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>();
@@ -199,13 +232,77 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
             // No CodeGraph argument: the default rule decides, as New Feature with its defaults does. The build is not
             // followed in the overlay terminal, so the operation ends when the Feature is ready. The new Feature does not
             // become the Workspace's selected context: only a Feature the person creates in the UI does.
-            var result = await features.CreateFeatureAsync(
-                workspaceId, name, WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress, ct,
-                createCodeGraphIndex: null, watchCodeGraphBuild: false, selectAsWorkspaceContext: false,
-                // The permission to create a Feature covers the name of its parent branch; the receipt says what was published.
-                parentPublicationConsent: ParentPublicationConsent.All);
-            return ToReport(result);
+            // The permission to create a Feature covers the name of its parent branch; the receipt says what was published.
+            return repositoryIds is null
+                ? ToReport(await features.CreateFeatureAsync(
+                    workspaceId, name, WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress, ct,
+                    createCodeGraphIndex: null, watchCodeGraphBuild: false, selectAsWorkspaceContext: false,
+                    parentPublicationConsent: ParentPublicationConsent.All))
+                : ToScopedReport(await features.CreateFeatureWithRepositoriesAsync(
+                    workspaceId, name, repositoryIds, progress, ct,
+                    createCodeGraphIndex: null, watchCodeGraphBuild: false, selectAsWorkspaceContext: false,
+                    parentPublicationConsent: ParentPublicationConsent.All));
         }, cancellationToken);
+    }
+
+    /// <summary>The report of a creation of chosen repositories: every value an agent needs is a field, and each failure has a next action.</summary>
+    internal static OperationOutcomeReport ToScopedReport(CreateFeatureResult result)
+    {
+        if (!result.Success)
+            return ToFailedScopedReport(result);
+
+        var repositories = result.Repositories ?? [];
+        var problems = repositories.Where(r => r.Status != FeatureAdditionStatus.Succeeded).ToList();
+        var next = FeatureAddRepositoriesTool.FirstOf(problems.Select(p => FeatureAddRepositoriesTool.NextActionOf(p.NextAction!)).ToHashSet());
+        var summary = $"Feature created with {repositories.Count - problems.Count} repositories.";
+        if (result.ParentBranchesFoundOnRemote.Count > 0)
+            summary += $" On GitHub now (published or already there): {ParentBranchPublication.Describe(result.ParentBranchesFoundOnRemote)}.";
+        if (problems.Count > 0)
+            summary += $" {problems.Count} failed and are not in it. The others can be used now.";
+        if (next == McpNextAction.AddRepositories)
+            summary += " Call gm_feature_add_repositories with this contextId and the ones that failed.";
+        if (result.Warning is { } warning)
+            summary += $" Warning: {warning}";
+        return new OperationOutcomeReport(
+            problems.Count == 0 && result.Warning is null ? OperationOutcomeStatus.Succeeded : OperationOutcomeStatus.Partial,
+            summary,
+            [.. repositories.Select(FeatureAddRepositoriesTool.ToTarget)])
+        {
+            Detail = new OperationReportDetail(
+                McpResult.Name(next),
+                result.RootFolder is { } root ? new OperationFeature(root) : null,
+                result.ContextId?.Value),
+        };
+    }
+
+    private static OperationOutcomeReport ToFailedScopedReport(CreateFeatureResult result)
+    {
+        var (status, next) = result.Condition switch
+        {
+            CreateFeatureResult.FeatureNotCreatedCondition => (OperationOutcomeStatus.Failed, McpNextAction.CreateWithDifferentName),
+            "DuplicateName" or "NestedFeatureName" or "FeatureFolderExists" or "FeatureFolderPendingDeletion" or "BranchExists" =>
+                (OperationOutcomeStatus.Blocked, McpNextAction.CreateWithDifferentName),
+            "InvalidFeatureName" or "InvalidRepositories" => (OperationOutcomeStatus.Blocked, McpNextAction.FixArguments),
+            CreateFeatureResult.ParentHasUnpushedCommitsCondition or CreateFeatureResult.ParentPublicationRequiredCondition =>
+                (OperationOutcomeStatus.Blocked, McpNextAction.AskUser),
+            "WorkspaceBusy" => (OperationOutcomeStatus.Blocked, McpNextAction.RetrySameCall),
+            // Nothing took the name, and the next call reads the remote and the checkouts again.
+            CreateFeatureResult.ParentPublicationFailedCondition or "WorkspaceStateNotCurrent" => (OperationOutcomeStatus.Failed, McpNextAction.RetrySameCall),
+            CreateFeatureResult.CancelledCondition => (OperationOutcomeStatus.Cancelled, McpNextAction.None),
+            _ => (OperationOutcomeStatus.Failed, McpNextAction.AskUser),
+        };
+
+        const string notCreated = "The Feature was not created";
+        var summary = result.Error ?? result.Condition ?? "No reason was given.";
+        if (!summary.StartsWith(notCreated, StringComparison.Ordinal))
+            summary = $"{notCreated}. {summary}";
+        if (result.BranchCollisions is { Count: > 0 } collisions)
+            summary += $" It is in: {string.Join(", ", collisions.Take(20).Select(c => c.RepositoryName))}.";
+        if (result.Condition == "DuplicateName")
+            summary += " If an earlier call of yours created it, use it: gm_workspace_status with view contexts has its contextId.";
+        if (next == McpNextAction.CreateWithDifferentName && status == OperationOutcomeStatus.Blocked)
+            summary += " Create it under a different name.";
+        return new OperationOutcomeReport(status, summary + FeatureAddRepositoriesTool.HowToRepeat(next)) { Detail = new OperationReportDetail(McpResult.Name(next)) };
     }
 
     internal static OperationOutcomeReport ToReport(CreateFeatureResult result)
@@ -219,7 +316,11 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
             var foundThere = result.ParentBranchesFoundOnRemote.Count == 0
                 ? string.Empty
                 : $" On GitHub now (published or already there): {ParentBranchPublication.Describe(result.ParentBranchesFoundOnRemote)}.";
-            return OperationOutcomeReport.Succeeded("Feature created." + context + published + foundThere);
+            var text = "Feature created." + context + published + foundThere;
+            // Partial: the Feature is there and a step after its creation is not done.
+            return result.Warning is { } warning
+                ? new OperationOutcomeReport(OperationOutcomeStatus.Partial, $"{text} Warning: {warning}")
+                : OperationOutcomeReport.Succeeded(text);
         }
 
         return result.Condition switch
@@ -227,7 +328,11 @@ public sealed class FeatureCreateTool(McpWorkspaceAccess access, McpOperations o
             CreateFeatureResult.CancelledCondition => new OperationOutcomeReport(OperationOutcomeStatus.Cancelled, result.Error ?? "Cancelled before anything was saved."),
             CreateFeatureResult.ParentHasUnpushedCommitsCondition or CreateFeatureResult.ParentPublicationRequiredCondition =>
                 new OperationOutcomeReport(OperationOutcomeStatus.Blocked, result.Error ?? result.Condition),
-            "NeedsRepair" => new OperationOutcomeReport(OperationOutcomeStatus.Partial, (result.Error ?? "Some worktrees were not created; a person repairs the Feature in GrayMoon.") + context),
+            "NeedsRepair" => new OperationOutcomeReport(
+                OperationOutcomeStatus.Partial, (result.Error ?? "Some worktrees were not created.") + context + " Call gm_feature_repair with this contextId.")
+            {
+                Detail = new OperationReportDetail(McpResult.Name(McpNextAction.Repair)),
+            },
             "BranchExists" => new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
                 "The branch already exists in: " + string.Join(", ", (result.BranchCollisions ?? []).Take(20).Select(c => c.RepositoryName)) + ". Ask the user."),
             _ => OperationOutcomeReport.Failed(result.Error ?? result.Condition ?? "Feature creation failed."),

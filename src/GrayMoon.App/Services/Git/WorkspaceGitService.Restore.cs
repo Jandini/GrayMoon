@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Repositories.Policy;
 using System.Collections.Concurrent;
 using GrayMoon.Abstractions.Worker;
@@ -27,12 +28,13 @@ public sealed partial class WorkspaceGitService
         var workspace = await _workspaceRepository.GetByIdAsync(workspaceId);
         if (workspace == null) return [];
         if (!await UsesPackageRestoreAsync(workspaceId, cancellationToken)) return [];
+        var memberNames = await FeatureMembership.MemberNamesAsync(_dbContext, contextId, cancellationToken);
         var workerArgs = await ResolveWorkerPathArgsAsync(workspace.WorkspaceId, contextId, cancellationToken);
         var workspaceRoot = workerArgs.WorkspaceRoot;
         var workspaceFolderName = workerArgs.WorkspaceFolderName;
         var workspaceRepositoryName = workerArgs.WorkspaceRepositoryName;
         var tasks = repos
-            .Where(r => r.ProjectPaths.Count > 0)
+            .Where(r => r.ProjectPaths.Count > 0 && memberNames.Contains(r.RepoName))
             .Select(async r =>
             {
                 PackageRestoreOutcome outcome;

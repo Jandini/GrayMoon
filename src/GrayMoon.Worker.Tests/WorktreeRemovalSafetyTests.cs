@@ -452,6 +452,28 @@ public sealed class WorktreeRemovalSafetyTests : IDisposable
         Assert.False(Directory.Exists(worktree));
     }
 
+    /// <summary>
+    /// The commit it moved to is on a branch, so no guard for lost commits keeps it. Without the expected commit it is removed.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_removal_without_force_keeps_a_detached_worktree_that_is_on_another_commit_than_expected(bool isExpected)
+    {
+        var (main, worktree) = await NewWorktreeAsync("plain-moved", "feat-plain-moved");
+        var expected = GitConfigTestSupport.Git(worktree, "rev-parse HEAD").Trim();
+        await File.WriteAllTextAsync(Path.Combine(worktree, "later.txt"), "later\n");
+        GitConfigTestSupport.Git(worktree, "add later.txt");
+        GitConfigTestSupport.Git(worktree, "commit -m later");
+        GitConfigTestSupport.Git(worktree, "checkout -q --detach");
+
+        var response = await RemoveAsync(main, worktree, force: false, expectedHeadSha: isExpected ? expected : null);
+
+        Assert.Equal((!isExpected, isExpected), (response.Success, await IsRegisteredAsync(main, worktree)));
+        if (isExpected)
+            Assert.Equal(nameof(WorktreeRemovalFailureKind.ChangedSinceReview), response.FailureKind);
+    }
+
     [Fact]
     public async Task A_forced_removal_keeps_a_worktree_that_got_a_commit_after_the_review()
     {

@@ -148,7 +148,7 @@ public sealed class RemoveFeatureReportTests
         {
             var path = GetWorktreePath(args);
             if (path.EndsWith("graymoon-web", StringComparison.Ordinal))
-                return new WorkerCommandResponse(false, null, "Permission denied on graymoon-web");
+                return new WorkerCommandResponse(false, new { success = false, failureKind = "AccessDenied", errorMessage = "Permission denied on graymoon-web" }, "Permission denied on graymoon-web");
             return new WorkerCommandResponse(true, new { success = true }, null);
         });
         ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
@@ -172,7 +172,7 @@ public sealed class RemoveFeatureReportTests
             .ToListAsync();
         Assert.Equal(3, rows.Count);
         Assert.Equal(2, rows.Count(r => r.State == WorkspaceFeatureRepositoryState.Removed));
-        var failedRow = Assert.Single(rows, r => r.State == WorkspaceFeatureRepositoryState.Removing);
+        var failedRow = Assert.Single(rows, r => r.State == WorkspaceFeatureRepositoryState.Ready);
         Assert.False(string.IsNullOrWhiteSpace(failedRow.LastError));
         Assert.Contains("Permission denied", failedRow.LastError);
     }
@@ -714,7 +714,7 @@ public sealed class RemoveFeatureReportTests
             .Where(r => r.WorkspaceFeatureContextId == featureContextId.Value)
             .ToListAsync();
         var webRow = Assert.Single(rows, r => r.WorkspaceRepositoryId == webWrId);
-        Assert.Equal(WorkspaceFeatureRepositoryState.Removing, webRow.State);
+        Assert.Equal(WorkspaceFeatureRepositoryState.Ready, webRow.State);
         Assert.Contains("changed since the check", webRow.LastError);
         Assert.Equal(
             WorkspaceFeatureRepositoryState.Removed,

@@ -39,6 +39,7 @@ public sealed partial class WorkspaceFeatureOperations(
     IWorkspaceCapabilitiesResolver capabilitiesResolver,
     IOptions<WorkspaceOptions> workspaceOptions,
     GrayMoon.App.Services.Operations.RemovedContextApprovals removedContextApprovals,
+    FeatureAdmissionService admission,
     ILogger<WorkspaceFeatureOperations> logger,
     FeatureFinalizationCoordinator? finalizationCoordinator = null,
     FeatureCodeGraphService? codeGraph = null,
@@ -50,7 +51,7 @@ public sealed partial class WorkspaceFeatureOperations(
 {
     private int MaxParallel => Math.Max(1, workspaceOptions.Value.MaxParallelOperations);
 
-    public async Task<CreateFeatureResult> CreateFeatureAsync(
+    public Task<CreateFeatureResult> CreateFeatureAsync(
         int workspaceId,
         string featureName,
         WorkspaceFeatureBaseKindApplication baseKind,
@@ -59,7 +60,50 @@ public sealed partial class WorkspaceFeatureOperations(
         bool? createCodeGraphIndex = null,
         bool watchCodeGraphBuild = true,
         bool selectAsWorkspaceContext = true,
-        ParentPublicationConsent? parentPublicationConsent = null)
+        ParentPublicationConsent? parentPublicationConsent = null) =>
+        RunCreateFeatureAsync(
+            workspaceId, featureName, baseKind, repositoryIds: null, progress, cancellationToken, createCodeGraphIndex,
+            watchCodeGraphBuild, selectAsWorkspaceContext, parentPublicationConsent);
+
+    public Task<FeatureAdditionResult?> AnswerAdditionWithoutLockAsync(
+        int workspaceId, WorkspaceFeatureContextId featureContextId, IReadOnlyCollection<int> repositoryIds, CancellationToken cancellationToken = default) =>
+        admission.AnswerWithoutLockAsync(workspaceId, featureContextId, repositoryIds, cancellationToken);
+
+    public Task<FeatureAdditionResult> AddRepositoriesAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId featureContextId,
+        IReadOnlyCollection<int> repositoryIds,
+        bool publishParentBranches,
+        IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        admission.AddRepositoriesAsync(workspaceId, featureContextId, repositoryIds, publishParentBranches, progress, cancellationToken);
+
+    public Task<CreateFeatureResult> CreateFeatureWithRepositoriesAsync(
+        int workspaceId,
+        string featureName,
+        IReadOnlyCollection<int> repositoryIds,
+        IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default,
+        bool? createCodeGraphIndex = null,
+        bool watchCodeGraphBuild = true,
+        bool selectAsWorkspaceContext = true,
+        ParentPublicationConsent? parentPublicationConsent = null) =>
+        RunCreateFeatureAsync(
+            workspaceId, featureName, WorkspaceFeatureBaseKindApplication.CurrentWorkspace, repositoryIds, progress, cancellationToken,
+            createCodeGraphIndex, watchCodeGraphBuild, selectAsWorkspaceContext, parentPublicationConsent);
+
+    /// <param name="repositoryIds">Null for every repository of the Workspace.</param>
+    private async Task<CreateFeatureResult> RunCreateFeatureAsync(
+        int workspaceId,
+        string featureName,
+        WorkspaceFeatureBaseKindApplication baseKind,
+        IReadOnlyCollection<int>? repositoryIds,
+        IProgress<OperationProgress>? progress,
+        CancellationToken cancellationToken,
+        bool? createCodeGraphIndex,
+        bool watchCodeGraphBuild,
+        bool selectAsWorkspaceContext,
+        ParentPublicationConsent? parentPublicationConsent)
     {
         var name = (featureName ?? string.Empty).Trim();
         var validationError = FeatureNameValidator.Validate(name);
@@ -86,15 +130,16 @@ public sealed partial class WorkspaceFeatureOperations(
                     var overlayProgress = BindOverlayProgress(op, progress);
                     var indexCodeGraph = createCodeGraphIndex ?? await ShouldIndexCodeGraphByDefaultAsync(workspaceId, linked.Token);
                     var result = await CreateFeatureCoreAsync(
-                        workspaceId, name, overlayProgress, linked.Token, indexCodeGraph, selectAsWorkspaceContext,
+                        workspaceId, name, repositoryIds, overlayProgress, linked.Token, indexCodeGraph, selectAsWorkspaceContext,
                         parentPublicationConsent, publicationLog);
                     result = publicationLog.Complete(result);
                     logger.FeatureOperationFinished(
                         "Create", workspaceId, result.WorkspaceFeatureId, result.ContextId?.Value, name, startedAt,
-                        result.Success ? "Succeeded" : result.Condition ?? "Failed", result.Error);
+                        result.Success ? result.Warning is null ? "Succeeded" : "SucceededWithWarning" : result.Condition ?? "Failed",
+                        result.Error ?? result.Warning);
                     tcs.TrySetResult(result);
                     // The watch only shows the build in the overlay terminal; without it the build goes on in the Worker.
-                    if (result.Success && indexCodeGraph && watchCodeGraphBuild && result.ContextId is { } createdContextId)
+                    if (result is { Success: true, Warning: null } && indexCodeGraph && watchCodeGraphBuild && result.ContextId is { } createdContextId)
                         await WatchCodeGraphAsync(
                             op, workspaceId, createdContextId, overlayProgress, linked.Token, honorDefinitionSwitch: false);
                 }
@@ -130,9 +175,10 @@ public sealed partial class WorkspaceFeatureOperations(
         {
             created = await tcs.Task.WaitAsync(cancellationToken);
         }
-        catch (OperationCanceledException) when (publicationLog.PushesStarted)
+        catch (OperationCanceledException) when (publicationLog.PushesStarted || repositoryIds is not null)
         {
-            // The work stops on the same token. Its result names what is on the remote now, which an exception would lose.
+            // The work stops on the same token. Its result names what is on the remote now, and a creation of chosen repositories
+            // first takes itself back; an exception would lose both.
             created = await tcs.Task;
         }
 
@@ -143,6 +189,7 @@ public sealed partial class WorkspaceFeatureOperations(
     private async Task<CreateFeatureResult> CreateFeatureCoreAsync(
         int workspaceId,
         string name,
+        IReadOnlyCollection<int>? repositoryIds,
         IProgress<OperationProgress>? progress,
         CancellationToken cancellationToken,
         bool createCodeGraphIndex,
@@ -152,6 +199,19 @@ public sealed partial class WorkspaceFeatureOperations(
     {
         var stageStart = Stopwatch.GetTimestamp();
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        // First, because a wrong argument changes nothing: a step below removes what an earlier Feature of this name left.
+        if (repositoryIds is not null)
+        {
+            var known = await db.WorkspaceRepositories.Where(l => l.WorkspaceId == workspaceId).Select(l => l.RepositoryId).ToListAsync(cancellationToken);
+            var unknown = repositoryIds.Except(known).Order().ToList();
+            if (repositoryIds.Count == 0 || unknown.Count > 0)
+            {
+                return FailCreate("InvalidRepositories", unknown.Count == 0
+                    ? "Name at least one repository."
+                    : $"This Workspace has no repository with the ID {string.Join(", ", unknown)}.");
+            }
+        }
+
         var normalizedName = name.ToLowerInvariant();
         if (await db.WorkspaceFeatures.AnyAsync(f => f.WorkspaceId == workspaceId && f.Name.ToLower() == normalizedName, cancellationToken))
             return FailCreate("DuplicateName", $"A Feature named '{name}' already exists.");
@@ -207,6 +267,11 @@ public sealed partial class WorkspaceFeatureOperations(
         if (links.Count == 0)
             return FailCreate("NoRepositories", "Workspace has no repositories.");
 
+        var isScoped = repositoryIds is not null;
+        // The Workspace repository is always in: its worktree is the folder of the Feature.
+        if (repositoryIds is not null)
+            links = [.. links.Where(l => l.Role == WorkspaceRepositoryRole.Workspace || repositoryIds.Contains(l.RepositoryId))];
+
         var specialContextId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
         var repoNames = links
             .Select(l => l.Repository?.RepositoryName)
@@ -222,7 +287,11 @@ public sealed partial class WorkspaceFeatureOperations(
             "Create", workspaceId, name, "HeadSnapshot", stageStart,
             $"Repositories={repoNames.Count} Resolved={snapshot.Commits.Count} Collisions={snapshot.BranchCollisions.Count}");
         if (snapshot.Commits.Count != repoNames.Count)
-            return FailCreate("HeadCommitsIncomplete", "Could not resolve HEAD for every Workspace repository.");
+        {
+            return FailCreate("HeadCommitsIncomplete", isScoped
+                ? $"HEAD could not be read in: {string.Join(", ", repoNames.Where(n => !snapshot.Commits.ContainsKey(n)))}."
+                : "Could not resolve HEAD for every Workspace repository.");
+        }
 
         // Validate every repo HEAD before writing any Feature rows (C1).
         foreach (var link in links)
@@ -283,7 +352,7 @@ public sealed partial class WorkspaceFeatureOperations(
         {
             WorkspaceId = workspaceId,
             Name = name,
-            LifecycleState = WorkspaceFeatureLifecycleState.Creating,
+            LifecycleState = isScoped ? WorkspaceFeatureLifecycleState.CreatingScoped : WorkspaceFeatureLifecycleState.Creating,
             BaseKind = WorkspaceFeatureBaseKind.CurrentWorkspace,
             CreatedAt = now,
             UpdatedAt = now
@@ -369,7 +438,8 @@ public sealed partial class WorkspaceFeatureOperations(
         // cancellationToken) must not leave LifecycleState stuck at Creating forever with no way for the
         // Feature selector to open or remove it. Treat it exactly like a partial per-repo failure: mark
         // NeedsRepair and hand back a NeedsRepair result so CreateFeatureModal opens Status and repair
-        // (Retry re-attempts the still-Pending repos; Roll back/Remove clean up).
+        // (Retry re-attempts the repos that are not Ready; Roll back/Remove clean up). A creation of chosen repositories
+        // takes itself back instead (TakeBackCreationAsync), and its state CreatingScoped already says what a leftover is.
         //
         // The Worker releases its deferred checkout syncs shortly after the last worktree exists, before the seed
         // below has run. Armed from here to the end of the method (including the failure write), the barrier keeps
@@ -382,6 +452,15 @@ public sealed partial class WorkspaceFeatureOperations(
         // paths in one repository, logs of 2026-11-25), on a machine where a git process costs over a second.
         // Released when the last worktree exists, and by the using on every other way out.
         using var monitoringPause = gitChangesMonitoringPause.Pause(workspaceId, contextId.Value);
+        // What became of each repository, for the receipt of a creation of chosen repositories.
+        var repositories = new ConcurrentBag<FeatureAdditionRepository>();
+        CreateFeatureResult WithRepositories(CreateFeatureResult result) => isScoped && result.Success
+            ? result with
+            {
+                Repositories = [.. repositories.OrderBy(r => r.RepositoryName, StringComparer.OrdinalIgnoreCase)],
+                RootFolder = WorkerPath.Normalize(featureRootPath),
+            }
+            : result;
         // Set once the version stage has taken over: it then releases the hold on the Checkout syncs, not this method.
         var versionStageStarted = false;
         try
@@ -391,9 +470,12 @@ public sealed partial class WorkspaceFeatureOperations(
             // 59 s, logs of 2026-11-25). Held until that step has ended; released in the finally on every way out.
             await SetWorktreeHookSyncHoldAsync(contextId, hold: true, cancellationToken);
             var anyFailure = 0;
+            string? rootError = null;
             var createCompleted = 0;
             var createTotal = pendingRows.Count;
-            var capabilities = (await capabilitiesResolver.GetAsync(workspaceId, cancellationToken)).ToRepositoryOperationCapabilities();
+            var rowTarget = new FeatureAdmissionService.RowTarget(
+                "Create", workspaceId, specialContextId, name,
+                (await capabilitiesResolver.GetAsync(workspaceId, cancellationToken)).ToRepositoryOperationCapabilities());
             using var gate = new SemaphoreSlim(MaxParallel);
             var rootRow = pendingRows.SingleOrDefault(r => links.First(l => l.WorkspaceRepositoryId == r.WorkspaceRepositoryId).Role == WorkspaceRepositoryRole.Workspace);
             var sourceRows = pendingRows.Where(r => r != rootRow).ToList();
@@ -401,73 +483,33 @@ public sealed partial class WorkspaceFeatureOperations(
             {
                 var queuedAt = Stopwatch.GetTimestamp();
                 await gate.WaitAsync(cancellationToken);
-                var rowStartedAt = Stopwatch.GetTimestamp();
                 var gateWaitMs = FeatureOperationLog.ElapsedMs(queuedAt);
                 try
                 {
                     var link = links.First(l => l.WorkspaceRepositoryId == row.WorkspaceRepositoryId);
-                    var mainPath = await pathResolver.GetRepositoryPathAsync(
-                        specialContextId, link.WorkspaceRepositoryId, cancellationToken);
-                    var pathMs = FeatureOperationLog.ElapsedMs(rowStartedAt);
-                    var workerStartedAt = Stopwatch.GetTimestamp();
-                    var response = await workerBridge.SendCommandAsync(
-                        WorkerHubMethods.CreateGitWorktree,
-                        new
-                        {
-                            mainRepositoryPath = mainPath,
-                            worktreePath = row.WorktreePath,
-                            branchName = FeatureBranchPolicy.ExpectedBranch(name, row.PinnedTag, row.IsReferenceSnapshot),
-                            detach = row.IsDetached,
-                            baseCommitSha = row.BaseCommitSha,
-                            divergenceBaseBranch = row.ParentBranchName,
-                            workspaceId,
-                            repositoryId = link.RepositoryId,
-                            capabilities
-                        },
+                    // One Source that fails does not fail a creation of chosen repositories: it stays in the state of an addition.
+                    var staysAdmitting = isScoped && row != rootRow;
+                    var outcome = await admission.CompleteRowAsync(
+                        rowTarget, row, link,
+                        staysAdmitting ? WorkspaceFeatureRepositoryState.Pending : WorkspaceFeatureRepositoryState.NeedsRepair,
+                        isMemberWithWorktree: true,
                         cancellationToken);
-                    var workerMs = FeatureOperationLog.ElapsedMs(workerStartedAt);
-                    var dbStartedAt = Stopwatch.GetTimestamp();
-
-                    await using var writeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-                    var tracked = await writeDb.WorkspaceFeatureRepositories
-                        .FirstAsync(r => r.WorkspaceFeatureRepositoryId == row.WorkspaceFeatureRepositoryId, cancellationToken);
-
-                    if (!response.Success)
-                    {
-                        tracked.State = WorkspaceFeatureRepositoryState.NeedsRepair;
-                        tracked.LastError = response.Error ?? "CreateGitWorktree failed.";
+                    if (outcome.Error is not null && !staysAdmitting)
                         Interlocked.Exchange(ref anyFailure, 1);
-                        logger.FeatureRepositoryFailed("Create", workspaceId, name, link.Repository?.RepositoryName, tracked.LastError);
-                    }
-                    else
+                    if (row == rootRow)
+                        rootError = outcome.Error;
+                    var described = FeatureAdmissionService.Describe(link, row, name, outcome);
+                    repositories.Add(described with
                     {
-                        var payload = WorkerResponseJson.DeserializeWorkerResponse<CreateGitWorktreeWorkerResponse>(response.Data);
-                        if (payload is null || !payload.Success)
-                        {
-                            tracked.State = WorkspaceFeatureRepositoryState.NeedsRepair;
-                            tracked.LastError = payload?.ErrorMessage ?? "CreateGitWorktree returned no payload.";
-                            Interlocked.Exchange(ref anyFailure, 1);
-                            logger.FeatureRepositoryFailed("Create", workspaceId, name, link.Repository?.RepositoryName, tracked.LastError);
-                        }
-                        else
-                        {
-                            if (!string.IsNullOrWhiteSpace(payload.WorktreePath))
-                                tracked.WorktreePath = payload.WorktreePath;
-                            tracked.State = WorkspaceFeatureRepositoryState.Ready;
-                            tracked.LastError = null;
-                            logger.FeatureRepositoryDone("Create", workspaceId, name, link.Repository?.RepositoryName, "Ready");
-                        }
-                    }
-
-                    await writeDb.SaveChangesAsync(cancellationToken);
-                    if (tracked.State == WorkspaceFeatureRepositoryState.Ready && !row.IsDetached)
-                        await PersistLocalBranchAsync(row.WorkspaceRepositoryId, name, cancellationToken);
+                        // The name is taken now, so the same creation would be refused.
+                        NextAction = described.NextAction == FeatureAdditionNextActions.RetrySameCall ? FeatureAdditionNextActions.AddRepositories : described.NextAction,
+                        IsAddedAutomatically = repositoryIds?.Contains(link.RepositoryId) == false,
+                    });
                     logger.FeatureRepositoryTiming(
                         "Create", workspaceId, name, link.Repository?.RepositoryName,
-                        gateWaitMs, pathMs, workerMs,
-                        FeatureOperationLog.ElapsedMs(dbStartedAt),
+                        gateWaitMs, outcome.PathMs, outcome.WorkerMs, outcome.DbMs,
                         FeatureOperationLog.ElapsedMs(queuedAt),
-                        tracked.State.ToString());
+                        outcome.Error is null ? "Ready" : "Failed");
                 }
                 finally
                 {
@@ -481,7 +523,7 @@ public sealed partial class WorkspaceFeatureOperations(
             };
 
             // D10: the Workspace-role root worktree is created alone and first; Source worktrees live
-            // inside it. A root failure leaves every Source row Pending and skips the fan-out.
+            // inside it. A root failure skips the fan-out, and the exit below makes every Source row NeedsRepair.
             if (rootRow != null)
                 await createRowAsync(rootRow);
             stageStart = logger.FeatureStageFinished("Create", workspaceId, name, "RootWorktree", stageStart, rootRow == null ? "NoRoot" : "Root");
@@ -496,26 +538,17 @@ public sealed partial class WorkspaceFeatureOperations(
             // WatcherRenewalIntervalMinutes later.
             monitoringPause.Dispose();
 
+            if (anyFailure != 0)
+            {
+                return isScoped
+                    ? await TakeBackCreationAsync(contextId, feature.WorkspaceFeatureId, rootError ?? "The worktree of the Workspace repository failed to create.")
+                    : await FailCreatedFeatureAsync(feature.WorkspaceFeatureId, contextId, "One or more worktrees failed to create.");
+            }
+
             await using (var finalizeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken))
             {
                 var trackedFeature = await finalizeDb.WorkspaceFeatures
                     .FirstAsync(f => f.WorkspaceFeatureId == feature.WorkspaceFeatureId, cancellationToken);
-                if (anyFailure != 0)
-                {
-                    trackedFeature.LifecycleState = WorkspaceFeatureLifecycleState.NeedsRepair;
-                    trackedFeature.LastError = "One or more worktrees failed to create.";
-                    trackedFeature.UpdatedAt = DateTime.UtcNow;
-                    await finalizeDb.SaveChangesAsync(cancellationToken);
-                    return new CreateFeatureResult
-                    {
-                        Success = false,
-                        Condition = "NeedsRepair",
-                        Error = trackedFeature.LastError,
-                        ContextId = contextId,
-                        WorkspaceFeatureId = feature.WorkspaceFeatureId
-                    };
-                }
-
                 progress?.Report(new OperationProgress("Seeding Feature projections..."));
                 await SeedInitialFeatureProjectionsAsync(finalizeDb, workspaceId, contextId, name, cancellationToken);
                 stageStart = logger.FeatureStageFinished("Create", workspaceId, name, "SeedProjections", stageStart);
@@ -552,40 +585,56 @@ public sealed partial class WorkspaceFeatureOperations(
                 await InitializeCodeGraphAsync(workspaceId, contextId, progress, cancellationToken, honorDefinitionSwitch: false);
             await WriteMcpContextFilesAsync(workspaceId, cancellationToken);
             progress?.Report(new OperationProgress($"Feature '{name}' is ready."));
-            return new CreateFeatureResult
+            return WithRepositories(new CreateFeatureResult
             {
                 Success = true,
                 ContextId = contextId,
                 WorkspaceFeatureId = feature.WorkspaceFeatureId
-            };
+            });
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Feature Create failed after the Feature was saved. WorkspaceId={WorkspaceId} FeatureName={FeatureName}", workspaceId, name);
-            // Use CancellationToken.None: cancellationToken is very likely the thing that just got
-            // cancelled (Abort), and this write must still land so the Feature does not stay stuck.
-            await using var failDb = await dbContextFactory.CreateDbContextAsync(CancellationToken.None);
-            var trackedFeature = await failDb.WorkspaceFeatures
-                .FirstAsync(f => f.WorkspaceFeatureId == feature.WorkspaceFeatureId, CancellationToken.None);
-            trackedFeature.LifecycleState = WorkspaceFeatureLifecycleState.NeedsRepair;
-            trackedFeature.LastError = DescribeOperationFailure(ex, "Create feature");
-            trackedFeature.UpdatedAt = DateTime.UtcNow;
-            await failDb.SaveChangesAsync(CancellationToken.None);
-
-            return new CreateFeatureResult
-            {
-                Success = false,
-                Condition = "NeedsRepair",
-                Error = trackedFeature.LastError,
-                ContextId = contextId,
-                WorkspaceFeatureId = feature.WorkspaceFeatureId
-            };
+            var error = DescribeOperationFailure(ex, "Create feature");
+            return isScoped
+                ? WithRepositories(await TakeBackCreationAsync(contextId, feature.WorkspaceFeatureId, error))
+                : await FailCreatedFeatureAsync(feature.WorkspaceFeatureId, contextId, error);
         }
         finally
         {
             if (!versionStageStarted)
                 await SetWorktreeHookSyncHoldAsync(contextId, hold: false, CancellationToken.None);
         }
+    }
+
+    /// <summary>
+    /// A creation of the whole Workspace that stops after its rows were saved: the Feature needs repair, and so does each
+    /// repository that is not a member. A row that stayed Pending would say "being added", and Repair would call the Feature
+    /// Ready without it. Both writes are one transaction. No token: an Abort is one of the reasons, and the Feature must
+    /// not stay in Creating.
+    /// </summary>
+    private async Task<CreateFeatureResult> FailCreatedFeatureAsync(int featureId, WorkspaceFeatureContextId contextId, string error)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(CancellationToken.None);
+        await using var transaction = await db.Database.BeginTransactionAsync(CancellationToken.None);
+        await db.WorkspaceFeatureRepositories
+            .Where(r => r.WorkspaceFeatureContextId == contextId.Value && r.State != WorkspaceFeatureRepositoryState.Ready)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.State, WorkspaceFeatureRepositoryState.NeedsRepair), CancellationToken.None);
+        await db.WorkspaceFeatures
+            .Where(f => f.WorkspaceFeatureId == featureId)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(f => f.LifecycleState, WorkspaceFeatureLifecycleState.NeedsRepair)
+                .SetProperty(f => f.LastError, error)
+                .SetProperty(f => f.UpdatedAt, DateTime.UtcNow), CancellationToken.None);
+        await transaction.CommitAsync(CancellationToken.None);
+        return new CreateFeatureResult
+        {
+            Success = false,
+            Condition = "NeedsRepair",
+            Error = error,
+            ContextId = contextId,
+            WorkspaceFeatureId = featureId
+        };
     }
 
     /// <summary>
@@ -874,29 +923,8 @@ public sealed partial class WorkspaceFeatureOperations(
     }
 
     /// <summary>
-    /// Records a local branch git just created in <c>RepositoryBranches</c>. Runs in its own DI scope (own DbContext) because
-    /// the per-repository work fans out in parallel and a DbContext is not thread-safe. Git has already changed by the time this
-    /// runs, so a failed write is logged and left for the next branch refresh to reconcile instead of failing the operation.
-    /// </summary>
-    private async Task PersistLocalBranchAsync(int workspaceRepositoryId, string branchName, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var writer = scope.ServiceProvider.GetRequiredService<RepositoryBranchWriter>();
-            await writer.AddLocalBranchesAsync([(workspaceRepositoryId, branchName)], cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(ex,
-                "Could not record created branch {Branch} for WorkspaceRepository {WorkspaceRepositoryId}.",
-                branchName, workspaceRepositoryId);
-        }
-    }
-
-    /// <summary>
-    /// Drops the <c>RepositoryBranches</c> row of a branch git just deleted. Same scope and failure rules as
-    /// <see cref="PersistLocalBranchAsync"/>. Call only after git confirmed the delete: a kept or failed delete leaves the branch, so its row stays.
+    /// Drops the <c>RepositoryBranches</c> row of a branch git just deleted. Runs in its own DI scope
+    /// (own DbContext), because the work per repository runs in parallel. A failed write is logged and left to the next branch refresh. Call only after git confirmed the delete: a kept or failed delete leaves the branch, so its row stays.
     /// </summary>
     private async Task RemovePersistedBranchAsync(int workspaceRepositoryId, string branchName, bool isRemote, CancellationToken cancellationToken)
     {
@@ -1387,11 +1415,7 @@ public sealed partial class WorkspaceFeatureOperations(
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await db.WorkspaceFeatureRepositories.AnyAsync(
-            r => r.WorkspaceFeatureContextId == featureContextId.Value
-                && (r.State == WorkspaceFeatureRepositoryState.Removing
-                    || r.State == WorkspaceFeatureRepositoryState.Removed),
-            cancellationToken);
+        return await FeatureMembership.IsRemovalIncompleteAsync(db, featureContextId, cancellationToken);
     }
 
     public async Task<FeatureStatusSnapshot?> GetFeatureStatusAsync(
@@ -1420,7 +1444,7 @@ public sealed partial class WorkspaceFeatureOperations(
                 r.LastError))
             .ToList();
         var removeIncomplete = rows.Any(r =>
-            r.State is WorkspaceFeatureRepositoryState.Removing or WorkspaceFeatureRepositoryState.Removed);
+            r.RemovalOutcomeJson != null || r.State is WorkspaceFeatureRepositoryState.Removing or WorkspaceFeatureRepositoryState.Removed);
 
         return new FeatureStatusSnapshot(
             context.WorkspaceFeature.Name,
@@ -1459,17 +1483,32 @@ public sealed partial class WorkspaceFeatureOperations(
             : $"{ex.Message} {inner.Message}";
     }
 
+    public async Task<RepairFeatureResult?> GetRepairRefusalAsync(
+        WorkspaceFeatureContextId featureContextId, CancellationToken cancellationToken = default) =>
+        (await ReadForRepairAsync(featureContextId, cancellationToken)).Refused;
+
+    private async Task<(WorkspaceFeatureContextInfo Info, RepairFeatureResult? Refused)> ReadForRepairAsync(
+        WorkspaceFeatureContextId featureContextId, CancellationToken cancellationToken)
+    {
+        var info = await contextResolver.GetRequiredAsync(featureContextId, cancellationToken: cancellationToken);
+        var isCreationRunning = operationLock.IsWorkspaceStructurallyBusy(info.WorkspaceId);
+        if (isCreationRunning || info.LifecycleState != nameof(WorkspaceFeatureLifecycleState.CreatingScoped))
+            return (info, RefuseRepair(info, isCreationRunning));
+
+        // It can have ended since the read, and then the Feature is there.
+        info = await contextResolver.GetRequiredAsync(featureContextId, cancellationToken: cancellationToken);
+        return (info, RefuseRepair(info, isCreationRunning: false));
+    }
+
     public async Task<RepairFeatureResult> RepairFeatureAsync(
         WorkspaceFeatureContextId featureContextId,
         IProgress<OperationProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool watchCodeGraphBuild = true)
     {
-        var info = await contextResolver.GetRequiredAsync(featureContextId, cancellationToken: cancellationToken);
-        if (info.IsSpecialWorkspace || info.WorkspaceFeatureId is null)
-            return new RepairFeatureResult(false, "Not a Feature context.", []);
-
-        if (await IsRemoveIncompleteAsync(featureContextId, cancellationToken))
-            return new RepairFeatureResult(false, "This Feature was being removed. Use Continue removal.", []);
+        var (info, refused) = await ReadForRepairAsync(featureContextId, cancellationToken);
+        if (refused is not null)
+            return refused;
 
         var tcs = new TaskCompletionSource<RepairFeatureResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = operationLock.TryStartStructural(
@@ -1484,9 +1523,13 @@ public sealed partial class WorkspaceFeatureOperations(
                 {
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, cancellationToken);
                     var overlayProgress = BindOverlayProgress(op, progress);
-                    var result = await RepairFeatureCoreAsync(featureContextId, info, overlayProgress, linked.Token);
+                    // Again under the lock: a removal or a creation can have ended or begun since.
+                    var current = await contextResolver.GetRequiredAsync(featureContextId, cancellationToken: linked.Token);
+                    // This operation has the lock that a creation needs, so none runs.
+                    var result = RefuseRepair(current, isCreationRunning: false)
+                        ?? await RepairFeatureCoreAsync(featureContextId, current, overlayProgress, linked.Token);
                     tcs.TrySetResult(result);
-                    if (result.Success)
+                    if (result.Success && watchCodeGraphBuild)
                         await WatchCodeGraphAsync(op, info.WorkspaceId, featureContextId, overlayProgress, linked.Token);
                 }
                 catch (Exception ex)
@@ -1504,7 +1547,9 @@ public sealed partial class WorkspaceFeatureOperations(
             logger.LogInformation(
                 "Feature Repair refused: {Refusal}. WorkspaceId={WorkspaceId} FeatureName={FeatureName}",
                 refusal, info.WorkspaceId, info.FeatureName);
-            return new RepairFeatureResult(false, DescribeRefusedStart(refusal), []);
+            return RepairFeatureResult.Refused(
+                refusal == AdmissionRefusal.ContextRemoving ? FeatureAdditionRefusals.ContextRemoving : FeatureAdditionRefusals.OperationBusy,
+                DescribeRefusedStart(refusal));
         }
 
         var startedAt = logger.FeatureOperationStarted(
@@ -1602,6 +1647,30 @@ public sealed partial class WorkspaceFeatureOperations(
         }
     }
 
+    /// <summary>
+    /// A creation or a removal that runs is not repaired, and one that was cut off becomes NeedsRepair by itself when the Worker
+    /// is there. A removal that did not finish is continued, because Repair would create again what it removed.
+    /// </summary>
+    private static RepairFeatureResult? RefuseRepair(WorkspaceFeatureContextInfo info, bool isCreationRunning)
+    {
+        const string stillCreated = "This Feature is still being created. Wait until that has ended.";
+        if (info.IsSpecialWorkspace || info.WorkspaceFeatureId is null)
+            return RepairFeatureResult.Refused(FeatureAdditionRefusals.NotAFeature, "Not a Feature context.");
+        return info.LifecycleState switch
+        {
+            // Before the unfinished removal: one that runs has the same marks.
+            nameof(WorkspaceFeatureLifecycleState.Removing) =>
+                RepairFeatureResult.Refused(FeatureAdditionRefusals.FeatureBeingRemoved, "This Feature is being removed. Wait until that has ended."),
+            _ when info.IsRemoveIncomplete =>
+                RepairFeatureResult.Refused(FeatureAdditionRefusals.RemovalNotFinished, "This Feature was being removed. Use Continue removal."),
+            nameof(WorkspaceFeatureLifecycleState.Creating) => RepairFeatureResult.Refused(FeatureAdditionRefusals.FeatureNotReady, stillCreated),
+            nameof(WorkspaceFeatureLifecycleState.CreatingScoped) => isCreationRunning
+                ? RepairFeatureResult.Refused(FeatureAdditionRefusals.FeatureNotReady, stillCreated)
+                : RepairFeatureResult.Refused(FeatureAdditionRefusals.FeatureNotCreated, "This Feature was not created. Create it under a different name."),
+            _ => null,
+        };
+    }
+
     private const string ReadinessNotKnownMessage =
         "Whether its worktree is complete could not be checked. Make sure the Worker is running, then use Repair again.";
 
@@ -1630,6 +1699,19 @@ public sealed partial class WorkspaceFeatureOperations(
             .ToListAsync(cancellationToken);
         var linkByWrId = links.ToDictionary(l => l.WorkspaceRepositoryId);
 
+        FeatureRepairRepositoryResult ResultOf(WorkspaceFeatureRepository row, FeatureRepositoryOperationOutcome outcome, string? message = null, string? reason = null)
+        {
+            var link = linkByWrId.GetValueOrDefault(row.WorkspaceRepositoryId);
+            var hasWorktree = reason is not (FeatureAdditionReasons.WorktreeFailed or FeatureAdditionReasons.Collision);
+            return new FeatureRepairRepositoryResult(link?.Repository?.RepositoryName ?? "", outcome, message)
+            {
+                RepositoryId = link?.RepositoryId ?? 0,
+                Folder = hasWorktree ? WorkerPath.Normalize(row.WorktreePath) : null,
+                Branch = row.PinnedTag ?? (row.IsDetached ? null : featureName),
+                Reason = reason,
+            };
+        }
+
         var results = new ConcurrentBag<(int WrId, FeatureRepairRepositoryResult Result)>();
         var retryRows = rows
             .Where(r => r.State is WorkspaceFeatureRepositoryState.Pending or WorkspaceFeatureRepositoryState.NeedsRepair)
@@ -1656,25 +1738,30 @@ public sealed partial class WorkspaceFeatureOperations(
             }));
             foreach (var (row, readiness) in checkedRows)
             {
-                var name = linkByWrId.TryGetValue(row.WorkspaceRepositoryId, out var link) ? link.Repository?.RepositoryName ?? "" : "";
                 if (readiness.State == WorktreeReadinessState.NotReady)
                     retryRows.Add(row);
                 else if (readiness.State == WorktreeReadinessState.Ready)
-                    results.Add((row.WorkspaceRepositoryId, new FeatureRepairRepositoryResult(name, FeatureRepositoryOperationOutcome.Skipped, "Already ready.")));
+                    results.Add((row.WorkspaceRepositoryId, ResultOf(row, FeatureRepositoryOperationOutcome.Skipped, "Already ready.")));
                 else
-                    results.Add((row.WorkspaceRepositoryId, new FeatureRepairRepositoryResult(name, FeatureRepositoryOperationOutcome.Failed, ReadinessNotKnownMessage)));
+                    results.Add((row.WorkspaceRepositoryId, ResultOf(row, FeatureRepositoryOperationOutcome.Failed, ReadinessNotKnownMessage, FeatureAdditionReasons.WorktreeNotChecked)));
             }
         }
+
+        // Rows of repositories that were never members: what becomes of them says nothing about the Feature.
+        var admitting = rows.Where(r => r.State == WorkspaceFeatureRepositoryState.Pending).Select(r => r.WorkspaceRepositoryId).ToHashSet();
 
         // The state of a repository that could not be checked is not a fact to record.
         var notChecked = results.Where(r => r.Result.Outcome == FeatureRepositoryOperationOutcome.Failed).Select(r => r.WrId).ToHashSet();
 
+        // As in Create: no file watcher and no status scan of this context while worktrees are checked out into it, then one
+        // scan when they exist and their rows say so. A Repair that has nothing to retry does not pause anything.
+        using var monitoringPause = retryRows.Count > 0 ? gitChangesMonitoringPause.Pause(info.WorkspaceId, featureContextId.Value) : null;
+        var rowTarget = new FeatureAdmissionService.RowTarget(
+            "Repair", info.WorkspaceId, specialContextId, featureName,
+            (await capabilitiesResolver.GetAsync(info.WorkspaceId, cancellationToken)).ToRepositoryOperationCapabilities());
+        var created = new ConcurrentBag<FeatureAdmissionService.RowWithWorktree>();
         if (retryRows.Count > 0)
         {
-            // As in Create: no file watcher and no status scan of this context while worktrees are checked out into
-            // it, then one scan when they exist. A Repair that has nothing to retry does not pause anything.
-            using var monitoringPause = gitChangesMonitoringPause.Pause(info.WorkspaceId, featureContextId.Value);
-            var capabilities = (await capabilitiesResolver.GetAsync(info.WorkspaceId, cancellationToken)).ToRepositoryOperationCapabilities();
             using var gate = new SemaphoreSlim(MaxParallel);
             var done = 0;
             Func<WorkspaceFeatureRepository, Task> retryRowAsync = async row =>
@@ -1683,62 +1770,20 @@ public sealed partial class WorkspaceFeatureOperations(
                 try
                 {
                     var link = linkByWrId[row.WorkspaceRepositoryId];
-                    var repoName = link.Repository?.RepositoryName ?? "";
-                    var mainPath = await pathResolver.GetRepositoryPathAsync(
-                        specialContextId, row.WorkspaceRepositoryId, cancellationToken);
-                    var response = await workerBridge.SendCommandAsync(
-                        WorkerHubMethods.CreateGitWorktree,
-                        new
-                        {
-                            mainRepositoryPath = mainPath,
-                            worktreePath = row.WorktreePath,
-                            branchName = FeatureBranchPolicy.ExpectedBranch(featureName, row.PinnedTag, row.IsReferenceSnapshot),
-                            detach = row.IsDetached,
-                            baseCommitSha = row.BaseCommitSha,
-                            divergenceBaseBranch = row.ParentBranchName,
-                            workspaceId = info.WorkspaceId,
-                            repositoryId = link.RepositoryId,
-                            capabilities
-                        },
+                    // A repository that was never a member stays "being added". A member that has no worktree needs repair.
+                    var outcome = await admission.CompleteRowAsync(
+                        rowTarget, row, link,
+                        row.State == WorkspaceFeatureRepositoryState.Pending ? WorkspaceFeatureRepositoryState.Pending : WorkspaceFeatureRepositoryState.NeedsRepair,
+                        isMemberWithWorktree: false,
                         cancellationToken);
-
-                    await using var writeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-                    var tracked = await writeDb.WorkspaceFeatureRepositories
-                        .FirstAsync(r => r.WorkspaceFeatureRepositoryId == row.WorkspaceFeatureRepositoryId, cancellationToken);
-
-                    if (!response.Success)
+                    if (outcome.Error is null)
                     {
-                        tracked.State = WorkspaceFeatureRepositoryState.NeedsRepair;
-                        tracked.LastError = response.Error ?? "CreateGitWorktree failed.";
-                        logger.FeatureRepositoryFailed("Repair", info.WorkspaceId, featureName, repoName, tracked.LastError);
-                        await writeDb.SaveChangesAsync(cancellationToken);
-                        results.Add((row.WorkspaceRepositoryId, new FeatureRepairRepositoryResult(
-                            repoName, FeatureRepositoryOperationOutcome.Failed, tracked.LastError)));
-                        return;
+                        // The branch of a member can have commits of the Feature.
+                        created.Add(new FeatureAdmissionService.RowWithWorktree(
+                            row, link, IsAtBase: row.State == WorkspaceFeatureRepositoryState.Pending && !outcome.WasThere));
                     }
-
-                    var payload = WorkerResponseJson.DeserializeWorkerResponse<CreateGitWorktreeWorkerResponse>(response.Data);
-                    if (payload is null || !payload.Success)
-                    {
-                        tracked.State = WorkspaceFeatureRepositoryState.NeedsRepair;
-                        tracked.LastError = payload?.ErrorMessage ?? "CreateGitWorktree returned no payload.";
-                        logger.FeatureRepositoryFailed("Repair", info.WorkspaceId, featureName, repoName, tracked.LastError);
-                        await writeDb.SaveChangesAsync(cancellationToken);
-                        results.Add((row.WorkspaceRepositoryId, new FeatureRepairRepositoryResult(
-                            repoName, FeatureRepositoryOperationOutcome.Failed, tracked.LastError)));
-                        return;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(payload.WorktreePath))
-                        tracked.WorktreePath = payload.WorktreePath;
-                    tracked.State = WorkspaceFeatureRepositoryState.Ready;
-                    tracked.LastError = null;
-                    await writeDb.SaveChangesAsync(cancellationToken);
-                    if (!row.IsDetached)
-                        await PersistLocalBranchAsync(row.WorkspaceRepositoryId, featureName, cancellationToken);
-                    results.Add((row.WorkspaceRepositoryId, new FeatureRepairRepositoryResult(
-                        repoName, FeatureRepositoryOperationOutcome.Succeeded, null)));
-                    logger.FeatureRepositoryDone("Repair", info.WorkspaceId, featureName, repoName, "Ready");
+                    else
+                        results.Add((row.WorkspaceRepositoryId, ResultOf(row, FeatureRepositoryOperationOutcome.Failed, outcome.Error, FeatureAdmissionService.ReasonOf(outcome))));
                 }
                 finally
                 {
@@ -1748,52 +1793,110 @@ public sealed partial class WorkspaceFeatureOperations(
                 }
             };
 
-            // D10: a Pending/NeedsRepair Workspace-role root row is always retried alone, before any
-            // Source row; if it still fails or could not be checked, the Source rows are left untouched.
+            // D10: a Workspace-role root row is always retried alone, before any Source row; if it was a member and
+            // still fails or could not be checked, the Source rows are left untouched.
             var rootRetryRow = retryRows.SingleOrDefault(r =>
                 linkByWrId[r.WorkspaceRepositoryId].Role == WorkspaceRepositoryRole.Workspace);
             var sourceRetryRows = retryRows.Where(r => r != rootRetryRow).ToList();
             if (rootRetryRow != null)
                 await retryRowAsync(rootRetryRow);
             if (!results.Any(r => r.Result.Outcome == FeatureRepositoryOperationOutcome.Failed
+                    && !admitting.Contains(r.WrId)
                     && linkByWrId[r.WrId].Role == WorkspaceRepositoryRole.Workspace))
             {
                 await Task.WhenAll(sourceRetryRows.Select(retryRowAsync));
             }
-
-            monitoringPause.Dispose();
         }
 
-        var ordered = results.OrderBy(r => r.WrId).Select(r => r.Result).ToList();
-        var anyFailed = ordered.Any(r => r.Outcome == FeatureRepositoryOperationOutcome.Failed);
-
-        await using var finalizeDb = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var feature = await finalizeDb.WorkspaceFeatures
-            .FirstAsync(f => f.WorkspaceFeatureId == info.WorkspaceFeatureId, cancellationToken);
-
-        if (anyFailed)
+        // The step of an addition. The members are read also without a row to finish when something of them can be missing: a
+        // creation that failed after its worktrees left the Feature NeedsRepair, or a member without a state row.
+        var refreshMembers = results.All(r => r.Result.Outcome != FeatureRepositoryOperationOutcome.Failed || admitting.Contains(r.WrId))
+            && (info.LifecycleState == nameof(WorkspaceFeatureLifecycleState.NeedsRepair)
+                || await FeatureMembership.Members(db, featureContextId).AnyAsync(
+                    l => !db.WorkspaceRepositoryContextStates.Any(s => s.WorkspaceFeatureContextId == featureContextId.Value && s.WorkspaceRepositoryId == l.WorkspaceRepositoryId),
+                    cancellationToken));
+        string? projectionError = null;
+        var isRecomputeOwed = false;
+        if (!created.IsEmpty || refreshMembers)
         {
-            var firstError = ordered.First(r => r.Outcome == FeatureRepositoryOperationOutcome.Failed).Message
-                ?? "One or more worktrees failed to create.";
-            if (results.All(r => r.Result.Outcome != FeatureRepositoryOperationOutcome.Failed || notChecked.Contains(r.WrId)))
-                return new RepairFeatureResult(false, firstError, ordered);
+            progress?.Report(new OperationProgress("Reading projects..."));
+            var projection = await admission.FinishRowsAsync(rowTarget, featureContextId, [.. created], refreshMembers, cancellationToken);
+            isRecomputeOwed = projection.IsRecomputeOwed;
+            foreach (var (row, _, _) in created)
+            {
+                var failure = projection.FailedRows.GetValueOrDefault(row.WorkspaceRepositoryId);
+                results.Add((row.WorkspaceRepositoryId, ResultOf(
+                    row,
+                    failure is null ? FeatureRepositoryOperationOutcome.Succeeded : FeatureRepositoryOperationOutcome.Failed,
+                    failure?.Message,
+                    failure?.Reason)));
+            }
+
+            // Without a member to read, what failed is about repositories that are still being added.
+            projectionError = refreshMembers ? projection.Error : null;
+        }
+
+        monitoringPause?.Dispose();
+
+        var failedMembers = results
+            .Where(r => r.Result.Outcome == FeatureRepositoryOperationOutcome.Failed && !admitting.Contains(r.WrId))
+            .OrderBy(r => r.WrId).ToList();
+        var stillAdmitting = results
+            .Where(r => r.Result.Outcome == FeatureRepositoryOperationOutcome.Failed && admitting.Contains(r.WrId))
+            .Select(r => r.Result.RepositoryName).Order(StringComparer.OrdinalIgnoreCase).ToList();
+
+        var wasReady = info.LifecycleState == nameof(WorkspaceFeatureLifecycleState.Ready);
+        RepairFeatureResult Finish(string? error, bool isReady) => new(
+            error is null,
+            error,
+            [.. results.OrderBy(r => r.WrId).Select(r => r.Result with { NextAction = NextActionOf(r.WrId, r.Result.Reason, isReady) })])
+        {
+            StillAdmitting = stillAdmitting,
+            IsFeatureRepaired = error is null && refreshMembers,
+            IsRecomputeOwed = isRecomputeOwed,
+        };
+
+        // What failed again has its cause on the disk, so it is for a person. An addition to a Ready Feature is tried again, and
+        // so is a check that got no answer.
+        string? NextActionOf(int wrId, string? reason, bool isReady) =>
+            reason is null ? null
+            : reason == FeatureAdditionReasons.WorktreeNotChecked || (isReady && admitting.Contains(wrId)) ? FeatureAdditionAnswers.OfRepository(reason).NextAction
+            : FeatureAdditionNextActions.AskUser;
+
+        // Every member still has its row Ready and its worktree: the Feature did not get worse, so its lifecycle is not touched.
+        if (failedMembers.Count == 0 && projectionError is not null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Finish(projectionError, wasReady);
+        }
+
+        // The lifecycle follows the rows, also when an abort is the reason that a member needs repair.
+        await using var finalizeDb = await dbContextFactory.CreateDbContextAsync(CancellationToken.None);
+        var feature = await finalizeDb.WorkspaceFeatures
+            .FirstAsync(f => f.WorkspaceFeatureId == info.WorkspaceFeatureId, CancellationToken.None);
+
+        if (failedMembers.Count > 0)
+        {
+            var firstError = failedMembers[0].Result.Message ?? "One or more worktrees failed to create.";
+            if (failedMembers.All(r => notChecked.Contains(r.WrId)))
+                return Finish(firstError, wasReady);
 
             feature.LifecycleState = WorkspaceFeatureLifecycleState.NeedsRepair;
             feature.LastError = firstError;
             feature.UpdatedAt = DateTime.UtcNow;
-            await finalizeDb.SaveChangesAsync(cancellationToken);
-            return new RepairFeatureResult(false, firstError, ordered);
+            await finalizeDb.SaveChangesAsync(CancellationToken.None);
+            cancellationToken.ThrowIfCancellationRequested();
+            return Finish(firstError, isReady: false);
         }
 
-        progress?.Report(new OperationProgress("Seeding Feature projections..."));
-        await SeedInitialFeatureProjectionsAsync(finalizeDb, info.WorkspaceId, featureContextId, featureName, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         feature.LifecycleState = WorkspaceFeatureLifecycleState.Ready;
         feature.LastError = null;
         feature.UpdatedAt = DateTime.UtcNow;
         await finalizeDb.SaveChangesAsync(cancellationToken);
         await InitializeCodeGraphAsync(info.WorkspaceId, featureContextId, progress, cancellationToken);
         await WriteMcpContextFilesAsync(info.WorkspaceId, cancellationToken);
-        return new RepairFeatureResult(true, null, ordered);
+        return Finish(null, isReady: true);
     }
 
     private async Task<RollbackFeatureResult?> CollectDirtyReposForRollbackAsync(
@@ -1872,11 +1975,16 @@ public sealed partial class WorkspaceFeatureOperations(
             b => b.WorkspaceRepositoryId == workspaceRepositoryId && b.BranchName == branchName && !b.IsRemote && !b.IsTag, cancellationToken);
     }
 
+    /// <param name="isNeverReady">
+    /// The Feature is what is left of a creation that did not finish. Its branch goes also when the worktree is already gone, only
+    /// while it is at the commit it started at, and a branch that stays keeps the Feature: its record is all that knows the branch.
+    /// </param>
     private async Task<RollbackFeatureResult> RollbackFeatureCoreAsync(
         WorkspaceFeatureContextId featureContextId,
         WorkspaceFeatureContextInfo info,
         IProgress<OperationProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool isNeverReady = false)
     {
         var featureName = info.FeatureName ?? "";
         var specialContextId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(info.WorkspaceId, cancellationToken);
@@ -1944,6 +2052,7 @@ public sealed partial class WorkspaceFeatureOperations(
         string RepositoryNameOf(WorkspaceFeatureRepository row) =>
             linkByWrId.TryGetValue(row.WorkspaceRepositoryId, out var link) ? link.Repository?.RepositoryName ?? "" : "";
 
+        var branchKeptOutcome = isNeverReady ? FeatureRepositoryOperationOutcome.Failed : FeatureRepositoryOperationOutcome.Succeeded;
         var removedWorktreePaths = new ConcurrentBag<string>();
         async Task<FeatureRepairRepositoryResult> RollbackRowAsync(WorkspaceFeatureRepository row, bool isRootRow)
         {
@@ -1963,7 +2072,8 @@ public sealed partial class WorkspaceFeatureOperations(
                 : null;
             if (worktrees is null)
             {
-                var unread = $"Whether its worktree is still there could not be checked, so it was kept. {WhyNoAnswer(listResp.Error)} Roll back again.";
+                var unread = $"Whether its worktree is still there could not be checked, so it was kept. {WhyNoAnswer(listResp.Error)}"
+                    + (isNeverReady ? "" : " Roll back again.");
                 logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, unread);
                 return Finish(new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Failed, unread));
             }
@@ -1982,7 +2092,7 @@ public sealed partial class WorkspaceFeatureOperations(
                     && branchName.Equals(primaryBranch.Trim(), StringComparison.OrdinalIgnoreCase));
 
             FeatureRepairRepositoryResult result;
-            if (registered is null)
+            if (registered is null && !isNeverReady)
             {
                 // An earlier roll back whose answer was lost removed the worktree and did not come to the branch.
                 var isBranchLeft = !skipBranch && await HasRecordedLocalBranchAsync(row.WorkspaceRepositoryId, branchName!, cancellationToken);
@@ -1994,30 +2104,35 @@ public sealed partial class WorkspaceFeatureOperations(
             }
             else
             {
-                var removeResp = await workerBridge.SendCommandAsync(
-                    WorkerHubMethods.RemoveGitWorktree,
-                    new
-                    {
-                        mainRepositoryPath = mainPath,
-                        worktreePath = row.WorktreePath,
-                        force = false,
-                        featureRootPath,
-                        featureStorageRoot,
-                        unlock = false,
-                        repositoryFolderPaths = isRootRow ? RepositoryFoldersIn(row, rows) : null
-                    },
-                    cancellationToken);
-                if (!removeResp.Success)
+                if (registered is not null)
                 {
-                    var refusal = removeResp.Data is null ? null : WorkerResponseJson.DeserializeWorkerResponse<RemoveGitWorktreeResult>(removeResp.Data);
-                    var why = FirstNonBlank(refusal?.ErrorMessage, removeResp.Error) ?? "RemoveGitWorktree failed.";
-                    if (NeedsWorkInTheFolder(refusal?.ErrorCode))
-                        why = WithNextStep(why, ThenRollBackAgain);
-                    logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, why);
-                    return Finish(new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Failed, why));
-                }
+                    var removeResp = await workerBridge.SendCommandAsync(
+                        WorkerHubMethods.RemoveGitWorktree,
+                        new
+                        {
+                            mainRepositoryPath = mainPath,
+                            worktreePath = row.WorktreePath,
+                            force = false,
+                            // A detached worktree has no branch whose commit is compared when it is deleted.
+                            expectedHeadSha = isNeverReady && branchName is null ? row.BaseCommitSha : null,
+                            featureRootPath,
+                            featureStorageRoot,
+                            unlock = false,
+                            repositoryFolderPaths = isRootRow ? RepositoryFoldersIn(row, rows) : null
+                        },
+                        cancellationToken);
+                    if (!removeResp.Success)
+                    {
+                        var refusal = removeResp.Data is null ? null : WorkerResponseJson.DeserializeWorkerResponse<RemoveGitWorktreeResult>(removeResp.Data);
+                        var why = FirstNonBlank(refusal?.ErrorMessage, removeResp.Error) ?? "RemoveGitWorktree failed.";
+                        if (!isNeverReady && NeedsWorkInTheFolder(refusal?.ErrorCode))
+                            why = WithNextStep(why, ThenRollBackAgain);
+                        logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, why);
+                        return Finish(new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Failed, why));
+                    }
 
-                removedWorktreePaths.Add(row.WorktreePath);
+                    removedWorktreePaths.Add(row.WorktreePath);
+                }
 
                 if (!skipBranch
                     && (string.IsNullOrWhiteSpace(workspaceRoot) || string.IsNullOrWhiteSpace(workspaceFolderName) || string.IsNullOrWhiteSpace(repoName)))
@@ -2025,7 +2140,7 @@ public sealed partial class WorkspaceFeatureOperations(
                     var why = $"Its local branch '{branchName}' was not deleted, because the folder of the Workspace could not be determined. "
                         + "Delete it yourself if you no longer need it.";
                     logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, why);
-                    return Finish(new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Succeeded, why) { KeptBranch = branchName });
+                    return Finish(new FeatureRepairRepositoryResult(repoName, branchKeptOutcome, why) { KeptBranch = branchName });
                 }
 
                 if (!skipBranch)
@@ -2041,7 +2156,8 @@ public sealed partial class WorkspaceFeatureOperations(
                             isRemote = false,
                             force = false,
                             workspaceRoot,
-                            skipHooks = true
+                            skipHooks = true,
+                            expectedSha = isNeverReady ? row.BaseCommitSha : null
                         },
                         cancellationToken);
                     var kept = deleteLocal.Data is null ? null : WorkerResponseJson.DeserializeWorkerResponse<DeleteBranchWorkerResult>(deleteLocal.Data);
@@ -2051,7 +2167,7 @@ public sealed partial class WorkspaceFeatureOperations(
                             ? $"Whether its local branch '{branchName}' was deleted could not be checked. {WhyNoAnswer(deleteLocal.Error)}"
                             : $"Its local branch '{branchName}' was kept. {FirstNonBlank(kept.ErrorMessage, deleteLocal.Error)}".TrimEnd();
                         logger.FeatureRepositoryFailed("Rollback", info.WorkspaceId, featureName, repoName, why);
-                        return Finish(new FeatureRepairRepositoryResult(repoName, FeatureRepositoryOperationOutcome.Succeeded, why) { KeptBranch = branchName });
+                        return Finish(new FeatureRepairRepositoryResult(repoName, branchKeptOutcome, why) { KeptBranch = branchName });
                     }
 
                     await RemovePersistedBranchAsync(row.WorkspaceRepositoryId, branchName!, isRemote: false, cancellationToken);
@@ -2195,10 +2311,9 @@ public sealed partial class WorkspaceFeatureOperations(
         CancellationToken cancellationToken)
     {
         var specialId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
-        var links = await db.WorkspaceRepositories
-            .AsNoTracking()
-            .Where(l => l.WorkspaceId == workspaceId)
-            .ToListAsync(cancellationToken);
+        // Only what the Feature has: a repository that is absent, or whose worktree is not there yet, gets no row.
+        var links = await FeatureMembership.Members(db, contextId).ToListAsync(cancellationToken);
+        var memberIds = links.Select(l => l.RepositoryId).ToHashSet();
 
         var specialStates = await db.WorkspaceRepositoryContextStates
             .AsNoTracking()
@@ -2305,7 +2420,7 @@ public sealed partial class WorkspaceFeatureOperations(
         // Generated/virtual packages are workspace-global (special context only). Cloning them into
         // Feature contexts duplicates (RepositoryId, PackageId) and breaks SyncGeneratedPackageDependenciesAsync.
         var generatedSpecialIds = specialProjects.Where(p => p.IsGenerated).Select(p => p.ProjectId).ToHashSet();
-        var realSpecialProjects = specialProjects.Where(p => !p.IsGenerated).ToList();
+        var realSpecialProjects = specialProjects.Where(p => !p.IsGenerated && memberIds.Contains(p.RepositoryId)).ToList();
 
         // Every other writer of this context's projects and edges (Sync merges) takes the same gate, so the
         // lookup-then-insert below cannot race them on the unique (context, repository, name) index.
@@ -2625,17 +2740,5 @@ public sealed partial class WorkspaceFeatureOperations(
 
         [JsonPropertyName("branchTrackedOnOrigin")]
         public Dictionary<string, bool>? BranchTrackedOnOrigin { get; set; }
-    }
-
-    private sealed class CreateGitWorktreeWorkerResponse
-    {
-        [JsonPropertyName("success")]
-        public bool Success { get; set; }
-
-        [JsonPropertyName("errorMessage")]
-        public string? ErrorMessage { get; set; }
-
-        [JsonPropertyName("worktreePath")]
-        public string? WorktreePath { get; set; }
     }
 }

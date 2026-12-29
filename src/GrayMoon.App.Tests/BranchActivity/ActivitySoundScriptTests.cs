@@ -6,6 +6,7 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// What the replay of a story sounds like (<c>activity-sound.js</c>, BA-39): the notes, the flight and when the engine runs. Nothing here makes a sound:
 /// the score is numbers, and the player gets an engine of the test that writes down what it is asked for.
 /// </summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivitySoundScriptTests
 {
     private const string Helpers = """

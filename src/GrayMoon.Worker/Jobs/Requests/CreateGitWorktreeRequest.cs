@@ -51,4 +51,11 @@ public sealed class CreateGitWorktreeRequest : WorkspaceCommandRequest
     /// </summary>
     [JsonPropertyName("divergenceBaseBranch")]
     public string? DivergenceBaseBranch { get; set; }
+
+    /// <summary>
+    /// The repository was never a member of the Feature, so nobody was told to work on <see cref="BranchName"/>. A branch that
+    /// an earlier try left is taken over only when it is at <see cref="BaseCommitSha"/>.
+    /// </summary>
+    [JsonPropertyName("requireBranchAtBase")]
+    public bool RequireBranchAtBase { get; set; }
 }

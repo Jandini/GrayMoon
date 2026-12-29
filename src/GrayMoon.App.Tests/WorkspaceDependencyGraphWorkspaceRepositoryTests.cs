@@ -75,6 +75,7 @@ public sealed class WorkspaceDependencyGraphWorkspaceRepositoryTests
         await using var ctx = await ContextScopingTestContext.CreateAsync();
         await using var scope = ctx.CreateScope();
         var (workspaceRepoId, _) = await AddWorkspaceRoleRepositoryAsync(ctx, scope);
+        await FeatureMemberRows.AddAllAsync(ctx.Db(scope), ctx.FeatureContextId);
         var repo = ctx.Repo(scope);
 
         var legacy = await repo.GetRepositoryDependencyGraphAsync(ctx.WorkspaceId);

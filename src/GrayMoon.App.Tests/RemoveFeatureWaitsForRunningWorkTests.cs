@@ -452,6 +452,12 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
     public async Task Two_file_clicks_in_two_repositories_run_side_by_side()
     {
         await using var s = await Scenario.CreateAsync();
+        await using (var db = await s.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        {
+            var secondLinkId = await db.WorkspaceRepositories.Where(l => l.RepositoryId == s.SecondRepositoryId).Select(l => l.WorkspaceRepositoryId).SingleAsync();
+            await WorkspaceRoleTestHelpers.AddFeatureRowAsync(db, s.Feature, secondLinkId, $@"C:\Users\test\.graymoon\test-ws\features\{FeatureName}\graymoon-web");
+        }
+
         s.Worker.Gate = Latch();
         s.Worker.ExpectedTogether = 2;
 
@@ -701,7 +707,8 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
     {
         await using var s = await Scenario.CreateAsync(failRemoval: failure == "exception");
         if (failure == "refused")
-            s.Ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, null, success: false, error: "The folder is in use.");
+            s.Ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, _ => new WorkerCommandResponse(
+                false, new { success = false, failureKind = "PathInUse", errorMessage = "The folder is in use." }, "The folder is in use."));
 
         await s.ConfirmRemovalAsync();
         Assert.False((await s.CompletedAsync()).Result.Success);
@@ -709,6 +716,37 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
         Assert.False(s.Queue.IsPending(s.Feature));
         Assert.True(s.TryStart(Commit, OperationScope.Context(s.WorkspaceId, s.Feature)).Admitted);
         Assert.Null(await s.FileClickAsync("stage", s.Feature));
+    }
+
+    /// <summary>The refusal says "Commit them", so a repository that was kept has to be what it was before the removal.</summary>
+    [Theory]
+    [InlineData(WorkspaceFeatureRepositoryState.Ready)]
+    [InlineData(WorkspaceFeatureRepositoryState.Pending)]
+    [InlineData(WorkspaceFeatureRepositoryState.NeedsRepair)]
+    public async Task A_refused_removal_puts_the_repositories_it_kept_back_to_the_state_they_had(WorkspaceFeatureRepositoryState before)
+    {
+        await using var s = await Scenario.CreateAsync();
+        int second;
+        await using (var db = await s.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+            second = await db.WorkspaceRepositories.Where(l => l.RepositoryId == s.SecondRepositoryId).Select(l => l.WorkspaceRepositoryId).SingleAsync();
+        await FeatureMembershipPathTests.SetRowAsync(s.Ctx, s.Feature, second, before);
+        s.Ctx.WorkerBridge.Respond(WorkerHubMethods.RemoveGitWorktree, _ => new WorkerCommandResponse(
+            false, new { success = false, failureKind = "UncommittedChanges", errorMessage = "changes" }, "changes"));
+
+        await s.ConfirmRemovalAsync();
+        Assert.False((await s.CompletedAsync()).Result.Success);
+
+        await using (var db = await s.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        {
+            var states = await db.WorkspaceFeatureRepositories.Where(r => r.WorkspaceFeatureContextId == s.Feature.Value)
+                .ToDictionaryAsync(r => r.WorkspaceRepositoryId, r => r.State);
+            Assert.Equal((WorkspaceFeatureRepositoryState.Ready, before), (states[s.Ctx.WorkspaceRepositoryId], states[second]));
+        }
+
+        Assert.Null(await s.FileClickAsync("commit", s.Feature));
+        // The removal is still not finished: it is continued, not repaired.
+        await using var scope = s.Ctx.CreateScope();
+        Assert.True(await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().IsRemoveIncompleteAsync(s.Feature));
     }
 
     [Fact]

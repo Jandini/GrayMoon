@@ -133,7 +133,7 @@ public sealed partial class WorkspaceRepositories
                 {
                     var headerState = await LinkListQueryService.GetHeaderStateAsync(
                         WorkspaceId, contextId, isWorkspaceContext, _capabilities, token);
-                    var count = await LinkListQueryService.CountAsync(filter, token);
+                    var count = await LinkListQueryService.CountAsync(filter, contextId, isWorkspaceContext, token);
                     var index = await LinkListQueryService.GetIndexAsync(
                         filter, contextId, isWorkspaceContext, token);
                     if (generation != _queryLoader.Generation || token.IsCancellationRequested || !IsShown(context))
@@ -162,7 +162,7 @@ public sealed partial class WorkspaceRepositories
                 // in the swap below, so a render that happens while the queries run still shows the old rows.
                 var newHeaderState = await LinkListQueryService.GetHeaderStateAsync(
                     WorkspaceId, contextId, isWorkspaceContext, _capabilities, token);
-                var newCount = await LinkListQueryService.CountAsync(filter, token);
+                var newCount = await LinkListQueryService.CountAsync(filter, contextId, isWorkspaceContext, token);
                 var newIndex = await LinkListQueryService.GetIndexAsync(filter, contextId, isWorkspaceContext, token);
                 var topRowIds = ComputeSlots(newIndex, _presentation.GroupByDependencyLevel)
                     .Take(VirtualInitialViewportSlots)
@@ -444,7 +444,7 @@ public sealed partial class WorkspaceRepositories
         var ids = RowIdsInSlotRange(_visibleStart, _visibleEnd);
         var headerState = await LinkListQueryService.GetHeaderStateAsync(
             WorkspaceId, context.Id, !context.IsFeature, _capabilities, cancellationToken);
-        var count = await LinkListQueryService.CountAsync(filter, cancellationToken);
+        var count = await LinkListQueryService.CountAsync(filter, context.Id, !context.IsFeature, cancellationToken);
         IReadOnlyList<WorkspaceRepositoryLinkListItemDto> rows = ids.Count == 0
             ? []
             : await LinkListQueryService.GetByIdsAsync(WorkspaceId, ids, context.Id, !context.IsFeature, cancellationToken);

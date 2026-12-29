@@ -356,23 +356,8 @@ public class WorkspaceRepositoryLinkListQueryServiceTests
                 .OrderBy(wr => wr.WorkspaceRepositoryId)
                 .ToListAsync();
             var pinned = links[0];
-            ctx.DbContext.WorkspaceFeatureRepositories.AddRange(
-                new WorkspaceFeatureRepository
-                {
-                    WorkspaceFeatureContextId = contextId.Value,
-                    WorkspaceRepositoryId = pinned.WorkspaceRepositoryId,
-                    WorktreePath = "C:\\wt\\pinned",
-                    BaseCommitSha = "abc",
-                    PinnedTag = "1.2.0",
-                },
-                new WorkspaceFeatureRepository
-                {
-                    WorkspaceFeatureContextId = contextId.Value,
-                    WorkspaceRepositoryId = links[1].WorkspaceRepositoryId,
-                    WorktreePath = "C:\\wt\\branch",
-                    BaseCommitSha = "abc",
-                });
-            await ctx.DbContext.SaveChangesAsync();
+            await ctx.DbContext.WorkspaceFeatureRepositories.Where(r => r.WorkspaceRepositoryId == pinned.WorkspaceRepositoryId)
+                .ExecuteUpdateAsync(u => u.SetProperty(r => r.PinnedTag, "1.2.0"));
 
             var request = new WorkspaceRepositoryLinkListRequest(workspaceId, null, 50, null);
             var featurePage = await ctx.WorkspaceRepoLinkQuery.GetPageAsync(request, contextId, isSpecialWorkspace: false);
@@ -412,6 +397,7 @@ public class WorkspaceRepositoryLinkListQueryServiceTests
         };
         db.WorkspaceFeatureContexts.Add(context);
         await db.SaveChangesAsync();
+        await FeatureMemberRows.AddAllAsync(db, context.WorkspaceFeatureContextId);
         return new WorkspaceFeatureContextId(context.WorkspaceFeatureContextId);
     }
 

@@ -3,6 +3,7 @@ using GrayMoon.App.Data;
 using GrayMoon.App.Hubs;
 using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.GitProviders;
 using GrayMoon.Application.Features;
 using Microsoft.AspNetCore.SignalR;
@@ -284,8 +285,8 @@ public sealed class WorkspacePullRequestService(
 
         await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var repositoryIds = branchByRepositoryId.Keys.ToList();
-        var links = await dbContext.WorkspaceRepositories
-            .AsNoTracking()
+        // A repository a Feature does not have has no branch there, so it has no pull request to look for or to clear.
+        var links = await FeatureMembership.WithBranch(dbContext, new WorkspaceFeatureContextId(contextId))
             .Include(wr => wr.Repository)
             .ThenInclude(r => r!.Connector)
             .Where(wr => wr.WorkspaceId == workspaceId && repositoryIds.Contains(wr.RepositoryId))

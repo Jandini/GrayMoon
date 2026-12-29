@@ -404,6 +404,9 @@ public sealed record McpReceipt(
 
     public bool? Unchanged { get; init; }
 
+    /// <summary>The Feature that the operation made or changed, for an operation that reports it.</summary>
+    public OperationFeature? Feature { get; init; }
+
     /// <summary>The plan of the work, only in the receipt of the call that started it.</summary>
     public object? Plan { get; init; }
 
@@ -411,13 +414,13 @@ public sealed record McpReceipt(
         s.Id, s.Intent, s.Scope, s.State, s.Outcome, s.Sequence,
         s.State.IsFinished() ? null : McpReceiptProgress.From(s.Progress, s.ProgressDetail), s.OutcomeMessage,
         s.CancelRequest is { } c ? new McpReceiptCancel(ActorName(c.Actor.Origin), c.Reason, c.Actor.Origin == OperationOrigin.Ui ? true : null) : null,
-        s.Targets, s.StartedAt, s.SettledAt);
+        s.Targets, s.StartedAt, s.SettledAt, s.State.IsFinished() ? s.Detail : null);
 
     public static McpReceipt From(OperationReceiptView v) => Build(
         v.Id, v.Intent, v.Scope, v.State, v.Outcome, null, null, v.Summary,
         v.CancelOrigin is { } origin ? new McpReceiptCancel(ActorName(origin), v.CancelReason, origin == OperationOrigin.Ui ? true : null) : null,
         v.Targets, new DateTimeOffset(DateTime.SpecifyKind(v.AcceptedAt, DateTimeKind.Utc)),
-        v.SettledAt is { } settled ? new DateTimeOffset(DateTime.SpecifyKind(settled, DateTimeKind.Utc)) : null);
+        v.SettledAt is { } settled ? new DateTimeOffset(DateTime.SpecifyKind(settled, DateTimeKind.Utc)) : null, v.Detail);
 
     public static string ActorName(OperationOrigin origin) => origin switch
     {
@@ -430,29 +433,65 @@ public sealed record McpReceipt(
     private static McpReceipt Build(
         OperationId id, string intent, OperationScope scope, ExecutionState state, OperationOutcomeStatus? outcome, long? sequence,
         McpReceiptProgress? progress, string? summary, McpReceiptCancel? cancel, IReadOnlyList<OperationTargetResult> targets,
-        DateTimeOffset acceptedAt, DateTimeOffset? settledAt)
+        DateTimeOffset acceptedAt, DateTimeOffset? settledAt, OperationReportDetail? detail)
     {
-        var next = !state.IsFinished() ? McpNextAction.CheckOperation
-            : cancel?.RetryRequiresUser == true || state == ExecutionState.RecoveryRequired
-              || outcome is OperationOutcomeStatus.Unknown or OperationOutcomeStatus.Blocked ? McpNextAction.AskUser
-            : McpNextAction.None;
+        // What the work says of itself comes before what follows from its outcome, and a person's stop before both.
+        var next = !state.IsFinished() ? McpResult.Name(McpNextAction.CheckOperation)
+            : cancel?.RetryRequiresUser == true ? McpResult.Name(McpNextAction.AskUser)
+            : detail?.NextAction is { } own ? own
+            : state == ExecutionState.RecoveryRequired || outcome is OperationOutcomeStatus.Unknown or OperationOutcomeStatus.Blocked ? McpResult.Name(McpNextAction.AskUser)
+            : McpResult.Name(McpNextAction.None);
         return new McpReceipt(
             id.Value,
             intent,
             scope.WorkspaceId,
-            scope.ContextId?.Value,
+            scope.ContextId?.Value ?? detail?.ContextId,
             McpResult.Name(state),
             outcome?.ToString(),
             sequence,
             progress,
             summary,
             cancel,
-            targets.Count == 0 ? null : targets.GroupBy(t => t.Status.ToString().ToLowerInvariant()).ToDictionary(g => g.Key, g => g.Count()),
+            CountsOf(targets),
             targets.Count == 0 ? null : targets.Take(TargetsShown).Select(McpReceiptTarget.From).ToList(),
             targets.Count > TargetsShown ? true : null,
             acceptedAt,
             settledAt,
-            McpResult.Name(next));
+            next) { Feature = detail?.Feature };
+    }
+
+    private static Dictionary<string, int>? CountsOf(IReadOnlyList<OperationTargetResult> targets) =>
+        targets.Count == 0 ? null : targets.GroupBy(t => t.Status.ToString().ToLowerInvariant()).ToDictionary(g => g.Key, g => g.Count());
+
+    /// <summary>
+    /// The answer of a call that had nothing to do, with the fields of a receipt. No operation was started, so it has no id
+    /// and no pages: it holds every target.
+    /// </summary>
+    public static CallToolResult WithoutOperation(McpContextRef context, OperationOutcomeReport report)
+    {
+        var next = report.Detail?.NextAction ?? McpResult.Name(McpNextAction.None);
+        var targets = report.Targets ?? [];
+        return new CallToolResult
+        {
+            Content =
+            [
+                new TextContentBlock
+                {
+                    Text = $"outcome={report.Status} nextAction={next}\n" + McpResult.Serialize(new
+                    {
+                        workspaceId = context.Workspace.WorkspaceId,
+                        contextId = context.ContextId,
+                        outcome = report.Status.ToString(),
+                        summary = report.Message,
+                        counts = CountsOf(targets),
+                        targets = targets.Select(McpReceiptTarget.From),
+                        feature = report.Detail?.Feature,
+                        nextAction = next,
+                    }),
+                },
+            ],
+            IsError = false,
+        };
     }
 }
 
@@ -494,7 +533,7 @@ public sealed record McpReceiptProgress(
             : string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 }
 
-public sealed record McpReceiptTarget(string Target, string Status, string? Message)
+public sealed record McpReceiptTarget(string Target, string Status, string? Message, OperationTargetDetail? Detail = null)
 {
-    public static McpReceiptTarget From(OperationTargetResult t) => new(t.Target, t.Status.ToString(), t.Message);
+    public static McpReceiptTarget From(OperationTargetResult t) => new(t.Target, t.Status.ToString(), t.Message, t.Detail);
 }

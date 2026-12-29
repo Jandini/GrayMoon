@@ -1,5 +1,6 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.GitHub;
 using GrayMoon.App.Services.Mcp.Tools;
 using GrayMoon.App.Services.Workspaces;
@@ -36,7 +37,11 @@ public sealed record MergeRepositoryFacts(
 /// The Workspace has a dependency graph (<see cref="WorkspaceCapabilities.UsesDependencyGraph"/>), so every repository
 /// gets a level. False for the Basic profile: no level is ever stored, and the merge run merges in one wave.
 /// </param>
-public sealed record MergeContextFacts(bool IsFeature, IReadOnlyList<MergeRepositoryFacts> Repositories, bool UsesDependencyLevels = true);
+public sealed record MergeContextFacts(bool IsFeature, IReadOnlyList<MergeRepositoryFacts> Repositories, bool UsesDependencyLevels = true)
+{
+    /// <summary>Why nothing of the Feature is merged now: a member lost its worktree and is not in <see cref="Repositories"/>. It names each one. Null when there is none.</summary>
+    public string? NeedsRepair { get; init; }
+}
 
 /// <summary>The provider's current view of one pull request, read just before its merge.</summary>
 public sealed record MergePullRequestLive(string? HeadSha, bool? Mergeable, string? MergeableState);
@@ -134,8 +139,7 @@ public sealed class MergeSteps(
         Dictionary<int, bool> members;
         if (isFeature)
         {
-            members = await db.WorkspaceFeatureRepositories.AsNoTracking()
-                .Where(r => r.WorkspaceFeatureContextId == contextId.Value && r.State != WorkspaceFeatureRepositoryState.Removed)
+            members = await FeatureMembership.MemberRows(db, contextId)
                 .ToDictionaryAsync(r => r.WorkspaceRepositoryId, r => r.IsReferenceSnapshot, cancellationToken);
         }
         else
@@ -187,7 +191,10 @@ public sealed class MergeSteps(
             {
                 UncommittedPaths = paths.GetValueOrDefault(l.WorkspaceRepositoryId) ?? [],
             };
-        }).ToList(), usesDependencyLevels);
+        }).ToList(), usesDependencyLevels)
+        {
+            NeedsRepair = await FeatureMembership.PublishingRefusalAsync(db, contextId, cancellationToken),
+        };
     }
 
     public async Task<MergePullRequestLive?> ReadPullRequestAsync(int workspaceId, int repositoryId, int number, CancellationToken cancellationToken)

@@ -16,13 +16,15 @@ public interface IGitWorktreeService
     /// detached worktree at that commit when <paramref name="branchName"/> is null.
     /// Never passes <c>--force</c>. Idempotent when the expected path already has the expected branch
     /// (or, when detached, is already detached at <paramref name="baseCommitSha"/>).
+    /// With <paramref name="requireBranchAtBase"/> a branch of an earlier create is refused when it is at another commit.
     /// </summary>
     Task<(bool Success, GitWorktreeInfo? Worktree, bool AlreadyExisted, string? ErrorCode, string? ErrorMessage)> CreateWorktreeAsync(
         string mainRepositoryPath,
         string worktreePath,
         string? branchName,
         string baseCommitSha,
-        CancellationToken ct);
+        CancellationToken ct,
+        bool requireBranchAtBase = false);
 
     /// <summary>
     /// Removes a linked worktree. When <paramref name="force"/> is false uses a clean remove;
@@ -38,8 +40,8 @@ public interface IGitWorktreeService
     /// locked worktree (<c>git worktree lock</c>) can be removed (D5); when the worktree is kept all the same, it is locked
     /// again with its reason. Defaults to false, matching
     /// today's behaviour for an old caller.
-    /// With <paramref name="force"/> and <paramref name="expectedHeadSha"/>, a worktree whose HEAD is another commit is
-    /// kept (<c>ChangedSinceReview</c>): the discard was authorized for what was reviewed. For the same reason a forced
+    /// With <paramref name="expectedHeadSha"/>, a worktree whose HEAD is another commit is kept (<c>ChangedSinceReview</c>),
+    /// with and without <paramref name="force"/>: the removal was decided for what was read. For the same reason a forced
     /// removal of an existing folder needs <paramref name="expectedWorkingTreeFingerprint"/>, the fingerprint of the
     /// reviewed inspection: a missing or different one keeps the worktree with the same code. A locked worktree without
     /// <paramref name="unlock"/>, a nested repository, a commit only the detached HEAD holds and (without force) an

@@ -31,6 +31,50 @@ public interface IWorkspaceFeatureOperations
         ParentPublicationConsent? parentPublicationConsent = null);
 
     /// <summary>
+    /// Creates a Feature with the chosen repositories only, and with the Workspace repository, whose worktree is the folder of
+    /// the Feature. Every check before the first change reads these repositories and no other. One that fails afterwards stays
+    /// out and is named in <see cref="CreateFeatureResult.Repositories"/>; a creation that stops takes itself back
+    /// (<see cref="CreateFeatureResult.FeatureNotCreatedCondition"/>). The other arguments are those of
+    /// <see cref="CreateFeatureAsync"/>.
+    /// </summary>
+    Task<CreateFeatureResult> CreateFeatureWithRepositoriesAsync(
+        int workspaceId,
+        string featureName,
+        IReadOnlyCollection<int> repositoryIds,
+        IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default,
+        bool? createCodeGraphIndex = null,
+        bool watchCodeGraphBuild = true,
+        bool selectAsWorkspaceContext = true,
+        ParentPublicationConsent? parentPublicationConsent = null);
+
+    /// <summary>
+    /// The answer of <see cref="AddRepositoriesAsync"/> that needs no lock, or null when the addition has to start: every
+    /// repository is a member already, or the call is refused. Nothing is changed.
+    /// </summary>
+    Task<FeatureAdditionResult?> AnswerAdditionWithoutLockAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId featureContextId,
+        IReadOnlyCollection<int> repositoryIds,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Adds repositories to a Feature that is Ready, each with a worktree on the branch of the Feature. It locks that Feature
+    /// only, and joins the operation it runs in. Each repository has its own result, and one that fails does not stop the
+    /// others. The Workspace's selected context stays.
+    /// </summary>
+    /// <param name="publishParentBranches">
+    /// Whether the name of a parent branch that is only on this computer may be published. No commit is uploaded.
+    /// </param>
+    Task<FeatureAdditionResult> AddRepositoriesAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId featureContextId,
+        IReadOnlyCollection<int> repositoryIds,
+        bool publishParentBranches,
+        IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// What the Remove Feature dialog shows when it opens: stored facts only, with no Worker command and no pull
     /// request refresh. The dialog can be confirmed from this alone; the removal does not use force.
     /// </summary>
@@ -74,9 +118,19 @@ public interface IWorkspaceFeatureOperations
         WorkspaceFeatureContextId featureContextId,
         CancellationToken cancellationToken = default);
 
+    /// <param name="watchCodeGraphBuild">Whether the operation follows the CodeGraph build in the overlay after a success.</param>
     Task<RepairFeatureResult> RepairFeatureAsync(
         WorkspaceFeatureContextId featureContextId,
         IProgress<OperationProgress>? progress = null,
+        CancellationToken cancellationToken = default,
+        bool watchCodeGraphBuild = true);
+
+    /// <summary>
+    /// Why <see cref="RepairFeatureAsync"/> would refuse this context now, or null. It takes no lock and changes nothing;
+    /// Repair asks again.
+    /// </summary>
+    Task<RepairFeatureResult?> GetRepairRefusalAsync(
+        WorkspaceFeatureContextId featureContextId,
         CancellationToken cancellationToken = default);
 
     Task<RollbackFeatureResult> RollbackFeatureAsync(
@@ -117,11 +171,23 @@ public sealed record CreateFeatureResult
     /// </summary>
     public const string ParentPublicationFailedCondition = "ParentPublicationFailed";
 
+    /// <summary>
+    /// <see cref="Condition"/> when a creation of chosen repositories did not finish. It was taken back, or what is left of it
+    /// is removed later, so the result names no context; the Feature is created again under a different name.
+    /// </summary>
+    public const string FeatureNotCreatedCondition = "FeatureNotCreated";
+
     public bool Success { get; init; }
     public string? Error { get; init; }
+    /// <summary>With <see cref="Success"/>: the Feature is there, and a step that follows its creation failed or was stopped.</summary>
+    public string? Warning { get; init; }
     public string? Condition { get; init; }
     public WorkspaceFeatureContextId? ContextId { get; init; }
     public int? WorkspaceFeatureId { get; init; }
+    /// <summary>What became of each repository. Only for a creation of chosen repositories that succeeded; null otherwise.</summary>
+    public IReadOnlyList<FeatureAdditionRepository>? Repositories { get; init; }
+    /// <summary>The folder of the Feature, together with <see cref="Repositories"/>.</summary>
+    public string? RootFolder { get; init; }
     /// <summary>
     /// When <see cref="Condition"/> is <c>BranchExists</c>, the repositories (and refs) that already
     /// have the requested Feature name. Null for every other condition.

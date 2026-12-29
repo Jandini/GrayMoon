@@ -79,6 +79,9 @@ public sealed class ProjectionStoreTests
             }
 
             await ChangeAsync(db => Task.FromResult(db.WorkspaceFeatureContexts.Add(context)));
+            // The repositories that were added before are members of the Feature.
+            if (feature is not null)
+                await ChangeAsync(db => FeatureMemberRows.AddAllAsync(db, context.WorkspaceFeatureContextId));
             return context.WorkspaceFeatureContextId;
         }
 
@@ -348,10 +351,7 @@ public sealed class ProjectionStoreTests
             else if (what == "repository")
                 db.WorkspaceRepositories.Remove(link);
             else
-                db.WorkspaceFeatureRepositories.Add(new WorkspaceFeatureRepository
-                {
-                    WorkspaceFeatureContextId = context, WorkspaceRepositoryId = link.WorkspaceRepositoryId, WorktreePath = "", BaseCommitSha = "", State = WorkspaceFeatureRepositoryState.Removed,
-                });
+                (await db.WorkspaceFeatureRepositories.SingleAsync(r => r.WorkspaceRepositoryId == link.WorkspaceRepositoryId)).State = WorkspaceFeatureRepositoryState.Removed;
         });
 
         Assert.Equal((expected, null), await rig.GetAsync(context, generation));

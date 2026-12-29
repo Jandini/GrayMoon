@@ -6,7 +6,7 @@
 /// </summary>
 public interface IWorkspaceOperationRunner
 {
-    /// <summary>Fires when any workspace operation starts, progresses, or ends. Raised on a background thread.</summary>
+    /// <summary>Fires when any workspace operation starts, progresses, or ends, and when the reservation of a context for a removal ends. The lock or the reservation is free by then. Raised on a background thread.</summary>
     event Action? Changed;
 
     /// <summary>The structural operation of the Workspace, else the context operation with the lowest context id.</summary>

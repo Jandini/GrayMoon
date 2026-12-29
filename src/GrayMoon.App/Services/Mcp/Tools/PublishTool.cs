@@ -18,7 +18,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// context of the call is checked here.
 /// </summary>
 public sealed class PublishTool(
-    McpWorkspaceAccess access, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities, McpUpdateAndPush updateAndPush, McpPush push, McpDependencyUpdate update,
+    McpWorkspaceAccess access, McpContextReads reads, IWorkerBridge worker, IWorkspaceCapabilitiesResolver capabilities, McpUpdateAndPush updateAndPush, McpPush push, McpDependencyUpdate update,
     McpOperations operations) : IMcpTool
 {
     private const string UpdateAndPush = "update_and_push";
@@ -77,6 +77,11 @@ public sealed class PublishTool(
         };
         if (await operations.RefuseUnlessAllowedAsync(start, start.Needed, mode == Update ? "Updating dependencies (it commits)" : "Pushing", MissingPush, cancellationToken) is { } notAllowed)
             return notAllowed;
+        if (await access.RefuseWhileNeedsRepairAsync(context, cancellationToken, orFeature: mode == UpdateAndPush) is { } needsRepair)
+            return needsRepair;
+        // Named, so it is not left out in silence as a repository with nothing to push would be.
+        if (repositoryIds is not null && await reads.LoadNonMembersAsync(context, repositoryIds, cancellationToken) is { Count: > 0 } nonMembers)
+            return McpNonMember.Refuse(nonMembers, " Nothing was changed.");
 
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
             return noWorker;

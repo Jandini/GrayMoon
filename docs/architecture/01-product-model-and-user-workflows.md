@@ -84,11 +84,11 @@ Features inherit the profile of their Workspace; there is no per-Feature profile
 
 ### Feature
 
-A Feature is a named, isolated working context inside a Workspace. Creating one runs `git worktree add` for every Workspace repository, on a new branch named after the Feature, starting from the commit the Workspace checkout is on. Worktrees live under `{Feature storage root}\{WorkspaceName}\features\{FeatureName}\{RepositoryName}`; when the Workspace has a Workspace repository, its worktree is the Feature root `{Feature storage root}\{WorkspaceName}\features\{FeatureName}` itself and the Source worktrees are nested in it.
+A Feature is a named, isolated working context inside a Workspace. Creating one runs `git worktree add` for every Workspace repository (or, when an AI agent creates it with `repositoryIds`, for these and the Workspace repository), on a new branch named after the Feature, starting from the commit the Workspace checkout is on. Worktrees live under `{Feature storage root}\{WorkspaceName}\features\{FeatureName}\{RepositoryName}`; when the Workspace has a Workspace repository, its worktree is the Feature root `{Feature storage root}\{WorkspaceName}\features\{FeatureName}` itself and the Source worktrees are nested in it.
 
 A Feature lets a developer (or an AI agent) work on a cross-repository change without touching the main Workspace checkouts, and lets several such changes proceed side by side.
 
-Feature lifecycle states (`WorkspaceFeatureLifecycleState`): `Creating`, `Ready`, `Removing`, `NeedsRepair`.
+Feature lifecycle states (`WorkspaceFeatureLifecycleState`): `Creating`, `Ready`, `Removing`, `NeedsRepair`, and `CreatingScoped` for a creation with chosen repositories.
 
 ```mermaid
 stateDiagram-v2
@@ -106,7 +106,7 @@ stateDiagram-v2
 ```
 
 - A failed create writes Feature `LastError` "One or more worktrees failed to create." plus a per-repository error.
-- `WorkspaceFeatureReconciler` runs when the Worker comes online (throttled): it marks a Feature stuck in `Creating`/`Removing` as NeedsRepair ("Interrupted while creating" / "Interrupted while removing"), marks rows whose worktree is not ready (folder missing, unknown to git, unfinished, unreadable) with the reason, and returns rows to Ready when their worktree is finished. It never deletes worktrees or adopts untracked ones, and it leaves a Feature alone while its removal is still queued or running. A Feature left in `Removing` by a shutdown is marked the same way when GrayMoon starts.
+- `WorkspaceFeatureReconciler` runs when the Worker comes online (throttled): it marks a Feature stuck in `Creating`/`Removing` as NeedsRepair ("Interrupted while creating" / "Interrupted while removing"), marks rows whose worktree is not ready (folder missing, unknown to git, unfinished, unreadable) with the reason, and returns NeedsRepair rows to Ready when their worktree is finished. A `Pending` row (a repository that is still being added, or whose addition did not finish) stays as it is, with its reason: only the step that adds the repository, or Repair, finishes it. It never deletes worktrees or adopts untracked ones, and it leaves a Feature alone while its removal is still queued or running. A Feature left in `Removing` by a shutdown is marked the same way when GrayMoon starts.
 - A terminal checkout of another branch inside a Feature worktree is drift, shown as a warning; it never moves a Feature to NeedsRepair.
 
 The context selector lists every Feature with a friendly label (`FeatureSelectorPresentation`): Ready (no label), "Setting up...", "Removing...", "Needs attention", "Removal incomplete". Only Ready and NeedsRepair Features are selectable. A NeedsRepair Feature opens read-only (Sync, Push and Update disabled) with the banner "This Feature needs attention. Use Repair to continue." and a Repair button (section 22A). A `Creating` Feature still offers Remove (escape hatch for a stuck create); a `Removing` one does not.
@@ -639,7 +639,7 @@ GrayMoon can undo outgoing commits across applicable repositories.
 
 The user chooses whether to keep the reverted changes in the working tree.
 
-A branch that is on the remote is reset to its `origin` ref. A branch that was never pushed (a new Feature branch, for example) has no such ref: it is reset to the commit where it left the branch its outgoing commits are counted against - the Feature's parent branch, otherwise the default branch. Undo never pushes and never contacts the remote.
+A branch that is on the remote is reset to its `origin` ref. A branch that was never pushed (a new Feature branch, for example) has no such ref: it is reset to the commit where it left the branch its outgoing commits are counted against - the Feature's parent branch (here or on the remote, whichever it left later), otherwise the default branch. When it has merged both lines of a parent branch that differs here and on the remote, there is no single such commit, and the undo is refused. Undo never pushes and never contacts the remote. In a Feature, a repository that is part of it but has no usable worktree is left out, and the answer names it with the reason.
 
 The operation is safety-sensitive and updates persisted repository state afterward.
 
@@ -950,13 +950,15 @@ Constraints:
 ```text
 Feature name must be a valid branch name not already present in any Workspace repository
 Feature names are unique per Workspace, case-insensitive
-every Workspace repository gets a worktree (no repository picker); the base is always the current Workspace
+New Feature gives every Workspace repository a worktree (no repository picker); the base is always the current Workspace.
+  An AI agent can create a Feature with some of them and add others later (gm_feature_create with repositoryIds,
+  gm_feature_add_repositories). A repository the Feature does not have is in no list there and is not an error
 repositories on a tag get a detached worktree at that tag
 uncommitted Workspace changes are not carried into the Feature
 while Features exist: no rename or root change, no type change, no adding repositories or other
-  membership change. The Repositories dialog says a Feature keeps a worktree for every repository
-  that was in the Workspace when the Feature was created, so that list cannot change until the
-  Feature is removed. Enabling and disabling the Workspace repository is also refused
+  change of the Workspace's repositories. The Repositories dialog says a Feature has worktrees of the
+  repositories of this Workspace, so that list cannot change until the Feature is removed. What a failed
+  creation left counts as a Feature too. Enabling and disabling the Workspace repository is also refused
 deleting a connector or fetching repositories never removes a repository a Workspace or Feature uses
 a Workspace with Features can be deleted only after the acknowledgement in section 4
 the Branch-menu actions Prepare Workspace, New Branch, Switch Branch and Return to Default are Workspace-only
@@ -966,7 +968,7 @@ the Branch-menu actions Prepare Workspace, New Branch, Switch Branch and Return 
 
 A NeedsRepair Feature shows "This Feature needs attention. Use Repair to continue." and a Repair button that opens the Feature Status dialog (`FeatureStatusPanel`) with each repository's state and error:
 
-- **Repair** (`RepairFeatureAsync`): re-runs worktree creation for repositories that are Pending or NeedsRepair and for Ready ones whose worktree is no longer finished (creation is idempotent, finished ones are skipped), then seeds projections once all are Ready.
+- **Repair** (`RepairFeatureAsync`): re-runs worktree creation for repositories that are Pending or NeedsRepair and for Ready ones whose worktree is no longer finished (creation is idempotent, finished ones are skipped), then seeds projections once every member is Ready. A repository that is still being added and fails again is named, and the Feature is Ready without it.
 - **Roll back** (`RollbackFeatureAsync`): removes the worktrees and branches that were created, non-force; refused while a folder has uncommitted work or was not finished. It never deletes the default branch or the branch of the primary checkout. Sources first, root last. The Feature folder is then deleted, or marked pending deletion when files in it are still in use, so the same name can be created again.
 - **Continue removal**: shown instead when an earlier removal did not finish ("Removal incomplete"); repair is not offered then.
 

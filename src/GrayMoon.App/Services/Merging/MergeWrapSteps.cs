@@ -114,8 +114,7 @@ public sealed class MergeWrapSteps(
     public async Task<IReadOnlyDictionary<int, string>> BaseBranchesAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var rows = await db.WorkspaceFeatureRepositories.AsNoTracking()
-            .Where(r => r.WorkspaceFeatureContextId == contextId.Value && r.State != WorkspaceFeatureRepositoryState.Removed)
+        var rows = await FeatureMembership.MemberRows(db, contextId)
             .Join(db.WorkspaceRepositories.AsNoTracking().Where(l => l.WorkspaceId == workspaceId),
                 r => r.WorkspaceRepositoryId, l => l.WorkspaceRepositoryId,
                 (r, l) => new { l.RepositoryId, r.ParentBranchName, l.DefaultBranchName })

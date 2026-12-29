@@ -2,6 +2,7 @@ using System.Text.Json;
 using GrayMoon.Abstractions.Workspaces;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Mcp;
+using GrayMoon.App.Services.Mcp.Tools;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
@@ -68,6 +69,42 @@ public sealed class McpWorkspaceUpdateToolTests
         Assert.Equal(contextId, ((WorkspaceFeatureContextId)asked![1]!).Value);
         Assert.Equal(new HashSet<int> { 1, 2 }, (IReadOnlySet<int>)asked[6]!);
         Assert.Contains("nothing was pushed", receipt.GetProperty("summary").GetString());
+    }
+
+    /// <summary>R23: each of the three calls that update names the repositories the Feature lacks and a member depends on.</summary>
+    [Fact]
+    public async Task The_receipt_of_an_update_lists_the_absent_repositories_a_member_depends_on()
+    {
+        var result = DependencyUpdateRunResult.Ok(new HashSet<int> { 1 }) with
+        {
+            AbsentDependencies = [new AbsentDependency(7, "absent-lib", ["package reference", "version file"], ["alpha-repo0"])],
+        };
+        var (update, _) = McpFake<IWorkspaceUpdateOperations>.Create(new() { ["UpdateAsync"] = _ => Task.FromResult(result) });
+        await using var server = await McpTestServer.StartAsync(s =>
+        {
+            s.AddSingleton(update);
+            s.AddSingleton(Review());
+        });
+        var (workspaceId, contextId) = await DotNetWorkspaceAsync(server);
+        await using var client = await server.ConnectAsync(await server.GrantAsync("codex", McpCapabilities.Default | McpCapabilities.Commit));
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_publish", new { mode = "update", workspaceId, waitMs = 15000 })).Payload;
+
+        // The update did what it was asked to do.
+        Assert.Equal(("Succeeded", "none"), (receipt.GetProperty("outcome").GetString(), receipt.GetProperty("nextAction").GetString()));
+        var target = receipt.GetProperty("targets").EnumerateArray().Single(t => t.GetProperty("target").GetString() == "absent-lib");
+        Assert.Equal("Skipped", target.GetProperty("status").GetString());
+        Assert.Equal((7, "RepositoryNotInFeature"), (target.GetProperty("detail").GetProperty("repositoryId").GetInt32(), target.GetProperty("detail").GetProperty("reason").GetString()));
+        Assert.Equal(
+            "Not in this Feature. alpha-repo0 depends on it (package reference, version file), and Update left that as it is. gm_feature_add_repositories adds it when it has to change too.",
+            target.GetProperty("message").GetString());
+
+        var names = new Dictionary<int, string>();
+        var pushed = McpUpdateAndPush.ToReport(
+            new UpdateAndPushExecutionResult("run", workspaceId, new WorkspaceFeatureContextId(contextId), UpdateAndPushStatus.Completed, "Done.", Update: result),
+            names, names, new McpUpdateAndPush.LaneProgress(names));
+        var prepared = WorkspacePrepareTool.ToReport(new PrepareWorkspaceResult(true, names, result), names, names, "feature/x", new HashSet<int>(), names, []);
+        Assert.All([pushed, prepared], report => Assert.Equal(7, Assert.Single(report.Targets!, t => t.Target == "absent-lib").Detail!.RepositoryId));
     }
 
     // MCP parity (2026-12-17): the page warns before Update commits on a default branch; the tool committed silently.

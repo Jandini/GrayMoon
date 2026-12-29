@@ -29,6 +29,9 @@ public sealed class McpWorkspaceMutationToolTests
         /// <summary>The repository whose fetch fails.</summary>
         public int? FetchFailure { get; init; } = 2;
 
+        /// <summary>The repository the Feature does not have.</summary>
+        public int? Skipped { get; init; }
+
         public Task<IReadOnlyDictionary<int, RepoGitVersionInfo>> SyncAsync(
             int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyList<int>? repositoryIds, bool skipDependencyLevelPersistence,
             CancellationToken cancellationToken, IProgress<OperationProgress>? progress,
@@ -37,7 +40,9 @@ public sealed class McpWorkspaceMutationToolTests
             Calls.Add(repositoryIds);
             setRepoSyncStatus(1, FetchFailure == 1 ? RepoSyncStatus.Error : RepoSyncStatus.InSync);
             setRepoSyncStatus(2, FetchFailure == 2 ? RepoSyncStatus.Error : RepoSyncStatus.InSync);
-            return Task.FromResult<IReadOnlyDictionary<int, RepoGitVersionInfo>>(new Dictionary<int, RepoGitVersionInfo>());
+            return Task.FromResult<IReadOnlyDictionary<int, RepoGitVersionInfo>>(Skipped is { } id
+                ? new Dictionary<int, RepoGitVersionInfo> { [1] = new(), [id] = new() { Skipped = true, ErrorMessage = "It is not in the Feature." } }
+                : []);
         }
 
         public Task<ReturnToDefaultPlan> AnalyzeReturnToDefaultAsync(int w, WorkspaceFeatureContextId c, IReadOnlyList<int> r, IProgress<OperationProgress>? p, CancellationToken t) => throw new NotSupportedException();
@@ -78,6 +83,7 @@ public sealed class McpWorkspaceMutationToolTests
             null!, null!, null!, null!,
             Options.Create(new WorkspaceOptions()),
             sp.GetRequiredService<RemovedContextApprovals>(),
+            null!,
             NullLogger<WorkspaceFeatureOperations>.Instance));
 
     [Fact]
@@ -105,6 +111,7 @@ public sealed class McpWorkspaceMutationToolTests
     {
         public List<(bool? CreateCodeGraphIndex, bool WatchCodeGraphBuild, bool SelectAsWorkspaceContext)> Creates { get; } = [];
         public List<ParentPublicationConsent?> Consents { get; } = [];
+        public List<(int ContextId, bool WatchCodeGraphBuild)> Repairs { get; } = [];
         public CreateFeatureResult Result { get; init; } = new() { Success = true, ContextId = new WorkspaceFeatureContextId(99) };
 
         public Task<CreateFeatureResult> CreateFeatureAsync(
@@ -117,6 +124,7 @@ public sealed class McpWorkspaceMutationToolTests
             return Task.FromResult(Result);
         }
 
+        public Task<CreateFeatureResult> CreateFeatureWithRepositoriesAsync(int w, string n, IReadOnlyCollection<int> r, IProgress<OperationProgress>? p = null, CancellationToken t = default, bool? i = null, bool b = true, bool s = true, ParentPublicationConsent? c = null) => throw new NotSupportedException();
         public Task<RemoveFeatureSummary> GetRemoveFeatureSummaryAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
         public Task<RemoveFeaturePlan> AnalyzeRemoveFeatureAsync(WorkspaceFeatureContextId c, CancellationToken t = default, IProgress<OperationProgress>? p = null) => throw new NotSupportedException();
         public Task<OperationResult> RemoveFeatureAsync(WorkspaceFeatureContextId c, RemoveFeatureOptions o, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
@@ -124,7 +132,15 @@ public sealed class McpWorkspaceMutationToolTests
         public Task<IReadOnlyDictionary<int, string?>> GetParentBranchNamesByRepositoryIdAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
         public Task<bool> IsRemoveIncompleteAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
         public Task<FeatureStatusSnapshot?> GetFeatureStatusAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => throw new NotSupportedException();
-        public Task<RepairFeatureResult> RepairFeatureAsync(WorkspaceFeatureContextId c, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<RepairFeatureResult> RepairFeatureAsync(WorkspaceFeatureContextId c, IProgress<OperationProgress>? p = null, CancellationToken t = default, bool watchCodeGraphBuild = true)
+        {
+            Repairs.Add((c.Value, watchCodeGraphBuild));
+            return Task.FromResult(new RepairFeatureResult(true, null, []));
+        }
+
+        public Task<RepairFeatureResult?> GetRepairRefusalAsync(WorkspaceFeatureContextId c, CancellationToken t = default) => Task.FromResult<RepairFeatureResult?>(null);
+        public Task<FeatureAdditionResult?> AnswerAdditionWithoutLockAsync(int w, WorkspaceFeatureContextId c, IReadOnlyCollection<int> r, CancellationToken t = default) => throw new NotSupportedException();
+        public Task<FeatureAdditionResult> AddRepositoriesAsync(int w, WorkspaceFeatureContextId c, IReadOnlyCollection<int> r, bool b, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
         public Task<RollbackFeatureResult> RollbackFeatureAsync(WorkspaceFeatureContextId c, IProgress<OperationProgress>? p = null, CancellationToken t = default) => throw new NotSupportedException();
     }
 
@@ -145,6 +161,24 @@ public sealed class McpWorkspaceMutationToolTests
         Assert.Equal((null, false), (Assert.Single(features.Creates).CreateCodeGraphIndex, features.Creates[0].WatchCodeGraphBuild));
         var tool = (await client.ListToolsAsync()).Single(t => t.Name == "gm_feature_create");
         Assert.DoesNotContain("codegraph", tool.ProtocolTool.InputSchema.GetRawText(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Repair_goes_through_the_facade_and_does_not_follow_the_index_build()
+    {
+        var features = new RecordingFeatureOperations();
+        await using var server = await McpTestServer.StartAsync(s => s.AddScoped<IWorkspaceFeatureOperations>(_ => features));
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
+        int contextId;
+        await using (var db = await server.CreateDbAsync())
+            contextId = (await WorkspaceRoleTestHelpers.CreateFeatureContextAsync(db, workspaceId, "partial")).Value;
+        server.Folders.Roots[contextId] = @"C:\features\partial";
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_feature_repair", new { workspaceId, contextId, waitMs = 15000 })).Payload;
+
+        Assert.Equal("NoOp", receipt.GetProperty("outcome").GetString());
+        Assert.Equal([(contextId, false)], features.Repairs);
     }
 
     [Fact]
@@ -180,6 +214,22 @@ public sealed class McpWorkspaceMutationToolTests
         Assert.Equal(1, receipt.GetProperty("counts").GetProperty("failed").GetInt32());
         var view = await server.Services.GetRequiredService<Services.Operations.OperationJournal>().GetAsync(new OperationId(receipt.GetProperty("operationId").GetString()!));
         Assert.Null(view!.Scope.ContextId);
+    }
+
+    [Fact]
+    public async Task Refresh_with_pull_reports_a_repository_the_Feature_does_not_have_as_skipped_and_does_not_pull_it()
+    {
+        var sync = new RecordingSync { FetchFailure = null, Skipped = 3 };
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 3);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_workspace_refresh", new { workspaceId, repositoryIds = new[] { 1, 3 }, pull = true, waitMs = 15000 })).Payload;
+
+        Assert.Equal([1], Assert.Single(sync.Pulls).RepositoryIds);
+        Assert.StartsWith("Refreshed 1 repositories; 0 failed. Skipped 1.", receipt.GetProperty("summary").GetString());
+        var view = await server.Services.GetRequiredService<Services.Operations.OperationJournal>().GetAsync(new OperationId(receipt.GetProperty("operationId").GetString()!));
+        Assert.Contains(view!.Targets, t => t is { Target: "repository 3", Status: OperationOutcomeStatus.Skipped, Message: "It is not in the Feature." });
     }
 
     /// <summary>
@@ -258,9 +308,15 @@ public sealed class McpWorkspaceMutationToolTests
         {
             Condition = "BranchExists", BranchCollisions = [new CreateFeatureBranchCollision { RepositoryName = "alpha-repo0" }],
         }).Status);
-        Assert.Equal(OperationOutcomeStatus.Partial, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Condition = "NeedsRepair" }).Status);
+        var needsRepair = Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Condition = "NeedsRepair", Error = "The disk is full.", ContextId = new WorkspaceFeatureContextId(99) });
+        Assert.Equal((OperationOutcomeStatus.Partial, "repair"), (needsRepair.Status, needsRepair.Detail!.NextAction));
+        Assert.Equal("The disk is full. Context 99. Call gm_feature_repair with this contextId.", needsRepair.Message);
+        var notCreated = Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Condition = CreateFeatureResult.FeatureNotCreatedCondition, Error = "The Feature was not created." });
+        Assert.Equal((OperationOutcomeStatus.Failed, "The Feature was not created."), (notCreated.Status, notCreated.Message));
         Assert.Equal(OperationOutcomeStatus.Cancelled, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Condition = CreateFeatureResult.CancelledCondition }).Status);
         Assert.Equal(OperationOutcomeStatus.Succeeded, Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Success = true }).Status);
+        var warned = Services.Mcp.Tools.FeatureCreateTool.ToReport(new CreateFeatureResult { Success = true, ContextId = new WorkspaceFeatureContextId(99), Warning = "The index was not built." });
+        Assert.Equal((OperationOutcomeStatus.Partial, "Feature created. Context 99. Warning: The index was not built."), (warned.Status, warned.Message));
     }
 
     [Fact]

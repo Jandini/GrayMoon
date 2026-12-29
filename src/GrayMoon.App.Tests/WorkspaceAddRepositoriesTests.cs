@@ -72,6 +72,8 @@ public sealed class WorkspaceAddRepositoriesTests
         var withFeature = await fixture.Operations.AddRepositoriesAsync(workspace.WorkspaceId, [newId]);
 
         Assert.Contains(WorkspaceRepositoryOperations.StructuralBusyMessage, busy.Refusal);
+        // A Feature can have only some of the repositories.
+        Assert.DoesNotContain("every repository", withFeature.Refusal);
         Assert.Equal(GrayMoon.App.Repositories.WorkspaceRepository.MembershipBlockedWhileFeaturesExist, withFeature.Refusal);
         Assert.Equal(3, (await fixture.GetLinksAsync(workspace.WorkspaceId)).Count);
     }

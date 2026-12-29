@@ -1152,9 +1152,15 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         }
         catch (InvalidOperationException ex)
         {
-            // A context that is gone has no path. Everything else is an error of its own.
+            // A context that is gone has no path, and neither has a repository the Feature does not have. Everything else is
+            // an error of its own.
             if (!await IsContextGoneAsync(mutation))
+            {
+                if (ex is RepositoryNotInFeatureException)
+                    return (null, ex.Message);
                 throw;
+            }
+
             Logger.LogInformation(ex, "The context {ContextId} was removed before its repository could be found", mutation.ContextId.Value);
             return (null, ContextGoneReason);
         }
@@ -1240,6 +1246,9 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         {
             return null;
         }
+
+        if (await FeatureMembership.RefusalByLinkAsync(db, contextId, workspaceRepositoryId, CancellationToken.None) is { } refusal)
+            throw refusal;
 
         var workerArgs = await PathResolver.GetWorkerArgsAsync(contextId);
         var root = workerArgs.WorkspaceRoot;

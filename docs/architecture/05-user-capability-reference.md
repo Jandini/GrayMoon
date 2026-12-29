@@ -941,7 +941,7 @@ WorkspaceUndoPushHandler
 Worker undo/reset command path
 ```
 
-The Worker (`UndoPushCommand`, `GitService.ResetToRemoteAsync`) first reads which branch is checked out. The branch name of the request comes from stored state, and `git reset` moves whatever is checked out: when the checkout is on another branch (switched outside GrayMoon and not stored yet) or on no branch, the undo is refused with "The repository is on branch 'x', not 'y'. Sync it and try again. Nothing was changed." and git changes nothing. Otherwise it runs `git reset --mixed` (keep changes) or `--hard` to `origin/<branch>`. The `--hard` one is refused before the branch moves when a link is in the way (see the paragraph that starts with "Git for Windows takes a junction for a plain folder"). When that ref does not exist because the branch was never pushed, the target is `git merge-base <compare ref> HEAD`, where the compare ref is the one the outgoing count uses (`IGitRepositoryReader.GetNoUpstreamCompareRefAsync`: the Feature divergence base as a local branch, otherwise the default origin branch). With no compare ref or no common commit the undo fails and changes nothing. The command never pushes or fetches, so the request carries no connector token and `ResetToRemoteAsync` takes none. The state it reports afterwards includes the projects only after a discarding undo in a Workspace that discovers projects: the reset put the project files of the remote commit back and no git hook reports a reset. After "keep changes" the files are as they were, so nothing is scanned and the stored projects stay. The Undo Push Commits dialog says the same: a branch that is on the remote goes back to its `origin` branch, a branch that was never pushed goes back to where it left its base branch, and nothing is pushed.
+The Worker (`UndoPushCommand`, `GitService.ResetToRemoteAsync`) first reads which branch is checked out. The branch name of the request comes from stored state, and `git reset` moves whatever is checked out: when the checkout is on another branch (switched outside GrayMoon and not stored yet) or on no branch, the undo is refused with "The repository is on branch 'x', not 'y'. Sync it and try again. Nothing was changed." and git changes nothing. Otherwise it runs `git reset --mixed` (keep changes) or `--hard` to `origin/<branch>`. The `--hard` one is refused before the branch moves when a link is in the way (see the paragraph that starts with "Git for Windows takes a junction for a plain folder"). When that ref does not exist because the branch was never pushed, the target is `git merge-base --all HEAD <compare refs>`, where the compare refs are the ones the outgoing count uses (`IGitRepositoryReader.GetNoUpstreamCompareRefsAsync`: the Feature's parent branch, local and on `origin`, whichever exist, otherwise the default origin branch). With both, git answers the nearer merge base, so no commit of the parent branch is undone. With no compare ref, no common commit or more than one merge base (the branch merged both lines of a diverged parent) the undo fails and changes nothing. The same holds when git cannot list those refs, and when the checkout is switched before the reset: the branch is read again under the write lock. The command never pushes or fetches, so the request carries no connector token and `ResetToRemoteAsync` takes none. The state it reports afterwards includes the projects only after a discarding undo in a Workspace that discovers projects: the reset put the project files of the remote commit back and no git hook reports a reset. After "keep changes" the files are as they were, so nothing is scanned and the stored projects stay. The Undo Push Commits dialog says the same: a branch that is on the remote goes back to its `origin` branch, a branch that was never pushed goes back to where it left its base branch, and nothing is pushed.
 
 ---
 
@@ -1613,11 +1613,12 @@ Feature limitations in the current code:
 
 ```text
 Features can only be based on the current Workspace (no "default branches" or "from another Feature" base)
-every Workspace repository always gets a worktree (no repository picker)
+New Feature always gives every Workspace repository a worktree (no repository picker); only an AI agent chooses
+  repositories (gm_feature_create with repositoryIds) and adds others later (gm_feature_add_repositories)
 one branch per repository per Feature (the Feature name); no adopting an existing branch
 Workspace repository membership, rename and root change are blocked while Features exist.
-  The Repositories dialog explains that a Feature keeps a worktree for every repository from
-  when it was created, so the list cannot change until the Feature is removed
+  The Repositories dialog explains that a Feature has worktrees of the repositories of this Workspace,
+  so the list cannot change until the Feature is removed
 REST endpoints always act on the special Workspace context; there are no Feature endpoints
 ```
 
@@ -1648,6 +1649,7 @@ The context selector at the top of every Workspace page lists **Workspace** plus
 Ready          no label; selectable
 Creating       "Setting up..."; not selectable, still removable (escape hatch for a stuck create)
 Removing       "Removing..."; not selectable, not removable
+CreatingScoped "Setting up..." while it is created, "Not created" for what a failed creation left; not selectable, removable
 NeedsRepair    "Needs attention", or "Removal incomplete" when a removal stopped part-way; selectable, read-only
 ```
 
@@ -1655,7 +1657,7 @@ The selector also has **+** (New Feature), **-** per Feature (Remove Feature), a
 
 Workspace pages read the selected context's own persisted state (checkout projection, Git Changes, projects, file status, PRs, Actions). Generated packages stay global to the Workspace.
 
-A NeedsRepair Feature opens read-only (Sync, Push and Update disabled) with the banner "This Feature needs attention. Use Repair to continue." and a **Repair** button that opens the Feature Status dialog.
+A NeedsRepair Feature opens read-only (Sync, Push and Update disabled) with the banner "This Feature needs attention. Use Repair to continue." and a **Repair** button that opens the Feature Status dialog. The repository that needs repair is listed in that dialog and not in the grids. Merge, push, pull request creation and Update of the whole Feature are refused until Repair has run, with a text that names it.
 
 ### User can
 
@@ -1707,7 +1709,11 @@ CodeGraph: start the index build by default (FeatureCodeGraphService.ShouldIndex
 after Create (FeatureVersionStage): the effective versions, then the dependency badges recomputed against them
 ```
 
-`gm_feature_create` (MCP) runs the same Create with the dialog's defaults: it has no CodeGraph argument, so the index is started exactly when New Feature would tick its checkbox. It does not follow the build in the overlay terminal, so its operation ends when the Feature is ready; the build goes on in the Worker. It publishes parent branches without asking (the permission to create a Feature covers it) and its receipt names them. It does not select the new Feature: the Workspace's remembered selection (the context a page opens without `?context=`) changes only when a person creates a Feature in the UI (`selectAsWorkspaceContext`, decided 2026-12-17).
+`gm_feature_add_repositories` (MCP) gives a Feature that is Ready repositories it does not have, each with a worktree on the Feature branch. Each has its own result. It does not change the selection, and like `gm_feature_create` it publishes the name of a missing parent branch without asking. `gm_workspace_status` lists the repositories a Feature does not have, and its dependencies view shows which of them use a repository of the Feature. Update leaves references to them as they are and names them in its result.
+
+`gm_feature_repair` (MCP) runs the same Repair as the **Repair** button. It never discards or forces anything, and an agent is told to ask you when a repository fails again. Roll back and Continue removal stay with a person.
+
+`gm_feature_create` (MCP) runs the same Create with the dialog's defaults, for every repository or, with `repositoryIds`, for these and the Workspace repository only: it has no CodeGraph argument, so the index is started exactly when New Feature would tick its checkbox. It does not follow the build in the overlay terminal, so its operation ends when the Feature is ready; the build goes on in the Worker. It publishes parent branches without asking (the permission to create a Feature covers it) and its receipt names them. It does not select the new Feature: the Workspace's remembered selection (the context a page opens without `?context=`) changes only when a person creates a Feature in the UI (`selectAsWorkspaceContext`, decided 2026-12-17).
 
 A Feature repository on its branch point whose parent branch was never pushed (or whose branch point is not on `origin/<parent>`) uses the version the Workspace inherited for the same commit (reason `ParentContext`, see `03-data-model-and-persistence.md`), so right after Create its dependency badges equal the Workspace's instead of turning red. Gray "? of N" stays for the states that are not known yet: the version stage still running, a GitVersion still pending without such an inheritance, `Unresolved`, `ParentVersionProbeFailed`.
 
@@ -1722,7 +1728,9 @@ Uncommitted Workspace changes are not copied. If any repository fails, or the cr
 ```text
 Repair             RepairFeatureAsync (structural repair-feature): re-creates Pending / NeedsRepair
                    worktrees and Ready ones that are no longer finished (idempotent), skips finished
-                   ones, then re-seeds idempotently
+                   ones, then reads their projects. A repository that was never a member and fails
+                   again does not keep the Feature in NeedsRepair; the dialog stays open and names it.
+                   Refused while the Feature is being created or removed
 Roll back          RollbackFeatureAsync (structural rollback-feature): refuses a folder with uncommitted
                    changes or one that was not finished, removes created worktrees and branches
                    non-force, Sources first and root last
@@ -1804,7 +1812,7 @@ The Settings page (`/settings`) keeps its title fixed; the sections below it scr
 
 **Feature storage root** on the Settings page (`FeatureStorageRootPath`). When empty, GrayMoon uses `{userprofile}\.graymoon` (or `{userprofile}/.graymoon` on a Linux Worker) as reported by the Worker and saves it on first Feature creation. The managed root of a Workspace is `{FeatureStorageRootPath}\{WorkspaceName}\features`; existing Features keep the root recorded when the Workspace's first Feature was created.
 
-Divergence badges in a Feature are computed against the Feature's parent branch, not the default branch.
+Divergence badges in a Feature are computed against the Feature's parent branch, not the default branch. For a Feature branch without an upstream the outgoing count, and the count the removal check uses, hold the commits on neither the local parent branch nor `origin/<parent>` (`ParentBranchRefs`); the default branch is used only when neither exists. A branch is never compared with its own ref, and when git cannot list the refs the count is unknown, not zero. After the parent branch was rebased or force-pushed both locally and on `origin`, the old parent commits the branch started from count as its own, and Undo discards them.
 
 ### Implementation
 
@@ -1821,7 +1829,8 @@ IWorkspaceFeatureContextResolver
 WorkspaceService.ResolveFeatureStorageRootPathAsync
 WorkspaceBranchOccupancyService
 IWorkspaceExternalWorktreeOperations
-Worker GetHeadCommits / PublishBranchName / CreateGitWorktree / RemoveGitWorktree / ListGitWorktrees / InspectWorktree
+FeatureAdmissionService (the shared worktree step, and adding repositories to a Feature)
+Worker GetHeadCommits / PublishBranchName / ResolveFeatureBase / CreateGitWorktree / RemoveGitWorktree / ListGitWorktrees / InspectWorktree
 Worker GetGitVersionAtDefaultTip / InitCodeGraph / WatchCodeGraphInit / UninitCodeGraph
 FeatureFolderCleanupService -> Worker CleanupFeatureFolder / SweepPendingFeatureFolders (FeatureFolderCleaner)
 ```
@@ -2119,7 +2128,7 @@ GrayMoon Desktop can let AI agents on this computer (Claude Code, Codex, and Gro
 - Edit Workspace, **AI agents** tab, **Let AI agents use GrayMoon in this Workspace** - one switch per Workspace, for this computer, off until you turn it on; it needs a Workspace repository. The tab is there only in GrayMoon Desktop and applies at once. Turning it on also turns the switch above on and connects each AI tool found on this computer, so there is nothing else to set up. The tab lists each tool: **Ready**, or why it is not, with **Connect** or **Try again**. The choice is stored in `graymoon.local.json`, and no file in Git changes. Turning it off closes only this Workspace; the tools stay connected for your other Workspaces. An agent finds its Workspace and context from the folder it was opened in (`gm_workspace_status` with `path`); in the folder of a Workspace that is off it is told so and to ask you, never to use another Workspace that is on.
 - Settings, **AI agents**, **one row per client** - **Connect** adds GrayMoon to that client's own settings for your Windows user (`claude mcp add --scope user`, `~/.codex/config.toml`, `~/.cursor/mcp.json`, and `~/.grok/config.toml` where Grok Build is installed; other servers and settings stay), makes a token and puts it into that client's per-user environment variable (`GRAYMOON_MCP_TOKEN_CLAUDE`, `_CODEX`, `_CURSOR`); the token is never shown. Grok Build and the Cursor app are one row, **Grok Build (Cursor)**, with one token; when Grok Build is installed later, the row asks for **Connect** again, because until then Grok Build uses the entry of Claude Code and would act as Claude Code. One list chooses what the client may do, and the row says it in full: **Look only** reads and changes nothing through GrayMoon; **Work in Features** (recommended, and what a new client starts with) pulls, creates Features and branches and commits in Features without asking, asks you once per Feature before it pushes or opens pull requests and before every merge or risky removal, and never commits in the main checkouts; **Work everywhere on its own** also commits, pushes and opens pull requests in the main checkouts without asking, and still asks before every merge or risky removal. Creating a Feature can publish the name of its parent branch on GitHub, and returning to the default branch can delete a branch there that holds nothing to lose. A client set up before these three choices got the nearest one with the update: only reading stays **Look only**, committing and pushing everywhere is **Work everywhere on its own**, and everything else is **Work in Features**. The list limits GrayMoon's tools, not what an agent runs in its own terminal. The client must be restarted to see its new list of tools. **Replace token** revokes the old one and keeps the choice. **Disconnect** (gray until pointed at) stops it at once and removes the token and the entry. The row shows when the client last connected and as what. Terminals and editors opened before a token was created must be restarted; a tool opened with GrayMoon Desktop's **Open in** always gets the current token.
 
-An agent sees only Workspaces that are on. It reads Workspace and Feature lists, repository state and attention, details, dependency levels and impact, Git Changes (stored state), and pull requests. What it may change depends on the client's choice in Settings (Work in Features for a new client): it can refresh, pull, commit, update dependencies, push, prepare a Workspace, create and repair Features and open pull requests, each through the same operations as the pages. Removing a Feature, merging a pull request and integrating a Feature's pull requests wait for a person's approval on **Agents**. A client with **Work in Features** commits there by itself after each finished step, one message for all repositories; the push it requests for one Feature, and may do it there only after you approved it on **Agents** and until the time you chose runs out. No tool runs git or a raw Worker command, or takes a file path. A browser page cannot reach the endpoint (any request with an `Origin` header is refused), and it answers only on `127.0.0.1`.
+An agent sees only Workspaces that are on. It reads Workspace and Feature lists, repository state and attention, details, dependency levels and impact, Git Changes (stored state), and pull requests. What it may change depends on the client's choice in Settings (Work in Features for a new client): it can refresh, pull, commit, update dependencies, push, prepare a Workspace, create and repair Features, add repositories to them and open pull requests, each through the same operations as the pages. Removing a Feature, merging a pull request and integrating a Feature's pull requests wait for a person's approval on **Agents**. A client with **Work in Features** commits there by itself after each finished step, one message for all repositories; the push it requests for one Feature, and may do it there only after you approved it on **Agents** and until the time you chose runs out. No tool runs git or a raw Worker command, or takes a file path. A browser page cannot reach the endpoint (any request with an `Origin` header is refused), and it answers only on `127.0.0.1`.
 
 ### GrayMoon plugin for AI tools
 

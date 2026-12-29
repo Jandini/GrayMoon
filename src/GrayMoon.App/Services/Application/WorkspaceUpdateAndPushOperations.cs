@@ -1,5 +1,6 @@
 using GrayMoon.App.Services.Policy;
 using GrayMoon.Application.Repositories.Policy;
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.Orchestration;
 using GrayMoon.App.Services.Queries;
 using GrayMoon.Application;
@@ -20,6 +21,7 @@ public sealed class WorkspaceUpdateAndPushOperations(
     IWorkspaceRepositoryLinkListQueryService linkListQuery,
     WorkspaceOperationOutcomeStore outcomes,
     UpdateAndPushApprovalStore approvals,
+    IWorkspaceRepositoryOperationPolicy operationPolicy,
     ILogger<WorkspaceUpdateAndPushOperations> logger) : IWorkspaceUpdateAndPushOperations
 {
     private const string OperationName = "Update and Push";
@@ -133,8 +135,14 @@ public sealed class WorkspaceUpdateAndPushOperations(
             return Rejected(command, runId, "The selected Feature is no longer available. Select a Feature or the Workspace and try again.");
         }
 
-        if (!info.IsSpecialWorkspace && string.Equals(info.LifecycleState, "NeedsRepair", StringComparison.OrdinalIgnoreCase))
-            return Rejected(command, runId, "The selected Feature needs repair. Repair it before running Update and Push.");
+        if (await operationPolicy.GetPublishingRefusalAsync(command.ContextId, cancellationToken) is { } needsRepair)
+            return Rejected(command, runId, needsRepair);
+
+        if (FeatureMembership.FeatureRefusal(info) is { } featureNeedsRepair)
+            return Rejected(command, runId, featureNeedsRepair);
+        // The lock refuses the start while the creation runs; without it this is what is left of a creation that failed.
+        if (string.Equals(info.LifecycleState, "CreatingScoped", StringComparison.OrdinalIgnoreCase))
+            return Rejected(command, runId, "The creation of the selected Feature is not finished. Select another Feature or the Workspace.");
 
         return null;
     }

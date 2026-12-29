@@ -62,6 +62,9 @@ public sealed class WorkspacePushOperations(
         CancellationToken cancellationToken = default,
         IProgress<OperationProgress>? progress = null)
     {
+        if (await RefuseWhileNeedsRepairAsync(contextId, cancellationToken) is { } refused)
+            return refused;
+
         // Before the links are read: what the pending events store is part of the plan.
         await WaitForPendingSyncsAsync(workspaceId, progress, cancellationToken);
 
@@ -96,6 +99,9 @@ public sealed class WorkspacePushOperations(
         CancellationToken cancellationToken = default,
         IProgress<OperationProgress>? progress = null)
     {
+        if (await RefuseWhileNeedsRepairAsync(contextId, cancellationToken) is { } refused)
+            return refused;
+
         // Nothing is pending any more when GetPlanAsync called this; a caller that brings its own links waits here.
         if (await WaitForPendingSyncsAsync(workspaceId, progress, cancellationToken))
             progress.Report(CheckingVersionsMessage);
@@ -106,10 +112,7 @@ public sealed class WorkspacePushOperations(
             workspaceId, contextId, repositoryIds: null, "Push", cancellationToken, progress);
         if (resolution.StopMessage is { } stopMessage)
         {
-            return new WorkspacePushPlan(new HashSet<int>(), new HashSet<string>(StringComparer.OrdinalIgnoreCase), false)
-            {
-                StopMessage = stopMessage,
-            };
+            return Stopped(stopMessage);
         }
 
         var noWork =await workspaceRepository.GetPushNoWorkReasonsAsync(workspaceId, contextId.Value, links.Select(l => l.RepositoryId).ToHashSet(), cancellationToken);
@@ -125,6 +128,14 @@ public sealed class WorkspacePushOperations(
         return new WorkspacePushPlan(pushRepoIds, required, true) { NoWork = noWork };
     }
 
+    /// <summary>A plan that starts nothing, with the reason.</summary>
+    private static WorkspacePushPlan Stopped(string message) =>
+        new(new HashSet<int>(), new HashSet<string>(StringComparer.OrdinalIgnoreCase), false) { StopMessage = message };
+
+    /// <summary>A member of the Feature that lost its worktree can hold work, so nothing of the Feature is pushed without it.</summary>
+    private async Task<WorkspacePushPlan?> RefuseWhileNeedsRepairAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
+        await operationPolicy.GetPublishingRefusalAsync(contextId, cancellationToken) is { } refusal ? Stopped(refusal) : null;
+
     public async Task<OperationResult> PushAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
@@ -137,6 +148,9 @@ public sealed class WorkspacePushOperations(
         string? runId = null,
         bool restorePackages = true)
     {
+        if (await operationPolicy.GetPublishingRefusalAsync(contextId, cancellationToken) is { } refusal)
+            return OperationResult.Fail(refusal);
+
         await archivedVerifier.VerifyAsync(workspaceId, cancellationToken);
 
         var (capabilities, strategy) = await SelectStrategyAsync(workspaceId, cancellationToken);
@@ -191,20 +205,22 @@ public sealed class WorkspacePushOperations(
             restorePackages: restorePackages);
     }
 
-    public Task<OperationResult> PushSingleAsync(
+    public async Task<OperationResult> PushSingleAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         int repositoryId,
         string? branchName,
         IProgress<OperationProgress>? progress = null,
         CancellationToken cancellationToken = default)
-        => pushHandler.PushSingleRepositoryWithUpstreamAsync(
-            workspaceId,
-            contextId,
-            repositoryId,
-            branchName,
-            progress,
-            cancellationToken);
+        => await operationPolicy.GetPublishingRefusalAsync(contextId, cancellationToken) is { } refusal
+            ? OperationResult.Fail(refusal)
+            : await pushHandler.PushSingleRepositoryWithUpstreamAsync(
+                workspaceId,
+                contextId,
+                repositoryId,
+                branchName,
+                progress,
+                cancellationToken);
 
     private async Task<(WorkspaceCapabilities Capabilities, IWorkspacePushStrategy Strategy)> SelectStrategyAsync(
         int workspaceId,

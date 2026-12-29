@@ -494,6 +494,29 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
     [GeneratedRegex(@"couldn't find remote ref (\S+)", RegexOptions.IgnoreCase)]
     private static partial Regex MissingRemoteRefRegex { get; }
 
+    public async Task<(bool? OnOrigin, string? ErrorMessage)> FetchBranchAsync(string repoPath, string branchName, string? bearerToken, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
+            return (null, "Invalid repository path");
+        if (!GitRefArgument.IsSafe(branchName))
+            return (null, GitRefArgument.NotValidMessage(branchName));
+
+        string[] args = ["fetch", "--no-tags", "--", "origin", $"+refs/heads/{branchName}:refs/remotes/origin/{branchName}"];
+        var (exitCode, stdout, stderr) = await RunFetchRetryingRefLockRaceAsync(
+            async () => await runner.RunRemoteAsync(GitRemoteOperation.Fetch, args, repoPath, bearerToken, ct), repoPath);
+        if (exitCode == 0)
+            return (true, null);
+
+        var output = CombineOutput(stdout, stderr);
+        if (ParseMissingRemoteRefs(output).Contains(branchName, StringComparer.Ordinal))
+            return (false, null);
+
+        logger.LogError(
+            "Git fetch of one branch failed for {RepoPath}. Branch={Branch}, ExitCode={ExitCode}, Stdout={Stdout}, Stderr={Stderr}",
+            repoPath, branchName, exitCode, stdout, stderr);
+        return (null, GitRemoteAuth.WithAuthHint(output) ?? $"Git fetch failed (exit code {exitCode})");
+    }
+
 
 
 
@@ -1586,25 +1609,36 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             return (false, $"The repository is on branch '{checkedOut.Trim()}', not '{branchName.Trim()}'. Sync it and try again. Nothing was changed.");
 
         // A branch that was never pushed has no origin ref to go back to. Its outgoing commits are counted against
-        // the no-upstream compare ref, so the undo goes back to where the branch left that ref. Never push here:
+        // the no-upstream compare refs, so the undo goes back to where the branch left them. Never push here:
         // pushing first would publish the very commits being undone and leave the reset with nothing to do.
         var target = $"origin/{branchName}";
         if (!await reader.RefExistsAsync(repoPath, target, ct))
         {
-            var compareRef = await reader.GetNoUpstreamCompareRefAsync(repoPath, ct);
-            if (string.IsNullOrWhiteSpace(compareRef))
-                return (false, $"Branch '{branchName}' was never pushed and no base branch was found to undo to. Nothing was changed.");
+            var compareRefs = await reader.GetNoUpstreamCompareRefsAsync(repoPath, branchName.Trim(), ct);
+            if (compareRefs is null)
+                return (false, $"Git could not list the branches that '{branchName}' is compared with. Try again. Nothing was changed.");
+            if (compareRefs.Count == 0)
+                return (false, $"Branch '{branchName}' was never pushed and no base branch was found to undo to. Sync the repository and try again. Nothing was changed.");
 
+            // With HEAD first, git answers the best common commits of HEAD with any of the others: of a local parent
+            // branch and the one on origin, the nearer merge base.
+            var compared = string.Join(", ", compareRefs);
             var (baseExit, baseOut, baseErr) = await runner.RunAsync(
-                "git", ["merge-base", "--end-of-options", compareRef, "HEAD"], repoPath, null, ct, GitLockIntent.Read);
-            var mergeBase = (baseOut ?? "").Trim();
-            if (baseExit != 0 || mergeBase.Length == 0)
+                "git", ["merge-base", "--all", "--end-of-options", "HEAD", .. compareRefs], repoPath, null, ct, GitLockIntent.Read);
+            var mergeBases = (baseOut ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (baseExit != 0 || mergeBases.Length == 0)
             {
-                logger.LogError("Git merge-base {CompareRef} HEAD failed for {RepoPath}. ExitCode={ExitCode}, Stderr={Stderr}", compareRef, repoPath, baseExit, baseErr);
-                return (false, $"Branch '{branchName}' was never pushed and has no common commit with '{compareRef}'. Nothing was changed.");
+                logger.LogError("Git merge-base HEAD {CompareRefs} failed for {RepoPath}. ExitCode={ExitCode}, Stderr={Stderr}", compared, repoPath, baseExit, baseErr);
+                return (false, $"Branch '{branchName}' was never pushed and has no common commit with '{compared}'. To undo by hand, run 'git reset' with the commit you want in a terminal. Nothing was changed.");
             }
 
-            logger.LogInformation("Remote ref origin/{BranchName} not found in {RepoPath} - undoing to merge base {MergeBase} with {CompareRef}", branchName, repoPath, mergeBase, compareRef);
+            // Neither of two is nearer when the branch merged both: going back to one drops commits of the other.
+            if (mergeBases.Length > 1)
+                return (false, $"Branch '{branchName}' was never pushed and has merged commits of its base branch from more than one line of work, so there is no single commit to undo to. To undo by hand, run 'git reset' with the commit you want in a terminal. Nothing was changed.");
+
+            var mergeBase = mergeBases[0];
+
+            logger.LogInformation("Remote ref origin/{BranchName} not found in {RepoPath} - undoing to merge base {MergeBase} with {CompareRefs}", branchName, repoPath, mergeBase, compared);
             target = mergeBase;
         }
 
@@ -1615,6 +1649,16 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
         string? refusal = null;
         var (exitCode, stdout, stderr) = await runner.WithRepoWriteLockAsync(repoPath, async token =>
         {
+            // The target belongs to the branch that was checked out above. A checkout in a terminal can have moved HEAD since.
+            var head = await runner.RunHoldingLockAsync("git", ["branch", "--show-current"], repoPath, null, token);
+            if (head.ExitCode != 0)
+                return head;
+            if ((head.Stdout ?? "").Trim() != branchName.Trim())
+            {
+                refusal = $"The repository is no longer on branch '{branchName.Trim()}'. Sync it and try again. Nothing was changed.";
+                return default;
+            }
+
             // A reset that keeps the changes touches no file.
             if (keepChanges)
                 return await runner.RunHoldingLockAsync("git", args, repoPath, null, token);

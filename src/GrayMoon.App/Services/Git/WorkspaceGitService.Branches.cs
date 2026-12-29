@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using System.Collections.Concurrent;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.Abstractions.Exceptions;
@@ -26,6 +27,12 @@ public sealed partial class WorkspaceGitService
         var wr = await _dbContext.WorkspaceRepositories
             .FirstOrDefaultAsync(x => x.WorkspaceId == workspaceId && x.RepositoryId == repositoryId, cancellationToken);
         if (wr == null) return false;
+
+        if (await FeatureMembership.RefusalAsync(_dbContext, contextId, repositoryId, cancellationToken) is { } refusal)
+        {
+            _logger.LogWarning("Branches not refreshed: {Reason}", refusal.Message);
+            return false;
+        }
 
         var workspace = await _workspaceRepository.GetByIdAsync(workspaceId);
         if (workspace == null) return false;
@@ -144,6 +151,9 @@ public sealed partial class WorkspaceGitService
 
         if (repositoryIds != null && repositoryIds.Count > 0)
             links = links.Where(wr => repositoryIds.Contains(wr.RepositoryId)).ToList();
+
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(_dbContext, contextId, cancellationToken);
+        links = links.Where(wr => memberIds.Contains(wr.RepositoryId)).ToList();
 
         if (links.Count == 0)
             return BranchCreationOutcome.Empty;

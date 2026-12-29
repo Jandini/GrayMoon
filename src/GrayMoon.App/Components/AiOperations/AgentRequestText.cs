@@ -96,6 +96,7 @@ internal static class AgentRequestText
         "pull-request.create" => "Create pull request",
         "pull-request.merge" => "Merge pull request",
         "feature.create" => "Create Feature",
+        "feature.add-repositories" => "Add repositories to Feature",
         "feature.repair" => "Repair Feature",
         "feature.remove" => "Remove Feature",
         "merge.run" => "Merge pull requests in dependency order",

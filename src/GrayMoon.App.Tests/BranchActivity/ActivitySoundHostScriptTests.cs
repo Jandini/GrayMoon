@@ -3,6 +3,7 @@ using GrayMoon.App.Tests.Conventions;
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>What <c>activity-host.js</c> tells <c>activity-sound.js</c> and when.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivitySoundHostScriptTests
 {
     /// <summary>`told`: the calls of the sound; `fed`: how many steps each answer had, and the state. `sound`: the one of the map that was mounted last.</summary>

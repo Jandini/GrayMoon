@@ -373,6 +373,24 @@ public sealed class DiscardConsentDialogTests
         }
     }
 
+    /// <summary>The grid of the Feature leaves these repositories out, so this list is where a person sees them.</summary>
+    [Fact]
+    public async Task The_panel_names_the_repositories_that_need_repair_or_are_being_removed_with_their_state()
+    {
+        var features = Recorder<IWorkspaceFeatureOperations>.Create();
+        features.Answers["GetFeatureStatusAsync"] = _ => Task.FromResult<FeatureStatusSnapshot?>(new("login-page", null, false,
+            [new("api", "Ready", null), new("web", "NeedsRepair", "The folder is missing."), new("lib", "Removing", null)]));
+        await using var services = Services(features).BuildServiceProvider();
+        await using var page = new ComponentTestRenderer(services);
+        await page.RenderAsync<FeatureStatusPanel>(new() { ["IsVisible"] = true, ["FeatureContextId"] = new WorkspaceFeatureContextId(1) });
+
+        var html = await page.HtmlAsync();
+
+        Assert.Matches(@">web</strong>\s*<span[^>]*>Needs attention</span>", html);
+        Assert.Matches(@">lib</strong>\s*<span[^>]*>Removing</span>", html);
+        Assert.Contains("The folder is missing.", html);
+    }
+
     /// <summary>A roll back deletes the folders at the click, so what no list names is said before it.</summary>
     [Theory]
     [InlineData(false)]

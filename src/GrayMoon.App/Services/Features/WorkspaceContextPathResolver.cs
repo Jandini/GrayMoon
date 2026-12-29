@@ -64,49 +64,60 @@ public sealed class WorkspaceContextPathResolver(
         var repoName = link.Repository?.RepositoryName
             ?? throw new InvalidOperationException($"Repository name missing for WorkspaceRepository {workspaceRepositoryId}.");
 
-        if (link.Role == WorkspaceRepositoryRole.Workspace)
-        {
-            // Workspace-role repository: the working tree is the context root itself.
-            if (info.IsSpecialWorkspace)
-                return await GetContextRootAsync(contextId, cancellationToken);
-
-            var rootRepo = await db.WorkspaceFeatureRepositories
-                .AsNoTracking()
-                .FirstOrDefaultAsync(
-                    r => r.WorkspaceFeatureContextId == contextId.Value && r.WorkspaceRepositoryId == workspaceRepositoryId,
-                    cancellationToken);
-
-            if (rootRepo is not null && !string.IsNullOrWhiteSpace(rootRepo.WorktreePath))
-                return WorkerPath.Normalize(rootRepo.WorktreePath);
-
-            return await GetContextRootAsync(contextId, cancellationToken);
-        }
-
         if (!info.IsSpecialWorkspace)
-        {
-            var featureRepo = await db.WorkspaceFeatureRepositories
-                .AsNoTracking()
-                .FirstOrDefaultAsync(
-                    r => r.WorkspaceFeatureContextId == contextId.Value && r.WorkspaceRepositoryId == workspaceRepositoryId,
-                    cancellationToken);
+            return await FeaturePathAsync(db, contextId, info.FeatureName, repoName, await FeatureRowAsync(db, contextId, workspaceRepositoryId, cancellationToken), cancellationToken);
 
-            if (featureRepo is not null && !string.IsNullOrWhiteSpace(featureRepo.WorktreePath))
-            {
-                // A Windows Worker/git may persist worktree paths with forward slashes (e.g.
-                // C:/Users/...); WorkerPath.Normalize fixes that to '\' while leaving an
-                // already-POSIX path (a Linux/macOS Worker) untouched.
-                return WorkerPath.Normalize(featureRepo.WorktreePath);
-            }
-        }
-
+        // Workspace-role repository: the working tree is the context root itself.
         var contextRoot = await GetContextRootAsync(contextId, cancellationToken);
-        return WorkerPath.Combine(contextRoot, repoName);
+        return link.Role == WorkspaceRepositoryRole.Workspace ? contextRoot : WorkerPath.Combine(contextRoot, repoName);
     }
 
-    public async Task<IReadOnlyDictionary<int, string>> GetRepositoryPathsAsync(
+    private static Task<WorkspaceFeatureRepository?> FeatureRowAsync(
+        AppDbContext db, WorkspaceFeatureContextId contextId, int workspaceRepositoryId, CancellationToken cancellationToken) =>
+        db.WorkspaceFeatureRepositories
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                r => r.WorkspaceFeatureContextId == contextId.Value && r.WorkspaceRepositoryId == workspaceRepositoryId,
+                cancellationToken);
+
+    /// <summary>
+    /// The stored worktree of a member. Any other repository is refused: a calculated path would point at a folder the
+    /// Feature does not have. Creation, repair and removal read the destination from the row itself.
+    /// </summary>
+    private static async Task<string> FeaturePathAsync(
+        AppDbContext db, WorkspaceFeatureContextId contextId, string? featureName, string repositoryName, WorkspaceFeatureRepository? row, CancellationToken cancellationToken)
+    {
+        var membership = FeatureMembership.Classify(row?.State);
+        if (membership != FeatureRepositoryMembership.Member)
+        {
+            throw new RepositoryNotInFeatureException(
+                contextId, featureName ?? $"#{contextId.Value}", repositoryName, membership,
+                await FeatureMembership.IsRemovalIncompleteAsync(db, contextId, cancellationToken));
+        }
+
+        if (string.IsNullOrWhiteSpace(row!.WorktreePath))
+            throw new InvalidOperationException($"No worktree path is stored for repository '{repositoryName}' in Feature '{featureName}'.");
+
+        // A Windows Worker/git may persist worktree paths with forward slashes (e.g. C:/Users/...); WorkerPath.Normalize
+        // fixes that to '\' while leaving an already-POSIX path (a Linux/macOS Worker) untouched.
+        return WorkerPath.Normalize(row.WorktreePath);
+    }
+
+    public Task<IReadOnlyDictionary<int, string>> GetRepositoryPathsAsync(
         WorkspaceFeatureContextId contextId,
         IReadOnlyCollection<int> workspaceRepositoryIds,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => ReadPathsAsync(contextId, workspaceRepositoryIds, membersOnly: false, cancellationToken);
+
+    public Task<IReadOnlyDictionary<int, string>> GetMemberPathsAsync(
+        WorkspaceFeatureContextId contextId,
+        IReadOnlyCollection<int> workspaceRepositoryIds,
+        CancellationToken cancellationToken = default) => ReadPathsAsync(contextId, workspaceRepositoryIds, membersOnly: true, cancellationToken);
+
+    private async Task<IReadOnlyDictionary<int, string>> ReadPathsAsync(
+        WorkspaceFeatureContextId contextId,
+        IReadOnlyCollection<int> workspaceRepositoryIds,
+        bool membersOnly,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(workspaceRepositoryIds);
         var ids = workspaceRepositoryIds.Distinct().ToList();
@@ -124,16 +135,12 @@ public sealed class WorkspaceContextPathResolver(
             .ToListAsync(cancellationToken);
         var linkById = links.ToDictionary(l => l.WorkspaceRepositoryId);
 
-        var worktreeById = new Dictionary<int, string?>();
-        if (!info.IsSpecialWorkspace)
-        {
-            var featureRepos = await db.WorkspaceFeatureRepositories
+        var rowById = info.IsSpecialWorkspace
+            ? []
+            : await db.WorkspaceFeatureRepositories
                 .AsNoTracking()
                 .Where(r => r.WorkspaceFeatureContextId == contextId.Value && ids.Contains(r.WorkspaceRepositoryId))
-                .ToListAsync(cancellationToken);
-            foreach (var featureRepo in featureRepos)
-                worktreeById[featureRepo.WorkspaceRepositoryId] = featureRepo.WorktreePath;
-        }
+                .ToDictionaryAsync(r => r.WorkspaceRepositoryId, cancellationToken);
 
         string? contextRoot = null;
         async Task<string> RootAsync() => contextRoot ??= await GetContextRootAsync(contextId, cancellationToken);
@@ -147,11 +154,12 @@ public sealed class WorkspaceContextPathResolver(
             var repoName = link.Repository?.RepositoryName
                 ?? throw new InvalidOperationException($"Repository name missing for WorkspaceRepository {id}.");
 
-            worktreeById.TryGetValue(id, out var worktreePath);
-            var useWorktree = !info.IsSpecialWorkspace && !string.IsNullOrWhiteSpace(worktreePath);
+            if (membersOnly && !info.IsSpecialWorkspace
+                && FeatureMembership.Classify(rowById.GetValueOrDefault(id)?.State) != FeatureRepositoryMembership.Member)
+                continue;
 
-            if (useWorktree)
-                result[id] = WorkerPath.Normalize(worktreePath!);
+            if (!info.IsSpecialWorkspace)
+                result[id] = await FeaturePathAsync(db, contextId, info.FeatureName, repoName, rowById.GetValueOrDefault(id), cancellationToken);
             else if (link.Role == WorkspaceRepositoryRole.Workspace)
                 result[id] = await RootAsync();
             else

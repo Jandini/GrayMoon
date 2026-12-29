@@ -1,6 +1,7 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>What part of the map is in view (<c>activity-camera.js</c>): framing, movement, and when it stays where it is.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityCameraScriptTests
 {
     [Fact]

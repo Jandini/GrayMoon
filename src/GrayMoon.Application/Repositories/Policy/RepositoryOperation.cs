@@ -102,4 +102,7 @@ public enum RepositoryOperationReason
 
     /// <summary>The repository is archived on the provider, which rejects every push.</summary>
     Archived,
+
+    /// <summary>The Feature does not have the repository, or it has no usable worktree there yet or any more.</summary>
+    NotInFeature,
 }

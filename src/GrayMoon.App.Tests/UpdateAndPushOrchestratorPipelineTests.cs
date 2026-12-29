@@ -124,6 +124,34 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
         Assert.Equal((2, expected), reported[^1]);
     }
 
+    /// <summary>What a run left out is true whether its push failed while the update was running or after it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_result_after_a_failed_push_still_names_what_the_update_left_out(bool stopsTheUpdate)
+    {
+        var absent = new AbsentDependency(7, "absent-lib", ["package reference"], ["graymoon-api"]);
+        var skip = new RepositorySkip(8, "graymoon-ui", RepositoryOperationReason.Reference, RepositoryOperationPolicy.ReferenceMessage);
+        var handedOver = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var push = new FakePushLane { FailLevel = 1, BeforeLevel = _ => stopsTheUpdate ? Task.CompletedTask : handedOver.Task };
+        var update = new FakeUpdateLane
+        {
+            Levels = [1, 2, 3],
+            LeftOut = r => r with { AbsentDependencies = [absent], Skipped = [skip] },
+            BeforeLevel = async level => { if (stopsTheUpdate && level == 2) await push.Ended.WaitAsync(Timeout); },
+            AfterLevels = handedOver.SetResult,
+        };
+
+        var result = await Create(update, push).RunAsync(WorkspaceId, Context, CancellationToken.None, _ => { }, (_, _) => { }, (_, _) => { }, maxLevel: 3).WaitAsync(Timeout);
+
+        Assert.Equal(stopsTheUpdate ? [1, 2] : [1, 2, 3], update.CompletedLevels);
+        Assert.True(result.Update.Success);
+        Assert.False(result.Push!.Success);
+        Assert.Equal([absent], result.Update.AbsentDependencies);
+        Assert.Equal([skip], result.Update.Skipped);
+        Assert.Equal(stopsTheUpdate ? 3 : null, update.LeftOutMaxLevel);
+    }
+
     [Fact]
     public async Task A_push_failure_after_the_update_finished_names_the_levels_left_unpushed()
     {
@@ -269,7 +297,18 @@ public sealed class UpdateAndPushOrchestratorPipelineTests
             if (ThrowAfterLevels != null)
                 throw ThrowAfterLevels;
 
-            return FailAfterLevels ? DependencyUpdateRunResult.Failed() : DependencyUpdateRunResult.Ok(Levels.ToHashSet());
+            return LeftOut(FailAfterLevels ? DependencyUpdateRunResult.Failed() : DependencyUpdateRunResult.Ok(Levels.ToHashSet()));
+        }
+
+        /// <summary>Adds what the run left out.</summary>
+        public Func<DependencyUpdateRunResult, DependencyUpdateRunResult> LeftOut { get; init; } = r => r;
+        public int? LeftOutMaxLevel { get; private set; }
+
+        public Task<DependencyUpdateRunResult> DescribeStoppedRunAsync(
+            int workspaceId, WorkspaceFeatureContextId contextId, int? maxLevel, string? runId, CancellationToken cancellationToken)
+        {
+            LeftOutMaxLevel = maxLevel;
+            return Task.FromResult(LeftOut(DependencyUpdateRunResult.Ok()));
         }
     }
 

@@ -30,7 +30,7 @@ Result: the commit stayed, no file came back to Changes, the outgoing count went
 
 Cause: `GitService.ResetToRemoteAsync` pushed the branch when `origin/<branch>` was missing and then reset to the ref the push had just created.
 
-Fix (uncommitted at the time of writing): with no `origin/<branch>`, reset to `git merge-base <compare ref> HEAD`, where the compare ref is the one the outgoing count uses (`IGitRepositoryReader.GetNoUpstreamCompareRefAsync`: the Feature divergence base as a local branch, otherwise the default origin branch). Fail without changing anything when there is no compare ref or no common commit. The command no longer contacts the remote. Regression tests: `GitServiceUndoUnpushedCommitsTests` (4 tests; 3 fail on the old code). Behavior is described in `docs/architecture/01-product-model-and-user-workflows.md` (Undo Push) and `05-user-capability-reference.md` (Undo Push).
+Fix (uncommitted at the time of writing): with no `origin/<branch>`, reset to `git merge-base --all HEAD <compare refs>`, where the compare refs are the ones the outgoing count uses (`IGitRepositoryReader.GetNoUpstreamCompareRefsAsync`: the Feature's parent branch, here and on `origin`, otherwise the default origin branch; since 2026-12-29 both sides of the parent count, and more than one merge base is refused). Fail without changing anything when there is no compare ref or no common commit. The command no longer contacts the remote. Regression tests: `GitServiceUndoUnpushedCommitsTests` (4 tests; 3 fail on the old code). Behavior is described in `docs/architecture/01-product-model-and-user-workflows.md` (Undo Push) and `05-user-capability-reference.md` (Undo Push).
 
 Still to do for the bug itself (owner):
 

@@ -135,6 +135,7 @@ public class SqlitePerformanceTests
             db.WorkspaceRepositories.AddRange(
                 new WorkspaceRepositoryLink { WorkspaceId = workspace.WorkspaceId, RepositoryId = repoA.RepositoryId },
                 new WorkspaceRepositoryLink { WorkspaceId = workspace.WorkspaceId, RepositoryId = repoB.RepositoryId });
+            db.WorkspaceFeatureContexts.Add(new WorkspaceFeatureContext { WorkspaceId = workspace.WorkspaceId, Kind = WorkspaceFeatureContextKind.Workspace, CreatedAt = DateTime.UtcNow });
             await db.SaveChangesAsync();
         }
 
@@ -158,7 +159,7 @@ public class SqlitePerformanceTests
 
         await using var lookup = new AppDbContext(options);
         var workspaceId = await lookup.Workspaces.Select(w => w.WorkspaceId).SingleAsync();
-        var contextId = new WorkspaceFeatureContextId(1);
+        var contextId = new WorkspaceFeatureContextId(await lookup.WorkspaceFeatureContexts.Select(c => c.WorkspaceFeatureContextId).SingleAsync());
 
         await scanner.ScanWorkspaceAsync(workspaceId, contextId, CancellationToken.None, includeLineStats: true);
         Assert.Equal(2, queue.WaitCalls);

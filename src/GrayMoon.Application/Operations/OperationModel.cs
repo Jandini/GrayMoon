@@ -77,7 +77,14 @@ public sealed record OperationDescriptor(
     OperationRisk Risk,
     bool Structural,
     string DisplayText,
-    string? ScopeReason = null);
+    string? ScopeReason = null)
+{
+    /// <summary>
+    /// The same request finishes what a failed one left, also while the Worker still runs a command of the first. A failure
+    /// after a lost Worker reply is then a failure, and not Unknown with a review by a person.
+    /// </summary>
+    public bool IsSafeToRepeat { get; init; }
+}
 
 /// <summary>Where the work is. Independent of what it did (<see cref="OperationOutcomeStatus"/>) and of who asked to cancel it.</summary>
 public enum ExecutionState
@@ -103,7 +110,58 @@ public static class ExecutionStates
 public sealed record OperationCancelRequest(OperationActor Actor, string? Reason, DateTimeOffset RequestedAt);
 
 /// <summary>The result of one target (usually a repository) of an operation.</summary>
-public sealed record OperationTargetResult(string Target, OperationOutcomeStatus Status, string? Message = null);
+public sealed record OperationTargetResult(string Target, OperationOutcomeStatus Status, string? Message = null)
+{
+    /// <summary>The values of a target that an agent reads as data, so it never reads them from <see cref="Message"/>. Null for most operations.</summary>
+    public OperationTargetDetail? Detail { get; init; }
+}
+
+/// <summary>What became of one repository of a Feature. A part that does not apply is null.</summary>
+public sealed record OperationTargetDetail(int RepositoryId)
+{
+    /// <summary>The worktree folder. Null when there is no worktree.</summary>
+    public string? Folder { get; init; }
+
+    /// <summary>The Feature branch, or the tag of a repository on a tag.</summary>
+    public string? Branch { get; init; }
+
+    public string? ParentBranch { get; init; }
+
+    public string? BaseCommit { get; init; }
+
+    /// <summary>True for a repository that the request did not name.</summary>
+    public bool? AddedAutomatically { get; init; }
+
+    /// <summary>A stable code of why the repository failed or was refused.</summary>
+    public string? Reason { get; init; }
+
+    /// <summary>What to do about this repository, as the receipt spells it.</summary>
+    public string? NextAction { get; init; }
+
+    /// <summary>Why the parent branch is not the one of the members.</summary>
+    public string? UsedDefaultBranch { get; init; }
+
+    /// <summary>Commits of the local parent branch that the remote does not have; the Feature does not have them either.</summary>
+    public int? LocalOnlyCommits { get; init; }
+
+    /// <summary>The parent branch, when this operation published its name.</summary>
+    public string? PublishedParent { get; init; }
+
+    /// <summary>The parent branch, when it is only on this computer and stays so.</summary>
+    public string? UnpublishedParent { get; init; }
+}
+
+/// <summary>What an operation says about itself besides its outcome and its targets.</summary>
+/// <param name="NextAction">
+/// The next action of the receipt, as the receipt spells it, where the work knows more than its outcome says. Null for the
+/// one that follows from the outcome.
+/// </param>
+/// <param name="ContextId">The context that an operation of the whole Workspace made or repaired. Null for one that runs in a context: its scope has it.</param>
+public sealed record OperationReportDetail(string? NextAction = null, OperationFeature? Feature = null, int? ContextId = null);
+
+/// <summary>The Feature an operation made or changed.</summary>
+/// <param name="Partial">True when the dependency levels and counts are not written yet; null otherwise.</param>
+public sealed record OperationFeature(string RootFolder, bool? Partial = null);
 
 /// <summary>What the work reports when it returns. <see cref="Unclassified"/> marks a legacy delegate that reported nothing.</summary>
 public sealed record OperationOutcomeReport(
@@ -112,6 +170,8 @@ public sealed record OperationOutcomeReport(
     IReadOnlyList<OperationTargetResult>? Targets = null,
     bool Unclassified = false)
 {
+    public OperationReportDetail? Detail { get; init; }
+
     public static OperationOutcomeReport Succeeded(string? message = null) => new(OperationOutcomeStatus.Succeeded, message);
 
     public static OperationOutcomeReport NoChange(string? message = null) => new(OperationOutcomeStatus.NoOp, message);
@@ -139,7 +199,8 @@ public sealed record OperationSnapshot(
     DateTimeOffset StartedAt,
     DateTimeOffset? SettledAt,
     IReadOnlyList<OperationTargetResult> Targets,
-    OperationProgress? ProgressDetail = null);
+    OperationProgress? ProgressDetail = null,
+    OperationReportDetail? Detail = null);
 
 /// <summary>
 /// A request to start one operation. <see cref="IdempotencyKey"/> and <see cref="ArgumentsFingerprint"/> are an MCP

@@ -60,9 +60,13 @@ public interface IGitRepositoryReader
 
     /// <summary>
     /// How many commits reachable from <paramref name="sha"/> no remote-tracking branch of origin has, or null when git
-    /// could not tell. Use after a fetch.
+    /// could not tell. Use after a fetch. The remote-tracking branch <paramref name="exceptBranch"/> is not counted as
+    /// origin's: for a branch that origin said it does not have.
     /// </summary>
-    Task<int?> CountCommitsNotOnOriginAsync(string repoPath, string sha, CancellationToken ct);
+    Task<int?> CountCommitsNotOnOriginAsync(string repoPath, string sha, CancellationToken ct, string? exceptBranch = null);
+
+    /// <summary>How many commits reachable from <paramref name="sha"/> the ref with the full name <paramref name="refName"/> does not have, or null when git could not tell.</summary>
+    Task<int?> CountCommitsNotOnRefAsync(string repoPath, string sha, string refName, CancellationToken ct);
 
     /// <summary>Returns the full SHA for <paramref name="rev"/> (e.g. <c>origin/main</c>), or null on failure.</summary>
     Task<string?> RevParseAsync(string repoPath, string rev, CancellationToken ct);
@@ -78,18 +82,26 @@ public interface IGitRepositoryReader
     /// <summary>
     /// Returns (outgoing count, incoming count, hasUpstream) for the current branch vs its upstream.
     /// When the branch has no upstream (or the remote upstream ref is missing): if the worktree has a
-    /// Feature divergence base, outgoing is ahead of that local parent branch; otherwise outgoing is
-    /// ahead of <paramref name="defaultBranchOriginRef"/> / the default origin branch. Incoming is null
+    /// Feature divergence base, outgoing is what is on neither that local parent branch nor the same branch on
+    /// origin (<see cref="GetParentBranchRefsAsync"/>); otherwise outgoing is ahead of <paramref name="defaultBranchOriginRef"/> / the default origin branch. Incoming is null
     /// and hasUpstream is false in those cases.
     /// </summary>
     Task<(int? Outgoing, int? Incoming, bool HasUpstream)> GetCommitCountsAsync(string repoPath, string branchName, string? defaultBranchOriginRef, CancellationToken ct, bool skipUpstreamCheck = false);
 
     /// <summary>
-    /// The ref <see cref="GetCommitCountsAsync"/> counts outgoing commits against when the branch has no usable
-    /// upstream: the Feature divergence base as a local branch when it exists, otherwise the default origin
-    /// branch. Null when neither can be resolved.
+    /// The refs <see cref="GetCommitCountsAsync"/> counts outgoing commits against when the branch has no usable
+    /// upstream: those of <see cref="GetParentBranchRefsAsync"/>, or the default origin branch when there are none.
+    /// Empty when neither can be resolved, null when git could not say which refs exist.
     /// </summary>
-    Task<string?> GetNoUpstreamCompareRefAsync(string repoPath, CancellationToken ct);
+    Task<IReadOnlyList<string>?> GetNoUpstreamCompareRefsAsync(string repoPath, string branchName, CancellationToken ct);
+
+    /// <summary>
+    /// The refs of the Feature's parent branch (<see cref="GetDivergenceBaseBranchAsync"/>) that exist here, by full
+    /// name: the local branch and the branch on origin. A commit on either is not the Feature's own. Empty when no
+    /// parent is recorded or neither ref exists; null when git could not say, which is never "no parent".
+    /// </summary>
+    /// <param name="branchName">The branch whose commits are counted; its own ref is never in the answer. Null on a detached HEAD.</param>
+    Task<IReadOnlyList<string>?> GetParentBranchRefsAsync(string repoPath, string? branchName, CancellationToken ct);
 
     /// <summary>Same work as <see cref="GetCommitCountsAsync"/> but also reports whether the counts and the upstream flag could be determined at all, so callers can leave persisted values alone instead of overwriting them with nulls after a failed git command.</summary>
     Task<CommitCountsProbeResult> ProbeCommitCountsAsync(string repoPath, string branchName, string? defaultBranchOriginRef, CancellationToken ct, bool skipUpstreamCheck = false);

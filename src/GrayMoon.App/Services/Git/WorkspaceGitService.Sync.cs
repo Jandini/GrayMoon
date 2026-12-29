@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using GrayMoon.Abstractions.Worker;
@@ -39,6 +40,24 @@ public sealed partial class WorkspaceGitService
         if (workspace == null)
             throw new InvalidOperationException($"Workspace {workspaceId} not found.");
 
+        // SyncRepository clones a folder that is missing, so a repository the Feature does not have must never reach it.
+        // The one repository that was named is refused before anything is created. A sync of several, or of everything, takes
+        // the members, and its result says for each other one that was asked for why it was left out.
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(_dbContext, contextId, cancellationToken);
+        var askedIds = (repositoryIds ?? []).Distinct().ToList();
+        var infoById = new Dictionary<int, RepoGitVersionInfo>();
+        foreach (var repositoryId in askedIds.Where(id => !memberIds.Contains(id)))
+        {
+            if (await FeatureMembership.RefusalAsync(_dbContext, contextId, repositoryId, cancellationToken) is not { } refusal)
+                continue;
+            if (askedIds.Count == 1)
+                throw refusal;
+            infoById[repositoryId] = new RepoGitVersionInfo { Skipped = true, ErrorMessage = refusal.Message };
+        }
+
+        if (infoById.Count > 0 && infoById.Count == askedIds.Count)
+            return infoById;
+
         var configuredRoot = await _workspaceService.GetRootPathForWorkspaceAsync(workspace, cancellationToken);
         await _workspaceService.CreateDirectoryAsync(workspace.Name, configuredRoot, cancellationToken);
         var workerArgs = await ResolveWorkerPathArgsAsync(workspace.WorkspaceId, contextId, cancellationToken);
@@ -50,7 +69,7 @@ public sealed partial class WorkspaceGitService
 
         var repos = workspace.Repositories
             .Select(link => link.Repository)
-            .Where(r => r != null)
+            .Where(r => r != null && memberIds.Contains(r.RepositoryId))
             .Cast<Repository>()
             .ToList();
 
@@ -58,7 +77,7 @@ public sealed partial class WorkspaceGitService
             repos = repos.Where(r => repositoryIds.Contains(r.RepositoryId)).ToList();
 
         if (repos.Count == 0)
-            return new Dictionary<int, RepoGitVersionInfo>();
+            return infoById;
 
         _logger.LogInformation("Sync triggered by user (workspace UI). Workspace={WorkspaceName}, RepoCount={RepoCount}", workspace.Name, repos.Count);
 
@@ -192,7 +211,9 @@ public sealed partial class WorkspaceGitService
             await RecordCheckedOutTagPinsAsync(workspace, results, cancellationToken);
 
         _logger.LogDebug("Sync completed for workspace {WorkspaceName}", workspace.Name);
-        return results.ToDictionary(r => r.RepositoryId, r => r.info);
+        foreach (var (repositoryId, info) in results)
+            infoById[repositoryId] = info;
+        return infoById;
     }
 
     /// <summary>
@@ -298,6 +319,12 @@ public sealed partial class WorkspaceGitService
             return (false, "Repository is not linked to this workspace.");
         }
 
+        if (await FeatureMembership.RefusalAsync(_dbContext, contextId, repositoryId, cancellationToken) is { } refusal)
+        {
+            _logger.LogWarning("Sync skipped: {Reason}", refusal.Message);
+            return (false, refusal.Message);
+        }
+
         var workspace = await _workspaceRepository.GetByIdAsync(workspaceId);
         if (workspace == null)
             return (false, "Workspace not found.");
@@ -365,7 +392,8 @@ public sealed partial class WorkspaceGitService
         if (workspace == null)
             return result;
 
-        var workspaceRepos = workspace.Repositories.ToList();
+        var memberIds = await FeatureMembership.MemberRepositoryIdsAsync(_dbContext, contextId, cancellationToken);
+        var workspaceRepos = workspace.Repositories.Where(link => memberIds.Contains(link.RepositoryId)).ToList();
         if (workspaceRepos.Count == 0)
             return result;
 
@@ -508,8 +536,7 @@ public sealed partial class WorkspaceGitService
         if (mergedRepoWrlIds.Count == 0)
             return;
 
-        var links = await _dbContext.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(_dbContext, contextId)
             .Include(l => l.Repository)
             .Where(l => l.WorkspaceId == workspaceId && mergedRepoWrlIds.Contains(l.WorkspaceRepositoryId))
             .ToListAsync(cancellationToken);
@@ -572,29 +599,17 @@ public sealed partial class WorkspaceGitService
             }
         }));
 
+        var versions = probes.Where(p => p.Payload is not null).ToDictionary(p => p.Link.WorkspaceRepositoryId, p => p.Payload!.Version!);
+        var changed = await _stateWriter.WriteMergedVersionsAsync(contextId, versions, cancellationToken);
         foreach (var (link, repoName, payload) in probes)
         {
-            if (payload is null)
+            if (payload is null || !changed.Contains(link.WorkspaceRepositoryId))
                 continue;
 
-            var state = await _dbContext.WorkspaceRepositoryContextStates
-                .FirstOrDefaultAsync(
-                    s => s.WorkspaceFeatureContextId == contextId.Value
-                         && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId,
-                    cancellationToken);
-            if (state == null)
-                continue;
-
-            if (string.Equals(state.GitVersion, payload.Version, StringComparison.Ordinal))
-                continue;
-
-            state.GitVersion = payload.Version;
             _logger.LogInformation(
                 "Feature context {ContextId}: set GitVersion for {Repo} from the origin/{Branch} tip to {Version}",
                 contextId.Value, repoName, payload.DefaultBranch, payload.Version);
         }
-
-        await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
     private sealed class DefaultTipVersionWorkerResponse

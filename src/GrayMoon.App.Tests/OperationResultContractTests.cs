@@ -66,6 +66,13 @@ public sealed class OperationResultContractTests
     }
 
     [Fact]
+    public void An_update_that_left_an_absent_repository_alone_names_it()
+        => Assert.Equal(
+            """{"success":true,"syncedRepoIds":[],"skipped":[],"absentDependencies":[{"repositoryId":7,"repositoryName":"absent-lib","kinds":["version file"],"dependents":["a","b"],"message":"Not in this Feature. a, b depend on it (version file), and Update left that as it is. gm_feature_add_repositories adds it when it has to change too."}]}""",
+            JsonSerializer.Serialize(
+                DependencyUpdateRunResult.Ok() with { AbsentDependencies = [new AbsentDependency(7, "absent-lib", ["version file"], ["a", "b"])] }, Web));
+
+    [Fact]
     public void A_Prepare_Workspace_result_keeps_its_shape()
         => Assert.Equal(
             """{"branchesCreated":false,"branchErrors":{"5":"exists"},"update":null,"combined":null,"pushPending":false,"branchSkipped":[],"branchAlreadyExisted":[],"skipped":[],"success":false,"syncedRepoIds":[]}""",

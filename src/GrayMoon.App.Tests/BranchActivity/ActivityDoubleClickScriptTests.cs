@@ -4,6 +4,7 @@ namespace GrayMoon.App.Tests.BranchActivity;
 /// A double click on a file: the camera goes to it, and when it is there already the review opens. <c>activity-camera.js</c> says what "there" is, and
 /// <c>activity-host.js</c> what is opened.
 /// </summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityDoubleClickScriptTests
 {
     // What is close enough.

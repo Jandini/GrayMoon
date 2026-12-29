@@ -383,6 +383,13 @@ public sealed record DependencyUpdateRunResult(bool Success, IReadOnlySet<int> S
     /// </summary>
     public IReadOnlyList<RepositorySkip> Skipped { get; init; } = [];
 
+    /// <summary>
+    /// The repositories the Feature does not have and a repository of the run depends on. The run changed neither them nor
+    /// what refers to them. Null when there is none; the REST response then does not have it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AbsentDependency>? AbsentDependencies { get; init; }
+
     public static DependencyUpdateRunResult Ok(IReadOnlySet<int>? syncedRepoIds = null)
         => new(true, syncedRepoIds ?? new HashSet<int>());
 
@@ -390,6 +397,16 @@ public sealed record DependencyUpdateRunResult(bool Success, IReadOnlySet<int> S
         => new(false, new HashSet<int>());
 
     public bool ShouldChainPush(bool pushRequested) => pushRequested && Success;
+}
+
+/// <summary>A repository that the Feature does not have, and that repositories of an Update depend on.</summary>
+/// <param name="Kinds">What the dependencies are: package reference, generated package, version file or custom dependency.</param>
+/// <param name="Dependents">The names of the repositories that depend on it.</param>
+public sealed record AbsentDependency(int RepositoryId, string RepositoryName, IReadOnlyList<string> Kinds, IReadOnlyList<string> Dependents)
+{
+    public string Message { get; } =
+        $"Not in this Feature. {string.Join(", ", Dependents)} {(Dependents.Count == 1 ? "depends" : "depend")} on it ({string.Join(", ", Kinds)}), "
+        + "and Update left that as it is. gm_feature_add_repositories adds it when it has to change too.";
 }
 
 /// <summary>

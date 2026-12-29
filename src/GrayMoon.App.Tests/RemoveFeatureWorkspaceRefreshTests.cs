@@ -699,7 +699,7 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
         {
             var attempt = Interlocked.Increment(ref removeAttempts);
             if (attempt == 1)
-                return new WorkerCommandResponse(false, null, "Permission denied on first repo");
+                return new WorkerCommandResponse(false, new { success = false, failureKind = "AccessDenied", errorMessage = "Permission denied on first repo" }, "Permission denied on first repo");
             return new WorkerCommandResponse(true, new { success = true }, null);
         });
         ctx.WorkerBridge.Respond("DeleteBranch", new { success = true });
@@ -725,10 +725,10 @@ public sealed class RemoveFeatureWorkspaceRefreshTests
         Assert.True(await db.WorkspaceFeatureContexts.AnyAsync(c => c.WorkspaceFeatureContextId == featureContextId.Value));
         var feature = await db.WorkspaceFeatures.SingleAsync(f => f.Name == "feat-refresh" && f.WorkspaceId == ctx.WorkspaceId);
         Assert.Equal(WorkspaceFeatureLifecycleState.NeedsRepair, feature.LifecycleState);
-        // D2: a failed repo row stays Removing with its error in LastError, not row-level NeedsRepair.
+        // A failed repo row is what it was before the removal, with its error in LastError, not row-level NeedsRepair.
         var failedRow = await db.WorkspaceFeatureRepositories.SingleAsync(r =>
             r.WorkspaceFeatureContextId == featureContextId.Value
-            && r.State == WorkspaceFeatureRepositoryState.Removing);
+            && r.State == WorkspaceFeatureRepositoryState.Ready);
         Assert.Contains("Permission denied", failedRow.LastError);
     }
 

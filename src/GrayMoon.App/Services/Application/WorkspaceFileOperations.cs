@@ -1,6 +1,9 @@
+using GrayMoon.App.Services.Features;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models.Api;
 using GrayMoon.App.Repositories;
 using GrayMoon.Application.Features;
+using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.Application;
 
@@ -10,7 +13,8 @@ public sealed class WorkspaceFileOperations(
     IWorkerBridge workerBridge,
     WorkspaceFileVersionService fileVersionService,
     WorkspaceGitService workspaceGitService,
-    IWorkspaceContextPathResolver pathResolver) : IWorkspaceFileOperations
+    IWorkspaceContextPathResolver pathResolver,
+    IDbContextFactory<AppDbContext> dbContextFactory) : IWorkspaceFileOperations
 {
     public async Task<List<WorkspaceFileDto>?> ListAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken)
     {
@@ -72,6 +76,13 @@ public sealed class WorkspaceFileOperations(
         if (!workerBridge.IsWorkerConnected)
             return (true, false, null, "Worker not connected. Start the GrayMoon Worker to search files.");
 
+        if (!string.IsNullOrWhiteSpace(repositoryName))
+        {
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            if (await FeatureMembership.RefusalByNameAsync(db, contextId, repositoryName, cancellationToken) is { } refusal)
+                return (true, true, null, refusal.Message);
+        }
+
         var workerArgs = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
         var workspaceRoot = workerArgs.WorkspaceRoot;
         var workspaceFolderName = workerArgs.WorkspaceFolderName;
@@ -104,6 +115,13 @@ public sealed class WorkspaceFileOperations(
         bool checkAfter = false,
         IProgress<OperationProgress>? progress = null)
     {
+        // The versions of a member that lost its worktree would be missing in the files of the others.
+        await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            if (await FeatureMembership.PublishingRefusalAsync(db, contextId, cancellationToken) is { } refusal)
+                return new WorkspaceFileVersionUpdateResult(0, 0, refusal, []);
+        }
+
         progress.Report("Updating file versions...");
         var (updated, failed, error, updatedFiles) = await fileVersionService.UpdateAllVersionsAsync(
             workspaceId,

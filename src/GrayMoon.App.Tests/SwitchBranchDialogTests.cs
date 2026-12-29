@@ -68,6 +68,19 @@ public sealed class SwitchBranchDialogTests
         Assert.Null(rig.Field<string?>("errorMessage"));
     }
 
+    /// <summary>Without the badges a branch looks free that another worktree holds, so the dialog says why they are missing.</summary>
+    [Fact]
+    public async Task A_repository_the_Feature_does_not_have_is_said_when_the_worktrees_cannot_be_read()
+    {
+        await using var rig = new Rig();
+        var refusal = new RepositoryNotInFeatureException(A, "partial", "api", FeatureRepositoryMembership.Absent);
+        rig.Occupancy.Answers["GetBadgesForRepositoryAsync"] = _ => Task.FromException<IReadOnlyDictionary<string, BranchOccupancyBadge>>(refusal);
+
+        await rig.OpenAsync();
+
+        Assert.Equal(refusal.Message, rig.Field<string?>("errorMessage"));
+    }
+
     [Theory]
     [InlineData("open", "isLoading")]
     [InlineData("fetch", "isRefreshing")]

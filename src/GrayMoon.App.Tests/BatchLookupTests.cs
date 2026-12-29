@@ -79,6 +79,7 @@ public sealed class BatchLookupTests
         var rootLinkId = await WorkspaceRoleTestHelpers.AddWorkspaceRoleLinkAsync(scope, ctx.WorkspaceId, "batch-ws-root");
         var feature = await WorkspaceRoleTestHelpers.CreateFeatureContextAsync(db, ctx.WorkspaceId, "batch-feat");
         await WorkspaceRoleTestHelpers.AddFeatureRowAsync(db, feature, ctx.WorkspaceRepositoryId, @"C:/wt/batch-feat/graymoon-api");
+        await WorkspaceRoleTestHelpers.AddFeatureRowAsync(db, feature, rootLinkId, @"C:/wt/batch-feat");
 
         int[] ids = [rootLinkId, ctx.WorkspaceRepositoryId];
         foreach (var contextId in new[] { special, feature })
@@ -127,6 +128,7 @@ public sealed class BatchLookupTests
         var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connectionString).Options;
         var repositoryIds = new List<int>();
         int workspaceId;
+        WorkspaceFeatureContextId contextId;
         await using (var db = new AppDbContext(options))
         {
             await db.Database.CreateSchemaAsync();
@@ -159,6 +161,10 @@ public sealed class BatchLookupTests
             }
 
             workspaceId = workspace.WorkspaceId;
+            var context = new WorkspaceFeatureContext { WorkspaceId = workspaceId, Kind = WorkspaceFeatureContextKind.Workspace, CreatedAt = DateTime.UtcNow };
+            db.WorkspaceFeatureContexts.Add(context);
+            await db.SaveChangesAsync();
+            contextId = new WorkspaceFeatureContextId(context.WorkspaceFeatureContextId);
         }
 
         var resolverProbe = new BatchLookupPathProbe();
@@ -180,7 +186,7 @@ public sealed class BatchLookupTests
             NullLogger<GitChangesWorkspaceScanner>.Instance);
 
         var requested = repositoryIds.Take(6).ToList();
-        var outcome = await scanner.ScanRepositoriesAsync(workspaceId, new WorkspaceFeatureContextId(1), requested, CancellationToken.None);
+        var outcome = await scanner.ScanRepositoriesAsync(workspaceId, contextId, requested, CancellationToken.None);
 
         if (workerUnavailableReason is not null)
         {

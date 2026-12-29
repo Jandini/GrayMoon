@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.Policy;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Repositories.Policy;
@@ -177,7 +178,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
 
         var statuses = await (
             from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
-            join wr in db.WorkspaceRepositories.AsNoTracking()
+            join wr in FeatureMembership.Members(db, contextId)
                 on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
             where s.WorkspaceFeatureContextId == contextId.Value && wr.WorkspaceId == workspaceId
             select s).ToListAsync(cancellationToken);
@@ -201,8 +202,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
                      && workspaceRepositoryIds.Contains(e.WorkspaceRepositoryId),
                 cancellationToken);
 
-        var repoInfoById = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var repoInfoById = await FeatureMembership.Members(db, contextId)
             .Where(wr => workspaceRepositoryIds.Contains(wr.WorkspaceRepositoryId))
             .Select(wr => new
             {
@@ -273,8 +273,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        var link = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var link = await FeatureMembership.Members(db, contextId)
             .Where(wr => wr.WorkspaceId == workspaceId && wr.RepositoryId == repositoryId)
             .Select(wr => new
             {
@@ -315,8 +314,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        var link = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var link = await FeatureMembership.Members(db, contextId)
             .Where(wr => wr.WorkspaceId == workspaceId && wr.RepositoryId == repositoryId)
             .Select(wr => new
             {
@@ -361,8 +359,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        var belongs = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var belongs = await FeatureMembership.Members(db, contextId)
             .AnyAsync(wr => wr.WorkspaceId == workspaceId && wr.WorkspaceRepositoryId == workspaceRepositoryId, cancellationToken);
         if (!belongs)
             return [];
@@ -399,8 +396,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        var belongs = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var belongs = await FeatureMembership.Members(db, contextId)
             .AnyAsync(wr => wr.WorkspaceId == workspaceId && wr.WorkspaceRepositoryId == workspaceRepositoryId, cancellationToken);
         if (!belongs)
             return false;
@@ -483,8 +479,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
 
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
-        var belongs = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var belongs = await FeatureMembership.Members(db, contextId)
             .AnyAsync(wr => wr.WorkspaceId == workspaceId && wr.WorkspaceRepositoryId == workspaceRepositoryId, cancellationToken);
         if (!belongs)
         {
@@ -671,7 +666,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         var belongs = await (
-            from wr in db.WorkspaceRepositories.AsNoTracking()
+            from wr in FeatureMembership.Members(db, contextId)
             where wr.WorkspaceId == workspaceId && wr.WorkspaceRepositoryId == workspaceRepositoryId
             select wr.WorkspaceRepositoryId).AnyAsync(cancellationToken);
         if (!belongs)
@@ -712,8 +707,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         }
 
         var entries = await entriesQuery.ToListAsync(cancellationToken);
-        var repoName = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var repoName = await FeatureMembership.Members(db, contextId)
             .Where(wr => wr.WorkspaceRepositoryId == workspaceRepositoryId)
             .Select(wr => wr.Repository!.RepositoryName)
             .FirstOrDefaultAsync(cancellationToken) ?? string.Empty;
@@ -767,7 +761,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
 
         var repos = await (
             from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
-            join wr in db.WorkspaceRepositories.AsNoTracking()
+            join wr in FeatureMembership.Members(db, contextId)
                 on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
             where s.WorkspaceFeatureContextId == contextId.Value && wr.WorkspaceId == workspaceId
             orderby wr.WorkspaceRepositoryId
@@ -880,7 +874,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
 
         return await (
             from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
-            join wr in db.WorkspaceRepositories.AsNoTracking()
+            join wr in FeatureMembership.Members(db, contextId)
                 on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
             where s.WorkspaceFeatureContextId == contextId.Value
                   && wr.WorkspaceId == workspaceId
@@ -896,7 +890,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
     {
         var statuses = await (
             from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
-            join wr in db.WorkspaceRepositories.AsNoTracking()
+            join wr in FeatureMembership.Members(db, new WorkspaceFeatureContextId(contextId))
                 on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
             where s.WorkspaceFeatureContextId == contextId && wr.WorkspaceId == workspaceId
             select s).ToListAsync(cancellationToken);
@@ -906,8 +900,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
 
         var workspaceRepositoryIds = statuses.Select(s => s.WorkspaceRepositoryId).ToList();
 
-        var repoInfoById = await db.WorkspaceRepositories
-            .AsNoTracking()
+        var repoInfoById = await FeatureMembership.Members(db, new WorkspaceFeatureContextId(contextId))
             .Where(wr => workspaceRepositoryIds.Contains(wr.WorkspaceRepositoryId))
             .Select(wr => new
             {

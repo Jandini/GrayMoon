@@ -121,9 +121,11 @@ public static class GrayMoonServiceRegistration
         services.AddScoped<IWorkspaceHookContextAttributor, WorkspaceHookContextAttributor>();
         services.AddScoped<FeatureCodeGraphService>();
         services.AddScoped<WorkspaceCodeGraphActivation>();
+        services.AddScoped<FeatureAdmissionService>();
         services.AddScoped<IWorkspaceFeatureOperations, WorkspaceFeatureOperations>();
         services.AddSingleton<IWorkspaceFeatureReconciler, WorkspaceFeatureReconciler>();
         services.AddHostedService(sp => (WorkspaceFeatureReconciler)sp.GetRequiredService<IWorkspaceFeatureReconciler>());
+        services.AddHostedService<FeatureLeftoverCleanupService>();
         services.AddSingleton<FeatureRemovalQueue>();
         services.AddSingleton<IFeatureRemovalQueue>(sp => sp.GetRequiredService<FeatureRemovalQueue>());
         services.AddHostedService(sp => sp.GetRequiredService<FeatureRemovalQueue>());

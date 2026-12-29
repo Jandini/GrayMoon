@@ -1,4 +1,5 @@
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Repositories.Policy;
 using Microsoft.EntityFrameworkCore;
@@ -7,7 +8,7 @@ namespace GrayMoon.App.Repositories;
 
 public sealed partial class WorkspaceProjectRepository
 {
-    /// <summary>Loads per-repo expected version and DependencyLevel scoped to a Feature context. The expected version is the effective version (<see cref="EffectiveVersionRules.Expected"/>): the verified, published parent version while the repository is on the commit it was verified for, otherwise the calculated GitVersion; callers that need the calculated value read <c>GitVersion</c> directly. Both are read from <see cref="WorkspaceRepositoryContextState"/> when a row exists for that context, falling back to the shared <see cref="WorkspaceRepositoryLink"/> only for the special Workspace context (or when no context-state row has been persisted for that repo yet). Internal (not private) so other context-aware callers in the same assembly - e.g. <c>DependencyUpdateOrchestrator</c>'s per-level repo grouping - can reuse the same fallback rule instead of reading the shared link directly.</summary>
+    /// <summary>Loads per-repo expected version and DependencyLevel of the repositories of a context (a Feature has its members only). The expected version is the effective version (<see cref="EffectiveVersionRules.Expected"/>): the verified, published parent version while the repository is on the commit it was verified for, otherwise the calculated GitVersion; callers that need the calculated value read <c>GitVersion</c> directly. Both are read from <see cref="WorkspaceRepositoryContextState"/> when a row exists for that context, falling back to the shared <see cref="WorkspaceRepositoryLink"/> only for the special Workspace context (or when no context-state row has been persisted for that repo yet). Internal (not private) so other context-aware callers in the same assembly - e.g. <c>DependencyUpdateOrchestrator</c>'s per-level repo grouping - can reuse the same fallback rule instead of reading the shared link directly.</summary>
     internal async Task<(Dictionary<int, string?> VersionByRepo, Dictionary<int, int?> LevelByRepo)> GetContextVersionAndLevelByRepoAsync(
         int workspaceId,
         int workspaceFeatureContextId,
@@ -19,8 +20,7 @@ public sealed partial class WorkspaceProjectRepository
             .Select(c => c.Kind == WorkspaceFeatureContextKind.Workspace)
             .FirstOrDefaultAsync(cancellationToken);
 
-        var links = await dbContext.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(dbContext, new WorkspaceFeatureContextId(workspaceFeatureContextId))
             .Where(wr => wr.WorkspaceId == workspaceId)
             .Select(wr => new { wr.RepositoryId, wr.WorkspaceRepositoryId, wr.GitVersion, wr.DependencyLevel, wr.Role })
             .ToListAsync(cancellationToken);
@@ -77,15 +77,17 @@ public sealed partial class WorkspaceProjectRepository
         return await GetSyncDependenciesPayloadAsync(workspaceId, contextId, cancellationToken);
     }
 
-    /// <summary>Returns payload for syncing dependency versions, scoped to <paramref name="workspaceFeatureContextId"/>: per repo, list of (project path, package ID to new version) for dependencies that do not match the referenced repo's checked-out version for that context.</summary>
+    /// <summary>Returns payload for syncing dependency versions, scoped to <paramref name="workspaceFeatureContextId"/>: per repo, list of (project path, package ID to new version) for dependencies that do not match the referenced repo's checked-out version for that context. Members only, on both sides of a dependency.</summary>
     public async Task<List<SyncDependenciesRepoPayload>> GetSyncDependenciesPayloadAsync(int workspaceId, int workspaceFeatureContextId, CancellationToken cancellationToken = default)
     {
         var (versionByRepo, levelByRepo) = await GetContextVersionAndLevelByRepoAsync(workspaceId, workspaceFeatureContextId, cancellationToken);
 
+        var members = FeatureMembership.Members(dbContext, new WorkspaceFeatureContextId(workspaceFeatureContextId));
         var projects = await dbContext.WorkspaceProjects
             .AsNoTracking()
             .Include(p => p.Repository)
-            .Where(p => p.WorkspaceId == workspaceId && (p.WorkspaceFeatureContextId == workspaceFeatureContextId || p.IsGenerated))
+            .Where(p => p.WorkspaceId == workspaceId && (p.WorkspaceFeatureContextId == workspaceFeatureContextId || p.IsGenerated)
+                && members.Any(l => l.RepositoryId == p.RepositoryId))
             .ToListAsync(cancellationToken);
         if (projects.Count == 0) return new List<SyncDependenciesRepoPayload>();
         var projectIds = projects.Select(p => p.ProjectId).ToHashSet();
@@ -169,14 +171,19 @@ public sealed partial class WorkspaceProjectRepository
     private async Task<HashSet<int>> GetPushableRepositoryIdsAsync(
         int workspaceId,
         int workspaceFeatureContextId,
-        CancellationToken cancellationToken) =>
-        (await operationPolicy.PartitionAsync(
+        CancellationToken cancellationToken)
+    {
+        var contextId = new WorkspaceFeatureContextId(workspaceFeatureContextId);
+        var eligible = (await operationPolicy.PartitionAsync(
             workspaceId,
-            new WorkspaceFeatureContextId(workspaceFeatureContextId),
+            contextId,
             RepositoryOperation.Push,
             repositoryIds: null,
             RepositorySubjectSources.PushPlan,
             cancellationToken)).Eligible.ToHashSet();
+        eligible.IntersectWith(await FeatureMembership.MemberRepositoryIdsAsync(dbContext, contextId, cancellationToken));
+        return eligible;
+    }
 
     /// <summary>Legacy overload for callers without a context id: resolves the special Workspace context.</summary>
     public async Task<List<PushRepoPayload>> GetPushPlanPayloadAsync(int workspaceId, CancellationToken cancellationToken = default)
@@ -185,11 +192,10 @@ public sealed partial class WorkspaceProjectRepository
         return await GetPushPlanPayloadAsync(workspaceId, contextId, cancellationToken);
     }
 
-    /// <summary>Returns push plan for <paramref name="workspaceFeatureContextId"/>: all workspace repos with that context's dependency level and, for each repo, the list of (PackageId, Version, MatchedConnectorId) that it depends on from lower-level repos. Used for dependency-synchronized push.</summary>
+    /// <summary>Returns push plan for <paramref name="workspaceFeatureContextId"/>: its repositories (a Feature has its members only) with that context's dependency level and, for each repo, the list of (PackageId, Version, MatchedConnectorId) that it depends on from lower-level repos. Used for dependency-synchronized push.</summary>
     public async Task<List<PushRepoPayload>> GetPushPlanPayloadAsync(int workspaceId, int workspaceFeatureContextId, CancellationToken cancellationToken = default)
     {
-        var links = await dbContext.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(dbContext, new WorkspaceFeatureContextId(workspaceFeatureContextId))
             .Include(wr => wr.Repository)
             .Where(wr => wr.WorkspaceId == workspaceId)
             .ToListAsync(cancellationToken);
@@ -259,11 +265,10 @@ public sealed partial class WorkspaceProjectRepository
         return result.OrderBy(r => r.DependencyLevel ?? int.MaxValue).ThenBy(r => r.RepoName, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    /// <summary>Returns the plain push list for <paramref name="workspaceFeatureContextId"/>: every workspace repo except that context's tag-pinned ones, ordered by name, with no dependency level and no required packages. Reads no projects or dependency rows.</summary>
+    /// <summary>Returns the plain push list for <paramref name="workspaceFeatureContextId"/>: its repositories (a Feature has its members only) except the tag-pinned ones, ordered by name, with no dependency level and no required packages. Reads no projects or dependency rows.</summary>
     public async Task<List<PushRepoPayload>> GetPushPayloadWithoutDependenciesAsync(int workspaceId, int workspaceFeatureContextId, CancellationToken cancellationToken = default)
     {
-        var links = await dbContext.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(dbContext, new WorkspaceFeatureContextId(workspaceFeatureContextId))
             .Include(wr => wr.Repository)
             .Where(wr => wr.WorkspaceId == workspaceId)
             .ToListAsync(cancellationToken);
@@ -305,9 +310,11 @@ public sealed partial class WorkspaceProjectRepository
         var maxLevel = levelByRepo.Values.DefaultIfEmpty(0).Max();
         int effectiveLevel(int rId) => levelByRepo.TryGetValue(rId, out var l) ? l : maxLevel + 1;
 
+        // The keys are the repositories of the context.
         var projects = await dbContext.WorkspaceProjects
             .AsNoTracking()
-            .Where(p => p.WorkspaceId == workspaceId && (p.WorkspaceFeatureContextId == workspaceFeatureContextId || p.IsGenerated))
+            .Where(p => p.WorkspaceId == workspaceId && (p.WorkspaceFeatureContextId == workspaceFeatureContextId || p.IsGenerated)
+                && contextLevelByRepo.Keys.Contains(p.RepositoryId))
             .ToListAsync(cancellationToken);
         var byProject = projects.ToDictionary(p => p.ProjectId);
         var projectIds = projects.Select(p => p.ProjectId).ToHashSet();
@@ -394,9 +401,11 @@ public sealed partial class WorkspaceProjectRepository
         var maxLevel = levelByRepo.Values.DefaultIfEmpty(0).Max();
         int effectiveLevel(int rId) => levelByRepo.TryGetValue(rId, out var l) ? l : maxLevel + 1;
 
+        // The keys are the repositories of the context.
         var projects = await dbContext.WorkspaceProjects
             .AsNoTracking()
-            .Where(p => p.WorkspaceId == workspaceId && (p.WorkspaceFeatureContextId == workspaceFeatureContextId || p.IsGenerated))
+            .Where(p => p.WorkspaceId == workspaceId && (p.WorkspaceFeatureContextId == workspaceFeatureContextId || p.IsGenerated)
+                && contextLevelByRepo.Keys.Contains(p.RepositoryId))
             .ToListAsync(cancellationToken);
         var byProject = projects.ToDictionary(p => p.ProjectId);
         var projectIds = projects.Select(p => p.ProjectId).ToHashSet();

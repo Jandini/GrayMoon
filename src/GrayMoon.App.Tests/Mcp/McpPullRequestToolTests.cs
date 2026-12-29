@@ -26,7 +26,7 @@ public sealed class McpPullRequestToolTests
         public Task<IReadOnlyDictionary<int, MergeMethodOptions>> GetMergeMethodsAsync(int workspaceId, IReadOnlyList<MergeMethodRequest> requests, CancellationToken cancellationToken) =>
             Task.FromResult(Operations.TestMergeMethods.Answer(requests));
 
-        public List<(CreatePullRequestRequest Request, WorkspaceFeatureContextId? Context)> Created { get; } = [];
+        public List<(CreatePullRequestRequest Request, WorkspaceFeatureContextId Context)> Created { get; } = [];
 
         /// <summary>When set, a create signals <see cref="Entered"/> and then waits for it, holding the operation's lock.</summary>
         public TaskCompletionSource? Gate { get; set; }
@@ -34,7 +34,7 @@ public sealed class McpPullRequestToolTests
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(int workspaceId, IReadOnlyList<CreatePullRequestRequest> requests,
-            IProgress<CreatePullRequestProgress>? progress, CancellationToken cancellationToken, WorkspaceFeatureContextId? contextId = null)
+            IProgress<CreatePullRequestProgress>? progress, CancellationToken cancellationToken, WorkspaceFeatureContextId contextId)
         {
             Created.AddRange(requests.Select(r => (r, contextId)));
             Entered.TrySetResult();
@@ -47,8 +47,8 @@ public sealed class McpPullRequestToolTests
             }).ToList();
         }
 
-        public Task<MergeResult> MergeAsync(int workspaceId, int repositoryId, int prNumber, MergeMethod method, string? expectedHeadSha, CancellationToken cancellationToken, WorkspaceFeatureContextId? contextId = null) => throw new NotSupportedException();
-        public Task<IReadOnlyList<MergePullRequestResult>> MergeManyAsync(int workspaceId, IReadOnlyList<MergePullRequestRequest> requests, IProgress<MergePullRequestProgress>? progress, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<MergeResult> MergeAsync(int workspaceId, int repositoryId, int prNumber, MergeMethod method, string? expectedHeadSha, CancellationToken cancellationToken, WorkspaceFeatureContextId contextId) => throw new NotSupportedException();
+        public Task<IReadOnlyList<MergePullRequestResult>> MergeManyAsync(int workspaceId, IReadOnlyList<MergePullRequestRequest> requests, IProgress<MergePullRequestProgress>? progress, CancellationToken cancellationToken, WorkspaceFeatureContextId contextId) => throw new NotSupportedException();
         public Task<MergeResult> UpdateTitleAsync(int workspaceId, int repositoryId, int prNumber, string title, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<MergeResult> CloseAsync(int workspaceId, int repositoryId, int prNumber, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
@@ -173,7 +173,7 @@ public sealed class McpPullRequestToolTests
             [(f.RepositoryIds[0], "feature/login", "develop", "Add sign-in", "Adds the sign-in page."), (f.RepositoryIds[1], "feature/login", "develop", "Add sign-in", "Adds the sign-in page.")],
             f.PullRequests.Created.Select(c => (c.Request.RepositoryId, c.Request.HeadBranch, c.Request.BaseBranch, c.Request.Title, c.Request.Body)));
         Assert.Equal([f.RepositoryIds[0], f.RepositoryIds[1]], Assert.Single(f.Written).Repositories.Select(r => r.RepositoryId));
-        Assert.All(f.PullRequests.Created, c => Assert.Equal(f.ContextId, c.Context!.Value.Value));
+        Assert.All(f.PullRequests.Created, c => Assert.Equal(f.ContextId, c.Context.Value));
         var (pushed, synchronized, pushContext) = Assert.Single(f.Push.Pushes);
         Assert.Equal(new HashSet<int> { f.RepositoryIds[1] }, pushed);
         Assert.False(synchronized);

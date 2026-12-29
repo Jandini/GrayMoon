@@ -7,15 +7,17 @@ namespace GrayMoon.App.Tests;
 public sealed class FeatureSelectorPresentationTests
 {
     [Theory]
-    [InlineData("Creating", false, "Setting up...")]
-    [InlineData("Removing", false, "Removing...")]
-    [InlineData("NeedsRepair", false, "Needs attention")]
-    [InlineData("NeedsRepair", true, "Removal incomplete")]
-    [InlineData("Ready", false, null)]
-    [InlineData(null, false, null)]
-    public void FriendlyLabel_maps_lifecycle(string? state, bool removeIncomplete, string? expected)
+    [InlineData("Creating", false, false, "Setting up...")]
+    [InlineData("CreatingScoped", false, true, "Setting up...")]
+    [InlineData("CreatingScoped", false, false, "Not created")]
+    [InlineData("Removing", false, false, "Removing...")]
+    [InlineData("NeedsRepair", false, false, "Needs attention")]
+    [InlineData("NeedsRepair", true, false, "Removal incomplete")]
+    [InlineData("Ready", false, false, null)]
+    [InlineData(null, false, false, null)]
+    public void FriendlyLabel_maps_lifecycle(string? state, bool removeIncomplete, bool isStructurallyBusy, string? expected)
     {
-        Assert.Equal(expected, FeatureSelectorPresentation.FriendlyLabel(state, removeIncomplete));
+        Assert.Equal(expected, FeatureSelectorPresentation.FriendlyLabel(state, removeIncomplete, isStructurallyBusy));
     }
 
     [Fact]
@@ -24,6 +26,7 @@ public sealed class FeatureSelectorPresentationTests
         Assert.True(FeatureSelectorPresentation.CanSelect(Info("Ready")));
         Assert.True(FeatureSelectorPresentation.CanSelect(Info("NeedsRepair")));
         Assert.False(FeatureSelectorPresentation.CanSelect(Info("Creating")));
+        Assert.False(FeatureSelectorPresentation.CanSelect(Info("CreatingScoped")));
         Assert.False(FeatureSelectorPresentation.CanSelect(Info("Removing")));
         Assert.True(FeatureSelectorPresentation.CanSelect(new WorkspaceFeatureContextInfo
         {
@@ -42,6 +45,7 @@ public sealed class FeatureSelectorPresentationTests
         // "Creating" is not selectable (CanSelect is false), but Remove must still work from the
         // selector so a Feature stuck at "Creating" forever (aborted/crashed create) is not a dead end.
         Assert.True(FeatureSelectorPresentation.ShowRemoveAction(Info("Creating")));
+        Assert.True(FeatureSelectorPresentation.ShowRemoveAction(Info("CreatingScoped")));
         Assert.False(FeatureSelectorPresentation.ShowRemoveAction(Info("Removing")));
     }
 

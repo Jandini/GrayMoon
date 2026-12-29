@@ -181,6 +181,7 @@ internal static class RunCommandHandler
         builder.Services.AddSingleton<ICommandHandler<CheckFileVersionsRequest, CheckFileVersionsResponse>, CheckFileVersionsCommand>();
         builder.Services.AddSingleton<ICommandHandler<GetHeadCommitsRequest, GetHeadCommitsResponse>, GetHeadCommitsCommand>();
         builder.Services.AddSingleton<ICommandHandler<PublishBranchNameRequest, PublishBranchNameResponse>, PublishBranchNameCommand>();
+        builder.Services.AddSingleton<ICommandHandler<ResolveFeatureBaseRequest, ResolveFeatureBaseResponse>, ResolveFeatureBaseCommand>();
         builder.Services.AddSingleton<ICommandHandler<ResolveGeneratedPackageReferencesRequest, ResolveGeneratedPackageReferencesResponse>, ResolveGeneratedPackageReferencesCommand>();
         builder.Services.AddSingleton<ICommandHandler<GetFileContentsRequest, GetFileContentsResponse>, GetFileContentsCommand>();
         builder.Services.AddSingleton<ICommandHandler<ValidatePathRequest, ValidatePathResponse>, ValidatePathCommand>();

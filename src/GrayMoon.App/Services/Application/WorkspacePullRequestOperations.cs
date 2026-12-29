@@ -8,7 +8,6 @@ public sealed class WorkspacePullRequestOperations(
     IPullRequestService pullRequestService,
     WorkspacePullRequestService workspacePullRequestService,
     IWorkspaceRepositoryOperationPolicy operationPolicy,
-    IWorkspaceFeatureContextResolver contextResolver,
     ILogger<WorkspacePullRequestOperations> logger) : IWorkspacePullRequestOperations
 {
     public async Task<IReadOnlyList<CreatePullRequestResult>> CreateAsync(
@@ -16,9 +15,9 @@ public sealed class WorkspacePullRequestOperations(
         IReadOnlyList<CreatePullRequestRequest> requests,
         IProgress<CreatePullRequestProgress>? progress,
         CancellationToken cancellationToken,
-        WorkspaceFeatureContextId? contextId = null)
+        WorkspaceFeatureContextId contextId)
     {
-        var refusals = await GetReferenceRefusalsAsync(
+        var refusals = await GetRefusalsAsync(
             workspaceId, RepositoryOperation.CreatePullRequest, requests.Select(request => request.RepositoryId), cancellationToken, contextId);
         if (refusals.Count == 0)
             return await RefreshCreatedAsync(workspaceId, contextId, await pullRequestService.CreatePullRequestsAsync(requests, progress, cancellationToken), cancellationToken);
@@ -46,7 +45,7 @@ public sealed class WorkspacePullRequestOperations(
     /// refresh that fails is logged, the results stay as they are, and the page poll picks the rows up later.
     /// </summary>
     private async Task<IReadOnlyList<CreatePullRequestResult>> RefreshCreatedAsync(
-        int workspaceId, WorkspaceFeatureContextId? contextId, IReadOnlyList<CreatePullRequestResult> created, CancellationToken cancellationToken)
+        int workspaceId, WorkspaceFeatureContextId contextId, IReadOnlyList<CreatePullRequestResult> created, CancellationToken cancellationToken)
     {
         var opened = created.Where(r => r.Success).Select(r => r.RepositoryId).Distinct().ToList();
         if (opened.Count == 0)
@@ -70,9 +69,9 @@ public sealed class WorkspacePullRequestOperations(
         MergeMethod method,
         string? expectedHeadSha,
         CancellationToken cancellationToken,
-        WorkspaceFeatureContextId? contextId = null)
+        WorkspaceFeatureContextId contextId)
     {
-        var refusals = await GetReferenceRefusalsAsync(
+        var refusals = await GetRefusalsAsync(
             workspaceId, RepositoryOperation.MergePullRequest, [repositoryId], cancellationToken, contextId);
         if (refusals.TryGetValue(repositoryId, out var refusal))
             return new MergeResult(false, refusal);
@@ -97,10 +96,11 @@ public sealed class WorkspacePullRequestOperations(
         int workspaceId,
         IReadOnlyList<MergePullRequestRequest> requests,
         IProgress<MergePullRequestProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        WorkspaceFeatureContextId contextId)
     {
-        var refusals = await GetReferenceRefusalsAsync(
-            workspaceId, RepositoryOperation.MergePullRequest, requests.Select(request => request.RepositoryId), cancellationToken);
+        var refusals = await GetRefusalsAsync(
+            workspaceId, RepositoryOperation.MergePullRequest, requests.Select(request => request.RepositoryId), cancellationToken, contextId);
         if (refusals.Count == 0)
             return await workspacePullRequestService.MergePullRequestsAsync(workspaceId, requests, progress, cancellationToken);
 
@@ -146,22 +146,26 @@ public sealed class WorkspacePullRequestOperations(
             cancellationToken);
 
     /// <summary>
-    /// The repositories that take no part in <paramref name="operation"/> because they are read-only, with the message
-    /// to report. A pull request call names no context, and whether a repository is read-only is the same in every
-    /// context, so only that is judged here; what a context has checked out stays the caller's check, as before.
+    /// The repositories that take no part in <paramref name="operation"/>, with the message to report: those that are
+    /// read-only, those the Feature does not have, and all of them while a member of the Feature has lost its worktree.
+    /// Of the main checkouts only read-only is judged. What a context has checked out stays the caller's check.
     /// </summary>
-    private async Task<IReadOnlyDictionary<int, string>> GetReferenceRefusalsAsync(
+    private async Task<IReadOnlyDictionary<int, string>> GetRefusalsAsync(
         int workspaceId,
         RepositoryOperation operation,
         IEnumerable<int> repositoryIds,
         CancellationToken cancellationToken,
-        WorkspaceFeatureContextId? requestedContextId = null)
+        WorkspaceFeatureContextId contextId)
     {
-        var contextId = requestedContextId ?? await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
-        var subjects = await operationPolicy.GetSubjectsAsync(workspaceId, contextId, cancellationToken: cancellationToken);
+        var asked = repositoryIds.Distinct().ToList();
+        if (await operationPolicy.GetPublishingRefusalAsync(contextId, cancellationToken) is { } needsRepair)
+            return asked.ToDictionary(id => id, _ => needsRepair);
 
-        var refusals = new Dictionary<int, string>();
-        foreach (var repositoryId in repositoryIds.Distinct())
+        var refusals = (await operationPolicy.PartitionAsync(workspaceId, contextId, operation, asked, cancellationToken: cancellationToken)).Skipped
+            .Where(skip => skip.Reason == RepositoryOperationReason.NotInFeature)
+            .ToDictionary(skip => skip.RepositoryId, skip => skip.Message);
+        var subjects = await operationPolicy.GetSubjectsAsync(workspaceId, contextId, cancellationToken: cancellationToken);
+        foreach (var repositoryId in asked)
         {
             if (!subjects.TryGetValue(repositoryId, out var subject))
                 continue;

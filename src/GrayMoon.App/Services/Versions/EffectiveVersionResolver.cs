@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json.Serialization;
@@ -109,8 +110,7 @@ public sealed class EffectiveVersionResolver(
         if (isSpecialWorkspace is null)
             return EffectiveVersionResolution.Empty;
 
-        var links = await dbContext.WorkspaceRepositories
-            .AsNoTracking()
+        var links = await FeatureMembership.Members(dbContext, contextId)
             .Where(wr => wr.WorkspaceId == workspaceId && (repositoryIds == null || repositoryIds.Contains(wr.RepositoryId)))
             .Select(wr => new { wr.WorkspaceRepositoryId, wr.RepositoryId, Name = wr.Repository!.RepositoryName })
             .ToListAsync(cancellationToken);

@@ -1,5 +1,7 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
+using GrayMoon.Application.Features;
 using GrayMoon.Common.Search;
 using Microsoft.EntityFrameworkCore;
 
@@ -16,7 +18,7 @@ public sealed class WorkspaceProjectListQueryService(IDbContextFactory<AppDbCont
     public async Task<int> CountAsync(WorkspaceProjectListFilter filter, CancellationToken cancellationToken = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await ApplyFilters(db.WorkspaceProjects.AsNoTracking(), filter).CountAsync(cancellationToken);
+        return await ApplyFilters(db, filter).CountAsync(cancellationToken);
     }
 
     public async Task<WorkspaceProjectListPageResult> GetPageAsync(
@@ -25,7 +27,7 @@ public sealed class WorkspaceProjectListQueryService(IDbContextFactory<AppDbCont
     {
         var filter = new WorkspaceProjectListFilter(request.WorkspaceId, request.Search, request.WorkspaceFeatureContextId);
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var query = ApplyFilters(db.WorkspaceProjects.AsNoTracking(), filter);
+        var query = ApplyFilters(db, filter);
         query = ApplySort(query);
         query = ApplyKeyset(query, request.Cursor);
 
@@ -65,7 +67,7 @@ public sealed class WorkspaceProjectListQueryService(IDbContextFactory<AppDbCont
         CancellationToken cancellationToken = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var query = ApplyFilters(db.WorkspaceProjects.AsNoTracking(), filter);
+        var query = ApplyFilters(db, filter);
         query = ApplySort(query);
         return await query
             .Select(p => p.ProjectId)
@@ -102,11 +104,16 @@ public sealed class WorkspaceProjectListQueryService(IDbContextFactory<AppDbCont
             .ToList();
     }
 
-    private static IQueryable<WorkspaceProject> ApplyFilters(IQueryable<WorkspaceProject> query, WorkspaceProjectListFilter filter)
+    private static IQueryable<WorkspaceProject> ApplyFilters(AppDbContext db, WorkspaceProjectListFilter filter)
     {
-        query = query.Where(p => p.WorkspaceId == filter.WorkspaceId);
+        var query = db.WorkspaceProjects.AsNoTracking().Where(p => p.WorkspaceId == filter.WorkspaceId);
         if (filter.WorkspaceFeatureContextId is int contextId)
-            query = query.Where(p => p.WorkspaceFeatureContextId == contextId);
+        {
+            // The sync of a worktree can store projects while its repository is still being added, or needs repair.
+            var members = FeatureMembership.Members(db, new WorkspaceFeatureContextId(contextId));
+            query = query.Where(p => p.WorkspaceFeatureContextId == contextId && members.Any(l => l.RepositoryId == p.RepositoryId));
+        }
+
         return query.ApplySearch(filter.Search, WorkspaceProjectSearchExpressions.BuildTermPredicate);
     }
 

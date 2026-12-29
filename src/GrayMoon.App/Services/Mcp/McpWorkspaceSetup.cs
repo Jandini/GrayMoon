@@ -101,7 +101,9 @@ public sealed class McpWorkspaceSetup(
         var contexts = await db.WorkspaceFeatureContexts.AsNoTracking()
             .Where(c => c.WorkspaceId == workspaceId
                         && (c.Kind == WorkspaceFeatureContextKind.Workspace
-                            || (c.WorkspaceFeature != null && c.WorkspaceFeature.LifecycleState != WorkspaceFeatureLifecycleState.Removing)))
+                            || (c.WorkspaceFeature != null
+                                && c.WorkspaceFeature.LifecycleState != WorkspaceFeatureLifecycleState.Removing
+                                && c.WorkspaceFeature.LifecycleState != WorkspaceFeatureLifecycleState.CreatingScoped)))
             .Select(c => new { c.WorkspaceFeatureContextId, c.Kind, FeatureName = c.WorkspaceFeature != null ? c.WorkspaceFeature.Name : null })
             .ToListAsync(cancellationToken);
 

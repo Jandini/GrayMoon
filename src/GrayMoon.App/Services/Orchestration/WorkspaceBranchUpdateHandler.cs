@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Api.Endpoints;
 using GrayMoon.Abstractions.Notifications;
 using GrayMoon.App.Data;
@@ -48,6 +49,9 @@ public sealed class WorkspaceBranchUpdateHandler(
             .FirstOrDefaultAsync(w => w.WorkspaceId == workspaceId && w.RepositoryId == repositoryId, cancellationToken);
         if (wr == null)
             return new UpdateBranchFromDefaultResult(false, false, Array.Empty<string>(), "Repository is not in the given workspace.");
+
+        if (await FeatureMembership.RefusalAsync(dbContext, contextId, repositoryId, cancellationToken) is { } refusal)
+            return new UpdateBranchFromDefaultResult(false, false, Array.Empty<string>(), refusal.Message);
 
         if (!workerBridge.IsWorkerConnected)
             return new UpdateBranchFromDefaultResult(false, false, Array.Empty<string>(), "Worker not connected. Start the GrayMoon Worker and try again.");

@@ -7,6 +7,7 @@ using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrayMoon.App.Tests;
 
@@ -210,6 +211,34 @@ public sealed class FeatureProjectionSeedTests
         Assert.Null(appState.UnmatchedDeps);
     }
 
+    /// <summary>The seed copies the Workspace. A repository that the Feature does not have, or that is not there yet, is not copied.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(WorkspaceFeatureRepositoryState.Pending)]
+    public async Task Seed_writes_only_the_repositories_the_Feature_has(WorkspaceFeatureRepositoryState? stateOfLib)
+    {
+        await using var f = new FixtureHolder(await CreateAsync());
+        await using (var db = await OpenAsync(f.Value))
+        {
+            var row = await db.WorkspaceFeatureRepositories.SingleAsync(r => r.WorkspaceFeatureContextId == f.Value.Feature.Value && r.WorkspaceRepositoryId == f.Value.LinkB);
+            if (stateOfLib is { } state)
+                row.State = state;
+            else
+                db.WorkspaceFeatureRepositories.Remove(row);
+            (await db.WorkspaceRepositories.SingleAsync(l => l.WorkspaceRepositoryId == f.Value.LinkB)).SyncStatus = RepoSyncStatus.Error;
+            await db.SaveChangesAsync();
+        }
+
+        await SeedAsync(f.Value);
+
+        await using var read = await OpenAsync(f.Value);
+        var stored = Assert.Single(await read.WorkspaceRepositoryContextStates.AsNoTracking().Where(s => s.WorkspaceFeatureContextId == f.Value.Feature.Value).ToListAsync());
+        Assert.Equal((f.Value.LinkA, 1, 0), (stored.WorkspaceRepositoryId, stored.DependencyLevel, stored.Dependencies));
+        Assert.Equal([f.Value.RepoA], await read.WorkspaceProjects.Where(p => p.WorkspaceFeatureContextId == f.Value.Feature.Value).Select(p => p.RepositoryId).ToListAsync());
+        // The main checkout of the other repository has a failed sync, which says nothing about this Feature.
+        Assert.True(await read.WorkspaceFeatureContexts.Where(c => c.WorkspaceFeatureContextId == f.Value.Feature.Value).Select(c => c.IsInSync).SingleAsync());
+    }
+
     [Fact]
     public async Task Seed_run_twice_is_idempotent()
     {
@@ -400,7 +429,7 @@ public sealed class FeatureProjectionSeedTests
     [Fact]
     public async Task Barrier_is_per_context_nested_and_released_by_dispose()
     {
-        var coordinator = new FeatureFinalizationCoordinator();
+        var coordinator = new FeatureFinalizationCoordinator(NullLogger<FeatureFinalizationCoordinator>.Instance);
         await coordinator.WaitForFinalizationAsync(1);
 
         var outer = coordinator.Arm(1);
@@ -420,7 +449,7 @@ public sealed class FeatureProjectionSeedTests
     [Fact]
     public async Task Projection_gate_serializes_writers_of_one_context_only()
     {
-        var coordinator = new FeatureFinalizationCoordinator();
+        var coordinator = new FeatureFinalizationCoordinator(NullLogger<FeatureFinalizationCoordinator>.Instance);
         using var first = await coordinator.AcquireProjectionAsync(1);
         var second = coordinator.AcquireProjectionAsync(1);
         using var otherContext = await coordinator.AcquireProjectionAsync(2);

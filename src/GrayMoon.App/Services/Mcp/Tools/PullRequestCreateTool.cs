@@ -76,6 +76,9 @@ public sealed class PullRequestCreateTool(
         if (selection is { Count: 0 })
             return McpResult.Refused("EmptySelection", McpNextAction.FixArguments, "repositoryIds is empty: name at least one repository, or omit it for every eligible repository. Nothing was sent.");
 
+        if (await access.RefuseWhileNeedsRepairAsync(context!, cancellationToken) is { } needsRepair)
+            return needsRepair;
+
         // The dialog's eligibility, then the dialog's base. The whole batch is checked first: a base that cannot be
         // resolved refuses the call, and nothing is pushed or sent.
         var scopePlan = await plans.PlanAsync(context!, selection, cancellationToken);

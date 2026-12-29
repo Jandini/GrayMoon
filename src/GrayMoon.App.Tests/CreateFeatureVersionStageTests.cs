@@ -119,7 +119,7 @@ public sealed class CreateFeatureVersionStageTests
         var services = new ServiceCollection();
         services.AddSingleton<IWorkerBridge>(bridge);
         await using var provider = services.BuildServiceProvider();
-        var coordinator = new FeatureFinalizationCoordinator();
+        var coordinator = new FeatureFinalizationCoordinator(NullLogger<FeatureFinalizationCoordinator>.Instance);
         using var stage = new FeatureVersionStage(
             provider.GetRequiredService<IServiceScopeFactory>(), coordinator, hub, NullLogger<FeatureVersionStage>.Instance);
         var contextId = new WorkspaceFeatureContextId(41);
@@ -140,7 +140,7 @@ public sealed class CreateFeatureVersionStageTests
         var services = new ServiceCollection();
         services.AddSingleton<IWorkerBridge>(new GatedBridge());
         using var provider = services.BuildServiceProvider();
-        var coordinator = new FeatureFinalizationCoordinator();
+        var coordinator = new FeatureFinalizationCoordinator(NullLogger<FeatureFinalizationCoordinator>.Instance);
         using var stage = new FeatureVersionStage(
             provider.GetRequiredService<IServiceScopeFactory>(), coordinator, new FakeHubContext<WorkspaceSyncHub>(), NullLogger<FeatureVersionStage>.Instance);
 

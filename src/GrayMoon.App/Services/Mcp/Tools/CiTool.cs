@@ -87,10 +87,7 @@ public sealed class CiTool(
         var repositories = await reads.LoadAsync(context, ids?.ToList(), cancellationToken);
         var missing = ids?.Except(repositories.Select(r => r.RepositoryId)).ToList() ?? [];
         if (missing.Count > 0)
-        {
-            return McpResult.Refused("RepositoryNotInContext", McpNextAction.FixArguments,
-                $"Not in this context: {string.Join(", ", missing)}.", new { repositoryIds = missing });
-        }
+            return await reads.RefuseMissingAsync(context, missing, "", cancellationToken);
 
         // A read only repository is not the user's work; its CI is reported only when it is named.
         var rows = repositories.Where(r => ids is not null || !r.IsReadOnly).Select(Start).ToList();

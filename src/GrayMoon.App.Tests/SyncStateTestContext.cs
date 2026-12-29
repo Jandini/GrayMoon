@@ -25,6 +25,18 @@ using Microsoft.Extensions.Logging;
 
 namespace GrayMoon.App.Tests;
 
+/// <summary>Records which repositories were asked to be read again, and reads none.</summary>
+public sealed class RecordingStateReconciler : IRepositoryStateReconciler
+{
+    public System.Collections.Concurrent.ConcurrentQueue<(int ContextId, int RepositoryId)> Requests { get; } = new();
+
+    public bool Request(int workspaceId, GrayMoon.Application.Features.WorkspaceFeatureContextId contextId, int repositoryId, string reason)
+    {
+        Requests.Enqueue((contextId.Value, repositoryId));
+        return true;
+    }
+}
+
 /// <summary>
 /// Real DI container over an in-memory SQLite database (or a file, when a test asks for one), used by the write-side tests
 /// (sync command handling, return-to-default persistence, PR refresh). The only substituted
@@ -136,6 +148,7 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddScoped<IWorkspaceContextPathResolver, WorkspaceContextPathResolver>();
         services.AddScoped<IWorkspaceSelectedFeatureContextService, WorkspaceSelectedFeatureContextService>();
         services.AddScoped<IWorkspaceHookContextAttributor, WorkspaceHookContextAttributor>();
+        services.AddScoped<FeatureAdmissionService>();
         services.AddScoped<IWorkspaceFeatureOperations, WorkspaceFeatureOperations>();
         services.AddScoped<IWorkspaceExternalWorktreeOperations, WorkspaceExternalWorktreeOperations>();
         services.AddSingleton<WorkerConnectionTracker>();
@@ -162,6 +175,8 @@ public sealed class SyncStateTestContext : IAsyncDisposable
         services.AddScoped<RepositoryBranchWriter>();
         services.AddScoped<WorkspaceRepositoryStateWriter>();
         services.AddSingleton<RepositoryStateFreshness>();
+        services.AddSingleton<RecordingStateReconciler>();
+        services.AddSingleton<IRepositoryStateReconciler>(sp => sp.GetRequiredService<RecordingStateReconciler>());
         services.AddSingleton<GrayMoon.Application.Repositories.Policy.IWorkspaceRepositoryOperationPolicy, GrayMoon.App.Services.Policy.WorkspaceRepositoryOperationPolicyService>();
         services.AddScoped<GrayMoon.App.Services.Policy.ReferenceActivationChecker>();
         services.AddSingleton<GrayMoon.App.Services.Policy.ReferenceRevisionRecorder>();

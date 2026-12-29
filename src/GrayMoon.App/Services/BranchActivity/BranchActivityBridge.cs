@@ -1,6 +1,7 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchHistory;
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Features;
@@ -635,9 +636,9 @@ public sealed class BranchActivityBridge(
         if (!await db.WorkspaceFeatureContexts.AnyAsync(c => c.WorkspaceFeatureContextId == contextId && c.WorkspaceId == session.WorkspaceId, cancellationToken))
             return Empty(session, BranchActivityMonitoring.ContextRemoved);
 
-        // The repositories of the manifest: those of the Workspace without the ones that left the Feature.
+        // The repositories of the manifest.
         var rows = await (
-            from link in ContextMembership.RepositoriesOf(db, session.WorkspaceId, contextId)
+            from link in FeatureMembership.WithHistory(db, new WorkspaceFeatureContextId(contextId))
             join status in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Where(s => s.WorkspaceFeatureContextId == contextId)
                 on link.WorkspaceRepositoryId equals status.WorkspaceRepositoryId into statuses
             from scan in statuses.DefaultIfEmpty()

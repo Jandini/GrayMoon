@@ -59,7 +59,7 @@ public sealed class WorkspaceContextPathResolverRoleTests
     }
 
     [Fact]
-    public async Task Feature_context_workspace_role_without_worktree_path_resolves_to_feature_root()
+    public async Task Feature_context_workspace_role_that_is_still_being_added_has_no_path()
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
         await using var scope = ctx.CreateScope();
@@ -70,11 +70,10 @@ public sealed class WorkspaceContextPathResolverRoleTests
 
         await WorkspaceRoleTestHelpers.AddFeatureRowAsync(db, feature, workspaceLinkId, worktreePath: null);
 
-        var featureRoot = await pathResolver.GetContextRootAsync(feature);
-        var path = await pathResolver.GetRepositoryPathAsync(feature, workspaceLinkId);
-
-        Assert.Equal(featureRoot, path);
-        Assert.EndsWith("feat-root-nopath", featureRoot, StringComparison.Ordinal);
+        // The root itself is known. That the repository of the root is there is another thing.
+        Assert.EndsWith("feat-root-nopath", await pathResolver.GetContextRootAsync(feature), StringComparison.Ordinal);
+        var refusal = await Assert.ThrowsAsync<RepositoryNotInFeatureException>(() => pathResolver.GetRepositoryPathAsync(feature, workspaceLinkId));
+        Assert.Equal(FeatureRepositoryMembership.Admitting, refusal.Membership);
     }
 
     [Fact]

@@ -20,12 +20,14 @@ public static class RepositorySkipSummary
         var readOnly = distinct.Count(skip => IsReference(skip.Reason));
         var onTag = distinct.Count(skip => skip.Reason == RepositoryOperationReason.OnTag);
         var archived = distinct.Count(skip => skip.Reason == RepositoryOperationReason.Archived);
-        var other = distinct.Count - readOnly - onTag - archived;
+        var notInFeature = distinct.Count(skip => skip.Reason == RepositoryOperationReason.NotInFeature);
+        var other = distinct.Count - readOnly - onTag - archived - notInFeature;
 
         var parts = new List<string>();
         Add(parts, readOnly, n => $"{n} {Padlock} read only {Repos(n)}");
         Add(parts, onTag, n => $"{n} {Repos(n)} on a tag");
         Add(parts, archived, n => $"{n} archived {Repos(n)}");
+        Add(parts, notInFeature, n => $"{n} {Repos(n)} without a worktree in the Feature");
         Add(parts, other, n => $"{n} {Repos(n)}");
 
         var list = parts.Count == 1

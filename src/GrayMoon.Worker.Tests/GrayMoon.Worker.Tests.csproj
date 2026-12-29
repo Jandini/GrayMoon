@@ -7,6 +7,8 @@
     <IsPackable>false</IsPackable>
     <!-- TestProcessEntryPoint.cs is the entry point, for tests that start this assembly as a child process. -->
     <GenerateProgramFile>false</GenerateProgramFile>
+    <!-- The Worker is published with Native AOT and runs LINQ optimized for size. The tests run the same LINQ. -->
+    <UseSizeOptimizedLinq>true</UseSizeOptimizedLinq>
   </PropertyGroup>
 
   <ItemGroup>

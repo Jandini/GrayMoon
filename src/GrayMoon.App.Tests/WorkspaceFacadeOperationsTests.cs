@@ -84,6 +84,7 @@ public sealed class WorkspaceFacadeOperationsTests
             null!,
             null!,
             null!,
+            null!,
             null!);
 
         Assert.Null(await operations.ListAsync(999, new WorkspaceFeatureContextId(1), CancellationToken.None));

@@ -77,7 +77,7 @@ public sealed class ActivityDuringRemovalTests
         Assert.False((await removal).Success);
         await rig.SettleAsync();
         Assert.Equal(
-            [WorkspaceFeatureRepositoryState.Removing, WorkspaceFeatureRepositoryState.Removing, WorkspaceFeatureRepositoryState.Removed],
+            [WorkspaceFeatureRepositoryState.Ready, WorkspaceFeatureRepositoryState.Ready, WorkspaceFeatureRepositoryState.Removed],
             new[] { gone, there, removed }.Select(id => States(rig, feature)[id]));
         await AssertAfterwardsAsync();
 

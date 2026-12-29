@@ -103,6 +103,8 @@ public sealed class CommandJobFactory
                 ?? throw new ArgumentException("Invalid GetHeadCommits args"),
             WorkerHubMethods.PublishBranchName => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.PublishBranchNameRequest)
                 ?? throw new ArgumentException("Invalid PublishBranchName args"),
+            WorkerHubMethods.ResolveFeatureBase => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.ResolveFeatureBaseRequest)
+                ?? throw new ArgumentException("Invalid ResolveFeatureBase args"),
             WorkerHubMethods.ResolveGeneratedPackageReferences => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.ResolveGeneratedPackageReferencesRequest)
                 ?? throw new ArgumentException("Invalid ResolveGeneratedPackageReferences args"),
             "UpdateBranchFromDefault" => JsonSerializer.Deserialize(json, WorkerJsonContext.Default.UpdateBranchFromDefaultRequest)

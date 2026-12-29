@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "tools": {
     "gm_workspace_status": ["contextId", "cursor", "limit", "path", "refresh", "repositoryIds", "select", "sinceRevision", "view", "workspaceId"],
     "gm_workspace_refresh": ["contextId", "idempotencyKey", "pull", "repositoryIds", "waitMs", "workspaceId"],
@@ -10,7 +10,9 @@
     "gm_ci": ["contextId", "repositoryIds", "wait", "workspaceId"],
     "gm_merge": ["approvalId", "contextId", "dryRun", "idempotencyKey", "maxWaves", "method", "repositoryId", "returnToDefault", "waitMs", "workspaceId", "wrap"],
     "gm_return_to_default": ["approvalId", "branch", "contextId", "deleteRemoteBranches", "idempotencyKey", "repositoryIds", "waitMs", "workspaceId"],
-    "gm_feature_create": ["idempotencyKey", "name", "waitMs", "workspaceId"],
+    "gm_feature_create": ["idempotencyKey", "name", "repositoryIds", "waitMs", "workspaceId"],
+    "gm_feature_add_repositories": ["contextId", "idempotencyKey", "repositoryIds", "waitMs", "workspaceId"],
+    "gm_feature_repair": ["contextId", "idempotencyKey", "waitMs", "workspaceId"],
     "gm_operation": ["afterSequence", "cancel", "cursor", "limit", "operationId", "targets", "unresolvedOnly", "waitMs", "workspaceId"],
     "gm_authorization": ["action", "authorizationId", "contextId", "hours", "note", "operations", "waitMs", "workspaceId"]
   }

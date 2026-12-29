@@ -63,6 +63,9 @@ public sealed class WorkspaceMergeOperations(
         var facts = await steps.LoadAsync(workspaceId, contextId, cancellationToken);
         if (facts is null)
             return Refuse("The context was not found.");
+        // First of all: the lost worktree can hold work that no other check of this plan sees.
+        if (facts.NeedsRepair is { } needsRepair)
+            return Refuse(needsRepair, new MergePlan(needsRepair, []) { RefusalCode = RepositoryNotInFeatureException.NeedsRepairCode });
 
         // Decision 6: a wrap starts from committed work only, in every repository of the context.
         var uncommitted = facts.Repositories.Where(r => !r.IsReadOnly && r.UncommittedChanges > 0).ToList();
@@ -184,8 +187,13 @@ public sealed class WorkspaceMergeOperations(
                 : t)
             .Select(t => !facts.IsFeature && IsSafeToReturn(t, byId[t.RepositoryId], branches) ? t with { ReturnsToDefault = true } : t)
             .OrderBy(t => t.Level ?? int.MaxValue).ThenBy(t => t.RepositoryName, StringComparer.OrdinalIgnoreCase).ToList();
-        var refusal = facts.UsesDependencyLevels ? LevelsUnknownRefusal(targets.Where(t => t.State is MergeTargetState.Pending or MergeTargetState.Blocked && t.Level is null)) : null;
-        return new MergePlan(refusal, targets, IsWorkspaceContext: !facts.IsFeature) { Branches = branches, UsesDependencyLevels = facts.UsesDependencyLevels };
+        var refusal = facts.NeedsRepair is not null ? facts.NeedsRepair : facts.UsesDependencyLevels ? LevelsUnknownRefusal(targets.Where(t => t.State is MergeTargetState.Pending or MergeTargetState.Blocked && t.Level is null)) : null;
+        return new MergePlan(refusal, targets, IsWorkspaceContext: !facts.IsFeature)
+        {
+            Branches = branches,
+            UsesDependencyLevels = facts.UsesDependencyLevels,
+            RefusalCode = facts.NeedsRepair is null ? null : RepositoryNotInFeatureException.NeedsRepairCode,
+        };
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using System.Diagnostics;
 using System.Text.Json.Serialization;
 using GrayMoon.Abstractions.Worker;
@@ -107,6 +108,8 @@ public sealed partial class WorkspaceAiGenerationOperations(
         var described = scope.Repositories.Where(r => !leftOut.Contains(r.RepositoryId)).ToList();
         if (described.Count == 0)
         {
+            if (eligibility.Skipped.FirstOrDefault(skip => skip.Reason == RepositoryOperationReason.NotInFeature) is { } notInFeature)
+                return AiGenerationResult<GeneratedCommitMessage>.Fail(providerId, AiGenerationErrorKind.NothingToDescribe, notInFeature.Message);
             var onTag = eligibility.Skipped.Any(skip => skip.Reason == RepositoryOperationReason.OnTag);
             var readOnly = eligibility.Skipped.Any(skip => skip.Reason != RepositoryOperationReason.OnTag);
             var why = onTag && readOnly ? "read only or on a tag" : onTag ? "on a tag" : "read only";
@@ -240,6 +243,15 @@ public sealed partial class WorkspaceAiGenerationOperations(
         var names = await RepositoryNamesAsync(workspaceId, repositories.Select(r => r.RepositoryId).ToList(), cancellationToken);
         if (repositories.Any(r => !names.ContainsKey(r.RepositoryId)))
             return GitEvidenceCollection.Fail(AiGenerationErrorKind.Evidence, "A repository is not part of this Workspace.");
+        await using (var db = await dbContextFactory.CreateDbContextAsync(cancellationToken))
+        {
+            foreach (var repository in repositories)
+            {
+                if (await FeatureMembership.RefusalAsync(db, contextId, repository.RepositoryId, cancellationToken) is { } refusal)
+                    return GitEvidenceCollection.Fail(AiGenerationErrorKind.Evidence, refusal.Message);
+            }
+        }
+
         foreach (var repository in repositories)
             repository.RepositoryName = names[repository.RepositoryId];
 

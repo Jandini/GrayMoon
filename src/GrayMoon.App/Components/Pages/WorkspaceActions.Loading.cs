@@ -65,8 +65,7 @@ public sealed partial class WorkspaceActions
             if (!_contextBinding.IsCurrent(generation, _disposed))
                 return;
 
-            rows = workspace.Repositories
-                .Where(link => link.Repository != null && link.Repository.Connector != null)
+            rows = LinksOfContext(workspace.Repositories, contextStateByRepositoryId, isFeatureContext)
                 .OrderBy(link => link.Repository!.RepositoryName)
                 .Select(link =>
                 {
@@ -210,9 +209,10 @@ public sealed partial class WorkspaceActions
             return rowsToRefresh;
 
         workspace = freshWorkspace;
-        var freshLinks = freshWorkspace.Repositories
-            .Where(l => l.Repository != null && l.Repository.Connector != null)
+        var freshLinks = LinksOfContext(freshWorkspace.Repositories, contextStateByRepositoryId, isFeatureContext)
             .ToDictionary(l => l.RepositoryId);
+        if (isFeatureContext)
+            rows = rows.Where(row => freshLinks.ContainsKey(row.Repo.RepositoryId)).ToList();
 
         foreach (var row in rows)
         {
@@ -241,6 +241,17 @@ public sealed partial class WorkspaceActions
         SyncSuccessFilterWithRunning();
         return rowsToRefresh;
     }
+
+    /// <summary>
+    /// The repositories the page has a row for. In a Feature only its members, and they are the ones the snapshots of the
+    /// context hold: the CI of any other repository is about the main checkout.
+    /// </summary>
+    internal static IEnumerable<WorkspaceRepositoryLink> LinksOfContext(
+        IEnumerable<WorkspaceRepositoryLink> links,
+        IReadOnlyDictionary<int, GrayMoon.App.Services.Queries.WorkspaceRepositoryLinkListItemDto> snapshots,
+        bool isFeatureContext) =>
+        links.Where(link => link.Repository != null && link.Repository.Connector != null
+            && (!isFeatureContext || snapshots.ContainsKey(link.RepositoryId)));
 
     /// <summary>The CI branch of one row from the snapshot of the viewed context; without a snapshot it is the checked-out branch.</summary>
     internal static string? ResolveCiBranch(WorkspaceRepositoryLink link, GrayMoon.App.Services.Queries.WorkspaceRepositoryLinkListItemDto? contextState) =>

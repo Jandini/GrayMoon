@@ -909,7 +909,7 @@ public sealed class McpWorkAuthorizationTests
         await using var ownedCommitter = committer;
 
         Assert.Equal(
-            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_operation", "gm_authorization"],
+            ["gm_workspace_status", "gm_workspace_refresh", "gm_workspace_prepare", "gm_changes_commit", "gm_publish", "gm_pull_request_create", "gm_ci", "gm_return_to_default", "gm_feature_create", "gm_feature_add_repositories", "gm_feature_repair", "gm_operation", "gm_authorization"],
             (await client.ListToolsAsync()).Select(t => t.Name));
         Assert.DoesNotContain(await committer.ListToolsAsync(), t => t.Name == "gm_pull_request_create");
     }

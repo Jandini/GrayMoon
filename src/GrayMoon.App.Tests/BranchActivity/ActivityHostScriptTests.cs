@@ -4,6 +4,7 @@ using GrayMoon.App.Tests.Conventions;
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>What <c>activity-host.js</c> does between the page, the App and the modules.</summary>
+[Trait("Category", "BranchActivityScript")]
 public sealed class ActivityHostScriptTests
 {
     private const int UntilRest = 40_000;

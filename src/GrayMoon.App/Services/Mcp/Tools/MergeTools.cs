@@ -444,6 +444,8 @@ public sealed class MergeTool(
 
         if (McpMerge.RefuseWithoutCapabilities(call.Caller) is { } noCapability)
             return (null, noCapability);
+        if (plan.RefusalCode is { } code)
+            return (null, await RefusedPlanAsync(context, code, plan.Refusal!, cancellationToken));
         // A plan with repositories was refused for them (a level not computed yet): a person looks; else the context is gone.
         if (plan.Refusal is not null)
             return (null, McpResult.Refused("PlanUnavailable", plan.Targets.Count > 0 ? McpNextAction.AskUser : McpNextAction.ListContexts, plan.Refusal));
@@ -671,6 +673,11 @@ public sealed class MergeTool(
             }, RemovesFeature: true, Leftover: leftover), null);
     }
 
+    private async Task<CallToolResult> RefusedPlanAsync(McpContextRef context, string code, string refusal, CancellationToken cancellationToken) =>
+        code == RepositoryNotInFeatureException.NeedsRepairCode
+            ? await access.NeedsRepairAsync(context, refusal + " Nothing was requested.", cancellationToken)
+            : McpResult.Refused(code, McpNextAction.AskUser, refusal + " Nothing was requested.");
+
     /// <summary>
     /// The wrap of a context (<see cref="WrapPlan"/>): GrayMoon decides every step from its state, the person authorizes
     /// the whole of it once, before anything runs.
@@ -684,6 +691,8 @@ public sealed class MergeTool(
         await using var services = scopeFactory.CreateAsyncScope();
         var merging = services.ServiceProvider.GetRequiredService<IWorkspaceMergeOperations>();
         var wrap = await merging.PlanWrapAsync(context.Workspace.WorkspaceId, contextId, cancellationToken);
+        if (wrap.Merge.RefusalCode is { } code)
+            return (null, await RefusedPlanAsync(context, code, wrap.Refusal!, cancellationToken));
         if (wrap.Refusal is not null)
         {
             return (null, McpResult.Refused("WrapUnavailable", McpNextAction.AskUser,

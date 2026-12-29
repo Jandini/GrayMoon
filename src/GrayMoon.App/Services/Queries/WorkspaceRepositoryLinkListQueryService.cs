@@ -1,3 +1,4 @@
+using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.Policy;
 using GrayMoon.Application.Repositories.Policy;
 using GrayMoon.App.Data;
@@ -19,10 +20,14 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
     private readonly IDbContextFactory<AppDbContext> _dbContextFactory =
         dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
 
-    public async Task<int> CountAsync(WorkspaceRepositoryLinkListFilter filter, CancellationToken cancellationToken = default)
+    public async Task<int> CountAsync(
+        WorkspaceRepositoryLinkListFilter filter,
+        WorkspaceFeatureContextId? contextId = null,
+        bool isSpecialWorkspace = true,
+        CancellationToken cancellationToken = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        return await ApplyFilters(db.WorkspaceRepositories.AsNoTracking(), filter).CountAsync(cancellationToken);
+        return await ApplyFilters(Links(db, contextId, isSpecialWorkspace), filter).CountAsync(cancellationToken);
     }
 
     public async Task<WorkspaceRepositoryLinkListPageResult> GetPageAsync(
@@ -33,7 +38,7 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var filter = new WorkspaceRepositoryLinkListFilter(request.WorkspaceId, request.Search);
-        var query = ApplyFilters(db.WorkspaceRepositories.AsNoTracking(), filter);
+        var query = ApplyFilters(Links(db, contextId, isSpecialWorkspace), filter);
         query = ApplySort(query, db, contextId, isSpecialWorkspace);
         query = ApplyKeyset(query, request.Cursor, db, contextId, isSpecialWorkspace);
 
@@ -68,7 +73,7 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
         var usesDependencyGraph = (capabilities ?? WorkspaceCapabilities.Legacy).UsesDependencyGraph;
 
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var linkQuery = db.WorkspaceRepositories.AsNoTracking()
+        var linkQuery = Links(db, contextId, isSpecialWorkspace)
             .Where(wr => wr.WorkspaceId == workspaceId);
 
         if (isSpecialWorkspace || contextId is null)
@@ -296,7 +301,7 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
         CancellationToken cancellationToken = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var query = ApplyFilters(db.WorkspaceRepositories.AsNoTracking(), filter);
+        var query = ApplyFilters(Links(db, contextId, isSpecialWorkspace), filter);
         query = ApplySort(query, db, contextId, isSpecialWorkspace);
 
         if (isSpecialWorkspace || contextId is null)
@@ -338,7 +343,7 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var idSet = workspaceRepositoryIds.ToHashSet();
         var rows = await Project(
-                db.WorkspaceRepositories.AsNoTracking()
+                Links(db, contextId, isSpecialWorkspace)
                     .Where(wr => wr.WorkspaceId == workspaceId && idSet.Contains(wr.WorkspaceRepositoryId)),
                 db,
                 contextId,
@@ -363,7 +368,7 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var filter = new WorkspaceRepositoryLinkListFilter(workspaceId, search);
-        var query = ApplyFilters(db.WorkspaceRepositories.AsNoTracking(), filter);
+        var query = ApplyFilters(Links(db, contextId, isSpecialWorkspace), filter);
 
         if (isSpecialWorkspace || contextId is null)
         {
@@ -393,7 +398,7 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
         CancellationToken cancellationToken = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var query = db.WorkspaceRepositories.AsNoTracking()
+        var query = Links(db, contextId, isSpecialWorkspace)
             .Where(wr => wr.WorkspaceId == workspaceId);
         query = ApplySort(query, db, contextId, isSpecialWorkspace);
         return await Project(query, db, contextId, isSpecialWorkspace).ToListAsync(cancellationToken);
@@ -421,7 +426,7 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
         }
 
         var cid = contextId.Value.Value;
-        var contextRows = await db.WorkspaceRepositories.AsNoTracking()
+        var contextRows = await Links(db, contextId, isSpecialWorkspace)
             .Where(wr => wr.WorkspaceId == workspaceId && wr.Repository != null)
             .Select(wr => new
             {
@@ -457,7 +462,7 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         return await Project(
-                db.WorkspaceRepositories.AsNoTracking()
+                Links(db, contextId, isSpecialWorkspace)
                     .Where(wr => wr.WorkspaceId == workspaceId && wr.RepositoryId == repositoryId),
                 db,
                 contextId,
@@ -480,7 +485,7 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         var idList = repositoryIds.Distinct().ToList();
         var rows = await Project(
-                db.WorkspaceRepositories.AsNoTracking()
+                Links(db, contextId, isSpecialWorkspace)
                     .Where(wr => wr.WorkspaceId == workspaceId && idList.Contains(wr.RepositoryId)),
                 db,
                 contextId,
@@ -491,6 +496,10 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
             result.TryAdd(row.RepositoryId, row);
         return result;
     }
+
+    /// <summary>The repositories a list is about: every repository of the Workspace, or the members of a Feature.</summary>
+    private static IQueryable<WorkspaceRepositoryLink> Links(AppDbContext db, WorkspaceFeatureContextId? contextId, bool isSpecialWorkspace) =>
+        isSpecialWorkspace || contextId is not { } id ? db.WorkspaceRepositories.AsNoTracking() : FeatureMembership.Members(db, id);
 
     private static IQueryable<WorkspaceRepositoryLink> ApplyFilters(
         IQueryable<WorkspaceRepositoryLink> query,
