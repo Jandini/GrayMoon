@@ -162,7 +162,9 @@ Directory entries (`path` ending in `/`) become `IsDirectoryEntry` Folder rows: 
 
 ### Rendering
 
-`GitChangesTree.razor` renders with Blazor `Virtualize` over the flattened row list (fixed row height `FileTree.RowHeightPx`, 26px, `@key="row.Key"`). Only the viewport (+ overscan) is synced to the browser; lazy child fetch is Summary-mode expand via `GetEntryPageAsync`. Diff content is separate (Monaco / markdown preview) and loads per selected file through `GetGitFileDiff` on the Worker **diff** pool.
+`GitChangesTree.razor` renders with Blazor `Virtualize` over the flattened row list (fixed row height `FileTree.RowHeightPx`, 28px, `@key="row.Key"`). Only the viewport (+ overscan) is synced to the browser; lazy child fetch is Summary-mode expand via `GetEntryPageAsync`. Diff content is separate (Monaco / markdown preview) and loads per selected file through `GetGitFileDiff` on the Worker **diff** pool.
+
+The same rows are shown read only beside the map of Branch Activity while it shows uncommitted files (`WorkspaceGitChanges.Outline.cs`, see `09-branch-activity.md`). They are filtered with the search of the view that shows them (`TreeFilter`).
 
 The markdown preview (`MarkdownDiffViewer.razor.js`) has its own zoom. Ctrl+wheel over the document (a touchpad pinch arrives the same way), and Ctrl+plus / Ctrl+minus / Ctrl+0 while focus is in the preview, and the zoom in / zoom out / reset icons left of the expand control in the preview chrome (`MarkdownDiffViewer.ZoomAsync`), set CSS `zoom` on the document element only (50% to 300%) and cancel the browser's page zoom, so the rest of the page keeps its size and the text re-wraps to the pane. The level is shared by every preview in the browser tab and kept in sessionStorage (`graymoon.git-changes.md-preview-zoom`), so it survives a page reload until the tab is closed. A Mermaid diagram scales with the document: it is fitted against its frame as the frame is at 100%, so on screen it grows and shrinks with the text, and the frame grows with it up to the visible pane height; a diagram larger than its frame is clipped around its centre and panned with Alt-drag. The Monaco diff and the Mermaid lightbox are not affected. The vendored Mermaid bundle carries one local patch for label wrapping on fractional display scaling (`MermaidBundleWrapPatchTests`).
 
@@ -218,7 +220,7 @@ Worker→App snapshots and the SQLite comparison (writes too, when most rows cha
 |---|---|
 | Change-count limit | `GitChangesOptions.MaxChangesPerSnapshot` (default 15,000); a scan above it fails with `TooManyChanges`. `FullHydrationMaxEntries` is an internal hydration switch only |
 | Path pagination / lazy folder children | `GetEntryPageAsync` + expand in Summary mode |
-| Tree virtualization | `Virtualize` with fixed 26px rows |
+| Tree virtualization | `Virtualize` with fixed 28px rows |
 | Client inventory | Full context on Full-mode open; Summary mode holds summaries + expanded prefix pages |
 | Filter | Full client scan of `_view` in Full mode; Summary mode uses paged server-side search (`SearchEntriesAsync`) |
 | Persist strategy | Compare the stored rows of the repository with the snapshot; write the differences |

@@ -10,10 +10,9 @@
 //   rings        count, id, x, y, r, style, alpha. Search matches and the selection.
 //   labels       count, id, x, y, offset (screen pixels below the anchor), text, style. Text has a fixed size on the screen.
 //   pulses       count, x, y, r, style, alpha, width (of the line, in pixels). Changes in every frame, without a new version.
-//   edits        count, node, x, y, r, kind, isUnknown. Light dots of uncommitted files.
 //   level, was, fade   how far a mark steps back while a commit is shown, as in the App.
-// The App has more than this fixture can say, so some files get a sign, a dot or both by their number: the same ones in every run.
-// Without use here: align, isUnknown and nodes.node.
+// The App has more than this fixture can say, so some files get a sign, a dashed ring or both by their number: the same ones in every run.
+// Without use here: align and nodes.node.
 (function () {
     'use strict';
     var activity = window.grayMoonActivity = window.grayMoonActivity || {};
@@ -43,7 +42,6 @@
             curves: columns({ id: I, from: I, to: I, x1: F, y1: F, cx: F, cy: F, x2: F, y2: F, style: B, alpha: F, level: B, was: F }, 1024),
             rings: columns({ id: I, x: F, y: F, r: F, style: B, alpha: F }, 512),
             labels: columns({ id: I, x: F, y: F, offset: F, style: B, align: Int8Array, level: B, was: F }, MAX_LABELS),
-            edits: columns({ node: I, x: F, y: F, r: F, kind: B, isUnknown: B }, 256),
             pulses: columns({ x: F, y: F, r: F, style: B, alpha: F, width: F }, MAX_PULSES)
         };
         list.labels.text = [];
@@ -53,7 +51,7 @@
             list: list, model: model, layout: layout, width: 0, height: 0, dirty: true, matches: [], showAllDependencies: false,
             activeRepositories: [], built: null, live: [], builds: 0,
             commit: null, before: null, // the shown commit and the one before it: { repo, nodes, at }
-            holdsUncommitted: new Uint8Array(model.capacity || 0)
+            holdsUncommitted: new Uint8Array(model.capacity || 0), uncommitted: [] // the second one: the marks of the view that have such files
         };
         for (var id = model.repoCount; id < model.nodeCount; id++) if (model.isFile[id] && isUncommitted(id)) for (var p = model.parent[id]; p >= 0; p = model.parent[p]) scene.holdsUncommitted[p] = 1;
         return scene;
@@ -71,13 +69,11 @@
         columns.was[i] = levelIn(scene.before, scene.model, node);
     }
 
-    /** The light dot at the mark that was added last. */
-    function addEdit(scene, node, kind) {
+    /** The mark that was added last has uncommitted files, of which `touch` can be told that they were saved. */
+    function holdUncommitted(scene) {
         if (scene.commit) return; // the App has them only at the newest commit
-        var e = scene.list.edits, n = scene.list.nodes, mark = n.count - 1;
-        e.reserve();
-        var i = e.count++;
-        e.node[i] = node; e.x[i] = n.x[mark]; e.y[i] = n.y[mark]; e.r[i] = n.r[mark]; e.kind[i] = kind;
+        var n = scene.list.nodes, mark = n.count - 1;
+        scene.uncommitted.push({ x: n.x[mark], y: n.y[mark], r: n.r[mark] });
     }
 
     function addNode(list, id, x, y, r, style, heat, alpha) {
@@ -110,7 +106,8 @@
         var model = scene.model, layout = scene.layout, list = scene.list, k = transform.k;
         var left = (-transform.x - scene.width * MARGIN) / k, right = (-transform.x + scene.width * (1 + MARGIN)) / k;
         var top = (-transform.y - scene.height * MARGIN) / k, bottom = (-transform.y + scene.height * (1 + MARGIN)) / k;
-        list.nodes.count = list.edges.count = list.curves.count = list.rings.count = list.labels.count = list.edits.count = 0;
+        list.nodes.count = list.edges.count = list.curves.count = list.rings.count = list.labels.count = 0;
+        scene.uncommitted.length = 0;
         list.labels.text.length = 0;
         list.version++; list.buildScale = k; scene.builds++;
         var candidates = [[], [], [], []]; // labels by priority: active repositories and matches, repositories, folders, files
@@ -126,7 +123,7 @@
             var change = dominant(model, id);
             if (!showFiles) {
                 if (change !== 0) addNode(list, -2 - id, layout.x[id], layout.y[id], Math.max(layout.fileR[id] * 0.8, 2 / k), TYPE.aggregate * CHANGES + change, aggregateHeat(model, id), 0.8);
-                if (change !== 0) { stepBack(scene, list.nodes, id); if (scene.holdsUncommitted[id]) addEdit(scene, id, 0); }
+                if (change !== 0) { stepBack(scene, list.nodes, id); if (scene.holdsUncommitted[id]) holdUncommitted(scene); }
                 return;
             }
             for (var i = 0; i < children.length; i++) {
@@ -140,7 +137,7 @@
                 if ((net === 1 || net === 2) && file % 24 === 5) list.nodes.sign[list.nodes.count - 1] = 1 + (file / 24 | 0) % 3;
                 if (isUncommitted(file)) {
                     if (net === 1 && !scene.commit) list.nodes.isNew[list.nodes.count - 1] = 1;
-                    addEdit(scene, file, net === 1 ? 1 : 2);
+                    holdUncommitted(scene);
                 }
                 if (k >= FILE_LABEL_SCALE) candidates[matched && matched.has(file) ? 0 : 3].push(file);
             }
@@ -152,7 +149,7 @@
             if (layout.discR[id] * k < MIN_SUBTREE_PX) {
                 addNode(list, id, layout.discX[id], layout.discY[id], Math.max(layout.discR[id] * 0.7, 1.6 / k), TYPE.aggregate * CHANGES + change, aggregateHeat(model, id), change ? 0.8 : 0.35);
                 stepBack(scene, list.nodes, id);
-                if (scene.holdsUncommitted[id]) addEdit(scene, id, 0);
+                if (scene.holdsUncommitted[id]) holdUncommitted(scene);
                 addEdge(list, id, parent, id, layout.x[parent], layout.y[parent], layout.discX[id], layout.discY[id], 0, 0.5);
                 stepBack(scene, list.edges, id);
                 return;
@@ -280,8 +277,7 @@
 
     /** Uncommitted files were saved again: one ring around the first ones of the view. */
     function touch(scene, now) {
-        var e = scene.list.edits;
-        for (var i = 0; i < e.count && i < MOST_AT_ONCE; i++) scene.live.push({ x: e.x[i], y: e.y[i], r: e.r[i], style: SAVED, start: now });
+        scene.uncommitted.slice(0, MOST_AT_ONCE).forEach(function (mark) { scene.live.push({ x: mark.x, y: mark.y, r: mark.r, style: SAVED, start: now }); });
     }
 
     /** The list for this frame. Rebuilds only when the view or the state needs it. Time is an argument. */
@@ -315,6 +311,6 @@
     activity.scene = {
         create: createScene, update: update, pulse: pulse, touch: touch, SAVED: SAVED, TYPE: TYPE, CHANGES: CHANGES,
         // Read by the renderer of the App; ActivityBenchmarkSceneTests holds them equal to those of activity-scene.js.
-        EDIT_KINDS: ['', 'A', 'M', 'D', 'R', 'C', 'T', '!'], BESIDE_PX: 5, DOT: { share: 0.42, nearShare: 0.45, out: 0.25, near: 14, least: 1.5, most: 5 }
+        BESIDE_PX: 5
     };
 })();

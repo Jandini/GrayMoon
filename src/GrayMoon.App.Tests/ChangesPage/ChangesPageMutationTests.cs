@@ -220,7 +220,7 @@ public sealed class ChangesPageMutationTests
 
     /// <summary>Names of calls that read, or change only what is shown or stored in the App.</summary>
     private const string Harmless =
-        "Get|Search|EntryExists|Resolve|TryResolve|IsOnBranch|Open|Show|GoTo|Scroll|Clear|SetDiff|SetHtml|Invoke|CreateDbContext|Dispose|Wait|"
+        "Get|Search|SelectFile|EntryExists|Resolve|TryResolve|IsOnBranch|Open|Show|GoTo|Scroll|Clear|SetDiff|SetHtml|Invoke|CreateDbContext|Dispose|Wait|"
         + "Scan|Refresh|Enqueue|Embed|Generate|PinProvider|WithOverlay|TryStart";
 
     internal static async Task<ChangesPageFixture> OpenChangedAsync(string way, string? message = "Message", bool isLarge = false)

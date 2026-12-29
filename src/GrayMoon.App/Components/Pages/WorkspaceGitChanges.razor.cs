@@ -125,14 +125,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         _appliedFilterQuery = incoming;
         _filterQuery = incoming;
         _isFilterAskedFor = true;
-        if (_view != null)
-        {
-            // Summary mode cannot filter unhydrated paths in-circuit: the filter runs as a server-side search.
-            if (_hydrationMode == GitChangesHydrationMode.Summary)
-                ApplySummaryFilter(incoming);
-            else
-                RebuildRows();
-        }
+        ApplyTreeFilter();
     }
 
     /// <summary>Drops the typed filter when navigating to another workspace so the previous workspace's
@@ -497,7 +490,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             ? (SearchActive
                 ? BuildSearchRows()
                 : GitChangesTreeBuilder.BuildFromCache(_view, _treeNodeCache, _collapsedKeys))
-            : GitChangesTreeBuilder.Build(_view, _filterQuery, _collapsedKeys);
+            : GitChangesTreeBuilder.Build(_view, TreeFilter, _collapsedKeys);
     }
 
     /// <summary>
@@ -592,7 +585,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             var row = FindFileRow(remembered.WorkspaceRepositoryId, remembered.FilePath, remembered.IsStagedSection);
             if (row == null)
             {
-                // Still in the view but not rendered (active filter) - keep memory for a later visit.
+                // Still in the view but not rendered (active filter) - keep memory for a later visit. The search of the map is not the filter of the list.
+                _isRestoreOwed = !IsWorkingShown;
                 return false;
             }
 
@@ -621,6 +615,9 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             return false;
         }
     }
+
+    /// <summary>The remembered file was not selected, because the tree was that of the map and its search left the file out. It is when the list is shown.</summary>
+    private bool _isRestoreOwed;
 
     private GitChangesTreeRow? FindFileRow(int workspaceRepositoryId, string filePath, bool isStagedSection) =>
         _rows.FirstOrDefault(r =>
@@ -845,6 +842,16 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     {
         _filterQuery = value;
         InvalidateWalkableFilesCache();
+        ApplyTreeFilter();
+    }
+
+    /// <summary>The tree gets the files that <see cref="TreeFilter"/> leaves. Files that are not read yet get it when they are.</summary>
+    private void ApplyTreeFilter()
+    {
+        if (_view is null)
+            return;
+
+        var value = TreeFilter;
         // Large inventory: the circuit holds no entries, so filtering is a debounced server-side search.
         if (_hydrationMode == GitChangesHydrationMode.Summary)
         {
@@ -858,7 +865,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         if (_hydrationMode == GitChangesHydrationMode.Full
             && string.IsNullOrWhiteSpace(value)
             && GitChangesOptions.Value.UseLargeHydration(
-                _view?.Repositories.Sum(r => r.Changes.Count) ?? 0))
+                _view.Repositories.Sum(r => r.Changes.Count)))
         {
             ScheduleFilterReload();
             return;

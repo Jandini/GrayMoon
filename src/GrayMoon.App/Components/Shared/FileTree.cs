@@ -7,7 +7,7 @@ namespace GrayMoon.App.Components.Shared;
 internal static class FileTree
 {
     /// <summary>The height of <c>.git-changes-tree__row</c> in the CSS, for <c>Virtualize</c> and for a script that scrolls to a row that is not rendered.</summary>
-    public const float RowHeightPx = 26f;
+    public const float RowHeightPx = 28f;
 
     /// <summary>Deeper rows are not moved further to the right: their names would have no room.</summary>
     private const int DeepestIndent = 12;

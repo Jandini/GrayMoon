@@ -21,11 +21,11 @@
     const FIRST_ATLAS = 256, GOOD_ATLAS = 1024, LAST_ATLAS = 4096, MOST_LAYOUTS = 5000, SLICE_MS = 6, LOST_MS = 10000;
 
     // The signs in the dots by number: none, then the net states added, modified, deleted, the same again, came and went; and, for a file that is there and not
-    // the same, how it came to be what it is: renamed, copied, type changed. They are the letters of the Changes tree, as in BranchActivityText.LetterOfNet.
-    const LETTERS = ['', 'A', 'M', 'D', '=', 'X', 'R', 'C', 'T'];
-    const DRAWN = LETTERS.concat('!'); // what the texture has: a conflict only in the dot of an uncommitted file
+    // the same, how it came to be what it is: renamed, copied, type changed; the last one is an uncommitted conflict. They are the letters of the Changes tree, as in BranchActivityText.LetterOfNet.
+    const LETTERS = ['', 'A', 'M', 'D', '=', 'X', 'R', 'C', 'T', 'U'];
     const FIRST_SIGN = 5; // nodes.sign 1 is LETTERS[6]
     const RENAMED = 38; // the look after those of the scene: a renamed file has its own color, as in the Changes tree, and a copied one is as a modified one
+    const CONFLICT = 39; // the last look: the color of a deleted file, and full, because the file is there
 
     // Text whose characters stand side by side, each by itself. Any other (marks, joiners, right to left) is drawn in one piece, by the text engine of the browser.
     const SIMPLE = /^[ -\u02af\u0370-\u0482\u048a-\u052f\u2010-\u2027\u2423\u3001-\u3029\u3041-\u3096\u30a1-\u30fe\u4e00-\u9fff\uac00-\ud7a3\ufffd]*$/;
@@ -62,19 +62,16 @@
         const areas = [[border, 0.35], [accent, 0.8], [warning, 0.5], [error, 0.7], [border, 0.6], [border, 0.2], [warning, 0.8]].map(function (a) { return look(paint(card, 0.6), paint(a[0], a[1]), 1); });
         return {
             background: paint(back, 1), font: '"Segoe UI", system-ui, sans-serif',
-            nodes: changes.map(function () { return repository; }).concat(folder, file, aggregate, live, areas, active), renamed: look(paint(info, 1), paint(info, 1), 1),
+            nodes: changes.map(function () { return repository; }).concat(folder, file, aggregate, live, areas, active), renamed: look(paint(info, 1), paint(info, 1), 1), conflict: look(paint(error, 1), paint(error, 1), 1),
             // from: the radius of a dot, in device pixels, from which on it has its letter. Over the pixel below that the dot becomes a ring. height: of a capital, as a part of the dot.
             // eye: the middle of the ink is not the middle for the eye when a letter is heavy on one side; it is moved so much, in parts of its height, right and down. looks: by LETTERS. dashes: how many the ring of a new file has, and which part of the way they are.
-            letters: { from: 8, height: 0.42, dashes: [6, 0.62], weight: 600, eye: { A: [0, -0.04], D: [0.03, 0], R: [0.02, 0], T: [0, 0.04] }, looks: [withLetter(quiet)].concat(changes.slice(1).concat([info, warning, warning]).map(withLetter)) },
+            letters: { from: 8, height: 0.42, dashes: [6, 0.62], weight: 600, eye: { A: [0, -0.04], D: [0.03, 0], R: [0.02, 0], T: [0, 0.04] }, looks: [withLetter(quiet)].concat(changes.slice(1).concat([info, warning, warning, error]).map(withLetter)) },
             heat: { colors: changes.map(function (c) { return paint(c, 1); }), alpha: [0, 0.1, 0.18, 0.28, 0.4], radius: 1.55 },
             // arrow: its length in pixels; back: how far before the end of the curve its tip is, in the world
             edges: [{ color: paint(border, 1), width: 1.2 }, { color: paint(border, 1), width: 0.8 }, { color: paint(quiet, 1), width: 1.3, arrow: 7, back: 0 }, { color: paint(quiet, 1), width: 1, arrow: 6, back: 14 }, { color: paint(warning, 1), width: 1.3, arrow: 7, back: 0 }, { color: paint(info, 1), width: 1.3, arrow: 7, back: 0 }],
             // Found: the blue of what is active, gold is lost among modified files. A selected file or folder: light, for the same reason, and its name is gold. A selected
             // repository has no ring: its own circle, its arrows and its name are gold, with the lines that the shown commit has in blue. Fresh: thin and light.
             rings: [{ color: paint(info, 1), width: 2 }, { color: paint(text, 1), width: 2 }, { color: paint(text, 1), width: 1 }],
-            // Uncommitted: a dot in the light of the text, which is no color of a kind, cut out of its mark by a gap in pixels. height: of its letter, as a part of the dot.
-            // unknown: how strong it is, against the background, when nobody knows whether it is so now.
-            edits: { color: paint(text, 1), letter: paint(back, 1), gap: 1.5, height: 0.525, unknown: 0.5 },
             pulses: changes.concat([info, text]).map(function (c) { return { color: paint(c, 1) }; }), // the last two: renamed and saved
             labels: [{ color: paint(text, 1), size: 13, weight: 600 }, { color: paint(quiet, 1), size: 11, weight: 400 }, { color: paint(info, 1), size: 13, weight: 600 }, { color: paint(warning, 1), size: 13, weight: 600 }],
             plate: paint(back, 0.72), firstPlate: paint(back, 0.92), // the second one below the names that go first, which can lie over other marks
@@ -121,12 +118,12 @@
             uniform vec2 uShape[${NODE_STYLES}]; uniform float uHeatRadius; uniform float uLetterFrom;
             flat out float vShow; out vec2 vPoint; flat out float vRadius; flat out float vAlpha; flat out int vStyle; flat out int vKind; flat out int vNew; flat out int vHeat; flat out int vSign;
             void main() {
-                int code = int(aCode + 0.5), origin = code % 4;
-                vNew = code / 4 % 2; vHeat = code / 8 % 5; vStyle = code / 40;
+                int code = int(aCode + 0.5), origin = code % 8;
+                vNew = code / 8 % 2; vHeat = code / 16 % 5; vStyle = code / 80;
                 int net = vStyle % 6;
-                bool isOther = origin > 0 && (net == 1 || net == 2);
+                bool isOther = origin == 4 || origin > 0 && (net == 1 || net == 2);
                 int letter = isOther ? ${FIRST_SIGN} + origin : int(uShape[vStyle].y + 0.5);
-                if (origin == 1 && isOther) vStyle = ${RENAMED}; else if (isOther) vStyle += 2 - net;
+                if (origin == 4) vStyle = ${CONFLICT}; else if (origin == 1 && isOther) vStyle = ${RENAMED}; else if (isOther) vStyle += 2 - net;
                 vKind = vStyle == ${RENAMED} ? 6 : vStyle % 6;
                 vRadius = aCircle.z * uView.z; vAlpha = aAlpha; vStrength = strengthOf(aLevels);
                 vPoint = aCorner * ((vHeat > 0 ? vRadius * uHeatRadius : vRadius) + 1.5);
@@ -141,7 +138,7 @@
             uniform vec3 uBack; flat in float vStrength; uniform vec2 uDashes;
             float cover(float d) { return clamp(0.5 - d, 0.0, 1.0); }
             void over(inout vec4 c, vec4 top, float a) { c = top * a + c * (1.0 - top.a * a); }
-            // The ring of a new file in dashes: how much of it is there. The first one begins in the middle of a gap at the upper right, below the dot.
+            // The ring of a new file in dashes: how much of it is there. The first one begins in the middle of a gap at the upper right.
             float dash(float d) { float part = fract((atan(vPoint.y, vPoint.x) + 0.7853982) * uDashes.x / 6.2831853); return cover((abs(part - 0.5) - uDashes.y * 0.5) * 6.2831853 * d / uDashes.x); }
             void main() {
                 float d = length(vPoint); vec4 c = vec4(0.0);
@@ -189,30 +186,6 @@
             }`, COMMON + `
             in vec2 vPoint; flat in float vRadius; flat in float vHalf; flat in vec4 vColor; out vec4 color;
             void main() { color = vColor * clamp(vHalf + 0.5 - abs(length(vPoint) - vRadius), 0.0, 1.0); }`],
-        // The dot of uncommitted files, as `dotOf` of the scene, and larger with a letter. The gap around it covers what is below it. A soft pulse for a file that is saved
-        // again (ba-u13) belongs here too: the shader knows where the dot is.
-        dot: [VERTEX + CIRCLE + `
-            uniform vec4 uDotShape; uniform vec3 uDotSize; out vec2 vPoint; flat out float vRadius; flat out float vShow; flat out float vUnknown; flat out int vSign;
-            void main() {
-                float r = aCircle.z * uView.z; vSign = int(aCode + 0.5); vUnknown = aAlpha;
-                vShow = vSign > 0 ? clamp(r - uDotShape.w + 1.0, 0.0, 1.0) : 0.0;
-                vRadius = min(mix(max(uDotSize.x * uDpr, uDotShape.x * r), uDotShape.y * r, vShow), uDotSize.y * uDpr);
-                float away = r * ${Math.SQRT1_2.toFixed(8)} + uDotShape.z * vRadius * (1.0 - vShow);
-                vPoint = aCorner * (vRadius + uDotSize.z * uDpr + 1.0);
-                gl_Position = toClip(toScreen(aCircle.xy) + vec2(away, -away) + vPoint);
-            }`, COMMON + `
-            uniform vec4 uDotColor; uniform vec4 uDotLetter; uniform float uDotUnknown; uniform float uDotHeight; uniform vec3 uDotSize; uniform float uDpr; uniform vec3 uBack;
-            uniform vec4 uLetterField; uniform sampler2D uLetters;
-            in vec2 vPoint; flat in float vRadius; flat in float vShow; flat in float vUnknown; flat in int vSign; out vec4 color;
-            float cover(float d) { return clamp(0.5 - d, 0.0, 1.0); }
-            void main() {
-                float d = length(vPoint); vec3 c = uDotColor.rgb;
-                if (vShow > 0.0) {
-                    ${letterCode('vRadius', 'uDotHeight', 'vSign')} c = mix(c, uDotLetter.rgb, cover(edge - 0.1) * vShow);
-                }
-                c = mix(c, mix(uBack, c, uDotUnknown), vUnknown);
-                color = vec4(mix(uBack, c, cover(d - vRadius)), 1.0) * cover(d - vRadius - uDotSize.z * uDpr);
-            }`],
         // A label is a plate and its pieces of text, all in one buffer, on whole device pixels. The texture is white; a sign with its own colors (emoji) is tinted.
         text: [VERTEX + STRENGTH + `
             layout(location=1) in vec2 aAnchor; layout(location=2) in vec4 aBox; layout(location=3) in vec4 aUv; layout(location=4) in float aStyle; layout(location=5) in vec2 aLevels;
@@ -272,7 +245,7 @@
             gl.clear(gl.COLOR_BUFFER_BIT);
             gl.enable(gl.BLEND);
             gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-            [[p.node, m.under], [p.line, m.edges, m.curves], [p.node, m.nodes], [p.ring, m.rings, m.pulses], [p.dot, m.dots], [p.text, m.text]].forEach(function (pass) {
+            [[p.node, m.under], [p.line, m.edges, m.curves], [p.node, m.nodes], [p.ring, m.rings, m.pulses], [p.text, m.text]].forEach(function (pass) {
                 const program = pass[0];
                 gl.useProgram(program.program);
                 gl.uniform3f(program.at('uView'), transform.x * dpr, transform.y * dpr, transform.k * dpr);
@@ -341,14 +314,8 @@
 
         function writeNodes(mark, s, from, to) {
             const d = room(mark, to - from);
-            for (let i = from, o = 0; i < to; i++) { d[o++] = s.x[i]; d[o++] = s.y[i]; d[o++] = s.r[i]; d[o++] = s.alpha[i]; d[o++] = ((s.style[i] * 5 + s.heat[i]) * 2 + s.isNew[i]) * 4 + s.sign[i]; d[o++] = s.level[i]; d[o++] = s.was[i]; }
+            for (let i = from, o = 0; i < to; i++) { d[o++] = s.x[i]; d[o++] = s.y[i]; d[o++] = s.r[i]; d[o++] = s.alpha[i]; d[o++] = ((s.style[i] * 5 + s.heat[i]) * 2 + s.isNew[i]) * 8 + s.sign[i]; d[o++] = s.level[i]; d[o++] = s.was[i]; }
             send(mark, to - from);
-        }
-
-        function writeDots(mark, s) {
-            const d = room(mark, s.count);
-            for (let i = 0, o = 0; i < s.count; i++) { d[o++] = s.x[i]; d[o++] = s.y[i]; d[o++] = s.r[i]; d[o++] = s.isUnknown[i]; d[o++] = s.kind[i] ? DRAWN.indexOf(activity.scene.EDIT_KINDS[s.kind[i]]) : 0; }
-            send(mark, s.count);
         }
 
         function writeRings(mark, s, firstStyle, widthOf) {
@@ -372,7 +339,6 @@
             writeNodes(m.under, list.nodes, 0, list.nodes.under);
             writeNodes(m.nodes, list.nodes, list.nodes.under, list.nodes.count);
             writeRings(m.rings, list.rings, 0, function (i) { return look.rings[list.rings.style[i]].width; });
-            writeDots(m.dots, list.edits);
             writeLines(m.edges, list.edges);
             writeLines(m.curves, list.curves);
         }
@@ -420,7 +386,7 @@
         function colors(list) { return ['uniform4fv', premultiplied(list)]; }
         const none = [0, 0, 0, 0], rings = look.rings.slice();
         while (rings.length < FEW_STYLES) rings.push({ color: none, width: 0 });
-        const circles = rings.concat(look.pulses), nodes = look.nodes.concat(look.renamed), letters = look.letters;
+        const circles = rings.concat(look.pulses), nodes = look.nodes.concat(look.renamed, look.conflict), letters = look.letters;
         set(programs.node, {
             uFill: colors(each(nodes, 'fill')), uStroke: colors(each(nodes, 'stroke')),
             uShape: ['uniform2fv', new Float32Array(nodes.flatMap(function (n) { return [n.width, n.letter]; }))],
@@ -431,12 +397,6 @@
         });
         set(programs.line, { uColor: colors(each(look.edges, 'color')), uWidth: floats(each(look.edges, 'width')), uArrow: ['uniform2fv', new Float32Array(look.edges.flatMap(function (e) { return [e.arrow || 0, e.back || 0]; }))] });
         set(programs.ring, { uColor: colors(each(circles, 'color')) });
-        const dot = activity.scene.DOT, edits = look.edits;
-        set(programs.dot, {
-            uDotColor: colors([edits.color]), uDotLetter: colors([edits.letter]), uDotUnknown: ['uniform1f', edits.unknown], uDotHeight: ['uniform1f', edits.height],
-            uDotShape: ['uniform4fv', new Float32Array([dot.share, dot.nearShare, dot.out, dot.near])], uDotSize: ['uniform3fv', new Float32Array([dot.least, dot.most, edits.gap])],
-            uLetters: ['uniform1i', 1], uLetterField: ['uniform4fv', new Float32Array([LETTER_CELL, LETTER_CAPITAL, LETTER_REACH, letters.height])], uBack: ['uniform3fv', new Float32Array(look.background.slice(0, 3))]
-        });
         set(programs.text, { uColor: colors(each(look.labels, 'color').concat([look.plate, look.firstPlate])) });
 
         [programs.node, programs.line, programs.text].forEach(function (p) {
@@ -448,7 +408,7 @@
         return {
             programs: programs, atlas: null, version: null, isReady: true,
             marks: {
-                under: createMark(gl, quad, node), nodes: createMark(gl, quad, node), rings: createMark(gl, band, circle.concat(1)), pulses: createMark(gl, band, circle.concat(1)), dots: createMark(gl, quad, circle),
+                under: createMark(gl, quad, node), nodes: createMark(gl, quad, node), rings: createMark(gl, band, circle.concat(1)), pulses: createMark(gl, band, circle.concat(1)),
                 edges: createMark(gl, straight, line), curves: createMark(gl, bent, line),
                 text: createMark(gl, quad, [2, 4, 4, 1, 2])
             }
@@ -499,7 +459,7 @@
      * Drawn once by the browser, in the font of the names, and then only read. It is not in the texture of the names, because that one is written again when it is full.
      */
     function fieldOf(look) {
-        const letters = look.letters, count = DRAWN.length - 1, canvas = document.createElement('canvas'), context = canvas.getContext('2d', { willReadFrequently: true });
+        const letters = look.letters, count = LETTERS.length - 1, canvas = document.createElement('canvas'), context = canvas.getContext('2d', { willReadFrequently: true });
         function fontOf(size) { return letters.weight + ' ' + size + 'px ' + look.font; }
         context.font = fontOf(100);
         const height = context.measureText('H').actualBoundingBoxAscent / 100;
@@ -512,8 +472,8 @@
         context.textBaseline = 'alphabetic';
         for (let n = 0; n < count; n++) {
             context.clearRect(0, 0, wide, high);
-            context.fillText(DRAWN[n + 1], size >> 2, size);
-            write(n, context.getImageData(0, 0, wide, high).data, letters.eye[DRAWN[n + 1]] || [0, 0]);
+            context.fillText(LETTERS[n + 1], size >> 2, size);
+            write(n, context.getImageData(0, 0, wide, high).data, letters.eye[LETTERS[n + 1]] || [0, 0]);
         }
 
         function write(n, ink, eye) {
@@ -550,7 +510,7 @@
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); // one byte for a pixel. The names have four, so they do not mind.
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, (DRAWN.length - 1) * LETTER_CELL, LETTER_CELL, 0, gl.RED, gl.UNSIGNED_BYTE, known.data);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, (LETTERS.length - 1) * LETTER_CELL, LETTER_CELL, 0, gl.RED, gl.UNSIGNED_BYTE, known.data);
         gl.activeTexture(gl.TEXTURE0); // the one of the names, which everything else is about
     }
 

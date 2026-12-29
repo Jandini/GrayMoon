@@ -60,6 +60,12 @@ public sealed record BranchActivityReport
 
     /// <summary>The newest commits are shown and nothing is on the way to them. Only then what is not committed is about what the map shows.</summary>
     public bool IsAtNow { get; init; }
+
+    /// <summary>Something is not committed and the map shows it, and nothing else in its colors. The outline is the tree of the working changes then.</summary>
+    public bool HasUncommitted { get; init; }
+
+    /// <summary>The button of the panel leads to the Changes view and not to a review: there is no commit, or <see cref="HasUncommitted"/>.</summary>
+    public bool OpensChanges { get; init; }
     public bool IsFollowing { get; init; } = true;
     public bool IsInspectorOpen { get; init; } = true;
     public bool ShowsAllDependencies { get; init; }
@@ -200,15 +206,16 @@ public sealed record BranchActivitySelection
 
 /// <summary>What is not committed at one place of the tree.</summary>
 /// <param name="State"><c>Known</c>, <c>TooMany</c> (there is only the number) or <c>Unknown</c> (this is what was known last).</param>
-/// <param name="Kind">The letter of a file: A, M, D, R, C, T, or ! for a conflict. Null for everything above files.</param>
-/// <param name="NotListed">New files directly below that have no place on the map, and so no row.</param>
-public sealed record BranchActivityUncommitted(int Count, string State, string? Kind = null, int NotListed = 0);
+public sealed record BranchActivityUncommitted(int Count, string State);
 
 /// <summary>A file with changes that are not committed.</summary>
 /// <param name="Path">The path itself, for a question; <paramref name="Title"/> is what is shown.</param>
 /// <param name="IsStaged">With <paramref name="IsChanged"/> too, only a part of it is staged.</param>
 /// <param name="IsOnMap">There are more new files in its folder than the map draws when it is not.</param>
 public sealed record BranchActivityUncommittedFile(int RepositoryId, string Repository, string Path, string Title, string Kind, string? From, bool IsStaged, bool IsChanged, bool IsConflicted, bool IsOnMap);
+
+/// <summary>"Changes": the file that is selected on the map and not committed. Both are null without one.</summary>
+public sealed record BranchActivityWorkingFile(int? RepositoryId, string? Path);
 
 /// <summary>What is not committed in all repositories.</summary>
 /// <param name="TooMany">The repositories with more files than the App lists.</param>
@@ -302,8 +309,8 @@ public sealed record BranchActivityOutlineRow
     /// <summary>The state of a repository.</summary>
     public string? State { get; init; }
 
-    /// <summary>What is not committed in it; null without any, and at an earlier moment.</summary>
-    public BranchActivityUncommitted? Uncommitted { get; init; }
+    /// <summary>Nobody knows now whether something in the repository is not committed. When something is, the working changes are listed in place of the outline.</summary>
+    public bool IsUnknown { get; init; }
 }
 
 /// <summary>A part of a list that stays in the browser.</summary>

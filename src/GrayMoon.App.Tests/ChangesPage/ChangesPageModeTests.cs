@@ -7,6 +7,7 @@ using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Tests.HistoricalChanges;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.GitChanges;
+using GrayMoon.Common.Git;
 using Microsoft.AspNetCore.Components.Web;
 using static GrayMoon.App.Tests.ChangesPage.ChangesPageFixture;
 
@@ -314,7 +315,7 @@ public sealed class ChangesPageModeTests
             var shown = await page.WhenAsync(h => System.Text.RegularExpressions.Regex.IsMatch(h, "data-scroll-row=\"\\d+:"));
             Assert.Equal(path, page.Tree.SelectedRow?.FilePath);
             // It comes into view, and its rows are there in the same render.
-            Assert.Equal(path, page.Tree.Rows.ElementAt(int.Parse(System.Text.RegularExpressions.Regex.Match(shown, "data-scroll-row=\"\\d+:(\\d+):26\"").Groups[1].Value) / 26).FilePath);
+            Assert.Equal(path, page.Tree.Rows.ElementAt(int.Parse(System.Text.RegularExpressions.Regex.Match(shown, "data-scroll-row=\"\\d+:(\\d+):28\"").Groups[1].Value) / 28).FilePath);
             Assert.Contains("git-changes-tree__row--selected", shown);
             Assert.Contains(page.Tree.Rows, r => r.FilePath == path); // a repository with so many files is closed otherwise
             Assert.Equal(path, ((HistoricalFile)Assert.Single(page.Reviews.Named("GetFileDiffAsync"))[1]!).Change.Path);
@@ -654,6 +655,191 @@ public sealed class ChangesPageModeTests
         var html = await page.WhenAsync(ShowsWorking);
         Assert.False(ShowsReview(html));
         Assert.DoesNotContain("git-changes-activity", html);
+    }
+
+    // The working changes beside the map.
+
+    /// <summary>The map is at now and shows what is not committed, and the panel lists the files.</summary>
+    private static async Task<ChangesPageFixture> OpenOutlineAsync(params GitChangeEntry[] files)
+    {
+        var page = await OpenAsync(files);
+        page.Browser.Answer("visit", _ => true);
+        await page.WhenAsync(ShowsActivity);
+        await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.mount") > 0, "the map");
+        await SelectedOnMapAsync(page, null);
+        await page.Renderer.ClickAsync("Outline");
+        await page.WhenAsync(h => h.Contains("git-changes-tree__row--section"));
+        return page;
+    }
+
+    /// <summary>The map reports what is selected on it.</summary>
+    private static Task SelectedOnMapAsync(ChangesPageFixture page, string? path) => page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport
+    {
+        Phase = BranchActivityPhase.Open, RepositoryCount = 1, OutlineVersion = "a", IsInspectorOpen = true, IsAtNow = true, HasUncommitted = true, OpensChanges = true, Overview = new() { Totals = [0, 0, 0, 0, 0, 0] },
+        Selection = path is null ? null : new() { Kind = BranchActivityNodeKind.File, RepositoryId = page.Ctx.RepositoryId, Path = path, Title = path },
+    }));
+
+    private static Task PressAsync(ChangesPageFixture page, string path, bool isStaged) =>
+        page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == path && r.IsStagedSection == isStaged), false, false)));
+
+    private static Task ShowChangesAsync(ChangesPageFixture page, string? path) => page.OnPageAsync(() => page.Map.OnChanges(0, new(path is null ? null : page.Ctx.RepositoryId, path)));
+
+    /// <summary>The same sections, rows and letters as in the list, and nothing that changes a file.</summary>
+    [Fact]
+    public async Task The_outline_of_the_map_is_the_tree_of_the_changes_without_its_actions()
+    {
+        await using var page = await OpenOutlineAsync(Staged("src/s.cs"), Changed(FileName), new() { Path = "src/new.cs", IndexChange = GitChangeKind.None, WorktreeChange = GitChangeKind.Untracked });
+        static List<string> RowsOf(ChangesPageFixture page) => page.Tree.Rows.Select(r => $"{r.Kind} {r.Label} {r.Depth} {r.Count} {r.IsStagedSection}").ToList();
+        var html = await page.Renderer.HtmlAsync();
+        var beside = RowsOf(page);
+
+        Assert.True(page.Tree.IsReadOnly);
+        Assert.Equal(["STAGED", "CHANGED"], page.Tree.Rows.Where(r => r.Kind == GitChangesTreeRowKind.Section).Select(r => r.Label.ToUpperInvariant()));
+        Assert.Matches("git-changes-tree__status--added\" title=\"New file\">\\s*A\\s*<", html);
+        Assert.Matches("git-changes-tree__status--modified\" title=\"Modified\">\\s*M\\s*<", html);
+        Assert.Contains("<span class=\"git-changes-tree__detail\">2 files</span>", html);
+        Assert.DoesNotContain("git-changes-tree__actions", html);
+        Assert.Contains(">Changes</button>", html);
+
+        await page.ToggleAsync();
+        await page.WhenAsync(ShowsWorking);
+        Assert.False(page.Tree.IsReadOnly);
+        Assert.Equal(beside, RowsOf(page));
+    }
+
+    [Fact]
+    public async Task A_file_that_is_pressed_beside_the_map_is_selected_there_and_changes_opens_it()
+    {
+        await using var page = await OpenOutlineAsync(Changed(FileName), Changed("src/b.cs"));
+        page.Browser.Forget();
+
+        await PressAsync(page, "src/b.cs", isStaged: false);
+        Assert.Equal($"visit({page.Ctx.RepositoryId}, \"src/b.cs\")", Assert.Single(page.Browser.Commands, c => c.StartsWith("visit", StringComparison.Ordinal)));
+        await SelectedOnMapAsync(page, "src/b.cs");
+        Assert.True(ShowsActivity(await page.Renderer.HtmlAsync()));
+        Assert.Equal("src/b.cs", page.Tree.SelectedRow?.FilePath);
+        Assert.Empty(page.Worker.Named("GetDiffAsync"));
+
+        await ShowChangesAsync(page, "src/b.cs");
+        await page.WhenAsync(ShowsWorking);
+        await page.UntilAsync(() => page.Browser.Count("setDiff") > 0, "the difference");
+        Assert.Equal("src/b.cs", page.Tree.SelectedRow?.FilePath);
+        Assert.Single(page.Worker.Named("GetDiffAsync"));
+        Assert.Equal("ExplicitWorking", Remembered(page)[^1]);
+    }
+
+    /// <summary>The map has one mark for a file that is staged and changed again. The row that was pressed says which of the two differences is meant.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_in_both_sections_opens_from_the_one_that_was_pressed(bool isStaged)
+    {
+        await using var page = await OpenOutlineAsync(new GitChangeEntry { Path = FileName, IndexChange = GitChangeKind.Modified, WorktreeChange = GitChangeKind.Modified });
+        await PressAsync(page, FileName, isStaged);
+        await SelectedOnMapAsync(page, FileName);
+        Assert.Equal(isStaged, page.Tree.SelectedRow?.IsStagedSection);
+
+        await ShowChangesAsync(page, FileName);
+        await page.WhenAsync(ShowsWorking);
+        await page.UntilAsync(() => page.Browser.Count("setDiff") > 0, "the difference");
+        Assert.Equal((FileName, isStaged), (page.Tree.SelectedRow?.FilePath, page.Tree.SelectedRow!.IsStagedSection));
+    }
+
+    [Fact]
+    public async Task Changes_without_a_selected_file_opens_the_list_as_it_was()
+    {
+        await using var page = await OpenOutlineAsync(Changed(FileName));
+        await ShowChangesAsync(page, null);
+        await page.WhenAsync(ShowsWorking);
+        Assert.Null(page.Tree.SelectedRow);
+        Assert.Empty(page.Worker.Named("GetDiffAsync"));
+    }
+
+    /// <summary>Too many new files of one folder have no mark. The person hears that, and the button opens the file all the same.</summary>
+    [Fact]
+    public async Task A_file_without_a_place_on_the_map_can_be_opened_too()
+    {
+        await using var page = await OpenOutlineAsync(Changed(FileName));
+        page.Browser.Answer("visit", _ => false);
+        await PressAsync(page, FileName, isStaged: false);
+        await page.UntilAsync(() => page.Toasts.Toasts.Count > 0, "the message");
+        Assert.StartsWith("a.cs has no place on the map", Assert.Single(page.Toasts.Toasts).Message);
+        Assert.Equal(FileName, page.Tree.SelectedRow?.FilePath);
+
+        await ShowChangesAsync(page, null);
+        await page.WhenAsync(ShowsWorking);
+        await page.UntilAsync(() => page.Browser.Count("setDiff") > 0, "the difference");
+        Assert.Equal(FileName, page.Tree.SelectedRow?.FilePath);
+    }
+
+    /// <summary>A file that is selected on the map is in the tree, also when the person closed what it is in.</summary>
+    [Fact]
+    public async Task A_file_that_is_selected_on_the_map_comes_into_the_tree()
+    {
+        await using var page = await OpenOutlineAsync(Changed(FileName));
+        await page.OnPageAsync(() => page.Tree.OnToggleExpand.InvokeAsync(page.Tree.Rows.First(r => r.Kind == GitChangesTreeRowKind.Repository)));
+        Assert.DoesNotContain(page.Tree.Rows, r => r.FilePath == FileName);
+
+        await SelectedOnMapAsync(page, FileName);
+
+        await page.UntilAsync(() => page.Tree.SelectedRow?.FilePath == FileName, "the row");
+    }
+
+    /// <summary>The page opens with the map, whose search leaves out the file that was open in the list. The list has it all the same, unless another one is asked for.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_search_of_the_map_does_not_forget_the_file_of_the_list(bool isOtherAsked)
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: [Changed(FileName), Changed("src/b.cs")]);
+        var memory = page.Get<WorkspaceGitChangesSelectionMemory>();
+        memory.Set(page.Ctx.WorkspaceId, page.Workspace, new(page.Ctx.WorkspaceRepositoryId, FileName, false));
+        memory.Change(page.Ctx.WorkspaceId, page.Workspace, v => v with { MapSearch = "b.cs" });
+        await page.OpenAsync();
+        await page.WhenAsync(ShowsActivity);
+        await page.UntilAsync(() => page.Field<bool>("_isRestoreOwed"), "the file is left out");
+
+        if (isOtherAsked)
+            await ShowChangesAsync(page, "src/b.cs");
+        else
+            await page.ToggleAsync();
+
+        await page.WhenAsync(ShowsWorking);
+        await page.UntilAsync(() => page.Browser.Count("setDiff") > 0, "the difference");
+        Assert.Equal(isOtherAsked ? "src/b.cs" : FileName, page.Tree.SelectedRow?.FilePath);
+        Assert.Single(page.Worker.Named("GetDiffAsync"));
+    }
+
+    /// <summary>The map shows a renamed file at its old place too. The tree has one row for it.</summary>
+    [Fact]
+    public async Task The_old_place_of_a_renamed_file_is_its_one_row()
+    {
+        await using var page = await OpenOutlineAsync(new GitChangeEntry { Path = "src/after.cs", OriginalPath = "src/before.cs", IndexChange = GitChangeKind.Renamed, WorktreeChange = GitChangeKind.None });
+        await SelectedOnMapAsync(page, "src/before.cs");
+        Assert.Equal("src/after.cs", page.Tree.SelectedRow?.FilePath);
+    }
+
+    /// <summary>Beside the map the tree is filtered with the search of the map, and in the list with that of the list.</summary>
+    [Fact]
+    public async Task The_tree_has_the_search_of_the_view_that_shows_it()
+    {
+        await using var page = await OpenOutlineAsync(Changed(FileName), Changed("src/b.cs"));
+        string Files() => string.Join(' ', page.Tree.Rows.Where(r => r.FilePath is not null).Select(r => r.FilePath));
+
+        await page.TypeInSearchAsync("b.cs");
+        await page.UntilAsync(() => Files() == "src/b.cs", "the search of the map");
+        await page.ToggleAsync();
+        await page.WhenAsync(ShowsWorking);
+        await page.UntilAsync(() => Files() == "src/a.cs src/b.cs", "all files");
+        await page.TypeInSearchAsync("a.cs");
+        await page.UntilAsync(() => Files() == "src/a.cs", "the search of the list");
+        await page.ToggleAsync();
+        await page.WhenAsync(ShowsActivity);
+        await SelectedOnMapAsync(page, null);
+        if (!(await page.Renderer.HtmlAsync()).Contains("git-changes-tree__row--section"))
+            await page.Renderer.ClickAsync("Outline");
+        await page.UntilAsync(() => Files() == "src/b.cs", "the search of the map again");
     }
 
     /// <summary>The map is shown, with this number of uncommitted files at the switch.</summary>

@@ -141,7 +141,7 @@ public sealed class BranchActivityStyleConventionTests
 
         // All of its measures are its own; no line is below it.
         Assert.Contains("padding: 0.5rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
-        Assert.Contains("font-size: 0.8125rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
+        Assert.Contains("font-size: 0.85rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
         Assert.DoesNotContain("border", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
         Assert.DoesNotMatch("(padding|gap)", Rule(".git-changes-splitter > .branch-activity-side"));
     }

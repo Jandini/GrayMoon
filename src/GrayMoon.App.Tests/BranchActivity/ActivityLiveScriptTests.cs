@@ -72,7 +72,7 @@ public sealed class ActivityLiveScriptTests
             var mark = -1; for (var i = n.under; i < n.count; i++) if (n.level[i] === 0) mark = i;
             var p = scene.list.pulses, isAround = p.count === 1 && Math.hypot(p.x[0] - n.x[mark], p.y[0] - n.y[mark]) * zoom < 0.01 && p.r[0] * zoom >= n.r[mark] * zoom - 1e-3;
             """);
-        Assert.Equal(["aggregate-live-added 1 api"], scripts.Get<string[]>("bright")); // in the full color of the change, as a file, and not in the quiet one of a sum
+        Assert.Equal(["aggregate-live-modified 1 api"], scripts.Get<string[]>("bright")); // in the full color of the change, as a file, and not in the quiet one of a sum
         Assert.True(scripts.Is("dark > 0 && isAround"), scripts.Text("[dark, p.count, p.r[0] * zoom, n.r[mark] * zoom].join()"));
     }
 
@@ -105,7 +105,7 @@ public sealed class ActivityLiveScriptTests
             function styleOf(node) { for (var i = n.under; i < n.count; i++) if (n.node[i] === node) return S.NODE_STYLES[n.style[i]] + ' ' + n.level[i]; }
             S.set(way, { live: new Set([file]), edits: new Map([[file, 2]]) }); S.update(way, { k: 2, x: 800 - at.x * 2, y: 450 - at.y * 2 }, 0);
             """);
-        Assert.Equal(["file-added 0", "folder-added 1"], scripts.Get<string[]>("[styleOf(file), styleOf(M.nodeAt(model, 1, 'src/d5'))]"));
+        Assert.Equal(["file-modified 0", "folder-modified 1"], scripts.Get<string[]>("[styleOf(file), styleOf(M.nodeAt(model, 1, 'src/d5'))]"));
         Assert.Equal("[\"folder\",\"d5\",true]", scripts.Text("""
             (function () { S.set(way, { live: new Set([file]) }); S.update(way, { k: 0.09, x: 800 - at.x * 0.09, y: 450 - at.y * 0.09 }, 0); var under = S.hit(way, { k: 0.09, x: 800 - at.x * 0.09, y: 450 - at.y * 0.09 }, 800, 450); return JSON.stringify([under.kind, model.name[under.node], under.summary]); })()
             """));
@@ -342,9 +342,9 @@ public sealed class ActivityLiveScriptTests
     {
         var host = Host().Run("save(1, ['M src/api.cs', 'A src/new.cs']);").Go(6000).Run("touched = []; stored[1].get('src/api.cs').isStaged = true; publish(1);").Go(3000);
         Assert.Equal(0, host.Number("touched.length"));
-        // A file that is in the history stays and is fresh. One that was never committed goes, with a ring where it was.
+        // A file that is in the history stays, and is dark as all that is committed; the other circle is the thin one of a fresh file, which goes. One that was never committed goes, with a ring where it was.
         host.Run("revert(1, 'src/api.cs');").Go(300);
-        Assert.Equal("1 0* 1", host.Text("[touched.join(), seen(1, 'src/api.cs'), drawing.list.pulses.count].join(' ')"));
+        Assert.Equal("1 3 2", host.Text("[touched.join(), seen(1, 'src/api.cs'), drawing.list.pulses.count].join(' ')"));
         host.Go(6000).Run("var before = goalNow(); touched = []; revert(1, 'src/new.cs');").Go(300);
         Assert.True(host.Is("touched.join() === '1' && drawing.list.pulses.count >= 1 && seen(1, 'src/new.cs') === 'none'"), host.Text("[touched.join(), drawing.list.pulses.count, seen(1, 'src/new.cs')].join(' ')"));
         host.Go(6000);

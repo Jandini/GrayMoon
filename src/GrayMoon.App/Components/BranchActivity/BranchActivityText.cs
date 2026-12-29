@@ -38,13 +38,13 @@ internal static class BranchActivityText
         _ => ("", ""),
     };
 
-    /// <summary>The letter of a change that is not committed (<see cref="BranchActivityUncommittedFile.Kind"/>), and the class of its color. A conflict has the sign of the map.</summary>
+    /// <summary>The letter of a change that is not committed (<see cref="BranchActivityUncommittedFile.Kind"/>), and the class of its color.</summary>
     public static (string Letter, string CssClass) LetterOfUncommitted(string kind) =>
         kind == Conflict ? (Conflict, "git-changes-tree__status--" + GitChangeStatusPresentation.CssClass(GitChangeKind.Unmerged, true)) : LetterOfKind(KindOf(kind));
 
     public static string Uncommitted(string kind) => kind == Conflict ? GitChangeStatusPresentation.Label(GitChangeKind.Unmerged, true) : Kind(KindOf(kind));
 
-    public const string Conflict = "!";
+    public const string Conflict = "U";
 
     /// <summary>The <c>ActivityEventKind</c> of a letter of Git.</summary>
     private static int KindOf(string kind) => kind.Length == 1 ? "AMDRCT".IndexOf(kind[0]) + 1 : 0;

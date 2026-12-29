@@ -131,7 +131,7 @@ public sealed class BranchActivityPanelTests
         Assert.Matches("new\\.cs</bdi></span>\\s*</span>\\s*<span class=\"branch-activity-panel__detail\"><bdi>api</bdi></span>\\s*<span class=\"git-changes-tree__status git-changes-tree__status--added\" role=\"img\" aria-label=\"Added\"", html);
         Assert.Matches("from <span class=\"file-path\"[^>]*>.*?old\\.cs</bdi></span>", html);
         Assert.Contains("Staged in part", html);
-        Assert.Matches("git-changes-tree__status--conflict\" role=\"img\" aria-label=\"Conflict\"[^>]*>!</span>", html);
+        Assert.Matches("git-changes-tree__status--conflict\" role=\"img\" aria-label=\"Conflict\"[^>]*>U</span>", html);
         // What the map does not hold cannot be pressed.
         Assert.Matches("<div class=\"branch-activity-panel__entry\"[^>]*>(?:(?!</div>).)*c\\.ts", Regex.Replace(html, "\\s+", " "));
         Assert.Contains("1 repository has too many to list", html);
@@ -233,31 +233,22 @@ public sealed class BranchActivityPanelTests
         Assert.Matches("from <span class=\"file-path\"[^>]*>.*?old\\.cs", html);
     }
 
+    /// <summary>What is not committed is in the tree of Changes. Here it is only said when that is not known.</summary>
     [Fact]
-    public async Task The_outline_shows_what_is_not_committed_as_the_map_does()
+    public async Task A_repository_with_an_unknown_status_says_so()
     {
         await using var fixture = await MapFixture.CreateAsync();
         List<BranchActivityOutlineRow> rows =
         [
-            Rows[0] with { Uncommitted = new(52, "Known") },
-            Rows[1] with { Uncommitted = new(51, "Known", null, 50) },
-            Rows[2] with { Uncommitted = new(1, "Unknown", "M") },
-            new() { RepositoryId = 1, Path = "n.cs", Name = "n.cs", Kind = BranchActivityNodeKind.File, Depth = 1, Uncommitted = new(1, "Known", "A") },
-            new() { RepositoryId = 2, Name = "web", Kind = BranchActivityNodeKind.Repository, State = "Ready", Uncommitted = new(0, "Unknown") },
-            new() { RepositoryId = 3, Name = "lib", Kind = BranchActivityNodeKind.Repository, State = "Ready", Uncommitted = new(2000, "TooMany") },
+            Rows[0],
+            new() { RepositoryId = 2, Name = "web", Kind = BranchActivityNodeKind.Repository, State = "Ready", IsUnknown = true },
         ];
         fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(rows.Count, rows));
         await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1" });
         var html = await fixture.Page.HtmlAsync();
-
-        Assert.Matches("branch-activity-outline__detail\">2 files</span>\\s*<span class=\"branch-activity-uncommitted\" role=\"img\" aria-label=\"52 uncommitted files\" title=\"52 uncommitted files\"[^>]*>52</span>", html);
-        Assert.Matches("branch-activity-outline__detail\">50 not listed</span>\\s*<span class=\"branch-activity-uncommitted\"", html);
-        // The committed letter and the uncommitted one are both there, and both say what they are.
-        Assert.Matches("aria-label=\"Modified, renamed\"[^>]*>R</span>\\s*<span class=\"branch-activity-uncommitted branch-activity-uncommitted--unknown\" role=\"img\" aria-label=\"Not committed: modified, the status is unknown at the moment\"[^>]*>M</span>", html);
-        // A file without a commit has no empty letter.
-        Assert.Matches("<bdi>n\\.cs</bdi></span>\\s*<span class=\"branch-activity-uncommitted\" role=\"img\" aria-label=\"Not committed: added\"[^>]*>A</span>", html);
         Assert.Matches("<bdi>web</bdi></span>\\s*<span class=\"branch-activity-outline__detail\">Status unknown</span>\\s*</div>", html);
-        Assert.Matches("aria-label=\"2,000 uncommitted files, too many to list\"[^>]*>2,000</span>", html);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "Status unknown"));
+        Assert.DoesNotContain("ncommitted", html);
     }
 
     [Fact]
@@ -943,20 +934,20 @@ public sealed class BranchActivityPanelTests
             { ["Script"] = fixture.Script, ["Version"] = version, ["Search"] = text is null ? null : new BranchActivitySearch(text, 250, -1, [], 250), ["Follow"] = follow })));
         string LastRead() => fixture.Browser.Commands.Last(c => c.StartsWith("outline(", StringComparison.Ordinal));
         Assert.Equal("outline(130, 120)", LastRead());
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(5000, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(5400, 520));
 
         await ShowAsync("2", "f");
-        Assert.Equal("outline(0, 101)", LastRead());
+        Assert.Equal("outline(0, 100)", LastRead());
         await fixture.OnPageAsync(() => outline.OnKeyAsync(new() { Key = "End" }));
         await ShowAsync("3", "f1");
-        Assert.Equal("outline(0, 101)", LastRead());
+        Assert.Equal("outline(0, 100)", LastRead());
         await ShowAsync("4", null);
-        Assert.Matches("data-scroll-to=\"\\d+:5000\"", await fixture.Page.HtmlAsync());
+        Assert.Matches("data-scroll-to=\"\\d+:5400\"", await fixture.Page.HtmlAsync());
         Assert.Matches("branch-activity-outline__active[^>]*>(?:(?!role=\"treeitem\").)*<bdi>f249</bdi>", (await fixture.Page.HtmlAsync()).ReplaceLineEndings(" "));
 
         // A goal that comes with the text wins.
         await ShowAsync("5", "f", new(7, 120, false, true));
-        Assert.Equal("outline(70, 101)", LastRead());
+        Assert.Equal("outline(70, 100)", LastRead());
     }
 
     // One list, of which only a part is in the page.
@@ -986,7 +977,7 @@ public sealed class BranchActivityPanelTests
         var html = await fixture.Page.HtmlAsync();
         var places = Regex.Matches(html, "aria-posinset=\"(\\d+)\"").Select(m => int.Parse(m.Groups[1].Value)).ToList();
         Assert.Equal(Enumerable.Range(places[0], places.Count), places);
-        var empty = Regex.Matches(html, "<div style=\"height:(\\d+)px\" aria-hidden=\"true\">").Select(m => int.Parse(m.Groups[1].Value) / 26).ToList();
+        var empty = Regex.Matches(html, "<div style=\"height:(\\d+)px\" aria-hidden=\"true\">").Select(m => int.Parse(m.Groups[1].Value) / 28).ToList();
         Assert.Equal(2, empty.Count);
         return (places[0], places[^1], empty[0], empty[1], html);
     }
@@ -1004,10 +995,10 @@ public sealed class BranchActivityPanelTests
 
         // A little further, and all that is in view is there already.
         fixture.Browser.Forget();
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 10, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(28 * 10, 520));
         Assert.Empty(fixture.Browser.Commands);
 
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 500, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(28 * 500, 520));
         Assert.Single(fixture.Browser.Commands);
         part = await PartAsync(fixture);
         Assert.InRange(part.First, 401, 481);
@@ -1017,7 +1008,7 @@ public sealed class BranchActivityPanelTests
         Assert.DoesNotContain("data-scroll-to", part.Html);
 
         // At the end, and from there to the start by the scrollbar.
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 980, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(28 * 980, 520));
         Assert.Equal((1000, 0), ((await PartAsync(fixture)).Last, (await PartAsync(fixture)).After));
         await fixture.OnPageAsync(() => outline.OnVirtualScroll(0, 520));
         Assert.Equal(1, (await PartAsync(fixture)).First);
@@ -1031,10 +1022,10 @@ public sealed class BranchActivityPanelTests
     {
         await using var fixture = await MapFixture.CreateAsync();
         var (outline, commits) = await LongAsync(fixture);
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 500, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(28 * 500, 520));
         await PressAsync(fixture, outline, "ArrowDown"); // from the first row
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 500, 520));
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 500, 521));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(28 * 500, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(28 * 500, 521));
         var before = (await PartAsync(fixture)).Html;
         var jump = Regex.Match(before, "data-scroll-to=\"[^\"]*\"").Value;
 
@@ -1065,7 +1056,7 @@ public sealed class BranchActivityPanelTests
         fixture.Page.OnDrawn = states.Add;
         await GiveAsync(fixture, outline, "3", new(2, 700, true));
         var part = await PartAsync(fixture);
-        var top = int.Parse(Regex.Match(part.Html, "data-scroll-to=\"\\d+:(\\d+)\"").Groups[1].Value) / 26;
+        var top = int.Parse(Regex.Match(part.Html, "data-scroll-to=\"\\d+:(\\d+)\"").Groups[1].Value) / 28;
         Assert.InRange(top, part.First - 1, 700);
         Assert.InRange(top + 20, 700, part.Last - 1);
         // The rows and the place never change apart from each other.
@@ -1078,7 +1069,7 @@ public sealed class BranchActivityPanelTests
         await using var fixture = await MapFixture.CreateAsync();
         var (outline, _) = await LongAsync(fixture);
         await PressAsync(fixture, outline, "PageDown");
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 800, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(28 * 800, 520));
         Assert.DoesNotContain("aria-activedescendant", (await PartAsync(fixture)).Html);
 
         fixture.Browser.Forget();
@@ -1291,7 +1282,7 @@ public sealed class BranchActivityPanelTests
     {
         await using var fixture = await MapFixture.CreateAsync();
         var (outline, showAsync) = await CommitsAsync(fixture, [.. Enumerable.Range(0, 60).Select(i => "a" + i)]);
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 5, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(28 * 5, 520));
 
         var html = await showAsync("2", "1/b", Enumerable.Range(0, 420).Select(i => "b" + i), null);
         Assert.Matches("data-scroll-to=\"\\d+:0\"", html);
@@ -1299,7 +1290,7 @@ public sealed class BranchActivityPanelTests
         Assert.Contains("<bdi>b0</bdi>", html);
 
         // The same commit with other rows stays where the person reads.
-        await fixture.OnPageAsync(() => outline.OnVirtualScroll(26 * 100, 520));
+        await fixture.OnPageAsync(() => outline.OnVirtualScroll(28 * 100, 520));
         var jump = Regex.Match(await fixture.Page.HtmlAsync(), "data-scroll-to=\"[^\"]*\"").Value;
         html = await showAsync("3", "1/b", Enumerable.Range(0, 421).Select(i => "b" + i), null);
         Assert.Contains(jump, html);
@@ -1379,27 +1370,20 @@ public sealed class BranchActivityPanelTests
     public async Task Only_a_closed_folder_has_numbers_and_a_repository_always()
     {
         await using var fixture = await MapFixture.CreateAsync();
-        var folder = Rows[1] with { Path = "src/app/parts", Name = "src/app/parts", TouchedCount = 8, Uncommitted = new(3, "Known") };
-        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(2, [Rows[0] with { TouchedCount = 9, Uncommitted = new(4, "Known") }, folder]));
+        var folder = Rows[1] with { Path = "src/app/parts", Name = "src/app/parts", TouchedCount = 8 };
+        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(2, [Rows[0] with { TouchedCount = 9 }, folder]));
         await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1" });
         var html = await fixture.Page.HtmlAsync();
         Assert.Contains("8 files", html);
         Assert.Contains("9 files", html);
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Count(html, "class=\"branch-activity-uncommitted\""));
         // Without room the way is cut off, and never the last name.
         Assert.Matches("class=\"file-path\"[^>]*title=\"src/app/parts\"[^>]*><bdi class=\"file-path__folder\"[^>]*>src/app/</bdi><bdi class=\"file-path__name\"[^>]*>parts</bdi>", html);
 
-        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(2, [Rows[0] with { TouchedCount = 9, Uncommitted = new(4, "Known") }, folder with { IsExpanded = true }]));
+        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(2, [Rows[0] with { TouchedCount = 9 }, folder with { IsExpanded = true }]));
         await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "2" });
         html = await fixture.Page.HtmlAsync();
         Assert.DoesNotContain("8 files", html);
         Assert.Contains("9 files", html);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "class=\"branch-activity-uncommitted\""));
-
-        // Files that are not listed have no row in it, so nothing else would say that they are there.
-        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [folder with { IsExpanded = true, Uncommitted = new(53, "Known", NotListed: 50) }]));
-        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "3" });
-        Assert.Contains("50 not listed", await fixture.Page.HtmlAsync());
     }
 
     /// <summary>The empty place of an arrow belongs to the row: a click on it selects the file.</summary>

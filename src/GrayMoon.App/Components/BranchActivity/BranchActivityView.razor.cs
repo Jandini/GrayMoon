@@ -46,6 +46,15 @@ public sealed partial class BranchActivityView(
     /// <summary>"Review": the page opens the read-only Changes and sets <see cref="IsShown"/> to false. The playback is paused already.</summary>
     [Parameter] public EventCallback<BranchActivityReview> OnReviewRequested { get; set; }
 
+    /// <summary>"Changes", in place of "Review" while <see cref="BranchActivityReport.OpensChanges"/>: the page shows the working changes, with this file.</summary>
+    [Parameter] public EventCallback<BranchActivityWorkingFile> OnChangesRequested { get; set; }
+
+    /// <summary>
+    /// The tree of the working changes, which the page has. It is the list of files of the outline while the map shows what is not committed. It gets what is
+    /// selected on the map, and selects there with <see cref="SelectFileAsync"/>.
+    /// </summary>
+    [Parameter] public RenderFragment<BranchActivitySelection?>? WorkingChanges { get; set; }
+
     private readonly string _helpId = "branch-activity-help-" + Guid.NewGuid().ToString("N");
     private readonly string _visit = Guid.NewGuid().ToString("N"); // the maps of one visit share what they know about the speed of the machine
     private ElementReference _root;
@@ -354,6 +363,13 @@ public sealed partial class BranchActivityView(
     [JSInvokable]
     public Task OnReview(int number, BranchActivityReview review) =>
         _isDisposed || number != _mapNumber ? Task.CompletedTask : OnReviewRequested.InvokeAsync(review);
+
+    [JSInvokable]
+    public Task OnChanges(int number, BranchActivityWorkingFile file) =>
+        _isDisposed || number != _mapNumber ? Task.CompletedTask : OnChangesRequested.InvokeAsync(file);
+
+    /// <summary>Selects a file on the map. False when it has no place there, or there is no map.</summary>
+    public Task<bool> SelectFileAsync(int repositoryId, string path) => _script?.VisitAsync(repositoryId, path) ?? Task.FromResult(false);
 
     [JSInvokable]
     public Task OnFocusSearch(int number) => _isDisposed || number != _mapNumber ? Task.CompletedTask : OnSearchRequested.InvokeAsync();

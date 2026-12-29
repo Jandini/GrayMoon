@@ -47,9 +47,9 @@ public sealed class ActivitySaveScriptTests
     {
         var scripts = new ActivityScripts().Run(Map).With("zoom", System.Text.Json.JsonSerializer.Serialize(zoom)).Run("""
             var view = viewAt(zoom); S.update(scene, view, 0); S.touch(scene, [file], 1000);
-            // The mark is the nearest one with a dot: that of the file, or of a part of its folder, of the folder, of the repository.
-            var e = scene.list.edits, seen = [], times = 0, best = 0, at = scene.spots.get(file) || scene.sums.get(-1) || scene.sums.get(layout.bubbleOf[file]);
-            for (var i = 1; i < e.count; i++) if (Math.hypot(e.x[i] - at.x, e.y[i] - at.y) < Math.hypot(e.x[best] - at.x, e.y[best] - at.y)) best = i;
+            // The mark is the nearest one: that of the file, or of a part of its folder, of the folder, of the repository.
+            var e = scene.list.nodes, seen = [], times = 0, best = 0, at = scene.spots.get(file) || scene.sums.get(-1) || scene.sums.get(layout.bubbleOf[file]);
+            best = e.under; for (var i = e.under + 1; i < e.count; i++) if (Math.hypot(e.x[i] - at.x, e.y[i] - at.y) < Math.hypot(e.x[best] - at.x, e.y[best] - at.y)) best = i;
             var r = Math.max(3, e.r[best] * view.k);
             for (var t = 0; t < 1200; t += 20) { S.update(scene, view, 1000 + t); if (p.count) { times = t; seen.push([p.count, Math.hypot(p.x[0] - e.x[best], p.y[0] - e.y[best]) * view.k, p.r[0] * view.k - r, p.width[0], p.alpha[0], S.PULSE_STYLES[p.style[0]]]); } }
             var end = seen[seen.length - 1];
@@ -161,17 +161,6 @@ public sealed class ActivitySaveScriptTests
         Assert.True(host.Is("holds([[1, 'src/api.cs']])"));
     }
 
-    /// <summary>The outline opens the way to the saved file.</summary>
-    [Fact]
-    public void The_outline_follows_too()
-    {
-        var host = Host().Run("host.pause(); host.goLive(); gmList('files', 30); host.outlineShown();").Go(6000).Run("host.setFollowing(false); host.toggleOutline(1, ''); if (/api.cs/.test(gmRows())) host.toggleOutline(1, ''); host.setFollowing(true);").Go(6000).Run("var before = gmRows(); save(2, ['M src/web.cs']);").Go(6000);
-        Assert.Contains("web.cs", host.Text("gmRows()"));
-        host.Run("save(1, ['M src/api.cs']);").Go(6000);
-        Assert.Contains("api.cs", host.Text("gmRows()"));
-        Assert.Equal("api.cs", host.Text("gmGoal()"));
-    }
-
     /// <summary>A person who chooses something keeps the camera: what was saved before it, and waits for its time, is not gone to any more. The next save is.</summary>
     [Theory]
     [InlineData("host.visit(3, 'docs/lib1.md');", 1, "src/api.cs", "[3, 'src/lib.cs']")]
@@ -213,40 +202,37 @@ public sealed class ActivitySaveScriptTests
         Assert.True(host.Is("last().playback.atEnd && holds([[1, 'src/api.cs'], [2, 'src/web.cs'], [3, 'src/lib.cs']])"), host.Text("JSON.stringify([goalNow(), last().playback])"));
     }
 
-    /// <summary>The walk can end without Go live: the camera goes to what was saved then too, as the outline does.</summary>
+    /// <summary>The walk can end without Go live: the camera goes to what was saved then too.</summary>
     [Theory]
     [InlineData("host.search('web');", "host.search('');")]
     [InlineData("", "timelineCalls.begin(); timelineCalls.commit();")]
-    public void However_the_walk_ends_the_camera_and_the_outline_go_to_the_save(string during, string end)
+    public void However_the_walk_ends_the_camera_goes_to_the_save(string during, string end)
     {
-        var host = Host().Run("gmList('files', 30); host.outlineShown();").Go(2000).Run("host.stepFile(1);").Go(3000).Run(during).Go(1000).Run("save(1, ['M src/api.cs']);").Go(1000).Run(end).Go(8000);
+        var host = Host().Run("host.stepFile(1);").Go(3000).Run(during).Go(1000).Run("save(1, ['M src/api.cs']);").Go(1000).Run(end).Go(8000);
         Assert.True(host.Is("holds([[1, 'src/api.cs']]) && C.snapshot(camera).view.k > 2"), host.Text("goalNow()"));
-        Assert.Equal("api.cs", host.Text("gmGoal()"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 
     /// <summary>The search was there before the walk, and the walk went back to an earlier commit: the end of the search brings the present back.</summary>
     [Fact]
-    public void The_end_of_a_search_that_the_walk_began_in_brings_camera_and_outline_to_the_save()
+    public void The_end_of_a_search_that_the_walk_began_in_brings_the_camera_to_the_save()
     {
-        var host = Host().Run("gmList('files', 30); host.outlineShown();").Go(2000).Run("host.search('web');").Go(1000).Run("host.stepFile(1);").Go(2000).Run("save(1, ['M src/api.cs']);").Go(1000);
+        var host = Host().Run("host.search('web');").Go(1000).Run("host.stepFile(1);").Go(2000).Run("save(1, ['M src/api.cs']);").Go(1000);
         for (var i = 0; i < 6; i++) host.Run("host.stepFile(-1);").Go(500);
         Assert.False(host.Is("last().playback.atEnd"));
         host.Run("host.search('');").Go(9000);
         Assert.True(host.Is("last().playback.atEnd && holds([[1, 'src/api.cs']]) && C.snapshot(camera).view.k > 2"), host.Text("JSON.stringify([goalNow(), last().playback])"));
-        Assert.Equal("api.cs", host.Text("gmGoal()"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 
-    /// <summary>The scrubber goes over an earlier moment and back: what waits is not lost there, for the camera and for the outline.</summary>
+    /// <summary>The scrubber goes over an earlier moment and back: what waits is not lost there.</summary>
     [Fact]
     public void A_scrubber_that_comes_back_to_the_end_loses_no_save()
     {
-        var host = Host().Run("gmList('files', 30); host.outlineShown();").Go(2000).Run("save(2, ['M src/web.cs']);").Go(1000).Run("save(1, ['M src/api.cs']);").Go(200);
+        var host = Host().Run("save(2, ['M src/web.cs']);").Go(1000).Run("save(1, ['M src/api.cs']);").Go(200);
         host.Run("timelineCalls.begin(); timelineCalls.preview(1);").Go(1500).Run("timelineCalls.preview(18);").Go(500);
         host.Run("var held = goalNow(); timelineCalls.commit();").Go(9000);
         Assert.True(host.Is("holds([[1, 'src/api.cs']]) && aimsAt(1, 'src/api.cs')"), host.Text("JSON.stringify([goalNow(), camera.wanted])"));
-        Assert.Equal("api.cs", host.Text("gmGoal()"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 
@@ -257,7 +243,7 @@ public sealed class ActivitySaveScriptTests
     [InlineData("save(2, ['M src/web.cs']);", "save(1, ['M src/api.cs']);", "host.previous();")] // it waited for its time, without a walk
     public void What_is_saved_while_an_earlier_moment_is_shown_is_not_lost(string first, string second, string third)
     {
-        var host = Host().Run("gmList('files', 30); host.outlineShown();").Go(2000);
+        var host = Host();
         foreach (var act in new[] { first, second, third })
         {
             if (act != "BACK") host.Run(act).Go(700);
@@ -267,7 +253,6 @@ public sealed class ActivitySaveScriptTests
         // The status of another repository, twice.
         host.Run("save(3, []);").Go(300).Run("save(3, []);").Go(300).Run("host.goLive();").Go(10_000);
         Assert.True(host.Is("last().playback.atEnd && holds([[1, 'src/api.cs']]) && aimsAt(1, 'src/api.cs')"), host.Text("JSON.stringify([goalNow(), camera.wanted])"));
-        Assert.Equal("api.cs", host.Text("gmGoal()"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 
@@ -308,17 +293,15 @@ public sealed class ActivitySaveScriptTests
         Assert.True(host.Is("holds([[1, 'src/api.cs'], [2, 'src/web.cs'], [3, 'src/lib.cs']])"), host.Text("goalNow()"));
     }
 
-    /// <summary>Follow off drops what waits. Switched on again, the camera goes to all that is not committed, the outline to the newest commit, and both to what is saved after that.</summary>
+    /// <summary>Follow off drops what waits. Switched on again, the camera goes to all that is not committed, and to what is saved after that.</summary>
     [Fact]
     public void Follow_off_drops_the_save_that_waits()
     {
-        var host = Host().Run("gmList('files', 30); host.outlineShown(); save(2, ['M src/web.cs']);").Go(1000).Run("save(1, ['M src/api.cs']);").Go(500);
+        var host = Host().Run("save(2, ['M src/web.cs']);").Go(1000).Run("save(1, ['M src/api.cs']);").Go(500);
         host.Run("host.setFollowing(false);").Go(500).Run("host.setFollowing(true);").Go(8000);
         Assert.True(host.Is("holds([[1, 'src/api.cs'], [2, 'src/web.cs'], [3, 'src/lib.cs']])"), host.Text("JSON.stringify([goalNow(), [1, 2, 3].map(function (i) { return holds([[i, 'src/' + ['api', 'web', 'lib'][i - 1] + '.cs']]); })])"));
-        Assert.Contains("lib", host.Text("gmGoal()"));
         host.Run("save(1, ['M src/api.cs']);").Go(6000);
         Assert.True(host.Is("holds([[1, 'src/api.cs']])"));
-        Assert.Equal("api.cs", host.Text("gmGoal()"));
     }
 
     /// <summary>What waited when the walk began is dropped, as by any other choice.</summary>
@@ -334,18 +317,17 @@ public sealed class ActivitySaveScriptTests
 
     /// <summary>A repository without changes has a list: the empty one. The first file after it is news, more than any other.</summary>
     [Theory]
-    [InlineData(AllClean, "", "A src/new.cs", "new.cs")]
-    [InlineData(AllClean, "", "M src/api.cs", "api.cs")]
-    [InlineData(AllClean, "save(1, []); save(1, []);", "A src/new.cs", "new.cs")] // another status without changes, as after a commit
-    [InlineData(SomeInEach, "stored[1] = null; save(1, []);", "A src/new.cs", "new.cs")] // everything was thrown away or committed
-    [InlineData(SomeInEach, "stored[1] = null; save(1, []);", "M src/api.cs", "api.cs")]
-    public void The_first_save_in_a_clean_repository_is_followed(string first, string then, string saved, string name)
+    [InlineData(AllClean, "", "A src/new.cs")]
+    [InlineData(AllClean, "", "M src/api.cs")]
+    [InlineData(AllClean, "save(1, []); save(1, []);", "A src/new.cs")] // another status without changes, as after a commit
+    [InlineData(SomeInEach, "stored[1] = null; save(1, []);", "A src/new.cs")] // everything was thrown away or committed
+    [InlineData(SomeInEach, "stored[1] = null; save(1, []);", "M src/api.cs")]
+    public void The_first_save_in_a_clean_repository_is_followed(string first, string then, string saved)
     {
-        var host = Host(first: first).Run("host.pause(); host.goLive(); gmList('files', 30); host.outlineShown();").Go(6000).Run(then).Go(6000);
+        var host = Host(first: first).Run("host.pause(); host.goLive();").Go(6000).Run(then).Go(6000);
         host.Run($"var one = goalNow(); touched = []; save(1, ['{saved}']);").Go(6000);
         Assert.Equal([1], host.Get<int[]>("touched"));
         Assert.True(host.Is($"goalNow() !== one && holds([[1, '{saved[2..]}']])"));
-        Assert.Equal(name, host.Text("gmGoal()"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 
@@ -400,7 +382,7 @@ public sealed class ActivitySaveScriptTests
         if (isChanged && leave.StartsWith("fails", StringComparison.Ordinal)) host.Run("save(1, ['A src/more.cs']);");
         host.Go(6000);
         Assert.True(host.Is("goalNow() === one && touched.length === 0"), host.Text("JSON.stringify([one, goalNow(), touched])"));
-        Assert.Equal(isChanged, host.Is("signs() > 6"));
+        Assert.Equal(isChanged, host.Is("signs() > 3"));
         host.Run("save(1, ['M src/api.cs']);").Go(6000);
         Assert.True(host.Is("goalNow() !== one && touched.length === 1 && touched[0] === 1"), host.Text("JSON.stringify(touched)"));
         Assert.Equal(0, host.Number("world.frames.size"));
@@ -468,7 +450,7 @@ public sealed class ActivitySaveScriptTests
         server.change = function (url) { return fails && /pending/.test(url) ? { status: 500, body: {} } : plain(url); };
         function statuses() { return [1, 2, 3].map(function (i) { return { repositoryId: i, count: away ? null : lists[i].count, state: away ? 'Unknown' : 'Known', version: away ? null : lists[i].version }; }); }
         host.setPending = function (given) { set(away ? statuses() : given); };
-        function signs() { return drawing.list.edits.count; }
+        function signs() { return (last().overview.uncommitted || { count: 0 }).count; }
         """;
 
     // The commit and the saves.

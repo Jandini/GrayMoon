@@ -1,0 +1,79 @@
+@namespace GrayMoon.App.Components.GitChanges
+@using GrayMoon.App.Services.GitChanges
+@using GrayMoon.Common.Git
+@* The working changes as the outline of Branch Activity: the tree of Changes without its actions. The page has the rows, and what is open and closed in them is the same in both views. *@
+<div class="branch-activity-outline">
+    @if (!string.IsNullOrEmpty(SearchSummary))
+    {
+        <p class="branch-activity-panel__quiet" role="status">@SearchSummary</p>
+    }
+    <GitChangesTree IsReadOnly="true"
+                    Rows="Rows"
+                    Reveal="_reveal"
+                    SelectedRow="_selected"
+                    IsFilterActive="IsFilterActive"
+                    HasChanges="HasChanges"
+                    IsSearching="IsSearching"
+                    IsMutating="_ => false"
+                    IsRowMutating="(_, _) => false"
+                    IsMultiSelected="_ => false"
+                    OnToggleExpand="OnToggleExpand"
+                    OnLoadMore="OnLoadMore"
+                    OnCopyPath="OnCopyPath"
+                    OnSelectFile="args => OnSelectFile.InvokeAsync(args.Row)" />
+</div>
+
+@code {
+    [Parameter, EditorRequired] public List<GitChangesTreeRow> Rows { get; set; } = [];
+
+    /// <summary>The selected file, or null.</summary>
+    [Parameter] public WorkingChangesFile? File { get; set; }
+
+    /// <summary>The row that the person pressed last. A file can be staged and changed, and then this says which of its two rows is meant.</summary>
+    [Parameter] public GitChangesTreeRow? Pressed { get; set; }
+
+    /// <summary>The file was selected elsewhere and has no row: the folders above it are closed, or it is filtered out.</summary>
+    [Parameter] public EventCallback<WorkingChangesFile> OnFileHidden { get; set; }
+
+    [Parameter] public string? SearchSummary { get; set; }
+    [Parameter] public bool IsFilterActive { get; set; }
+    [Parameter] public bool HasChanges { get; set; }
+    [Parameter] public bool IsSearching { get; set; }
+    [Parameter] public EventCallback<GitChangesTreeRow> OnToggleExpand { get; set; }
+    [Parameter] public EventCallback<GitChangesTreeRow> OnLoadMore { get; set; }
+    [Parameter] public EventCallback<GitChangesTreeRow> OnCopyPath { get; set; }
+    [Parameter] public EventCallback<GitChangesTreeRow> OnSelectFile { get; set; }
+
+    private GitChangesTreeRow? _selected;
+    private WorkingChangesFile? _file;
+    private bool _isRevealWanted;
+    private GitChangesTreeReveal _reveal;
+
+    protected override Task OnParametersSetAsync()
+    {
+        var isOther = File != _file;
+        _file = File;
+        _selected = File is { } file ? RowOf(file) : null;
+        _isRevealWanted = isOther ? File is not null : _isRevealWanted;
+        if (!_isRevealWanted)
+            return Task.CompletedTask;
+        if (_selected is not null)
+        {
+            // Once for each file: afterwards the person can scroll, and close the folder that it is in.
+            _isRevealWanted = false;
+            _reveal = new(_reveal.Number + 1, IsAsked: true);
+            return Task.CompletedTask;
+        }
+
+        return isOther ? OnFileHidden.InvokeAsync(File!) : Task.CompletedTask;
+    }
+
+    private GitChangesTreeRow? RowOf(WorkingChangesFile file)
+    {
+        var rows = Rows.Where(r => r.Kind == GitChangesTreeRowKind.File && r.WorkspaceRepositoryId == file.WorkspaceRepositoryId && r.FilePath == file.Path).ToList();
+        // The map has the old place of a renamed file too. Here it is the row of its new path.
+        if (rows.Count == 0)
+            rows = Rows.Where(r => r.WorkspaceRepositoryId == file.WorkspaceRepositoryId && r.OriginalPath == file.Path && GitChangeKind.Renamed == (r.IsStagedSection ? r.IndexChange : r.WorktreeChange)).ToList();
+        return rows.FirstOrDefault(r => r.Key == Pressed?.Key) ?? rows.FirstOrDefault(r => !r.IsStagedSection) ?? rows.FirstOrDefault();
+    }
+}

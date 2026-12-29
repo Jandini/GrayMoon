@@ -63,10 +63,21 @@
                     {
                         <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" @bind-IsSecond="_listsCommits" @bind-IsSecond:after="KeepPanelAsync" />
                     }
-                    <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(_report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(_report.Moment is null)" @onclick="@(() => RunAsync("review", null, null))">Review</button>
+                    @if (_report.OpensChanges)
+                    {
+                        <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="Show the working changes (Enter)" @onclick="@(() => RunAsync("review", null, null))">Changes</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(_report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(_report.Moment is null)" @onclick="@(() => RunAsync("review", null, null))">Review</button>
+                    }
                 </div>
                 <div class="branch-activity-panel__content gm-thin-scrollbar">
-                    @if (_showsOutline)
+                    @if (_showsOutline && !_listsCommits && _report.HasUncommitted && WorkingChanges is not null)
+                    {
+                        @WorkingChanges(_report.Selection)
+                    }
+                    else if (_showsOutline)
                     {
                         <BranchActivityOutline Script="_script" Version="@_report.OutlineVersion" Follow="_report.OutlineFollow" ShowsCommits="_listsCommits" Commit="@_report.OutlineCommit" Search="_report.Search" />
                     }
@@ -91,7 +102,7 @@
         </aside>
         <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
         <div class="graymoon-splitter__right branch-activity__stage" data-activity="stage" tabindex="0" role="application" aria-label="Map of the repositories and their files" aria-describedby="@_helpId">
-            <span id="@_helpId" class="visually-hidden">Arrows move the map, plus and minus zoom, 0 shows all of it. Space plays or stops, the brackets go one commit back or on, Home and End go to the ends. F follows the changes, L goes live, M switches the sound, Enter reviews the moment, slash searches. The outline has all data as text.</span>
+            <span id="@_helpId" class="visually-hidden">Arrows move the map, plus and minus zoom, 0 shows all of it. Space plays or stops, the brackets go one commit back or on, Home and End go to the ends. F follows the changes, L goes live, M switches the sound, Enter reviews the moment, or shows the working changes when they are what the map shows. Slash searches. The outline has all data as text.</span>
             <div class="branch-activity__canvas" data-activity="canvas" aria-hidden="true"></div>
             <bdi class="branch-activity__author" data-activity="author"></bdi>
             <svg class="branch-activity__minimap" data-activity="minimap" aria-hidden="true" focusable="false" hidden>

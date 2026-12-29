@@ -87,13 +87,14 @@ At an end of the way the button is marked as unavailable and keeps the focus.
 
 They are shown only in Live: at the newest commit and not stopped. Stop, a seek or a held scrubber hides them, and Live brings them back. New files also get their places only then. The page reads the list of one repository at a time, when its status changed (limits in `04-runtime-communication-and-concurrency.md`, section 9C).
 
-- A changed file has a light dot at the upper right of its mark, apart from it by a gap. The letter of the last commit stays. From a radius of 14 device pixels the dot has its own letter.
+- With at least one uncommitted file, only these files stand out, each as one mark with the letter and color of its uncommitted change (`looksOf` in `activity-scene.js`). What the commits did to it is not shown on it. Everything else is dark (see Live and the camera), also a file that was committed a moment ago. Without any, Live shows the state of the branch.
+- An earlier commit is shown as that commit, without anything that is not committed.
 - A file that no commit has gets the next free place of its folder (at most 200 new files per folder; the folder says how many have none). Its ring is dashed when it is added, renamed or copied, and whole when it is only changed.
-- A repository or folder mark that stands for such files has the same dot.
-- A saved file gets one ring around its dot, in the light color of uncommitted files; a commit has two in the color of its kind. It grows by at least 22 pixels in 900 ms and begins when the camera is there. A file rings at most every 2 seconds: a save inside them rings once when they are over. More than 24 files of one repository in one list ring at their folders, at most 24 of them; at most 96 rings run at a time. New data, such as a commit in another repository, keeps the rings that wait: they begin when that commit was shown. Reduced motion shows no ring.
+- A folder with such files, and a mark that stands for them, has the color that most of them have.
+- A saved file gets one ring around its mark, in the light color of a selection; a commit has two in the color of its kind. It grows by at least 22 pixels in 900 ms and begins when the camera is there. A file rings at most every 2 seconds: a save inside them rings once when they are over. More than 24 files of one repository in one list ring at their folders, at most 24 of them; at most 96 rings run at a time. New data, such as a commit in another repository, keeps the rings that wait: they begin when that commit was shown. Reduced motion shows no ring.
 - A save is a file that is new in the list, or has another kind or write time than in the list before. Staging alone writes nothing and has no ring. A file whose changes were thrown away has one ring where it is or was, and the camera does not go there: it left the list while the checkout stayed at the same commit. The first list of a visit, and the first after a time in which the page did not listen (hidden, Worker away, a failed read), ring nothing and do not move the camera.
 - A commit is shown as two circles that grow with the mark and are never smaller than a size that can be seen. They wait until the camera has arrived.
-- When a file is committed its dot goes and nothing moves. A new file that leaves the list without a commit fades.
+- When a file is committed it has the look of the branch again and nothing moves. A new file that leaves the list without a commit fades.
 - A following camera goes to the files saved in the last 20 seconds, at most every 4 seconds, after the circles of a commit. It does not come so near that one folder fills more than two fifths of the view. A commit leads: its move counts for the 4 seconds, and saves that came meanwhile are framed together afterwards.
 - A repository with too many files to list gives the places of its new files back; with an unknown status they stay as they were. Both are named at the repository on the map and in the panel, with the number.
 
@@ -101,23 +102,34 @@ They are shown only in Live: at the newest commit and not stopped. Stop, a seek 
 
 The panel on the left switches between Details and Outline; the outline between Files and Commits. It has a splitter and a width that is shared with the review.
 
-The outline has everything that the map has, as a list, for the keyboard and a screen reader. Files and commits are one list each, without pages:
+While the map shows uncommitted files (`hasUncommitted` in the report), the list of files is the tree of Working Changes: the same rows, sections, letters and paging, with only the uncommitted files and without staging or undoing. The page has the rows and gives them to the view as `WorkingChanges` (`WorkingChangesOutline`, `WorkspaceGitChanges.Outline.cs`), so what is open in the tree is the same in both views.
+
+- A click on a file selects its mark on the map. A file that has no place there (too many new files in one folder) is selected in the tree only, and a message says so.
+- A file that is selected on the map is selected in the tree: closed folders above it are opened, and the tree scrolls to it once. Nothing else scrolls the tree, also not a save.
+- The search of the map filters the tree by path. While the list is shown, the search of the list does (`TreeFilter`).
+- The last known files of a repository with an unknown status stay in the tree; on the map they do not stand out.
+
+The list of commits is not changed by uncommitted files. At every other moment the list of files is that of the commits, described below.
+
+The outline of the commits has everything that they brought to the map, as a list, for the keyboard and a screen reader. Files and commits are one list each, without pages:
 
 - only the rows in view and up to 40 before and after them are in the page (`BranchActivityOutline`); `virtual-scroll.js` says what is in view, and empty places above and below keep the scrollbar as long as the whole list;
 - when rows come or go above, what the person sees stays at its place;
 - a far goal is a number at the list (`data-scroll-to`), so the browser scrolls before it draws the rows of that render, and no empty list is seen.
 
-Folders that show nothing but one other folder are one row, `src/app/parts`. It ends at the first folder with a file or with more than one child, stands for its deepest folder, and is marked when any folder of it is selected. A repository always has its own row. The rows are made of what the list shows, so a search joins folders and a new commit divides them; opening a row opens all its folders, so they are open after that, and a row is open only when all its folders are. The number of files and of uncommitted files is only on a closed folder; repositories always have them. "N not listed" is on an open folder too, because those files have no row. A screen reader hears which one a row is in its folder.
+Folders that show nothing but one other folder are one row, `src/app/parts`. It ends at the first folder with a file or with more than one child, stands for its deepest folder, and is marked when any folder of it is selected. A repository always has its own row. The rows are made of what the list shows, so a search joins folders and a new commit divides them; opening a row opens all its folders, so they are open after that, and a row is open only when all its folders are. The number of files is only on a closed folder; repositories always have it. A repository whose status is not known, and which has no known uncommitted files, says "Status unknown". A screen reader hears which one a row is in its folder.
 
 While the camera follows, the outline follows too:
 
 - it shows what the shown commit changed, opens the folders on the way as far as there is room, and closes those that it opened when they are no longer needed;
 - folders that the person opened or closed are left alone, and nothing moves for 3 seconds after the person used the list;
-- saved files are followed after a commit, at most every 4 seconds, and the list of commits scrolls to the shown commit.
+- the list of commits scrolls to the shown commit.
 
 A selection made elsewhere is shown in the outline at once, also when the camera does not follow.
 
 With "This commit" the outline is the same list with the files of the shown commit and their folders alone (`ofCommit` in `activity-host.js`). It is about the commits that the map lights: one, or in a fast replay those that are bright together. Counts and letters are what the commit did (of several, the newest), and what is not committed is not in it. All folders are open; what the person closes there is remembered apart from "Branch to here". Another commit is another tree (`outlineCommit` in the report): it begins at its first row, followed or not, and a row stays marked for the keyboard only when that file is in it too. Newer data does not make it another commit. A search looks in these files, and a screen reader hears what it found once for a text, not with every commit. A commit without files says "This commit changed no files.". Before the first commit and in Live it is the list of "Branch to here".
+
+The button beside the switch reads "Review" and opens the review of the shown moment; it is off when there is none. It reads "Changes" and opens Working Changes when the branch has no commits, and in Live with uncommitted files (`opensChanges` in the report); then it is never off. Working Changes opens with the file that is selected, if it is uncommitted, and its diff. Of a file that is both staged and changed it is the row that was clicked in the tree, else the changed one.
 
 The panel shows the commit, the selection or an overview. A merge lists the commits that it brought in, and they can be reviewed. The panel has no symbols of a file: only the search can find symbols, by name and in the current code, when the person asks for it (`QueryCodeSymbols` in section 9C of `04-runtime-communication-and-concurrency.md`).
 
@@ -140,7 +152,7 @@ In Live the map shows where work is going on. Switching Live on switches Follow 
 Live are:
 
 - the uncommitted files, for as long as they are that. Not those of a repository whose status is unknown. A repository with too many of them is live itself.
-- fresh files, for 60 seconds: saved, thrown away, or in a commit that arrived in Live and is played. Of a commit with more than 24 files all files are bright too, but the thin ring and the name are only those of the repository. What came while the page was hidden, and what was too much to play, is not fresh. They have a thin still ring and their name wherever they are a dot. One timer, at steps of 5 seconds, ends that for all that are due, in one fade; nothing else is drawn for it.
+- while nothing is uncommitted, fresh files, for 60 seconds: saved, thrown away, or in a commit that arrived in Live and is played. Of a commit with more than 24 files all files are bright too, but the thin ring and the name are only those of the repository. What came while the page was hidden, and what was too much to play, is not fresh. They have a thin still ring and their name wherever they are a dot. One timer, at steps of 5 seconds, ends that for all that are due, in one fade; nothing else is drawn for it.
 
 With something live, everything else steps far back: the folders and the repository around a live file to 0.7, other repositories to 0.55, and all other dots, folders, lines and arrows to 0.25, without names. Names of repositories stay readable (a contrast of at least 4.5 to 1). Search matches, what the pointer is on and the selection stay at full strength, and so does a commit that arrives while it is played. A mark that stands for files that are not drawn themselves, of a part of a folder, a folder or a repository, is the live file at that zoom: at full strength, in the full color of its change, and never hidden below a neighbour. The folders on the way stay at 0.7 only where the live file itself is drawn. This does not depend on Follow. It takes 600 ms, and 300 ms when Live is switched off; with reduced motion no time. With nothing live nothing steps back, also not for the newest commit. At an earlier commit, in a replay and while Live is stopped the next section applies.
 
@@ -161,11 +173,13 @@ The values are data: `TUNING` is what all themes have in common, and each theme 
 
 ## Dimming, letters and colors
 
-With "Branch to here", the default, and outside of Live, while the camera follows, the shown commit is lit: the other files of a repository that has something lit are weaker (0.7) and other repositories weaker again (0.55). These stay at full strength: the lit files, search matches, uncommitted files, what the pointer is on, the selection with everything in it, and the repositories that have a dependency with the selected one.
+With "Branch to here", the default, and outside of Live, while the camera follows, the shown commit is lit: the other files of a repository that has something lit are weaker (0.7) and other repositories weaker again (0.55). These stay at full strength: the lit files, search matches, what the pointer is on, the selection with everything in it, and the repositories that have a dependency with the selected one.
+
+With "Branch to here" a file has the letter and color of what the branch did to it up to the shown commit. With "This commit" the files of that commit have those of what this commit did, as in the outline, and so have their folders and the marks that stand for them; the dark ones keep those of the branch.
 
 The button beside Follow on the map switches between "Branch to here" and "This commit"; it is pressed for "This commit". With it the map is as dark as in Live (see Live and the camera), whether the camera follows or not: the files of the shown commit are at full strength, their folders and their repository at 0.7, the circles and names of other repositories at 0.55 and everything else at 0.25, also the one mark that stands for all files of a small repository. A merge has the files that it changed itself; a commit without files has its repository. What a person selects, searches or points at stays at full strength. Commits that begin within 300 ms of each other while they are played are bright together, and the next ones follow at once, so that nothing flickers. These groups are counted from the start of the history and not from the shown commit, so the files of a commit can be bright up to 300 ms before it is the shown one. Before the first commit nothing is dark, and in Live only the rules of Live hold; the choice is kept and holds again after it. Neither the camera nor the playback nor the sound knows of the choice.
 
-Files are a ring with a letter, folders are filled. Letters are those of the Changes tree (A, M, D, R, C, T), with `=` for a file that is the same again and `X` for one that was added and removed; `!` marks a conflict in the dot of an uncommitted file. Added is green, modified and copied amber, deleted red, renamed blue, the others gray. Letters are drawn from a radius of 8 device pixels.
+Files are a ring with a letter, folders are filled. Letters are those of the Changes tree (A, M, D, R, C, T), with `=` for a file that is the same again and `X` for one that was added and removed; `U`, in red, is an uncommitted file in conflict. Added is green, modified and copied amber, deleted red, renamed blue, the others gray. Letters are drawn from a radius of 8 device pixels.
 
 The circle of a selected repository, its name and the arrows of its dependencies are gold. The circle of the shown commit and its arrows are blue, with the same lines; a repository that is both is gold. A circle that would tell that its history is old or could not be read is gold too while it is selected, and the details say it. The gold is the one of modified files; a file has it only at its own dot. With a selected file or folder the dependencies of its repository are gold and the circle of the repository is not; that is on purpose. A selected file or folder has a light ring, which is not lost among the gold dots, and a gold name; the name of its repository stays as it is. That name is always in the picture while the mark is: at the edge, below the buttons, the minimap or the author it moves aside. Names that a search found are blue.
 
@@ -180,7 +194,7 @@ It opens with the choice of the map, "This commit" or "Branch to here". A file t
 - The top line switches between "This commit" and "Branch to here", says the number of files and has "Back". The second choice is off when the commit was never the state of the Workspace.
 - Warnings say that a commit is no longer on the branch, that a shallow clone lacks the parent, that a repository cannot be read, that a history is incomplete or that merged changes are included.
 - Diagrams of a markdown preview from history are drawn in a frame that can load nothing and are shown as images (`wwwroot/js/diagram-frame.js`).
-- A double click on a file with uncommitted changes in Live opens those changes. What is shown then never changes by itself: a line says that the file changed, was committed or renamed, or has no uncommitted changes any more, with a button to show the new state.
+- A double click on a file with uncommitted changes in Live opens those changes, read only. What is shown then never changes by itself: a line says that the file changed, was committed or renamed, or has no uncommitted changes any more, with a button to show the new state.
 - Every repository has its row from the start, in the final order, with its state: being read, not read with "Try again", or the number of its files. The repository of the chosen file is read first, then that of the commit; at most two comparisons run at a time in the whole App, and one that does not answer holds up only its own row. While something is missing, the line above says how many repositories were read, and afterwards of how many the files are.
 - Files that come later move nothing that is in view (`HistoricalChangesRows`). The selected file stays at its place, or the first file in view; what comes above it is added together with the scroll position in one render (`data-scroll-shift`, `virtual-scroll.js`), so no empty list is seen. The list scrolls to the chosen file once, and not when the person scrolled, opened a folder or chose a file before that. Without a chosen file it stays at its start until the person does something in it.
 - `virtual-scroll.js` tells the review and the Outline their new height (`data-scroll-size`), so a list that gets higher has rows for all of it. A hidden list (the wide review) has no height and cannot be scrolled: the place and the row it was asked for wait until it is shown, and that row is then looked for where it is by now (`data-scroll-row`).
@@ -198,7 +212,8 @@ arrows       pan              [  ]        previous, next commit
 +  -         zoom             Home  End   first, last commit
 0            whole map        f           follow the changes
 Space        play, stop       l           go live
-Enter        review           /           search box
+Enter        review, or       /           search box
+             the changes
 m            sound
 Escape       cancel a drag    Alt+Down, Alt+Up   next, previous file
 ```

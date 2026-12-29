@@ -182,10 +182,10 @@ public sealed class ActivityDoubleClickScriptTests
         if (expected == "") { Assert.Equal("1 a3 3 src/new.cs branch g", host.Text("opened()")); return; }
         Assert.Equal(one, host.Text("JSON.stringify(named('OnReview')[0])"));
         Assert.Equal("Live", host.Text("last().playback.state"));
-        // Enter and the button do the same.
+        // Enter and the button lead to the list where the person can work with it.
         host.Run("key('Enter'); host.review(null, null);").Go(500);
-        Assert.Equal(one, host.Text("JSON.stringify(named('OnReview')[1])"));
-        Assert.Equal(one, host.Text("JSON.stringify(named('OnReview')[2])"));
+        Assert.Equal($"1 {expected}|1 {expected}", host.Text("named('OnChanges').map(function (c) { return c.repositoryId + ' ' + c.path; }).join('|')"));
+        Assert.Equal(1, host.Number("named('OnReview').length"));
     }
 
     [Theory]
