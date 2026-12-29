@@ -54,34 +54,7 @@
                 {
                     <div class="gm-callout__text">@result.Text</div>
                 }
-                @if (result.Lines.Count > 0)
-                {
-                    <div class="gm-corner-lines">
-                        @foreach (var line in result.Lines)
-                        {
-                            <div class="gm-corner-line" title="@line">
-                                @if (line.Owner is not null)
-                                {
-                                    <span class="gm-corner-line__owner">@line.Owner /</span>
-                                }
-                                @if (line.RenamedTo is not null)
-                                {
-                                    <span class="gm-corner-line__old">@line.Name</span>
-                                    <i class="bi bi-arrow-right gm-corner-line__arrow" aria-label="renamed to"></i>
-                                    <span class="gm-corner-line__name">@line.RenamedTo</span>
-                                }
-                                else
-                                {
-                                    <span class="gm-corner-line__name">@line.Name</span>
-                                }
-                                @if (line.Detail is not null)
-                                {
-                                    <span class="gm-corner-line__detail">@line.Detail</span>
-                                }
-                            </div>
-                        }
-                    </div>
-                }
+                <MessageLines Lines="@result.Lines" />
                 @if (result.Actions is { Count: > 0 } actions)
                 {
                     <div class="d-flex flex-nowrap gap-2 mt-2">

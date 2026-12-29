@@ -91,7 +91,7 @@ public sealed partial class Repositories : IAsyncDisposable, IDisposable
                 MessageSeverity.Warning,
                 renamed.Count == 1 ? "A repository was renamed" : "Repositories were renamed",
                 "They were renamed on the provider and updated here automatically.",
-                renamed.Select(rename => new CornerLine(rename.OldName, Owner: Owner(rename.OrgName), RenamedTo: rename.NewName)).ToList(),
+                renamed.Select(rename => CornerLine.Rename(rename.OrgName, rename.OldName, rename.NewName)).ToList(),
                 atUtc));
         if (keptMissing.Count > 0)
             results.Add(new CornerResult(
