@@ -102,12 +102,12 @@ public sealed class WorkspacePullRequestOperations(
         var refusals = await GetRefusalsAsync(
             workspaceId, RepositoryOperation.MergePullRequest, requests.Select(request => request.RepositoryId), cancellationToken, contextId);
         if (refusals.Count == 0)
-            return await workspacePullRequestService.MergePullRequestsAsync(workspaceId, requests, progress, cancellationToken);
+            return await workspacePullRequestService.MergePullRequestsAsync(workspaceId, requests, progress, cancellationToken, contextId);
 
         var allowed = requests.Where(request => !refusals.ContainsKey(request.RepositoryId)).ToList();
         var merged = allowed.Count == 0
             ? []
-            : await workspacePullRequestService.MergePullRequestsAsync(workspaceId, allowed, progress, cancellationToken);
+            : await workspacePullRequestService.MergePullRequestsAsync(workspaceId, allowed, progress, cancellationToken, contextId);
 
         var refused = requests
             .Where(request => refusals.ContainsKey(request.RepositoryId))
