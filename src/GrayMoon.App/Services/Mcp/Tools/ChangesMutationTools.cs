@@ -1,6 +1,10 @@
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Policy;
+using GrayMoon.App.Services.Queries;
+using GrayMoon.App.Services.Ui;
+using GrayMoon.App.Services.Worker;
+using GrayMoon.App.Services.Workspaces;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Operations;
@@ -78,7 +82,9 @@ internal static class McpChangesMutation
     }
 
     /// <summary>What a commit of one repository did. <paramref name="Status"/> is Unknown when it may have committed.</summary>
-    public sealed record Committed(OperationOutcomeStatus Status, string? Sha, string Message);
+    /// <param name="Sha">The short id for the receipt.</param>
+    /// <param name="CommitSha">The full id of the new commit, and <paramref name="ParentSha"/> its one parent, as the Worker read them.</param>
+    public sealed record Committed(OperationOutcomeStatus Status, string? Sha, string Message, string? CommitSha = null, string? ParentSha = null);
 
     /// <summary>
     /// Runs <paramref name="one"/> for the selections inside the one admitted operation, at most
@@ -181,10 +187,11 @@ internal static class McpChangesMutation
 /// exactly the repositories that committed, at once and without a package wait, so one repository needs one call.
 /// Which repositories have changes is read from Git in the same call, never taken from what was stored before, and a
 /// complete success is answered in one line, so a commit after each finished step stays cheap for the agent.
+/// It remembers its commits (<see cref="AgentCommitMark"/>), so the Workspace action card does not ask a person to push them.
 /// </summary>
 public sealed class ChangesCommitTool(
     McpWorkspaceAccess access, McpContextReads reads, McpLocalScan scan, McpOperations operations, IServiceScopeFactory scopeFactory,
-    IOptions<GitChangesOptions> options, ILogger<ChangesCommitTool> logger) : IMcpTool
+    IOptions<GitChangesOptions> options, ILogger<ChangesCommitTool> logger, IWorkerSyncNotificationBarrier? syncNotifications = null) : IMcpTool
 {
     public const int MaxMessageLength = 5000;
 
@@ -325,7 +332,12 @@ public sealed class ChangesCommitTool(
 
         return await operations.StartAsync(stageAll ? start with { Needed = needed | McpCapabilities.LocalMutation } : start, async (op, ct) =>
         {
+            // The marks are decided from the stored state, so the Git events that have arrived are applied first.
+            if (syncNotifications is not null)
+                await syncNotifications.WaitForPendingAsync(context.Workspace.WorkspaceId, ct);
             await using var workScope = scopeFactory.CreateAsyncScope();
+            var stored = await workScope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryLinkListQueryService>().GetAllSnapshotsAsync(
+                context.Workspace.WorkspaceId, new WorkspaceFeatureContextId(context.ContextId), context.IsWorkspace, ct);
             var changes = workScope.ServiceProvider.GetRequiredService<IWorkspaceGitChangesOperations>();
             var results = await McpChangesMutation.RunAsync(op, selections, options.Value.MaxParallelRepositoryOperations, logger, async (selection, token) =>
             {
@@ -335,13 +347,42 @@ public sealed class ChangesCommitTool(
                 if (!result.Success)
                     return new McpChangesMutation.Committed(OperationOutcomeStatus.Failed, null, result.ErrorMessage ?? result.ErrorCode ?? "The Worker reported a failure.");
                 var sha = result.CommitSha is { } full ? full[..Math.Min(12, full.Length)] : null;
-                return new McpChangesMutation.Committed(OperationOutcomeStatus.Succeeded, sha, sha is null ? "Committed." : $"Committed {sha}.");
+                return new McpChangesMutation.Committed(OperationOutcomeStatus.Succeeded, sha, sha is null ? "Committed." : $"Committed {sha}.", result.CommitSha, result.ParentSha);
             }, ct);
+            await StoreMarksAsync(workScope.ServiceProvider.GetRequiredService<WorkspaceRepositoryStateWriter>(), context, stored, selections, results);
             var committed = selections.Where((_, i) => results[i].Status == OperationOutcomeStatus.Succeeded).Select(s => s.Repository.RepositoryId).ToHashSet();
             return push && committed.Count > 0
                 ? await PushAsync(op, workScope.ServiceProvider.GetRequiredService<IWorkspacePushOperations>(), context, selections, results, notRead, leftOut, committed, ct)
                 : McpChangesMutation.Report(selections, results, notRead, leftOut, pushed: false);
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Stores for each new commit whether the commits to push are all the agent's. Not cancelled with the operation, and a
+    /// failure does not change the receipt: the commits exist. A mark that was not stored is not for the new commit, so the
+    /// Workspace action card then asks for the push.
+    /// </summary>
+    private async Task StoreMarksAsync(
+        WorkspaceRepositoryStateWriter writer, McpContextRef context, IReadOnlyList<WorkspaceRepositoryLinkListItemDto> stored,
+        IReadOnlyList<McpChangesMutation.Selection> selections, IReadOnlyList<McpChangesMutation.Committed> results)
+    {
+        var rows = stored.ToDictionary(r => r.RepositoryId);
+        var marks = new Dictionary<int, AgentCommitMark?>();
+        for (var i = 0; i < selections.Count; i++)
+        {
+            var id = selections[i].Repository.RepositoryId;
+            if (results[i].CommitSha is { } commitSha)
+                marks[id] = AgentCommitMark.After(rows.GetValueOrDefault(id), commitSha, results[i].ParentSha);
+        }
+
+        try
+        {
+            await writer.WriteAgentCommitMarksAsync(new WorkspaceFeatureContextId(context.ContextId), marks, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "The agent commits of context {ContextId} could not be marked; the Workspace action card asks to push them.", context.ContextId);
+        }
     }
 
     /// <summary>

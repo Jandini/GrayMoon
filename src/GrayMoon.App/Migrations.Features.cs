@@ -944,6 +944,25 @@ public static partial class Migrations
         logger.LogInformation("Recreated IX_WorkspaceFeatures_WorkspaceId_Name with COLLATE NOCASE on Name.");
     }
 
+    /// <summary>
+    /// Strict step 43: adds the nullable columns <c>AgentHeadCommit</c> and <c>AgentOutgoingCommits</c> to
+    /// <c>WorkspaceRepositoryContextStates</c>. Existing rows keep null: who made their commits is not known. Idempotent.
+    /// Also run ahead of the strict steps, because an older step inserts these rows through EF, whose model has the columns.
+    /// </summary>
+    public static async Task MigrateAgentCommitMarkAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != System.Data.ConnectionState.Open)
+            await conn.OpenAsync();
+
+        if (!await TableExistsAsync(conn, "WorkspaceRepositoryContextStates"))
+            return;
+
+        await AddNullableTextColumnIfMissingAsync(conn, "WorkspaceRepositoryContextStates", "AgentHeadCommit");
+        await AddNullableIntegerColumnIfMissingAsync(conn, "WorkspaceRepositoryContextStates", "AgentOutgoingCommits");
+        logger?.LogDebug("WorkspaceRepositoryContextStates.AgentHeadCommit and AgentOutgoingCommits are present.");
+    }
+
     private static async Task<int> CountCaseOnlyDuplicateFeatureNameGroupsAsync(DbConnection conn)
     {
         await using var cmd = conn.CreateCommand();

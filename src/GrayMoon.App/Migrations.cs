@@ -75,6 +75,7 @@ public static partial class Migrations
         (40, "AI client permissions to the three choices", dbContext => MigrateMcpPermissionChoicesAsync(dbContext)),
         (41, "Repositories a stopped Feature removal left behind", dbContext => MigrateFeatureRemovingRowsAsync(dbContext)),
         (42, "Repositories a stopped Feature creation did not try", dbContext => MigrateFeatureUntriedRowsAsync(dbContext)),
+        (43, "Agent commit mark", dbContext => MigrateAgentCommitMarkAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>
@@ -123,6 +124,8 @@ public static partial class Migrations
             await MigrateLocalSettingsProjectionAsync(dbContext, logger);
             // Strict step 16 copies Git Changes rows through EF, whose model has these columns; strict step 39 repeats it idempotently.
             await MigrateGitChangesFileStampsAsync(dbContext, logger);
+            // Strict step 16 inserts context state rows through EF; strict step 43 repeats this idempotently.
+            await MigrateAgentCommitMarkAsync(dbContext, logger);
         }
 
         foreach (var step in strictPending)

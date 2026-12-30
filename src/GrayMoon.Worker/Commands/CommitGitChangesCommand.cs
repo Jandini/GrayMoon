@@ -41,6 +41,7 @@ public sealed class CommitGitChangesCommand(IRepositoryGitChangesService gitChan
             ErrorCode = result.ErrorCode,
             ErrorMessage = result.ErrorMessage,
             CommitSha = result.CommitSha,
+            ParentSha = result.ParentSha,
             Snapshot = snapshot,
         };
     }

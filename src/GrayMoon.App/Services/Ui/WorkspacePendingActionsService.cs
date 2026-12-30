@@ -169,6 +169,9 @@ public sealed class WorkspacePendingActionsService(
         bool hasIncoming = links.Any(NeedsPull);
         if (!hasUnmatched && !isPushRecommended && !hasIncoming)
             return null;
+        // An agent pushes its own commits; alone they are no reason to ask the person.
+        if (!hasUnmatched && !hasIncoming && links.Where(NeedsPush).All(AgentCommitMark.Covers))
+            return null;
         var actionLinks = links
             .Where(wr => NeedsUpdate(wr) || NeedsPush(wr) || NeedsPull(wr))
             .OrderBy(wr => wr.DependencyLevel ?? 0)

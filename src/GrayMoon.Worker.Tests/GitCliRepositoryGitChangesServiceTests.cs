@@ -806,6 +806,69 @@ public sealed class GitCliRepositoryGitChangesServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_commit_in_a_worktree_returns_its_parent_through_the_command()
+    {
+        var root = Directory.CreateTempSubdirectory("graymoon-commit-parent-").FullName;
+        try
+        {
+            var main = Path.Combine(root, "main");
+            GitScenarios.CommittedRepository(main);
+            var workspace = Path.Combine(root, "features");
+            var worktree = Path.Combine(workspace, "repo");
+            Directory.CreateDirectory(workspace);
+            RunGitIn(main, "worktree", "add", "-q", "-b", "feature", worktree);
+            var before = (await _service.GetStatusAsync(worktree, 1, CancellationToken.None)).Snapshot!.HeadCommit;
+            File.WriteAllText(Path.Combine(worktree, "new.txt"), "new\n");
+            var command = new GrayMoon.Worker.Commands.CommitGitChangesCommand(_service, new GitChangesSnapshotCache());
+
+            var result = await command.ExecuteAsync(new GrayMoon.Worker.Jobs.Requests.CommitGitChangesRequest
+            {
+                WorkspaceRoot = root, WorkspaceName = "features", RepositoryName = "repo", CommitMessage = "Add new.txt", StageAllFirst = true,
+            });
+
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.NotNull(before);
+            Assert.Equal(before, result.ParentSha);
+            Assert.NotEqual(before, result.CommitSha);
+        }
+        finally
+        {
+            TestDirectory.Delete(root);
+        }
+    }
+
+    [Fact]
+    public async Task A_first_commit_has_no_parent()
+    {
+        _repo.WriteFile("first.txt", "hello\n");
+
+        var result = await _service.CommitAsync(_repo.RepositoryPath, new GitCommitOperationRequest("First commit", StageAllFirst: true), 2, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.NotNull(result.CommitSha);
+        Assert.Null(result.ParentSha);
+    }
+
+    /// <summary>The commits of the second parent are not the caller's, so no single parent may be reported.</summary>
+    [Fact]
+    public async Task A_commit_that_ends_a_merge_reports_no_parent()
+    {
+        _repo.CommitInitial();
+        _repo.RunGit("checkout", "-b", "other");
+        _repo.WriteFile("other.txt", "other\n");
+        _repo.RunGit("add", "--all");
+        _repo.RunGit("commit", "-m", "Other");
+        _repo.RunGit("checkout", "main");
+        Assert.Equal(0, _repo.RunGit("merge", "--no-ff", "--no-commit", "other").ExitCode);
+
+        var result = await _service.CommitAsync(_repo.RepositoryPath, new GitCommitOperationRequest("Merge other", StageAllFirst: false), 2, CancellationToken.None);
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(3, _repo.RunGit("rev-list", "--parents", "-n", "1", "HEAD").Stdout.Trim().Split(' ').Length);
+        Assert.Null(result.ParentSha);
+    }
+
+    [Fact]
     public async Task Commit_with_nothing_staged_fails_with_stable_error_code()
     {
         _repo.CommitInitial();

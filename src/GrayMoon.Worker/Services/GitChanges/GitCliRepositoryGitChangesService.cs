@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Services;
+using GrayMoon.Worker.Services.GitEvidence;
 using GrayMoon.Common.Git;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -623,9 +624,10 @@ public sealed class GitCliRepositoryGitChangesService(
             }
 
             var commitSha = await GetHeadCommitShaAsyncHoldingLockAsync(repoPath, ct);
+            var parentSha = await GetSingleParentShaHoldingLockAsync(repoPath, commitSha, ct);
             var finalSnapshot = await TryGetSnapshotAsync(repoPath, nextSnapshotVersion, ct);
             logger.LogInformation("Git commit completed for {RepoPath}: {CommitSha}", repoPath, commitSha);
-            return new GitCommitResult { Success = true, CommitSha = commitSha, Snapshot = finalSnapshot };
+            return new GitCommitResult { Success = true, CommitSha = commitSha, ParentSha = parentSha, Snapshot = finalSnapshot };
         }, cancellationToken);
     }
 
@@ -730,6 +732,30 @@ public sealed class GitCliRepositoryGitChangesService(
 
         var sha = (stdout ?? string.Empty).Trim();
         return string.IsNullOrWhiteSpace(sha) ? null : sha;
+    }
+
+    /// <summary>
+    /// The parent of a commit that has exactly one; null for a first commit, a merge commit, or a failed read. Read from
+    /// the commit itself, whose parents never change. The caller holds the write lock of the repository.
+    /// </summary>
+    private async Task<string?> GetSingleParentShaHoldingLockAsync(string repoPath, string? commitSha, CancellationToken cancellationToken)
+    {
+        if (!GitEvidenceCollector.IsObjectId(commitSha))
+        {
+            return null;
+        }
+
+        var (exitCode, stdout, stderr) = await runner.RunHoldingLockAsync(
+            "git", ["rev-list", "--parents", "-n", "1", commitSha!, "--"], repoPath, null, cancellationToken);
+        if (exitCode != 0)
+        {
+            logger.LogWarning("The parents of commit {CommitSha} could not be read in {RepoPath}. ExitCode={ExitCode}, Stderr={Stderr}", commitSha, repoPath, exitCode, stderr);
+            return null;
+        }
+
+        // The commit itself, then its parents.
+        var commits = (stdout ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return commits.Length == 2 && GitEvidenceCollector.IsObjectId(commits[1]) ? commits[1] : null;
     }
 
     private static bool IsWholeRepositoryScope(GitChangeOperationScope scope) =>

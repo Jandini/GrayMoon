@@ -133,6 +133,82 @@ public sealed class WorkspaceActionCardTests
         Assert.Null(card.ContextId);
     }
 
+    // ---- agent commits
+
+    private static readonly string Marked = new('a', 40);
+
+    /// <summary>A repository with commits to push, of which the agent made the last <paramref name="count"/> up to <see cref="Marked"/>.</summary>
+    private static WorkspaceRepositoryLinkListItemDto Agent(int id, int outgoing = 1, int? count = 1, string? head = null, int unmatchedDeps = 0, int incoming = 0, bool? hasUpstream = true) =>
+        Dto(id, $"r{id}", outgoing: outgoing, unmatchedDeps: unmatchedDeps, incoming: incoming, hasUpstream: hasUpstream) with
+        {
+            VersionHeadCommit = head ?? Marked, AgentHeadCommit = Marked, AgentOutgoingCommits = count,
+        };
+
+    private static WorkspaceNotification? CardOf(params WorkspaceRepositoryLinkListItemDto[] links) =>
+        WorkspacePendingActionsService.ComputeNotification(WorkspaceId, "ws", links);
+
+    [Fact]
+    public void Agent_commits_alone_give_no_card()
+    {
+        Assert.Null(CardOf(Agent(1), Agent(2, outgoing: 2, count: 2), Dto(3, "clean")));
+        // A branch that has no remote branch yet, with a count.
+        Assert.Null(CardOf(Agent(1, hasUpstream: false)));
+    }
+
+    [Fact]
+    public void A_navigation_after_agent_commits_removes_a_card_and_a_first_load_adds_none()
+    {
+        var service = NewService();
+        Show(service, Compute(outgoing: 1));
+
+        service.Apply(WorkspaceId, null, CardOf(Agent(1)), NotificationRefreshTrigger.Navigation);
+        Assert.Empty(service.Notifications);
+
+        service.Apply(WorkspaceId, null, CardOf(Agent(1)), NotificationRefreshTrigger.Initial);
+        Assert.Empty(service.Notifications);
+    }
+
+    [Fact]
+    public void Another_commit_above_the_agent_commit_gives_the_card() =>
+        Assert.NotNull(CardOf(Agent(1, outgoing: 2, head: new string('b', 40))));
+
+    /// <summary>A fetch stores the count and not the last commit, so the count alone can tell of another commit.</summary>
+    [Fact]
+    public void More_commits_to_push_than_the_agent_made_give_the_card() =>
+        Assert.NotNull(CardOf(Agent(1, outgoing: 2, count: 1)));
+
+    [Fact]
+    public void Commits_to_push_without_a_mark_give_the_card() =>
+        Assert.NotNull(CardOf(Dto(1, "a", outgoing: 1) with { VersionHeadCommit = Marked }));
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(0, 1)]
+    public void An_update_or_a_commit_to_pull_gives_the_card_of_today_with_all_rows(int unmatchedDeps, int incoming)
+    {
+        var elsewhere = Dto(2, "b", unmatchedDeps: unmatchedDeps, incoming: incoming);
+
+        var card = CardOf(Agent(1), elsewhere);
+        var today = CardOf(Dto(1, "r1", outgoing: 1), elsewhere);
+
+        Assert.NotNull(card);
+        Assert.Equal([1, 2], card.Repos.Select(r => r.RepositoryId).Order());
+        Assert.Equivalent(today, card, strict: true);
+        // The same when both are in one repository.
+        Assert.Equal(1, Assert.Single(CardOf(Agent(1, unmatchedDeps: unmatchedDeps, incoming: incoming))!.Repos).OutgoingCommits);
+    }
+
+    [Fact]
+    public void One_repository_with_other_commits_gives_the_card_with_the_repository_of_the_agent_too()
+    {
+        var card = CardOf(Agent(1), Dto(2, "b", outgoing: 1));
+
+        Assert.NotNull(card);
+        Assert.True(card.IsPushRecommended);
+        Assert.Equal([1, 2], card.Repos.Select(r => r.RepositoryId).Order());
+        Assert.Equal(2, card.TotalActionRepoCount);
+    }
+
     private static WorkspacePendingActionsService NewService() => new(null!, null!, null!);
 
     private static WorkspaceNotification Compute(int unmatchedDeps = 0, int outgoing = 0, int? contextId = null, string? featureName = null)

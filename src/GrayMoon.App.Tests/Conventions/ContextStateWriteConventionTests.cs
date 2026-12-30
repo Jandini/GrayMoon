@@ -57,6 +57,7 @@ public sealed class ContextStateWriteConventionTests
     private static readonly Dictionary<string, string> BulkWriters = new(StringComparer.Ordinal)
     {
         ["Services/Workspaces/WorkspaceProfileTransition.cs"] = "Clears the dependency state of a Workspace that has no dependency graph any more; no checkout fact.",
+        ["Services/Workspaces/WorkspaceRepositoryStateWriter.cs"] = "The owner: the agent commit mark, which no checkout reports, written without a read so that no hook is overwritten.",
     };
 
     [Fact]
