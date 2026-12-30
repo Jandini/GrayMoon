@@ -173,8 +173,10 @@
         (false, false) => "The branch up to the shown commit is shown. Press to let only the files of that commit stand out."
     };
 
-    /// <summary>Only an icon: why it is silent although it is on is said here.</summary>
+    /// <summary>Only an icon: why there are no stars, or that the choice is not kept, is said here.</summary>
     private string SkyTitle => _report.SkyProblem.Length > 0 ? $"Sky. {_report.SkyProblem}" : "Sky";
+
+    /// <summary>Only an icon: why it is silent although it is on is said here.</summary>
     private string SoundTitle => _report is { IsSoundOn: true, SoundProblem.Length: > 0 } ? $"Sound (M). {_report.SoundProblem}" : "Sound (M)";
 
     /// <summary>As on the Documents page.</summary>
