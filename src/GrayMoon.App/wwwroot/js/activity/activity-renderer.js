@@ -1,13 +1,18 @@
 // Branch Activity: draws the DrawList of activity-scene.js with WebGL 2, without a library, and says how everything looks. Registered for activity-host.js:
-//   activity.renderer = { create(), theme(readToken) }
-//   create()          { init(container, theme, askForFrame), resize(width, height, dpr), draw(drawList, transform), dispose() }
-//   theme(readToken)  the look as plain data, from the CSS variables of the page only. One entry for each name in the lists of styles of activity-scene.js
+//   activity.renderer = { create(), theme(readToken, choice) }
+//   create()                  { init(container, theme, askForFrame), resize(width, height, dpr), setLook(theme), draw(drawList, transform, stars), dispose() }
+//   theme(readToken, choice)  the look as plain data, from the CSS variables of the page only. One entry for each name in the lists of styles of activity-scene.js.
+//                             `choice` can be left out. With { stars: true } the background is that of the night, and the look has the colors of the stars
 //
 // Every kind of mark is one instanced draw call. Its buffer is written only when the version of the DrawList changes; only the pulses are written in each
 // frame. Positions stay in world units and the shaders move them, so a pan or a zoom costs a few numbers.
 //
 // Text is prepared for some milliseconds in each frame, because a screen full of new Chinese names takes longer than a frame. A name that is not ready is
 // left out, and `draw` returns true: it wants to be called again in the next frame.
+//
+// `setLook` changes colors only: both looks have the same font, sizes and widths, so the buffers and the texts on the graphics card stay, and no name goes for a moment.
+// `stars` is the sky of activity-sky.js or null. It is drawn when the look has stars too, behind everything else, as one draw call of points: a pixel without a star
+// costs nothing. Its program is made when it is needed for the first time, so a map without stars never has it. A sky changes nothing in what `draw` returns.
 //
 // The browser can take the graphics context away (driver update, sleep, too many pages) and give it back: then everything is built again. When it does
 // not come back, `draw` fails, and the host shows the error with "Try again". The map can be at rest then, so `askForFrame` asks for one `draw` in both cases.
@@ -27,12 +32,14 @@
     const RENAMED = 38; // the look after those of the scene: a renamed file has its own color, as in the Changes tree, and a copied one is as a modified one
     const CONFLICT = 39; // the last look: the color of a deleted file, and full, because the file is there
 
+    const STARS = 2200, STARS_SEED = 20261230; // how many there are in a tile, and what their places come from: they are the same every time
+
     // Text whose characters stand side by side, each by itself. Any other (marks, joiners, right to left) is drawn in one piece, by the text engine of the browser.
     const SIMPLE = /^[ -\u02af\u0370-\u0482\u048a-\u052f\u2010-\u2027\u2423\u3001-\u3029\u3041-\u3096\u30a1-\u30fe\u4e00-\u9fff\uac00-\ud7a3\ufffd]*$/;
 
     // The look.
 
-    function theme(readToken) {
+    function theme(readToken, choice) {
         function token(name) {
             const text = readToken(name).trim(), hex = /^#([0-9a-f]{6})$/i.exec(text);
             if (!hex) throw new Error('The map needs ' + name + ' as #rrggbb, not "' + text + '".');
@@ -43,7 +50,8 @@
         function mix(a, b, share) { return a.map(function (c, i) { return c + (b[i] - c) * share; }); }
         function look(fill, stroke, width, letter) { return { fill: fill, stroke: stroke, width: width, letter: letter || 0 }; }
 
-        const back = token('--bg-primary'), card = token('--bg-secondary'), border = token('--border-light'), text = token('--text-primary'), quiet = token('--text-secondary');
+        const hasStars = !!choice && choice.stars === true;
+        const back = token(hasStars ? '--activity-sky-back' : '--bg-primary'), card = token(hasStars ? '--activity-sky-card' : '--bg-secondary'), border = token('--border-light'), text = token('--text-primary'), quiet = token('--text-secondary');
         const info = token('--info'), warning = token('--warning'), error = token('--error'), accent = token('--accent-blue-hover');
         // The order of the net states, in the colors of the Changes tree. A file that is the same again, or came and went, is as quiet as one that nobody
         // touched; its sign tells it.
@@ -59,8 +67,9 @@
         const aggregate = changes.map(function (c) { return look(paint(mix(back, c, 0.55), 1), paint(c, 0.8), 1); });
         // The mark that stands for a live file is that file as far as anyone can see: the full color.
         const live = changes.map(function (c) { return look(paint(c, 1), paint(c, 1), 1); });
-        const areas = [[border, 0.35], [accent, 0.8], [warning, 0.5], [error, 0.7], [border, 0.6], [border, 0.2], [warning, 0.8]].map(function (a) { return look(paint(card, 0.6), paint(a[0], a[1]), 1); });
+        const areas = [[border, 0.35], [accent, 0.8], [warning, 0.5], [error, 0.7], [border, 0.6], [border, 0.2], [warning, 0.8]].map(function (a) { return look(paint(card, hasStars ? 0.32 : 0.6), paint(a[0], a[1]), 1); });
         return {
+            stars: hasStars ? { cool: paint(token('--activity-star-cool'), 1), warm: paint(token('--activity-star-warm'), 1) } : null, // both ends of their colors, with white between them
             background: paint(back, 1), font: '"Segoe UI", system-ui, sans-serif',
             nodes: changes.map(function () { return repository; }).concat(folder, file, aggregate, live, areas, active), renamed: look(paint(info, 1), paint(info, 1), 1), conflict: look(paint(error, 1), paint(error, 1), 1),
             // from: the radius of a dot, in device pixels, from which on it has its letter. Over the pixel below that the dot becomes a ring. height: of a capital, as a part of the dot.
@@ -197,6 +206,22 @@
             }`, COMMON + 'uniform sampler2D uAtlas; in vec2 vUv; flat in vec4 vColor; out vec4 color; void main() { color = vColor * texture(uAtlas, vUv); }']
     };
 
+    // A star is one round point. Its depth, 0 far to 1 near, moves it away from the middle and says how much of a pan it goes along with. At both ends it is dark, so none comes or goes suddenly.
+    const STAR = [COMMON + `
+        layout(location=0) in vec4 aStar; // the place in the tile, the depth, the look
+        uniform vec2 uSize; uniform float uDpr; uniform float uTile; uniform vec2 uPan; uniform float uFly; uniform float uGlow; uniform vec3 uCool; uniform vec3 uWarm;
+        out vec3 vColor;
+        void main() {
+            float z = fract(aStar.z + uFly), size = pow(aStar.w, 5.0), tint = fract(aStar.w * 37.0);
+            vec2 at = (fract(aStar.xy + uPan) - 0.5) * uTile * exp2(z * 2.4);
+            gl_Position = vec4(at.x / uSize.x * 2.0, -at.y / uSize.y * 2.0, 0.0, 1.0);
+            gl_PointSize = (2.8 + 1.8 * size) * uDpr;
+            vec3 color = tint < 0.5 ? mix(uCool, vec3(1.0), tint * 2.0) : mix(vec3(1.0), uWarm, tint * 2.0 - 1.0);
+            vColor = color * (0.30 + 0.45 * size) * smoothstep(0.0, 0.25, z) * (1.0 - smoothstep(0.8, 1.0, z)) * uGlow;
+        }`, COMMON + `
+        in vec3 vColor; out vec4 color;
+        void main() { vec2 d = gl_PointCoord * 2.0 - 1.0; float light = max(0.0, 1.0 - dot(d, d)); color = vec4(vColor * light * light, 0.0); }`];
+
     function premultiplied(paints) {
         return new Float32Array(paints.flatMap(function (p) { return [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]; }));
     }
@@ -204,7 +229,7 @@
 
     function create() {
         let canvas = null, gl = null, look = null, dpr = 1, ask = null;
-        let parts = null; // { programs, marks, atlas, version, isReady }: what is on the graphics card; null while there is none
+        let parts = null; // { programs, marks, stars, atlas, version, isReady }: what is on the graphics card; null while there is none
         let isLost = false, waiting = 0, failure = null;
 
         function init(container, theme, askForFrame) {
@@ -230,7 +255,12 @@
             dpr = ratio;
         }
 
-        function draw(list, transform) {
+        function setLook(theme) {
+            look = theme;
+            if (parts) paint(gl, parts.programs, look); // else a card that comes back is built with it
+        }
+
+        function draw(list, transform, stars) {
             if (failure) throw failure;
             if (isLost) return;
             const p = parts.programs, m = parts.marks, back = look.background;
@@ -243,6 +273,7 @@
             gl.viewport(0, 0, canvas.width, canvas.height);
             gl.clearColor(back[0], back[1], back[2], 1);
             gl.clear(gl.COLOR_BUFFER_BIT);
+            if (stars && look.stars) drawStars(stars);
             gl.enable(gl.BLEND);
             gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
             [[p.node, m.under], [p.line, m.edges, m.curves], [p.node, m.nodes], [p.ring, m.rings, m.pulses], [p.text, m.text]].forEach(function (pass) {
@@ -260,6 +291,25 @@
             });
             gl.bindVertexArray(null);
             return !parts.isReady;
+        }
+
+        /** The light of a star is added to what is there. The marks after it set the blending that they need. */
+        function drawStars(sky) {
+            if (!parts.stars) parts.stars = createStars(gl);
+            const p = parts.stars.program, cool = look.stars.cool, warm = look.stars.warm;
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE);
+            gl.useProgram(p.program);
+            gl.uniform2f(p.at('uSize'), canvas.width, canvas.height);
+            gl.uniform1f(p.at('uDpr'), dpr);
+            gl.uniform1f(p.at('uTile'), sky.tile * dpr);
+            gl.uniform2f(p.at('uPan'), sky.x, sky.y);
+            gl.uniform1f(p.at('uFly'), sky.fly);
+            gl.uniform1f(p.at('uGlow'), sky.glow);
+            gl.uniform3f(p.at('uCool'), cool[0], cool[1], cool[2]);
+            gl.uniform3f(p.at('uWarm'), warm[0], warm[1], warm[2]);
+            gl.bindVertexArray(parts.stars.array);
+            gl.drawArrays(gl.POINTS, 0, STARS);
         }
 
         function dispose() {
@@ -365,7 +415,7 @@
             return !texts.includes(null);
         }
 
-        return { init: init, resize: resize, draw: draw, dispose: dispose };
+        return { init: init, resize: resize, setLook: setLook, draw: draw, dispose: dispose };
     }
 
     function build(gl, look) {
@@ -377,7 +427,21 @@
             band.push(a[0], a[1], b[0], b[1], 2 * b[0], 2 * b[1], a[0], a[1], 2 * b[0], 2 * b[1], 2 * a[0], 2 * a[1]);
         }
         Object.keys(SHADERS).forEach(function (name) { programs[name] = createProgram(gl, SHADERS[name][0], SHADERS[name][1]); });
+        paint(gl, programs, look);
+        writeLetters(gl, look);
+        const circle = [3, 1, 1], node = circle.concat(2), line = [4, 2, 2, 2];
+        return {
+            programs: programs, stars: null, atlas: null, version: null, isReady: true,
+            marks: {
+                under: createMark(gl, quad, node), nodes: createMark(gl, quad, node), rings: createMark(gl, band, circle.concat(1)), pulses: createMark(gl, band, circle.concat(1)),
+                edges: createMark(gl, straight, line), curves: createMark(gl, bent, line),
+                text: createMark(gl, quad, [2, 4, 4, 1, 2])
+            }
+        };
+    }
 
+    /** Everything of a look that the shaders keep. */
+    function paint(gl, programs, look) {
         function set(program, values) {
             gl.useProgram(program.program);
             Object.keys(values).forEach(function (name) { gl[values[name][0]](program.at(name), values[name][1]); });
@@ -402,17 +466,25 @@
         [programs.node, programs.line, programs.text].forEach(function (p) {
             set(p, { uStrengths: ['uniform4fv', new Float32Array(p === programs.text ? look.strengths.names : look.strengths.marks)], uBack: ['uniform3fv', new Float32Array(look.background.slice(0, 3))] });
         });
+    }
 
-        writeLetters(gl, look);
-        const circle = [3, 1, 1], node = circle.concat(2), line = [4, 2, 2, 2];
-        return {
-            programs: programs, atlas: null, version: null, isReady: true,
-            marks: {
-                under: createMark(gl, quad, node), nodes: createMark(gl, quad, node), rings: createMark(gl, band, circle.concat(1)), pulses: createMark(gl, band, circle.concat(1)),
-                edges: createMark(gl, straight, line), curves: createMark(gl, bent, line),
-                text: createMark(gl, quad, [2, 4, 4, 1, 2])
-            }
-        };
+    /** Four numbers for each star, evenly from 0 to 1: the same ones on every machine. */
+    function createStars(gl) {
+        const program = createProgram(gl, STAR[0], STAR[1]), array = gl.createVertexArray(), stars = new Float32Array(STARS * 4);
+        let seed = STARS_SEED;
+        for (let i = 0; i < stars.length; i++) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            let v = Math.imul(seed ^ (seed >>> 15), 2246822519);
+            v = Math.imul(v ^ (v >>> 13), 3266489917);
+            stars[i] = ((v ^ (v >>> 16)) >>> 0) / 4294967296;
+        }
+        gl.bindVertexArray(array);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, stars, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+        gl.bindVertexArray(null);
+        return { program: program, array: array };
     }
 
     function createProgram(gl, vertex, fragment) {

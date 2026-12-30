@@ -168,6 +168,27 @@ public sealed class BranchActivityViewTests
         Assert.DoesNotContain("Sound theme", html, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task The_stars_have_a_button_that_shows_what_is_reported_and_asks_for_the_other_choice()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"Sky\"[^>]*>[\\s\\S]*?</button>").Value;
+
+        var on = Button(await fixture.ReportAsync(Open));
+        Assert.Contains("title=\"Sky\" aria-label=\"Sky\" aria-pressed=\"true\"", on, StringComparison.Ordinal);
+        Assert.Contains("btn-secondary active\"", on, StringComparison.Ordinal);
+        Assert.Contains("<i class=\"bi bi-stars\" aria-hidden=\"true\"></i>", on, StringComparison.Ordinal);
+        await fixture.Page.ClickLabelledAsync("Sky");
+
+        var off = Button(await fixture.ReportAsync(Open with { IsSkyOn = false, SkyProblem = "Not kept." }));
+        Assert.Contains("title=\"Sky. Not kept.\" aria-label=\"Sky\" aria-pressed=\"false\"", off, StringComparison.Ordinal);
+        Assert.DoesNotContain("active", off, StringComparison.Ordinal);
+        await fixture.Page.ClickLabelledAsync("Sky");
+
+        Assert.Equal(["setSky(false)", "setSky(true)"], fixture.Browser.Commands.Where(c => c.StartsWith("setSky", StringComparison.Ordinal)));
+    }
+
     /// <summary>Without the first the keyboard stays on the button, and without the second a press outside does not close the menu (gm-ai-menu.js).</summary>
     [Fact]
     public async Task An_open_menu_has_the_focus_and_hears_what_is_pressed_outside()
@@ -646,7 +667,7 @@ public sealed class BranchActivityViewTests
         static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"This commit\"[^>]*>\\s*<i class=\"bi bi-layers-half\"[^>]*></i>").Value;
 
         var off = await fixture.ReportAsync(Open);
-        Assert.Equal(["Give the map the whole page", "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Sound", "Details and outline"],
+        Assert.Equal(["Give the map the whole page", "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Sky", "Sound", "Details and outline"],
             Regex.Matches(ToolsOf(off), "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
         Assert.Contains("aria-pressed=\"false\"", Button(off), StringComparison.Ordinal);
         Assert.DoesNotContain(" active", Button(off), StringComparison.Ordinal);

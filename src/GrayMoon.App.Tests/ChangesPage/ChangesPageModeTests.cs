@@ -1422,7 +1422,7 @@ public sealed class ChangesPageModeTests
     {
         var app = File.ReadAllText(Path.Combine(AppSource(), "Components", "App.razor"));
 
-        Assert.Equal(["model", "layout", "scene", "camera", "playback", "state", "sound", "fade", "host"],
+        Assert.Equal(["model", "layout", "scene", "camera", "playback", "state", "sound", "fade", "sky", "host"],
             Regex.Matches(app, "js/activity/activity-([a-z-]+)\\.js").Select(m => m.Groups[1].Value).Where(n => !n.StartsWith("renderer", StringComparison.Ordinal)));
         Assert.True(app.IndexOf("css/branch-activity.css", StringComparison.Ordinal) is > 0 and var style && style < app.IndexOf("GrayMoon.App.styles.css", StringComparison.Ordinal));
     }

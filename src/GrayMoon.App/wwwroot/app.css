@@ -64,6 +64,12 @@
     --error: #f48771;
     --info: #4fc1ff;
 
+    /* The map of Branch Activity with its stars (activity-renderer.js reads them): the background, the area of a repository, both ends of the colors of the stars. Only #rrggbb. */
+    --activity-sky-back: #05070c;
+    --activity-sky-card: #0d111a;
+    --activity-star-cool: #c7d9ff;
+    --activity-star-warm: #ffdebd;
+
     /* Layout dimensions (desktop sidebar at all widths; icon-only below 641px) */
     --sidebar-width: 180px;
     --topbar-height: 3.5rem;

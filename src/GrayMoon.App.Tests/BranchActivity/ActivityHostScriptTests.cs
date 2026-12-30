@@ -1561,11 +1561,24 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void A_slow_hand_is_not_a_slow_machine_and_draws_nothing_more()
     {
-        var host = Watched().Run("host.goLive(); host.pause();").Go(3000).Run("press({ x: 2, y: 2 }); move({ x: 22, y: 12 });").Go(400); // until nothing is dimmed any more
+        // Without stars: those are drawn until they are dark again, see the next test.
+        var host = Watched().Run("host.setSky(false); host.goLive(); host.pause();").Go(3000).Run("press({ x: 2, y: 2 }); move({ x: 22, y: 12 });").Go(400); // until nothing is dimmed any more
         host.Run("var draws = drawing.draws, moves = 0; hand(30, 60, [1], 7, function (n) { moves++; pan(n / 7); });").Go(100);
         Assert.False(host.Is("reduced"));
         Assert.Equal(0, host.Number("left"));
         Assert.Equal(host.Number("moves"), host.Number("drawing.draws - draws"));
+    }
+
+    [Fact]
+    public void A_slow_hand_under_stars_is_not_a_slow_machine_either()
+    {
+        // The stars stay bright between two movements of the hand, so there are pictures in between. They end after the last movement.
+        var host = Watched().Run("host.goLive(); host.pause();").Go(3000).Run("press({ x: 2, y: 2 }); move({ x: 22, y: 12 });").Go(2000);
+        host.Run("var draws = drawing.draws, moves = 0; hand(30, 60, [1], 7, function (n) { moves++; pan(n / 7); });");
+        Assert.True(host.Is("drawing.draws - draws > moves"));
+        Assert.False(host.Is("reduced"));
+        Assert.Equal(0, host.Number("left"));
+        Assert.Equal(0, host.Go(2000).Number("world.frames.size"));
     }
 
     [Theory]
@@ -1744,5 +1757,268 @@ public sealed class ActivityHostScriptTests
     {
         var host = Rested().Run("window.grayMoonActivity.host.remember(1, 1, { intent: 'ExplicitActivity' }); host.goTo(1, 'api1');").Go(2000);
         Assert.Equal("ExplicitActivity", host.Text("window.grayMoonActivity.host.remembered(1, 1).intent"));
+    }
+
+    // The stars behind the map (activity-sky.js). `placeOfStars()`: where they are in the last picture.
+
+    private const string StarHelpers = """
+        function placeOfStars() { return [drawing.stars.x, drawing.stars.y, drawing.stars.fly].join(); }
+        function drag() { press({ x: 5, y: 690 }); move({ x: 60, y: 640 }); }
+        function drop() { release({ x: 60, y: 640 }); }
+        function kept() { var l = last(); return JSON.stringify([drawing.at, l.selection, l.playback, l.moment, l.isFollowing, l.isSoundOn, l.search]); }
+        """;
+
+    private static HostScripts UnderStars() => Rested().Run(StarHelpers);
+
+    [Fact]
+    public void The_stars_are_on_until_somebody_switches_them_off()
+    {
+        var host = UnderStars();
+
+        Assert.True(host.Is("last().isSkyOn && last().skyProblem === '' && drawing.look === true && drawing.stars.glow === 0.6 && drawing.stars.tile === 1050"));
+        Assert.False(host.Is("stored.has('graymoon.activity.v1.sky')"));
+    }
+
+    [Fact]
+    public void After_a_movement_the_stars_get_darker_and_then_nothing_is_drawn()
+    {
+        var host = UnderStars().Run("""
+            drag(); drop();
+            var movedAt = 0, restedAt = 0, brightest = 0, was = '';
+            for (var i = 0; i < 600 && !restedAt; i++) {
+                gmTurn(16);
+                if (JSON.stringify(drawing.at) !== was) { was = JSON.stringify(drawing.at); movedAt = world.now; }
+                brightest = Math.max(brightest, drawing.stars.glow);
+                if (world.frames.size === 0) restedAt = world.now;
+            }
+            """);
+
+        Assert.InRange(host.Number("brightest"), 0.8, 1);
+        Assert.InRange(host.Number("restedAt - movedAt"), 900, 1200);
+        Assert.Equal(0.6, host.Number("drawing.stars.glow"));
+        var draws = host.Number("drawing.draws");
+        host.Go(5000);
+        Assert.Equal((draws, 0d, 0d), (host.Number("drawing.draws"), host.Number("world.frames.size"), host.Number("world.timers.size")));
+    }
+
+    [Theory]
+    [InlineData("drag();")]
+    [InlineData("parts.stage.fire('wheel', { clientX: 400, clientY: 300, deltaY: -100, deltaMode: 0, target: parts.stage });")]
+    [InlineData("press({ x: 400, y: 300 }, { pointerType: 'touch' }); press({ x: 500, y: 300 }, { pointerType: 'touch', pointerId: 2 }); move({ x: 560, y: 300 }, { pointerType: 'touch', pointerId: 2 });")]
+    [InlineData("key('ArrowLeft');")]
+    [InlineData("key('+');")]
+    [InlineData("host.zoom(-1);")]
+    [InlineData("var m = middle(); mini('pointerdown', { x: m.x + 60, y: m.y });")]
+    [InlineData("host.setFollowing(true); host.goTo(1, 'api1');")]
+    [InlineData("host.goLive(); host.setFollowing(true); server.data = gmThree('g2', 9); host.load();")]
+    public void Every_movement_of_the_camera_moves_the_stars(string act)
+    {
+        var host = UnderStars().Run("host.zoom(1); host.zoom(1);").Go(5000);
+        Assert.Equal((0.6, 0d), (host.Number("drawing.stars.glow"), host.Number("world.frames.size")));
+
+        // In several runs: what the host asked the server for comes only between two of them.
+        host.Run("var before = placeOfStars(), brightest = 0, isElsewhere = false;" + act);
+        for (var part = 0; part < 40; part++)
+            host.Run("for (var i = 0; i < 10; i++) { gmTurn(16); brightest = Math.max(brightest, drawing.stars.glow); isElsewhere = isElsewhere || placeOfStars() !== before; }");
+
+        Assert.True(host.Is("isElsewhere"));
+        Assert.InRange(host.Number("brightest"), 0.75, 1);
+    }
+
+    [Fact]
+    public void The_playback_moves_no_star_while_the_camera_stands()
+    {
+        var host = new HostScripts("gmThree('g1', 40)").Open().Run(StarHelpers + "host.replay(); host.zoom(1);").Go(3000);
+        Assert.False(host.Is("last().isFollowing"));
+
+        host.Run("var skies = new Set(), steps = shown.length, draws = drawing.draws; for (var i = 0; i < 300; i++) { gmTurn(16); skies.add(placeOfStars() + ' ' + drawing.stars.glow); }");
+
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+        Assert.True(host.Is("shown.length > steps + 1 && drawing.draws > draws + 10"));
+        Assert.Equal(1, host.Number("skies.size"));
+    }
+
+    [Fact]
+    public void A_repository_that_is_dragged_moves_no_star()
+    {
+        var host = UnderStars().Run("host.setFollowing(false); host.select(2, '');").Go(3000).Run("var before = placeOfStars(), camera = JSON.stringify(drawing.at), from = gmScreen(2, ''); press(from); move({ x: from.x + 90, y: from.y + 70 });").Go();
+
+        Assert.True(host.Is("Math.hypot(gmScreen(2, '').x - from.x, gmScreen(2, '').y - from.y) > 50 && JSON.stringify(drawing.at) === camera"));
+        Assert.True(host.Is("placeOfStars() === before && drawing.stars.glow === 0.6"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_map_takes_every_press_whether_there_are_stars_or_not(bool isOn)
+    {
+        var host = UnderStars().Run($"host.setSky({(isOn ? "true" : "false")}); host.select(1, '');").Go(3000);
+        Assert.True(host.Is("last().selection !== null"));
+
+        host.Run("press({ x: 1, y: 1 }); release({ x: 1, y: 1 });").Go();
+        Assert.True(host.Is("last().selection === null"));
+        host.Run("var x = drawing.at.x; drag();").Go();
+        Assert.True(host.Is("drawing.at.x > x + 40"));
+    }
+
+    [Fact]
+    public void The_button_changes_the_look_of_the_map_that_is_there_and_nothing_else()
+    {
+        var host = UnderStars().Run("host.select(1, ''); host.setSound(true); host.zoom(1);").Go(5000).Run("var before = kept(); host.setSky(false);").Go();
+
+        Assert.True(host.Is("kept() === before && !last().isSkyOn && drawing.look === false && drawing.stars === null"));
+        Assert.Equal("0", host.Text("stored.get('graymoon.activity.v1.sky')"));
+        host.Run("host.setSky(true);").Go();
+        Assert.True(host.Is("kept() === before && last().isSkyOn && drawing.look === true && drawing.stars.glow === 0.6"));
+        Assert.Equal([1, 0, 2, 0], host.Get<int[]>("[drawing.made, drawing.ended, drawing.changed, world.frames.size]"));
+    }
+
+    [Fact]
+    public void Stars_that_are_switched_off_while_they_get_darker_ask_for_no_more_frames()
+    {
+        var host = UnderStars().Run("drag(); drop();").Go(64);
+        host.Run("for (var i = 0, was = ''; i < 200 && was !== JSON.stringify(drawing.at); i++) { was = JSON.stringify(drawing.at); gmTurn(16); }");
+        Assert.True(host.Is("drawing.stars.glow > 0.7 && world.frames.size === 1"));
+
+        host.Run("host.setSky(false);").Go(48);
+        Assert.True(host.Is("drawing.stars === null && world.frames.size === 0"));
+    }
+
+    [Fact]
+    public void Before_the_first_picture_the_choice_is_the_look_the_map_begins_with()
+    {
+        var host = new HostScripts().Run("gmMount(); host.setSky(false);").Go(400);
+
+        Assert.True(host.Is("last().phase === 'open' && drawing.looks.length === 1 && drawing.look === false && drawing.changed === 0 && drawing.stars === null"));
+    }
+
+    [Fact]
+    public void While_the_map_failed_the_button_is_only_the_choice()
+    {
+        var host = UnderStars().Run("drawing.fails = true; host.fit();").Go().Run("drawing.fails = false; var draws = drawing.draws; host.setSky(false);").Go(1000);
+
+        Assert.Equal("The GPU is gone. 1 false", host.Text("last().rendererError + ' ' + drawing.made + ' ' + last().isSkyOn"));
+        Assert.True(host.Is("drawing.draws === draws && world.frames.size === 0"));
+    }
+
+    [Fact]
+    public void When_the_stars_are_what_fails_the_map_is_back_without_them()
+    {
+        var host = UnderStars().Run("drawing.starsFail = true; host.fit();").Go();
+        Assert.Equal("The GPU is gone.", host.Text("last().rendererError"));
+        // Nothing hides it: with the stars it fails again.
+        host.Run("host.tryAgain();").Go();
+        Assert.Equal("The GPU is gone. 2", host.Text("last().rendererError + ' ' + drawing.made"));
+
+        host.Run("host.setSky(false); host.tryAgain();").Go();
+        Assert.True(host.Is("last().rendererError === null && drawing.made === 3 && drawing.look === false && drawing.stars === null"));
+    }
+
+    /// <summary>The messages of a feature that is gone and of one without repositories lie over a map that was there. Only a failure ends it.</summary>
+    [Theory]
+    [InlineData("server.change = function () { return { status: 404, body: {} }; };", "gone")]
+    [InlineData("server.data = gmData('g2', []);", "empty")]
+    public void A_message_over_the_map_leaves_its_look(string change, string phase)
+    {
+        Assert.Equal((phase, 0d), (new HostScripts().Run(change).Open().Text("last().phase"), new HostScripts().Run(change).Open().Number("drawing.made")));
+
+        var host = UnderStars().Run(change + "host.load();").Go(1000);
+        Assert.Equal(phase, host.Text("last().phase"));
+        Assert.Equal([1, 0, 0], host.Get<int[]>("[drawing.made, drawing.ended, drawing.changed]"));
+        Assert.True(host.Is("drawing.look === true"));
+    }
+
+    private const string LessDetail = "No stars while the map draws less detail.", NotKept = "This browser does not keep the choice.";
+
+    [Fact]
+    public void With_less_detail_there_are_no_stars_and_the_button_says_why()
+    {
+        var host = AfterALoad();
+        Assert.True(host.Is("less && drawing.stars === null && drawing.look === true && last().isSkyOn"));
+        Assert.Equal(LessDetail, host.Text("last().skyProblem"));
+
+        // Off is off, without a reason.
+        Assert.Equal("", host.Run("host.setSky(false); play(0.2, 60, [1]);").Text("last().skyProblem"));
+        // What is wrong with the picture is said first, then that the browser does not keep the choice.
+        host.Run("var setItem = window.localStorage.setItem; window.localStorage.setItem = function () { throw new Error('full'); }; host.setSky(true); play(0.2, 60, [1]);");
+        Assert.Equal(LessDetail, host.Text("last().skyProblem"));
+
+        host.Run("play(90, 60, [1]);");
+        Assert.True(host.Is("!less && drawing.stars !== null && drawing.look === true"));
+        Assert.Equal(NotKept, host.Text("last().skyProblem"));
+    }
+
+    [Fact]
+    public void Pictures_in_which_only_the_stars_get_darker_say_nothing_of_the_machine()
+    {
+        // The camera moves for one frame, and all that comes after it is late.
+        var host = Watched().Run("host.pause(); host.setFollowing(false);").Go(4000).Run("var late = 0; for (var i = 0; i < 60; i++) { host.zoom(i % 2 ? 1 : -1); for (var j = 0; j < 40; j++) gmTurn(16); var at = JSON.stringify(drawing.at); while (world.frames.size) { gmTurn(60); if (JSON.stringify(drawing.at) === at) late++; } }");
+
+        Assert.True(host.Is("late > 400"));
+        Assert.False(host.Is("reduced"));
+    }
+
+    [Fact]
+    public void The_detail_comes_back_as_soon_as_without_stars()
+    {
+        // The same movements: the hand moves the map all the time.
+        static HostScripts Run(bool isOn) => Watched().Run($"host.setSky({(isOn ? "true" : "false")}); host.pause();").Go(4000)
+            .Run("screenTime = world.now; press({ x: 12, y: 12 }); for (var n = 0; n < 6000 && changes.length < 2; n++) { if (n % 600 === 599) { release({ x: 22, y: 12 }); for (var i = 0; i < 60; i++) gmTurn(16); press({ x: 12, y: 12 }); screenTime = world.now; } move({ x: 22 + n % 40, y: 12 }); var each = n < 500 ? [1, 3, 2, 3][n % 4] : 1; screenTime = Math.max(screenTime, world.now - 20) + each * 1000 / 60; gmTurn(screenTime + 0.2 - world.now, screenTime); }");
+
+        var with = Run(true);
+        Assert.Equal(2, with.Number("changes.length"));
+        Assert.Equal(Run(false).Text("JSON.stringify(changes)"), with.Text("JSON.stringify(changes)"));
+    }
+
+    [Fact]
+    public void With_reduced_motion_the_stars_stand_still_also_when_it_changes_while_the_map_is_open()
+    {
+        const string Watch = "var skies = new Set(), brightest = 0; drag(); for (var i = 0; i < 100; i++) { gmTurn(16); skies.add(placeOfStars() + ' ' + drawing.stars.glow); brightest = Math.max(brightest, drawing.stars.glow); } drop();";
+        var host = new HostScripts().Run("motion.matches = true;").Open().Go(6000).Run(StarHelpers + "var camera = JSON.stringify(drawing.at);" + Watch);
+        Assert.True(host.Is("JSON.stringify(drawing.at) !== camera && skies.size === 1 && drawing.stars.glow === 0.6"));
+
+        host.Run("motion.matches = false; motion.fire('change');").Go().Run(Watch);
+        Assert.True(host.Is("skies.size > 5 && brightest > 0.7"));
+
+        // In the middle of it.
+        host.Run("drag(); gmTurn(16); var before = placeOfStars(); motion.matches = true; motion.fire('change');").Go(32);
+        Assert.True(host.Is("placeOfStars() === before && drawing.stars.glow === 0.6"));
+    }
+
+    [Theory]
+    [InlineData("page.hidden = true; page.fire('visibilitychange');", "page.hidden = false; page.fire('visibilitychange');")]
+    public void Nothing_gets_darker_after_the_map_was_out_of_sight(string hide, string show)
+    {
+        var host = UnderStars().Run("drag(); drop();").Go(200);
+        Assert.True(host.Is("drawing.stars.glow > 0.7"));
+
+        host.Run(hide).Go(500);
+        Assert.Equal(0, host.Number("world.frames.size"));
+        host.Run("var before = placeOfStars(), brightest = 0;" + show + "for (var i = 0; i < 5; i++) { gmTurn(16); brightest = Math.max(brightest, drawing.stars.glow); }");
+        Assert.True(host.Is("brightest === 0.6 && placeOfStars() === before && world.frames.size === 0"));
+    }
+
+    [Fact]
+    public void A_choice_that_the_browser_does_not_keep_holds_for_the_next_map_of_the_page()
+    {
+        var host = UnderStars().Run("var setItem = window.localStorage.setItem; window.localStorage.setItem = function () { throw new Error('full'); }; host.setSky(false);").Go();
+        Assert.Equal(NotKept, host.Text("last().skyProblem"));
+
+        host.Run("host.dispose(); server.data.manifest.contextId = 2; gmMount(2);").Go(1000);
+        Assert.True(host.Is("!last().isSkyOn && drawing.look === false"));
+        Assert.Equal(NotKept, host.Text("last().skyProblem"));
+
+        host.Run("window.localStorage.setItem = setItem; host.setSky(true);").Go();
+        Assert.True(host.Is("last().isSkyOn && last().skyProblem === '' && stored.get('graymoon.activity.v1.sky') === '1'"));
+    }
+
+    [Fact]
+    public void Another_map_begins_with_the_stored_choice_and_one_that_is_open_keeps_its_own()
+    {
+        var host = UnderStars().Run("stored.set('graymoon.activity.v1.sky', '0'); host.zoom(1);").Go(2000);
+        Assert.True(host.Is("last().isSkyOn && drawing.look === true"));
+
+        host.Run("host.dispose(); server.data.manifest.contextId = 2; gmMount(2);").Go(1000);
+        Assert.True(host.Is("!last().isSkyOn && drawing.look === false && drawing.stars === null"));
     }
 }

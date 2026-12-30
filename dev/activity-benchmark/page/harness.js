@@ -41,7 +41,7 @@
         scene.width = innerWidth; scene.height = innerHeight;
         var readToken = function (name) { return style.getPropertyValue(name); };
         var renderer = shipped();
-        renderer.init(stage, activity.renderer.theme(readToken), function () {}); // a lost graphics card is an error of the run and not drawn again
+        renderer.init(stage, activity.renderer.theme(readToken, { stars: true }), function () {}); // a lost graphics card is an error of the run and not drawn again
         renderer.resize(innerWidth, innerHeight, devicePixelRatio);
         view = { model: model, layout: layout, scene: scene, renderer: renderer, camera: null, manifest: manifest };
         view.camera = overview();
@@ -55,7 +55,7 @@
 
     /** The renderer of the App with what the trace needs: when it painted, which graphics card it has, and whether its context was lost (probe.js counts that for the page). */
     function shipped() {
-        var real = activity.renderer.create(), endWatch;
+        var real = activity.renderer.create(), sky = activity.sky.create(), endWatch;
         var renderer = {
             name: 'webgl', painted: 0, info: {}, resize: real.resize,
             init: function (container, theme, askForFrame) {
@@ -64,7 +64,7 @@
                 renderer.info = probe.contextOf(gl);
                 endWatch = probe.watchContext(canvas, gl);
             },
-            draw: function (list, transform, serial) { renderer.wantsMore = real.draw(list, transform) === true; if (!renderer.wantsMore) renderer.painted = serial; },
+            draw: function (list, transform, serial) { activity.sky.step(sky, transform, innerWidth, innerHeight, performance.now(), false); renderer.wantsMore = real.draw(list, transform, sky) === true; if (!renderer.wantsMore) renderer.painted = serial; },
             dispose: function () { endWatch(); real.dispose(); } // before: the renderer gives its context back by losing it
         };
         return renderer;
