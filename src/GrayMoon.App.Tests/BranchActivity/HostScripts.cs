@@ -15,6 +15,7 @@ internal sealed class HostScripts
         Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-state.js")));
         Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-sound.js")));
         Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-fade.js")));
+        Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-sky.js")));
         Scripts.Run(Page);
         Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-host.js")));
         Scripts.Run($"server.data = {data};");
@@ -147,11 +148,12 @@ internal sealed class HostScripts
             frames.forEach(function (f) { f[1](stamp === undefined ? world.now : stamp); });
         }
 
-        var drawing = { made: 0, ended: 0, draws: 0, list: null, sizes: [], at: null, tokens: '', unready: 0 };
+        // look: whether the renderer has the look with stars, looks: each one that was asked for. stars: a copy of the sky in the last picture.
+        var drawing = { made: 0, ended: 0, draws: 0, list: null, sizes: [], at: null, tokens: '', unready: 0, look: null, looks: [], changed: 0, stars: null, starsFail: false };
         window.grayMoonActivity.renderer = {
-            theme: function (read) { drawing.tokens = read('--bg-primary'); return {}; },
-            create: function () { drawing.made++; return { init: function (c, theme, ask) { drawing.ask = ask; c.replaceChildren(gmElement('canvas')); }, resize: function (w, h, d) { drawing.sizes.push([w, h, d]); },
-                draw: function (list, t) { if (drawing.fails) throw new Error('The GPU is gone.'); drawing.draws++; drawing.list = list; drawing.at = t; if (drawing.unready > 0) { drawing.unready--; return true; } }, dispose: function () { drawing.ended++; } }; }
+            theme: function (read, choice) { drawing.tokens = read('--bg-primary'); drawing.looks.push(choice.stars); return { stars: choice.stars }; },
+            create: function () { drawing.made++; return { setLook: function (theme) { drawing.look = theme.stars; drawing.changed++; }, init: function (c, theme, ask) { drawing.ask = ask; drawing.look = theme.stars; c.replaceChildren(gmElement('canvas')); }, resize: function (w, h, d) { drawing.sizes.push([w, h, d]); },
+                draw: function (list, t, stars) { if (drawing.fails || drawing.starsFail && stars) throw new Error('The GPU is gone.'); drawing.stars = stars && Object.assign({}, stars); drawing.draws++; drawing.list = list; drawing.at = t; if (drawing.unready > 0) { drawing.unready--; return true; } }, dispose: function () { drawing.ended++; } }; }
         };
 
         // Three repositories with `count` commits each, one after the other in time.

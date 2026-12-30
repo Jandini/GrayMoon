@@ -629,6 +629,186 @@ public sealed class ActivityRendererScriptTests
         Assert.Single(Directory.GetFiles(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity"), "activity-renderer*"));
     }
 
+    // The stars. `night` is the look with them, and `sky` a sky as that of activity-sky.js.
+
+    private const string Night = """
+        function readToken(name) { if (!(name in tokens)) throw new Error('no ' + name); return tokens[name]; }
+        var night = R.theme(readToken, { stars: true }), sky = { x: 0.25, y: 0.5, fly: 0.125, glow: 0.6, tile: 315 };
+        """;
+
+    private static ActivityScripts OpenAtNight() => Create().Run(Night + "var r = R.create(), list = gmList(), at = { x: 5, y: 6, k: 2 }; r.init(stage, night, ask); r.resize(300, 200, 1.5);");
+
+    private static double[] Color(string hex) => [.. new[] { 1, 3, 5 }.Select(i => Convert.ToInt32(hex.Substring(i, 2), 16) / 255d)];
+
+    [Fact]
+    public void Without_the_choice_the_look_is_the_usual_one_and_reads_nothing_of_the_sky()
+    {
+        var scripts = Create().Run(Night + "var read = []; function noting(name) { read.push(name); return readToken(name); } var looks = [R.theme(noting), R.theme(noting, { stars: false }), R.theme(noting, {})].map(function (l) { return JSON.stringify(l); });");
+
+        Assert.True(scripts.Is("looks[0] === looks[1] && looks[1] === looks[2] && JSON.parse(looks[0]).stars === null"));
+        Assert.True(scripts.Is("read.length > 0 && !read.some(function (n) { return n.indexOf('--activity-') === 0; })"));
+    }
+
+    [Fact]
+    public void The_look_with_stars_has_the_background_the_areas_and_the_stars_of_its_own()
+    {
+        var scripts = Create().Run(Night);
+
+        Assert.Equal([.. Color("#05070c"), 1], scripts.Get<double[]>("night.background"));
+        Assert.True(scripts.Is("night.nodes.slice(30, 37).every(function (n) { return n.fill.join() === " + $"[{string.Join(", ", Color("#0d111a").Select(c => c.ToString("R", System.Globalization.CultureInfo.InvariantCulture)))}, 0.32]" + ".join(); })"));
+        Assert.True(scripts.Is("theme.nodes.slice(30, 37).every(function (n) { return n.fill[3] === 0.6; })"));
+        Assert.Equal([.. Color("#c7d9ff"), 1], scripts.Get<double[]>("night.stars.cool"));
+        Assert.Equal([.. Color("#ffdebd"), 1], scripts.Get<double[]>("night.stars.warm"));
+    }
+
+    /// <summary>The buffers and the texts on the card are of the first look, and they stay with the second one.</summary>
+    [Fact]
+    public void The_two_looks_differ_in_colors_only()
+    {
+        var scripts = Create().Run(Night + """
+            var differ = new Set();
+            function isColor(v) { return Array.isArray(v) && v.length === 4 && v.every(function (n) { return typeof n === 'number'; }); }
+            function compare(a, b, name) {
+                if (JSON.stringify(a) === JSON.stringify(b)) return;
+                if (isColor(a) && isColor(b) || name === 'stars') { differ.add(name); return; }
+                if (typeof a !== 'object' || typeof b !== 'object' || Object.keys(a).join() !== Object.keys(b).join()) { differ.add('!' + name); return; }
+                Object.keys(a).forEach(function (k) { compare(a[k], b[k], /^\d+$/.test(k) ? name : name + '.' + k); });
+            }
+            Object.keys(theme).forEach(function (k) { compare(theme[k], night[k], k); });
+            """);
+
+        Assert.Equal(["background", "firstPlate", "letters.looks.fill", "nodes.fill", "nodes.stroke", "plate", "stars"], scripts.Get<string[]>("Array.from(differ).sort()"));
+    }
+
+    [Fact]
+    public void What_has_a_share_of_the_background_gets_it_from_the_night_and_every_other_color_stays()
+    {
+        var scripts = Create().Run(Night + """
+            function rgb(name) { var v = parseInt(tokens[name].slice(1), 16); return [v >> 16, (v >> 8) & 255, v & 255]; }
+            function same(color, a, b, share, alpha) { return color.every(function (c, i) { return Math.abs(c - (i === 3 ? alpha === undefined ? 1 : alpha : (a[i] + (b[i] - a[i]) * share) / 255)) < 1e-9; }); }
+            var back = rgb('--activity-sky-back'), card = rgb('--activity-sky-card'), text = rgb('--text-primary'), quiet = rgb('--text-secondary'), n = night.nodes;
+            var changes = [quiet, rgb('--success'), rgb('--warning'), rgb('--error'), quiet, quiet];
+            function kinds(act) { return [0, 1, 2, 3, 4, 5].every(function (i) { return act(i, changes[i]); }); }
+            """);
+
+        Assert.True(scripts.Is("same(n[0].fill, back, text, 0.5) && same(n[37].fill, back, text, 0.64)")); // a repository, and the one of the shown commit
+        Assert.True(scripts.Is("kinds(function (i, c) { return same(n[6 + i].fill, card, c, i ? 0.42 : 0); })")); // folders
+        Assert.True(scripts.Is("kinds(function (i, c) { return same(n[12 + i].fill, back, c, i === 3 ? 0.2 : 1) && same(n[12 + i].stroke, back, c, 1); })")); // dots without a letter
+        Assert.True(scripts.Is("kinds(function (i, c) { return same(n[18 + i].fill, back, c, 0.55); })")); // a mark for several files
+        Assert.True(scripts.Is("kinds(function (i, c) { var l = night.letters.looks[i]; return same(l.fill, back, c, c === quiet ? 0 : 0.12) && same(l.color, back, c, 1) && same(l.stroke, back, c, 1); })")); // dots with a letter
+        Assert.True(scripts.Is("same(night.plate, back, back, 0, 0.72) && same(night.firstPlate, back, back, 0, 0.92)"));
+        // What has no share of it: the lines of the areas, files that are live, renamed or in conflict, the rings, the arrows, the names, the glow.
+        Assert.True(scripts.Is("['renamed', 'conflict', 'rings', 'pulses', 'edges', 'labels', 'heat', 'strengths'].every(function (k) { return JSON.stringify(theme[k]) === JSON.stringify(night[k]); })"));
+        Assert.True(scripts.Is("JSON.stringify(theme.nodes.slice(24, 30)) === JSON.stringify(n.slice(24, 30)) && theme.nodes.slice(30, 37).every(function (a, i) { return a.stroke.join() === n[30 + i].stroke.join(); })"));
+    }
+
+    [Fact]
+    public void Every_name_is_at_least_as_easy_to_read_at_night()
+    {
+        var scripts = Create().Run(Night + """
+            function light(c) { return [0.2126, 0.7152, 0.0722].reduce(function (sum, share, i) { return sum + share * (c[i] <= 0.03928 ? c[i] / 12.92 : Math.pow((c[i] + 0.055) / 1.055, 2.4)); }, 0); }
+            function contrast(a, b) { var x = light(a), y = light(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+            """);
+
+        Assert.True(scripts.Is("night.labels.length === 4 && night.labels.every(function (l, i) { return contrast(l.color, night.background) >= contrast(theme.labels[i].color, theme.background); })"));
+    }
+
+    [Fact]
+    public void Another_look_changes_colors_on_the_card_and_makes_nothing_new()
+    {
+        var scripts = Open().Run(Night + "r.draw(list, at); gl.uploads.length = gl.draws.length = 0; r.draw(list, at); var was = { uploads: gl.uploads.length, made: JSON.stringify(gl.made), sources: gl.sources.length, shapes: gl.shapes.length, textures: gl.textures, letters: gl.letterUploads, draws: JSON.stringify(gl.draws), fill: gl.uniforms.uFill.join(), written: written.length }; gl.uploads.length = gl.draws.length = 0; r.setLook(night);");
+
+        Assert.Equal(Color("#05070c").Select(c => Math.Round(c, 5)), scripts.Get<double[]>("gl.uniforms.uBack").Select(c => Math.Round(c, 5)));
+        Assert.True(scripts.Is("gl.uniforms.uFill.join() !== was.fill"));
+        // The names are in the next picture, and nothing is sent again for them.
+        Assert.False(scripts.Is("r.draw(list, at)"));
+        Assert.True(scripts.Is("JSON.stringify(gl.draws) === was.draws && gl.uploads.length === was.uploads"));
+        Assert.True(scripts.Is("JSON.stringify(gl.made) === was.made && gl.sources.length === was.sources && gl.shapes.length === was.shapes && gl.textures === was.textures && gl.letterUploads === was.letters && written.length === was.written && stage.children.length === 1"));
+
+        scripts.Run("r.setLook(theme);");
+        Assert.True(scripts.Is("gl.uniforms.uFill.join() === was.fill"));
+    }
+
+    [Theory]
+    [InlineData("night", "null")] // less detail
+    [InlineData("night", "undefined")]
+    [InlineData("theme", "sky")]
+    public void Without_a_sky_or_without_its_look_there_is_nothing_of_the_stars(string look, string stars)
+    {
+        var scripts = Open().Run(Night + $"r.setLook({look}); r.draw(list, at, {stars});");
+
+        Assert.Equal([0, 4, 7, 7], scripts.Get<int[]>("[gl.points.length, gl.made.program, gl.draws.length, gl.uploads.length]"));
+        Assert.True(scripts.Is("gl.calls.every(function (c) { return c === 'ONE ONE_MINUS_SRC_ALPHA'; })"));
+    }
+
+    [Fact]
+    public void The_stars_are_one_call_behind_everything_and_only_add_light()
+    {
+        var scripts = OpenAtNight().Run("r.draw(list, at, sky); r.draw(list, at, sky);");
+
+        Assert.Equal([2, 5], scripts.Get<int[]>("[gl.points.length, gl.made.program]")); // the program is made once
+        Assert.Equal("POINTS 0 2200 ONE ONE", scripts.Text("[gl.points[0].kind, gl.points[0].first, gl.points[0].count, gl.points[0].blending].join(' ')"));
+        Assert.Equal(["points", .. Enumerable.Repeat("ONE ONE_MINUS_SRC_ALPHA", 7)], scripts.Get<string[]>("gl.calls.slice(0, 8)"));
+        // In device pixels, as the canvas.
+        Assert.True(scripts.Is("(function (u) { return u.uSize.join() === '450,300' && u.uDpr === 1.5 && u.uTile === 315 * 1.5 && u.uPan.join() === '0.25,0.5' && u.uFly === 0.125 && u.uGlow === 0.6; })(gl.points[0].uniforms)"));
+        Assert.Equal(Color("#c7d9ff"), scripts.Get<double[]>("gl.points[0].uniforms.uCool"));
+        Assert.Equal(Color("#ffdebd"), scripts.Get<double[]>("gl.points[0].uniforms.uWarm"));
+    }
+
+    [Fact]
+    public void The_stars_have_the_same_places_every_time_and_fill_the_tile()
+    {
+        const string Stars = "gl.shapes.filter(function (s) { return s.length === 8800; })";
+        var scripts = OpenAtNight().Run("r.draw(list, at, sky); r.dispose(); r = R.create(); r.init(stage, night, ask); r.resize(300, 200, 1.5); r.draw(list, at, sky);");
+
+        Assert.True(scripts.Is($"{Stars}.length === 2 && {Stars}[0].join() === {Stars}[1].join() && {Stars}[0].every(function (v) {{ return v >= 0 && v <= 1; }})"));
+        // Each of the four numbers is spread evenly: a tenth of the stars in each tenth.
+        Assert.True(scripts.Is($"[0, 1, 2, 3].every(function (part) {{ var tenths = Array(10).fill(0); {Stars}[0].forEach(function (v, i) {{ if (i % 4 === part) tenths[Math.min(9, Math.floor(v * 10))]++; }}); return tenths.every(function (n) {{ return n > 160 && n < 280; }}); }})"));
+    }
+
+    [Fact]
+    public void A_star_is_small_and_dark_at_both_ends_of_the_depth()
+    {
+        var shader = OpenAtNight().Run("r.draw(list, at, sky);").Text("gl.sources.join('\\n')");
+
+        Assert.Contains("gl_PointSize = (2.8 + 1.8 * size) * uDpr;", shader, StringComparison.Ordinal); // 4.6 pixels at most
+        Assert.Contains("smoothstep(0.0, 0.25, z) * (1.0 - smoothstep(0.8, 1.0, z)) * uGlow", shader, StringComparison.Ordinal);
+        Assert.Contains("(0.30 + 0.45 * size)", shader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Whether_names_are_missing_does_not_depend_on_the_stars()
+    {
+        foreach (var slow in new[] { 0, 50 })
+            Assert.True(Create().Run(Night + $"slow = {slow}; var told = [null, sky].map(function (s) {{ var r = R.create(); r.init(stage, night, ask); r.resize(300, 200, 1.5); return [r.draw(gmList(), {{ x: 5, y: 6, k: 2 }}, s), r.draw(gmList(), {{ x: 5, y: 6, k: 2 }}, s)].join(); }});").Is("told[0] === told[1]"));
+    }
+
+    [Fact]
+    public void A_look_that_is_set_while_the_card_is_away_is_there_when_it_comes_back()
+    {
+        var scripts = Open().Run(Night + "r.draw(list, at); var canvas = stage.children[0]; canvas.fire('webglcontextlost', { preventDefault: function () {} }); gl.draws.length = 0; var back = gl.uniforms.uBack.join(); r.setLook(night); r.draw(list, at, sky);");
+        Assert.True(scripts.Is("gl.draws.length === 0 && gl.points.length === 0 && gl.uniforms.uBack.join() === back"));
+
+        scripts.Run("canvas.fire('webglcontextrestored', {}); r.draw(list, at, sky);");
+        Assert.Equal([1, 7], scripts.Get<int[]>("[gl.points.length, gl.draws.length]"));
+        Assert.True(scripts.Is("gl.uniforms.uBack.join() !== back"));
+
+        // Also when the stars were there before: their program went with the card.
+        scripts.Run("var made = gl.made.program; canvas.fire('webglcontextlost', { preventDefault: function () {} }); canvas.fire('webglcontextrestored', {}); r.draw(list, at, sky);");
+        Assert.Equal([2, 5], scripts.Get<int[]>("[gl.points.length, gl.made.program - made]"));
+    }
+
+    [Fact]
+    public void Stars_that_the_card_does_not_take_are_an_error_and_a_map_without_them_is_not()
+    {
+        const string Try = "(function () { try { r.draw(list, at, sky); return ''; } catch (e) { return e.message; } })()";
+        var scripts = OpenAtNight().Run("r.draw(list, at, null); gl.compiles = false;");
+
+        Assert.Contains("shader", scripts.Text(Try), StringComparison.Ordinal);
+        scripts.Run("gl.draws.length = 0; r.draw(list, at, null);");
+        Assert.Equal(7, scripts.Number("gl.draws.length"));
+    }
+
     private const string Page = """
         var clock = 1000, slow = 0, listeners = 0, written = [], letters = [], capital = 70, asked = 0, timers = new Map();
         function ask() { asked++; }
@@ -637,7 +817,7 @@ public sealed class ActivityRendererScriptTests
         function pass(ms) { clock += ms; Array.from(timers).forEach(function (t) { if (t[1].at <= clock && timers.delete(t[0])) t[1].act(); }); }
         window.performance = { now: function () { return clock; } };
         function counts() { return { program: 0, texture: 0, buffer: 0, vertexArray: 0, shader: 0 }; }
-        var gl = { offered: true, compiles: true, largest: 16384, released: 0, sources: [], uploads: [], uniforms: {}, views: [], draws: [], textures: 0, unit: 'TEXTURE0', alignment: 4, letters: null, letterUploads: 0, shapes: [], heights: [], copied: [], made: counts(), deleted: counts() };
+        var gl = { offered: true, compiles: true, largest: 16384, released: 0, sources: [], uploads: [], uniforms: {}, views: [], draws: [], textures: 0, unit: 'TEXTURE0', alignment: 4, letters: null, letterUploads: 0, shapes: [], points: [], calls: [], blending: null, heights: [], copied: [], made: counts(), deleted: counts() };
         // Every other name is a constant or a call that does nothing.
         var card = new Proxy({
             createProgram: function () { gl.made.program++; return {}; }, createTexture: function () { gl.made.texture++; return { cells: [] }; }, deleteTexture: function () { gl.deleted.texture++; },
@@ -648,11 +828,13 @@ public sealed class ActivityRendererScriptTests
             getShaderInfoLog: function () { return 'log'; }, getUniformLocation: function (p, name) { return name; }, getParameter: function () { return gl.largest; },
             getExtension: function (name) { return name === 'WEBGL_lose_context' ? { loseContext: function () { gl.released++; } } : null; },
             uniform3fv: function (at, values) { gl.uniforms[at] = Array.from(values); }, uniform4fv: function (at, values) { gl.uniforms[at] = Array.from(values); },
+            uniform2f: function (at, x, y) { gl.uniforms[at] = [x, y]; }, blendFunc: function (from, to) { gl.blending = from + ' ' + to; },
+            drawArrays: function (kind, first, count) { gl.calls.push('points'); gl.points.push({ kind: kind, first: first, count: count, blending: gl.blending, uniforms: Object.assign({}, gl.uniforms) }); },
             uniform4f: function (at, x, y, z, w) { gl.uniforms[at] = [x, y, z, w]; }, uniform1f: function (at, x) { gl.uniforms[at] = x; },
-            uniform3f: function (at, x, y, z) { if (at === 'uView') gl.views.push([x, y, z]); },
+            uniform3f: function (at, x, y, z) { gl.uniforms[at] = [x, y, z]; if (at === 'uView') gl.views.push([x, y, z]); },
             bufferData: function (t, data, usage) { if (usage === 'DYNAMIC_DRAW') gl.uploads.push(Array.from(data)); else gl.shapes.push(Array.from(data)); },
             texImage2D: function (t, level, format, width, height, border, kind, type, data) { if (gl.unit === 'TEXTURE1') { gl.letterUploads++; gl.letters = { width: width, height: height, alignment: gl.alignment, data: Array.from(data) }; } else gl.heights.push(height); }, texSubImage2D: function (t, level, x, y, width, height, format, type, image) { gl.textures++; image.cells.forEach(function (c) { gl.bound.cells.push({ text: c.text, x: x + c.x, y: y }); }); },
-            copyTexSubImage2D: function (t, level, x, y, fromX, fromY, width, height) { gl.copied.push(height); gl.from.cells.forEach(function (c) { if (c.x >= fromX && c.x < fromX + width && c.y >= fromY && c.y < fromY + height) gl.bound.cells.push({ text: c.text, x: x + c.x - fromX, y: y + c.y - fromY }); }); }, drawArraysInstanced: function (t, first, corners, count) { gl.draws.push([corners, count]); }
+            copyTexSubImage2D: function (t, level, x, y, fromX, fromY, width, height) { gl.copied.push(height); gl.from.cells.forEach(function (c) { if (c.x >= fromX && c.x < fromX + width && c.y >= fromY && c.y < fromY + height) gl.bound.cells.push({ text: c.text, x: x + c.x - fromX, y: y + c.y - fromY }); }); }, drawArraysInstanced: function (t, first, corners, count) { gl.calls.push(gl.blending); gl.draws.push([corners, count]); }
         }, { get: function (target, name) { return name in target ? target[name] : /^[A-Z_0-9]+$/.test(String(name)) ? name : function () {}; } });
         /** A block for each letter: one pixel narrower than its size, two lower, and not where the text begins. */
         function gmInk(cells, width, height) {

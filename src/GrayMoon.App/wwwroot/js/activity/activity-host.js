@@ -2,11 +2,12 @@
 // .NET what the page has to show. Everything it decides is decided by the pure modules beside it, which have to be loaded before `mount` is called.
 //
 // The renderer is registered, not known here. One file sets
-//   activity.renderer = { create(), theme(readToken) }
-//   create()          a new { init(container, theme, askForFrame), resize(width, height, dpr), draw(drawList, transform), dispose() }
-//   theme(readToken)  whatever init takes; readToken('--name') is the value of a CSS variable of the page
+//   activity.renderer = { create(), theme(readToken, choice) }
+//   create()                  a new { init(container, theme, askForFrame), resize(width, height, dpr), setLook(theme), draw(drawList, transform, stars), dispose() }
+//   theme(readToken, choice)  whatever init and setLook take; readToken('--name') is the value of a CSS variable of the page. `choice` is { stars }: whether the map has stars behind it
 // `draw` returns true when something is still missing in the picture and it wants to be called again in the next frame. When it
-// has something to show or to report while the map is at rest, it calls `askForFrame()`.
+// has something to show or to report while the map is at rest, it calls `askForFrame()`. `stars` is the sky of activity-sky.js, or null for a picture without
+// stars. The renderer does not know why: they are switched off, or there is less detail. After the camera the stars need some frames to get darker, and only the host asks for those.
 // `container` is empty, positioned and belongs to the renderer until `dispose`. Without a registered renderer, or when one fails, the map is not drawn and
 // the report says why (`rendererError`); the outline and the details go on.
 //
@@ -69,6 +70,7 @@
     /** As BranchActivityText.Count. */
 
     let machine = null; // what the maps of this visit of the page know about its speed
+    let unkeptSky = null; // whether there are stars, when the browser did not keep that choice; null when it did. Every map that opens in this page goes on with it
 
     /**
      * last: the time of the frame before. least, before: the shortest gap, now and when the last two seconds ended. frames, since: the gaps of these two
@@ -81,7 +83,7 @@
     }
 
     function mount(root, options) {
-        const M = activity.model, L = activity.layout, S = activity.scene, C = activity.camera, P = activity.playback, State = activity.state, Sound = activity.sound;
+        const M = activity.model, L = activity.layout, S = activity.scene, C = activity.camera, P = activity.playback, State = activity.state, Sound = activity.sound, Sky = activity.sky;
         const page = root.ownerDocument, base = 'api/workspaces/' + options.workspaceId + '/contexts/' + options.contextId + '/activity/';
         const parts = {};
         ['stage', 'canvas', 'author', 'minimap', 'map', 'window', 'progress', 'progressText'].forEach(function (name) { parts[name] = root.querySelector('[data-activity="' + name + '"]'); });
@@ -140,6 +142,8 @@
         const camera = C.create({ reducedMotion: motion.matches });
         // Settings chooses the theme. This map keeps the one it begins with.
         const sound = Sound.create({ isOn: State.hasSound(storage), tuning: Sound.tuningOf(Sound.themeOf(State.soundThemeOf(storage))), changed: note });
+        const sky = Sky.create();
+        let isSkyOn = unkeptSky ?? State.hasSky(storage), shownSky = false; // the choice, and the one that the renderer has the look of
         const heard = []; // what the playback answered and the sound does not know yet: { model, result, status, now, isSilent }. Empty while the sound is off
         let madeUp = null, stateBefore = ''; // the data that was made up for: what it brings in Live was not made just now. The state of the playback a tick ago
         let firstCommits = null; // the data with the first commits of a branch, made while the map was open: at the first visit they are played as a story, and are heard as what they are
@@ -211,11 +215,18 @@
                 overview: isOpen && state.inspectorOpen ? describeAll() : null,
                 search: describeSearch(),
                 isSoundOn: sound.isOn, soundProblem: Sound.problemOf(sound),
+                isSkyOn: isSkyOn, skyProblem: problemOfSky(),
                 outlineVersion: isOpen ? [model.generation, position, model.nodeCount, outline.version, keyOfCommit()].join('/') : '', outlineCommit: isOpen ? keyOfCommit() : '',
                 hasUncommitted: hasUncommitted(), opensChanges: opensChanges(),
                 canNextFile: isOpen && walked(M.canWalk, 1), canPreviousFile: isOpen && walked(M.canWalk, -1),
                 outlineFollow: isOpen && (trail.isOn || trail.isChosen) && trail.row >= 0 && listOfOutline() ? { number: trail.number, row: trail.row, isCommits: trail.isCommits, isSelection: trail.isChosen } : null
             };
+        }
+
+        /** What the button cannot show by itself; '' when there is nothing. */
+        function problemOfSky() {
+            if (isSkyOn && watch.isReduced) return 'No stars while the map draws less detail.';
+            return unkeptSky === null ? '' : 'This browser does not keep the choice.';
         }
 
         function commitRow(step) {
@@ -1192,12 +1203,16 @@
             if (rendererError) return;
             try {
                 if (!renderer) startRenderer();
+                else if (shownSky !== isSkyOn) { renderer.setLook(lookOfMap()); shownSky = isSkyOn; }
                 if (dpr !== window.devicePixelRatio || !size.isGiven) {
                     dpr = window.devicePixelRatio;
                     size.isGiven = true;
                     renderer.resize(size.width, size.height, dpr);
                 }
-                mustDraw = renderer.draw(scene.list, t) === true;
+                const hasStars = isSkyOn && !watch.isReduced;
+                let isDimming = false;
+                if (hasStars) isDimming = Sky.step(sky, t, size.width, size.height, clock(), motion.matches); else Sky.rest(sky);
+                mustDraw = renderer.draw(scene.list, t, hasStars ? sky : null) === true || isDimming;
             } catch (e) {
                 window.console.error('Branch Activity cannot draw the map.', e);
                 rendererError = e.message || 'Unknown error';
@@ -1209,9 +1224,14 @@
         function startRenderer() {
             const kind = activity.renderer;
             if (!kind || typeof kind.create !== 'function' || typeof kind.theme !== 'function') throw new Error('No renderer is loaded.');
-            const style = window.getComputedStyle(root);
             renderer = kind.create();
-            renderer.init(parts.canvas, kind.theme(function (name) { return style.getPropertyValue(name).trim(); }), wake);
+            renderer.init(parts.canvas, lookOfMap(), wake);
+            shownSky = isSkyOn;
+        }
+
+        function lookOfMap() {
+            const style = window.getComputedStyle(root);
+            return activity.renderer.theme(function (name) { return style.getPropertyValue(name).trim(); }, { stars: isSkyOn });
         }
 
         function stopRenderer() {
@@ -1284,6 +1304,7 @@
             watch.calm = watch.sinceBack = 0;
             S.set(scene, { reducedDetail: isReduced });
             mustDraw = true;
+            note(); // the button of the stars says why there are none
         }
 
         /** True for a frame without work: the time to the next one shows how fast the screen is now. They are single ones between others, so nothing stops. */
@@ -2269,6 +2290,7 @@
             if (frameRequest) window.cancelAnimationFrame(frameRequest);
             frameRequest = 0;
             restWatch();
+            Sky.rest(sky); // nobody saw the movement, so nothing gets darker after it
             saveNow();
             Sound.setVisible(sound, false);
             hear(); // no frame does it now, and the end of a drag is a part of it
@@ -2307,6 +2329,14 @@
                 Sound.setOn(sound, on, playback);
                 if (on) hearStory();
                 note(); // `changed` does not say that it waits for the browser
+            },
+            /** The stars. Also a choice of the browser. After a failure of the map it is only the choice: "Try again" draws. */
+            setSky: function (on) {
+                unkeptSky = State.keepSky(storage, on) ? null : on;
+                isSkyOn = on;
+                Sky.rest(sky);
+                note();
+                wake();
             },
             /** The start of the branch, and nothing plays. */
             first: function () { travel(function () { P.pause(playback); P.seek(playback, 0); }); },

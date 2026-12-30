@@ -59,8 +59,8 @@ function machine() {
     };
 }
 
-/** The renderer is the file of the App. HARNESS is everything a run uses besides it; the style sheet of the App counts too. */
-const RENDERER = join(WWWROOT, 'js/activity/activity-renderer.js'), HARNESS = [HERE, join(WWWROOT, 'app.css')];
+/** The renderer is the file of the App. HARNESS is everything a run uses besides it; the style sheet and the stars of the App count too. */
+const RENDERER = join(WWWROOT, 'js/activity/activity-renderer.js'), HARNESS = [HERE, join(WWWROOT, 'app.css'), join(WWWROOT, 'js/activity/activity-sky.js')];
 const hashOf = files => files.reduce((h, f) => h.update(readFileSync(f)), createHash('sha256')).digest('hex');
 
 function sources() {

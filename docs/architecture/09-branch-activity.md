@@ -33,7 +33,7 @@ BranchActivityBridge (per circuit)  ->  BranchActivityView  ->  activity-host.js
 
 - The bridge tells the page when something of the open context changed. The page tells the host, and the host reads again. The data itself goes from the App to the browser over HTTP, not over the circuit.
 - The host asks for at most 4 pieces at a time. A piece of another generation ends the read and it starts again, at most 5 times. A damaged piece ends the load: the new data is dropped and the map says so; a map that was already shown stays.
-- `activity-model.js`, `activity-layout.js`, `activity-scene.js`, `activity-camera.js`, `activity-playback.js`, `activity-sound.js` and `activity-fade.js` touch no page element. `activity-host.js` connects them, the outline and the panel, in one frame loop that draws only when something changed.
+- `activity-model.js`, `activity-layout.js`, `activity-scene.js`, `activity-camera.js`, `activity-playback.js`, `activity-sound.js`, `activity-fade.js` and `activity-sky.js` touch no page element. `activity-host.js` connects them, the outline and the panel, in one frame loop that draws only when something changed.
 - To .NET the host reports single events only, one at a time, and the shown moment at most every 500 ms.
 - While the whole view is out of sight nothing is drawn and playback does not go on.
 - On a first load the map waits for the histories that are being read, says "Loading commits...", and opens by itself when each repository has an answer. Any answer counts, for the bar too: read, failed, a merge in progress, no checkout, and not read because the Worker is away or the monitoring is paused. The host reads the manifest again after each batch of events. The bar is the share of the repositories, and the text has no numbers: a history comes as a whole, so a count would stand still at 0 until the first one is there. The bar does not go back while the page waits. The bar for loading and arranging, gray too, takes its place. While nobody reads, there is a text and no bar. The bridge reports each of them as a change of the history, also when no commit came with it.
@@ -195,6 +195,17 @@ The speaker, the button on the map before "Details and outline", which is the la
 
 The values are data: `TUNING` is what all themes have in common, and each theme in `PRESETS` replaces some of them. Its value `mode` names the notes in `MODES`. The theme Blade is in a minor mode, and only there does a larger commit sound as a pad that bends into its note, with a drum at the largest commit and a hum of the flight. No voice of another theme changes its pitch.
 
+## Sky
+
+**Sky**, the button on the map before **Sound**, switches the stars behind the map on and off. They are on until the person switches them off. The choice is for the browser (`graymoon.activity.v1.sky`, `1` or `0`), not for a context; every other value and a storage that cannot be read count as on. When the browser does not keep it, the choice holds for the maps that open later in the same page, and the title of the button says so. A map that is open does not take over a choice made in another tab.
+
+- With the stars the background is `#05070c` and the area of a repository is `#0d111a` with 32% opacity. Every color with a share of one of the two gets it from there: folders, repositories, the marks for several files, the dots with a letter and the plates of the names are darker. Fonts, sizes, widths and all other colors are the same. The four colors are the `--activity-` variables in `app.css`; without the stars nothing reads them.
+- `activity-sky.js` knows where the stars are and how bright they are, from the camera of each frame that the host draws. They go the other way than the map, the farthest 10.4% of its way and the nearest 55%; one doubling of the zoom takes them through 20% of the depth. A drag of a repository, a ring, the playback with a still camera and a new size of the map area move none of them.
+- At rest they have 60% of their light, during a movement and for 200 ms after it all of it. About 1.1 s after the last movement they are back at rest, and only the host asks for the frames until then. At rest no frame is drawn. When the map goes out of sight they are at rest at once.
+- The renderer draws them behind everything else, as one draw call of 2200 points whose light is added to the background. Their places are the same every time. They are not in the scene, so a press on a star is a press on the empty map. Their program is made when it is needed for the first time.
+- A press on the button changes colors only (`setLook`): the graphics context, the buffers and the prepared names stay, so nothing goes for a moment. While the map cannot be drawn it changes the choice only, and "Try again" begins with it. When the stars are what fails, the map says so as for every other failure; without them it draws again.
+- With less detail on a slow machine there are no stars, the dark background stays, and the title of the button says why. They come back with the detail. With reduced motion they stand still at 60%.
+
 ## Dimming, letters and colors
 
 With "Branch to here", the default, and outside of Live, while the camera follows, the shown commit is lit: the other files of a repository that has something lit are weaker (0.7) and other repositories weaker again (0.55). These stay at full strength: the lit files, search matches, what the pointer is on, the selection with everything in it, and the repositories that have a dependency with the selected one.
@@ -248,13 +259,13 @@ In the circuit, per Workspace and context (`WorkspaceGitChangesSelectionMemory`,
 
 In the browser, under `graymoon.activity.v1.{workspaceId}.{contextId}` with an index (`activity-state.js`): the chosen view, the moment, Live and playing, following, speed, "This commit" or "Branch to here", camera, panel choices, the folders that are open in the outline, those closed with "This commit", the selection, the layout with its pins, and the last seen commit of each repository. Of the speed the number is stored: a stored value that is not 1, 2, 4 or 8, for example 0.5, opens as 1, and the next save stores 1. A state is at most 262,144 characters, for at most 30 contexts. Expansions, pins, places and last seen commits are each at most 2000; a repository has at most 200 earlier pins and 400 kept places. A state that is too large drops, in this order: expansions; the basis of repositories, one at a time (such a repository is arranged anew at its place); pins of folders and files; pins of repositories; places; last seen commits. A state from before 2026-12-27 can also have `expanded`, the folders whose untouched files the map showed: it is not read and goes with the next save, so the version of the state is the same. A selection or a pin on such a file finds nothing and changes nothing. Two tabs are merged setting by setting. Lists of uncommitted files are not stored.
 
-The other browser keys of the page are listed in `03-data-model-and-persistence.md`.
+The sound, its theme and the stars are choices of the browser and not of a context. The other browser keys of the page are listed in `03-data-model-and-persistence.md`.
 
 ## Renderer and benchmark
 
-`activity-renderer.js` draws with WebGL 2 and no library, in instanced draw calls. It prepares text over several frames and builds itself again after a lost context. When the map cannot be drawn, the outline and the details go on, with "Try again". A slow machine gets fewer details.
+`activity-renderer.js` draws with WebGL 2 and no library, in instanced draw calls. It prepares text over several frames and builds itself again after a lost context. When the map cannot be drawn, the outline and the details go on, with "Try again". A slow machine gets fewer details and no stars. `theme` makes the look from the CSS variables, with or without the stars, and `setLook` changes it while the map is there.
 
-`dev/activity-benchmark` measures the drawing; its `README.md` says how to run it. `node run.mjs --out <folder>` measures the renderer on a generated graph in a visible Edge window. WebGL 2 was chosen over two other techniques measured with it on 2026-12-25: Canvas 2D missed the limits of the large map L, and Cytoscape missed those of both M and L. `node live.mjs --out <folder>` runs the map of the App with all its modules against a server that answers its reads, without .NET, SignalR or the Worker: following and free camera over 10 repositories that change twice a second, and the pointer. It measures the time of pictures, that nothing is drawn after the last change, and the growth of the heap. `ActivityBenchmarkSceneTests` holds the stand-in scene of the benchmark equal to `activity-scene.js`.
+`dev/activity-benchmark` measures the drawing; its `README.md` says how to run it. `node run.mjs --out <folder>` measures the renderer on a generated graph, with the stars on, in a visible Edge window. WebGL 2 was chosen over two other techniques measured with it on 2026-12-25: Canvas 2D missed the limits of the large map L, and Cytoscape missed those of both M and L. `node live.mjs --out <folder>` runs the map of the App with all its modules against a server that answers its reads, without .NET, SignalR or the Worker: following and free camera over 10 repositories that change twice a second, and the pointer. It measures the time of pictures, that nothing is drawn after the last change, and the growth of the heap. `ActivityBenchmarkSceneTests` holds the stand-in scene of the benchmark equal to `activity-scene.js`.
 
 Measured on 2026-12-26 (GrayMoon `064eb8b9`, WebGL 2, Edge, 3840x2160 at 29 Hz, Intel UHD):
 
@@ -264,7 +275,7 @@ M    up to 18.5 ms (limit 25)    35.3 ms           2.8-3.4%
 L    up to 18.9 ms (limit 33)    35.0 ms (lim 100) 1.5-1.6%
 ```
 
-While idle no frame was drawn. An empty page takes 18.4 ms on this screen, so the times show that the map keeps up with this screen, not how fast it could be. WebView2, a 60 Hz screen and VDI were not measured.
+These numbers are from before the map had stars. While idle no frame was drawn. An empty page takes 18.4 ms on this screen, so the times show that the map keeps up with this screen, not how fast it could be. WebView2, a 60 Hz screen and VDI were not measured.
 
 While following, memory stayed level in runs of up to 150 cycles. Two lists of the drawing double once when more than 8,192 circles are shown (about 0.46 MB together) and stay at that size.
 

@@ -291,4 +291,16 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("background: var(--text-secondary);", FileTreeLookTests.Rule(css, ".branch-activity__progress-bar"), StringComparison.Ordinal);
         Assert.DoesNotContain("data-reading", css, StringComparison.Ordinal);
     }
+
+    /// <summary>The renderer reads them, and it takes nothing but #rrggbb. The preview and everything else around the map keep the colors of the theme.</summary>
+    [Fact]
+    public void The_colors_of_the_sky_are_plain_variables_that_only_the_map_uses()
+    {
+        var app = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "app.css"));
+
+        Assert.Equal(["--activity-sky-back #05070c", "--activity-sky-card #0d111a", "--activity-star-cool #c7d9ff", "--activity-star-warm #ffdebd"],
+            Regex.Matches(app, "(--activity-[a-z-]+):\\s*(#[0-9a-f]{6});").Select(m => $"{m.Groups[1].Value} {m.Groups[2].Value}"));
+        Assert.DoesNotContain("var(--activity-", app, StringComparison.Ordinal);
+        Assert.DoesNotContain("--activity-", Css, StringComparison.Ordinal);
+    }
 }

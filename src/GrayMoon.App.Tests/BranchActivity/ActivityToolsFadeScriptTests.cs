@@ -351,4 +351,16 @@ public sealed class ActivityToolsFadeScriptTests
         Assert.Equal((true, "open", false), (host.Is("parts.stage === stage"), host.Text("last().phase"), host.Is("isFaded()")));
         Assert.True(host.Go(3000).Is("isFaded()"));
     }
+
+    // STR-4.9.
+
+    [Fact]
+    public void The_button_of_the_stars_neither_shows_the_tools_nor_hides_them()
+    {
+        var host = Faded().Run("host.setSky(false);").Go(500);
+        Assert.True(host.Is("isFaded()"));
+
+        host.Run("moves(); host.setSky(true);");
+        FadesFromNow(host);
+    }
 }

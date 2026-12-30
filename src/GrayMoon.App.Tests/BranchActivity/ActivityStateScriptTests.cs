@@ -163,6 +163,36 @@ public sealed class ActivityStateScriptTests
     }
 
     [Fact]
+    public void The_stars_are_on_until_they_were_switched_off_for_the_whole_browser()
+    {
+        var scripts = Scripts().Run("""
+            var storage = gmStorage(), told = [T.hasSky(storage)];
+            told.push(T.keepSky(storage, false), T.hasSky(function () { return storage; }));
+            for (var c = 1; c <= 31; c++) T.save(T.open(storage, 1, c), gmFull(), c); // the oldest context goes, the choice stays
+            told.push(T.hasSky(storage), T.open(storage, 1, 31).problem === null);
+            told.push(T.keepSky(storage, true), T.hasSky(storage));
+            storage.setItem(T.PREFIX + 'sky', 'false'); told.push(T.hasSky(storage)); // only '0' is off
+            """);
+
+        Assert.Equal([true, true, false, false, true, true, true, true], scripts.Get<bool[]>("told"));
+        Assert.DoesNotContain("sky", scripts.Text("storage.getItem(T.PREFIX + 'index')"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("undefined")]
+    [InlineData("function () { throw new Error('blocked'); }")]
+    [InlineData("{ getItem: function () { throw new Error('blocked'); }, setItem: function () { throw new Error('blocked'); } }")]
+    [InlineData("gmStorage(0)")]
+    public void Without_a_storage_the_stars_are_on_and_it_says_that_it_does_not_remember(string source)
+    {
+        var scripts = Scripts().Run($"var source = {source}, kept = T.keepSky(source, false);");
+
+        Assert.False(scripts.Is("kept"));
+        Assert.True(scripts.Is("T.hasSky(source)"));
+    }
+
+    [Fact]
     public void A_state_that_did_not_change_is_not_written_again()
     {
         var scripts = Scripts().Run("""

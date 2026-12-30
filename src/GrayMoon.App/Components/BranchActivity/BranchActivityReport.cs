@@ -79,6 +79,12 @@ public sealed record BranchActivityReport
     /// <summary>Why nothing is heard although it is on, or empty.</summary>
     public string SoundProblem { get; init; } = "";
 
+    /// <summary>The stars behind the map. On until the person switches them off.</summary>
+    public bool IsSkyOn { get; init; } = true;
+
+    /// <summary>Why there are no stars although they are on, or that the browser does not keep the choice. Empty when there is nothing to say.</summary>
+    public string SkyProblem { get; init; } = "";
+
     /// <summary>The commit that was applied last; null before the first one.</summary>
     public BranchActivityCommit? Moment { get; init; }
 
