@@ -609,17 +609,8 @@ public sealed class WorkspacePullRequestService(
         if (!result.Success)
             return result;
 
-        if (feature is { } featureId)
-        {
-            if (await pullRequestRepository.UpsertContextAsync(featureId.Value, link.WorkspaceRepositoryId, MergedNow(prNumber), cancellationToken))
-                await NotifyAsync(workspaceId, featureId.Value);
-            await RefreshForContextAsync(workspaceId, featureId, [repositoryId], force: true, cancellationToken);
-            return result;
-        }
-
-        await PersistMergedAsync(workspaceId, link.WorkspaceRepositoryId, prNumber, cancellationToken);
-        _cache.TryRemove((repositoryId, link.BranchName ?? string.Empty), out _);
-        await RefreshPullRequestsAsync(workspaceId, [repositoryId], force: true, cancellationToken: cancellationToken);
+        await PersistMergedAsync(workspaceId, feature, link.WorkspaceRepositoryId, prNumber, cancellationToken);
+        await RefreshForContextAsync(workspaceId, feature, [repositoryId], force: true, cancellationToken);
         return result;
     }
 
@@ -733,9 +724,11 @@ public sealed class WorkspacePullRequestService(
         int workspaceId,
         IReadOnlyList<MergePullRequestRequest> requests,
         IProgress<MergePullRequestProgress>? progress,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        WorkspaceFeatureContextId? contextId = null)
     {
         if (requests.Count == 0) return Array.Empty<MergePullRequestResult>();
+        var feature = await FeatureContextOrNullAsync(workspaceId, contextId, cancellationToken);
 
         var repositoryIds = requests.Select(r => r.RepositoryId).Distinct().ToList();
         List<WorkspaceRepositoryLink> links;
@@ -760,7 +753,7 @@ public sealed class WorkspacePullRequestService(
             await semaphore.WaitAsync(cancellationToken);
             try
             {
-                var result = await MergeOneAsync(request, linkByRepoId, cancellationToken);
+                var result = await MergeOneAsync(request, linkByRepoId, feature, cancellationToken);
 
                 var completedCount = Interlocked.Increment(ref completed);
                 var failedCount = result.Success ? Volatile.Read(ref failed) : Interlocked.Increment(ref failed);
@@ -785,14 +778,7 @@ public sealed class WorkspacePullRequestService(
         var results = await Task.WhenAll(tasks);
 
         var successfulRepoIds = results.Where(r => r.Success).Select(r => r.RepositoryId).Distinct().ToList();
-        foreach (var repoId in successfulRepoIds)
-        {
-            if (linkByRepoId.TryGetValue(repoId, out var link))
-                _cache.TryRemove((repoId, link.BranchName ?? string.Empty), out _);
-        }
-
-        if (successfulRepoIds.Count > 0)
-            await RefreshPullRequestsAsync(workspaceId, successfulRepoIds, force: true, cancellationToken: cancellationToken);
+        await RefreshForContextAsync(workspaceId, feature, successfulRepoIds, force: true, cancellationToken);
 
         return results;
     }
@@ -800,6 +786,7 @@ public sealed class WorkspacePullRequestService(
     private async Task<MergePullRequestResult> MergeOneAsync(
         MergePullRequestRequest request,
         IReadOnlyDictionary<int, WorkspaceRepositoryLink> linkByRepoId,
+        WorkspaceFeatureContextId? feature,
         CancellationToken cancellationToken)
     {
         if (!linkByRepoId.TryGetValue(request.RepositoryId, out var link) || link.Repository == null)
@@ -816,7 +803,7 @@ public sealed class WorkspacePullRequestService(
             link.Repository, link.Repository.Connector, request.PrNumber, method, request.ExpectedHeadSha, cancellationToken);
 
         if (result.Success)
-            await PersistMergedAsync(link.WorkspaceId, link.WorkspaceRepositoryId, request.PrNumber, cancellationToken);
+            await PersistMergedAsync(link.WorkspaceId, feature, link.WorkspaceRepositoryId, request.PrNumber, cancellationToken);
 
         return new MergePullRequestResult
         {
@@ -848,12 +835,21 @@ public sealed class WorkspacePullRequestService(
 
     /// <summary>
     /// Writes merged/closed locally before the post-merge GitHub refresh so a list-by-head miss (GitHub already
-    /// deleted the branch) still has a PR number to fall back on.
+    /// deleted the branch) still has a PR number to fall back on. <paramref name="feature"/>: the Feature's own row, never
+    /// the Workspace's row of the main checkouts; null for the main checkouts.
     /// </summary>
-    private async Task PersistMergedAsync(int workspaceId, int workspaceRepositoryId, int prNumber, CancellationToken cancellationToken)
+    private async Task PersistMergedAsync(
+        int workspaceId, WorkspaceFeatureContextId? feature, int workspaceRepositoryId, int prNumber, CancellationToken cancellationToken)
     {
-        if (await pullRequestRepository.UpsertAsync(workspaceRepositoryId, MergedNow(prNumber), cancellationToken))
+        if (feature is { } featureId)
+        {
+            if (await pullRequestRepository.UpsertContextAsync(featureId.Value, workspaceRepositoryId, MergedNow(prNumber), cancellationToken))
+                await NotifyAsync(workspaceId, featureId.Value);
+        }
+        else if (await pullRequestRepository.UpsertAsync(workspaceRepositoryId, MergedNow(prNumber), cancellationToken))
+        {
             await NotifyWorkspaceContextAsync(workspaceId, cancellationToken);
+        }
     }
 
     private static PullRequestInfo MergedNow(int prNumber) => new()

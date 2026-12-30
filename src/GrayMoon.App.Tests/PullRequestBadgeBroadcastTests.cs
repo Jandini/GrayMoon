@@ -94,6 +94,45 @@ public sealed class PullRequestBadgeBroadcastTests
     }
 
     /// <summary>
+    /// Regression: a bulk merge (Merge PRs...) in a Feature wrote "merged" into the Workspace's rows of the main
+    /// checkouts, so the Feature's badges kept showing open pull requests until the page's next poll. GitHub does not
+    /// answer the read after the merge here: the merge itself stores "merged".
+    /// </summary>
+    [Fact]
+    public async Task A_bulk_merge_in_a_feature_is_stored_in_the_feature_rows_and_never_in_the_main_checkouts_row()
+    {
+        var provider = new FakeGitProvider { Down = true };
+        await using var ctx = await SyncStateTestContext.CreateAsync(
+            userToken: "token",
+            configureServices: services =>
+            {
+                services.AddScoped<IGitProviderResolver>(_ => new FakeGitProviderResolver(provider));
+                services.AddSingleton(new HttpClient(new MergingGitHub()));
+            });
+        var feature = await SeedFeatureAsync(ctx);
+
+        await using var scope = ctx.CreateScope();
+        var operations = new WorkspacePullRequestOperations(
+            new OpeningPullRequestService(),
+            scope.ServiceProvider.GetRequiredService<WorkspacePullRequestService>(),
+            scope.ServiceProvider.GetRequiredService<IWorkspaceRepositoryOperationPolicy>(),
+            NullLogger<WorkspacePullRequestOperations>.Instance);
+        var results = await operations.MergeManyAsync(
+            ctx.WorkspaceId,
+            [new MergePullRequestRequest { RepositoryId = ctx.RepositoryId, PrNumber = 10, Method = MergeMethod.Squash }],
+            progress: null,
+            CancellationToken.None,
+            feature);
+
+        Assert.True(Assert.Single(results).Success);
+        var row = await ReadFeatureRowAsync(ctx, feature);
+        Assert.Equal(10, row?.PullRequestNumber);
+        Assert.NotNull(row?.MergedAt);
+        Assert.Null(await ctx.ReadPullRequestAsync());
+        Assert.Equal([(ctx.WorkspaceId, feature.Value)], Changes(ctx));
+    }
+
+    /// <summary>
     /// Regression (2026-12-23, pull request 659): the open Repositories page had asked GitHub before the pull request
     /// existed. Its next poll ticks reused that answer and wrote it over the row the create had stored, so
     /// <c>gm_merge</c> found no pull request ("NeedsPullRequest", then "659 -> none").
@@ -281,6 +320,7 @@ public sealed class PullRequestBadgeBroadcastTests
         private readonly List<string> _branches = [];
 
         public PullRequestInfo? Answer { get; set; }
+        public bool Down { get; set; }
         public ConnectorType ConnectorType => ConnectorType.GitHub;
 
         public IReadOnlyList<string> Branches
@@ -297,6 +337,8 @@ public sealed class PullRequestBadgeBroadcastTests
         {
             lock (_lock)
                 _branches.Add(branch);
+            if (Down)
+                return Task.FromException<PullRequestInfo?>(new HttpRequestException("GitHub is down."));
             return Task.FromResult(Answer is { } pr ? new PullRequestInfo { Number = pr.Number, State = pr.State, MergedAt = pr.MergedAt } : null);
         }
 
