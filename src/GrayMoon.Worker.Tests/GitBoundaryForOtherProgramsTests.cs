@@ -133,6 +133,9 @@ public sealed class GitBoundaryForOtherProgramsTests
     [Fact]
     public async Task The_stand_in_for_codegraph_starts_while_its_script_is_still_open_for_writing()
     {
+        if (OperatingSystem.IsWindows())
+            return; // Windows starts the script itself and refuses one that is open for writing; "Text file busy" is Linux's.
+
         using var scenario = Create();
         var done = Path.Combine(scenario.Root, "codegraph-ran");
         var codeGraph = WriteCodeGraph(scenario.Root, done);
