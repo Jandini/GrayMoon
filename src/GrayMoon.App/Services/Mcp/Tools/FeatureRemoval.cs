@@ -81,16 +81,22 @@ internal static class FeatureRemoval
         return risks;
     }
 
-    public static OperationOutcomeReport ToReport(OperationResult result, RemoveFeaturePlan plan)
+    public static OperationOutcomeReport ToReport(OperationResult result)
     {
-        var names = plan.Repositories.ToDictionary(r => r.WorkspaceRepositoryId, r => r.RepositoryName);
-        var targets = (result.RepoErrors ?? new Dictionary<int, string>())
-            .Select(e => new OperationTargetResult(names.GetValueOrDefault(e.Key, $"repository {e.Key}"), OperationOutcomeStatus.Failed, e.Value))
+        // What a removal did is in its outcome: one target per repository, with a step for each thing it was to remove.
+        var targets = (result.Outcome?.Targets ?? [])
+            .Where(t => t.Status is not (OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.NoOp or OperationOutcomeStatus.Skipped))
+            .Select(t => new OperationTargetResult(t.Target.Name, t.Status, Describe(t)))
             .ToList();
         if (!result.Success)
             return new OperationOutcomeReport(OperationOutcomeStatus.Failed, result.Error ?? "The removal did not complete.", targets);
-        if (result.Outcome?.Status is OperationOutcomeStatus.Partial || targets.Count > 0)
+        if (targets.Count > 0)
             return new OperationOutcomeReport(OperationOutcomeStatus.Partial, "The Feature was removed in part; what git kept is listed.", targets);
         return new OperationOutcomeReport(OperationOutcomeStatus.Succeeded, "The Feature was removed.", targets);
     }
+
+    private static string Describe(OperationTargetOutcome target) =>
+        string.Join(" ", target.Steps
+            .Where(s => s.Status is not (OperationOutcomeStatus.Succeeded or OperationOutcomeStatus.NoOp or OperationOutcomeStatus.Skipped))
+            .Select(s => s.Message ?? $"{s.Step}: {s.ReasonCode}."));
 }
