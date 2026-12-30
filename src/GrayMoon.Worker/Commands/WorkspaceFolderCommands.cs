@@ -1,5 +1,4 @@
 using System.Text;
-using GrayMoon.Common.Git;
 using GrayMoon.Common.Manifest;
 using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Jobs.Requests;
@@ -60,7 +59,7 @@ public sealed class InspectWorkspaceFolderCommand(IGitRepositoryReader reader)
     public async Task<InspectWorkspaceFolderResponse> ExecuteAsync(InspectWorkspaceFolderRequest request, CancellationToken cancellationToken = default)
     {
         var workspaceName = request.WorkspaceName ?? throw new ArgumentException("workspaceName required");
-        if (RepositoryFolderName.GetRejection(workspaceName) is { } rejection)
+        if (WorkerRepositoryPaths.GetRepositoryNameRejection(workspaceName) is { } rejection)
             throw new ArgumentException(rejection.Replace("Repository name", "Folder name"));
 
         var path = WorkerRepositoryPaths.GetWorkspacePath(request.WorkspaceRoot!, workspaceName);

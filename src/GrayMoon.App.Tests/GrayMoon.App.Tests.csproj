@@ -29,6 +29,9 @@
          without a reference to the Worker, whose settings files would replace those of the App in the output folder. -->
     <Compile Include="..\GrayMoon.Worker\Services\GitChanges\GitHistoryParser.cs" Link="BranchActivity\Worker\GitHistoryParser.cs" />
     <Compile Include="..\GrayMoon.Worker\Services\GitRefArgument.cs" Link="BranchActivity\Worker\GitRefArgument.cs" />
+    <!-- The Worker's rule for repository names, for RepositoryFolderNameParityTests. -->
+    <Compile Include="..\GrayMoon.Worker\Services\WorkerRepositoryPaths.cs" Link="Worker\WorkerRepositoryPaths.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\KnownWorkspaceRoots.cs" Link="Worker\KnownWorkspaceRoots.cs" />
   </ItemGroup>
 
   <ItemGroup>
