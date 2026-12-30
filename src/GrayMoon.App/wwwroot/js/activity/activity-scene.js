@@ -22,6 +22,8 @@
 //   unnamed      the numbers of the repositories that are on the screen without a name, because there is no room for it: a page can list them.
 //   pulses       count, x, y, r, style (PULSE_STYLES: the net states of the model and 'renamed', as the color of the dot, or 'saved'), alpha, width (of the line, in pixels). Changes in every
 //                frame, without a new version.
+// A part of the map can go on at the left of the picture, below a panel: the reach (`resize`). The list has the marks and names there too. The picture, from 0 to the width, is
+// what a person works with: pulses, the name of the selected file and `unnamed` are about it only, and its marks and names come first where there is a limit.
 // Ids of nodes: a repository or a file has its number in the model; bubbles, areas and aggregates have negative ids.
 (function () {
     'use strict';
@@ -86,7 +88,7 @@
         list.nodes.under = 0;
         list.fade = 1;
         return {
-            list: list, model: model, layout: layout, width: 0, height: 0, built: null, named: new Map(), left: new Map(), returns: Infinity, fadedAt: Infinity, dirty: true, seen: { model: -1, layout: -1 }, live: [], told: [], leaving: [], saved: new Map(), summary: null, levels: null, looks: null, spots: new Map(), sums: new Map(), shows: new Set(), forced: new Set(), small: new Set(), places: new Map(), shortNames: null, names: createNames(), chosen: null,
+            list: list, model: model, layout: layout, width: 0, height: 0, reach: 0, built: null, named: new Map(), left: new Map(), returns: Infinity, fadedAt: Infinity, dirty: true, seen: { model: -1, layout: -1 }, live: [], told: [], leaving: [], saved: new Map(), summary: null, levels: null, looks: null, spots: new Map(), sums: new Map(), shows: new Set(), forced: new Set(), small: new Set(), places: new Map(), shortNames: null, names: createNames(), chosen: null,
             state: { selected: -1, matches: [], step: -1, showAllDependencies: false, pending: new Map(), reducedDetail: false, isPlaying: false, lit: [], isAlone: false, hovered: -1, reducedMotion: false, edits: new Map(), statuses: new Map(), more: new Map(), live: null, fresh: new Set(), freshSteps: [], covered: [] }
         };
     }
@@ -130,10 +132,13 @@
         scene.dirty = true;
     }
 
-    function resize(scene, width, height) {
-        if (scene.width === width && scene.height === height) return;
+    /** `reach`: { left }, how many pixels the map goes on at the left of the picture. Without it the map ends with the picture. */
+    function resize(scene, width, height, reach) {
+        const left = reach ? reach.left : 0;
+        if (scene.width === width && scene.height === height && scene.reach === left) return;
         scene.width = width;
         scene.height = height;
+        scene.reach = left;
         scene.dirty = true;
     }
 
@@ -348,8 +353,9 @@
 
     function build(scene, transform, now) {
         const model = scene.model, layout = scene.layout, list = scene.list, state = scene.state, k = transform.k, rules = activity.model, places = activity.layout;
+        const pictureLeft = (-transform.x - scene.width * MARGIN) / k; // where the view begins without the reach
         const view = {
-            left: (-transform.x - scene.width * MARGIN) / k, right: (-transform.x + scene.width * (1 + MARGIN)) / k,
+            left: (-transform.x - scene.reach - scene.width * MARGIN) / k, right: (-transform.x + scene.width * (1 + MARGIN)) / k,
             top: (-transform.y - scene.height * MARGIN) / k, bottom: (-transform.y + scene.height * (1 + MARGIN)) / k, k: k
         };
         const nodes = list.nodes, edges = list.edges, summary = summarize(scene);
@@ -412,12 +418,20 @@
             });
         });
         // Every file is a dot where that can be read. When it would be too many, the folders with the most files show sums instead.
-        const withFiles = new Set(), space = (view.right - view.left) * (view.bottom - view.top);
-        if (places.FILE_R * k >= (state.reducedDetail ? 1.5 : 1) * MIN_FILE_PX) {
-            let left = state.reducedDetail ? MAX_FILES / 2 : MAX_FILES;
-            inView.map(function (n) { const b = layout.bubbles[n]; return { bubble: b, dots: Math.min(b.files.length, b.files.length * space / (Math.PI * b.r * b.r)) }; })
+        const withFiles = new Set(), space = (view.right - pictureLeft) * (view.bottom - view.top);
+        /** Bubbles with few dots in the view go first. Returns how many of the `most` dots nobody got. */
+        function give(bubbles, most) {
+            let left = most, rest = most;
+            bubbles.map(function (n) { const b = layout.bubbles[n]; return { bubble: b, dots: Math.min(b.files.length, b.files.length * space / (Math.PI * b.r * b.r)) }; })
                 .sort(function (a, b) { return a.dots - b.dots; })
-                .forEach(function (v) { left -= v.dots; if (left >= 0 && places.FILE_R * v.bubble.scale * k >= MIN_CROWDED_PX) withFiles.add(v.bubble); });
+                .forEach(function (v) { left -= v.dots; if (left >= 0 && places.FILE_R * v.bubble.scale * k >= MIN_CROWDED_PX) { withFiles.add(v.bubble); rest -= v.dots; } });
+            return rest;
+        }
+        if (places.FILE_R * k >= (state.reducedDetail ? 1.5 : 1) * MIN_FILE_PX) {
+            // The picture has the dots that it has without a reach. What only the reach shows gets some of the rest.
+            const isInReach = function (n) { const b = layout.bubbles[n]; return b.x + b.reach < pictureLeft; };
+            const rest = give(inView.filter(function (n) { return !isInReach(n); }), state.reducedDetail ? MAX_FILES / 2 : MAX_FILES);
+            give(inView.filter(isInReach), rest);
         }
         function showsFiles(b) { return withFiles.has(b); }
         scene.shows = withFiles;
@@ -732,6 +746,8 @@
      * what is active, selected or found does not wait. The names of repositories hold their places before any other is placed: one that is new goes around
      * them, and only what is active, selected or found takes the place of one when it has no other. The others get theirs when the view does not zoom.
      * Before all of them comes the selected file or folder (`chosenName`): as long as its mark is in the picture it has its name, whole and inside of it.
+     * With a reach all of this happens twice (`placeNames`): for the picture, and then for what is left of it, with what is left of the places and of the number of names. A
+     * name that goes out of the picture into the reach keeps its place.
      */
     function labels(scene, transform, now, wanted, matches, active, showsFiles) {
         const list = scene.list.labels, model = scene.model, layout = scene.layout, k = transform.k, nodes = scene.list.nodes, state = scene.state, most = state.reducedDetail ? MAX_LABELS / 2 : MAX_LABELS;
@@ -790,7 +806,7 @@
         for (let i = nodes.under; i < nodes.count; i++) { const r = model.repoOf[nodes.node[i]]; dots.set(r, (dots.get(r) || 0) + 1 + nodes.r[i] * 7 + nodes.x[i] * 13 + nodes.y[i] * 17); }
         for (let i = nodes.under; i < nodes.count; i++) {
             const r = nodes.r[i] * k * 0.85, x = nodes.x[i] * k + transform.x, y = nodes.y[i] * k + transform.y;
-            if (r >= 1.2 && x > -100 && y > -50 && x < scene.width + 100 && y < scene.height + 50) occupy({ x0: x - r, y0: y - r, x1: x + r, y1: y + r, repository: model.repoOf[nodes.node[i]], key: 'nodes ' + model.repoOf[nodes.node[i]] + ' ' + dots.get(model.repoOf[nodes.node[i]]) });
+            if (r >= 1.2 && x > -100 - scene.reach && y > -50 && x < scene.width + 100 && y < scene.height + 50) occupy({ x0: x - r, y0: y - r, x1: x + r, y1: y + r, repository: model.repoOf[nodes.node[i]], key: 'nodes ' + model.repoOf[nodes.node[i]] + ' ' + dots.get(model.repoOf[nodes.node[i]]) });
         }
 
         /** Only for what belongs to repository `r`: that many pixels nearer to its circle than to that of any other one. */
@@ -828,10 +844,10 @@
         }
         /** At the same zoom and layout this says where a label is. */
         function keyOf(id, p, style, text) { return id + ' ' + p + ' ' + style + ' ' + text; }
-        /** Null when nothing of it is on the screen. */
+        /** Null when nothing of it is in the picture or in the reach. */
         function boxOf(text, style, place) {
             const box = wholeBoxOf(text, style, place);
-            return box.x1 < 0 || box.y1 < 0 || box.x0 > scene.width || box.y0 + 1 > scene.height ? null : box;
+            return box.x1 < -scene.reach || box.y1 < 0 || box.x0 > scene.width || box.y0 + 1 > scene.height ? null : box;
         }
         function wholeBoxOf(text, style, place) {
             const half = textWidth(text, style) / 2, height = LABEL_SIZE[style] + 4, align = place[3] || 0, offset = align !== 0 ? place[2] - height / 2 : place[2] < 0 ? place[2] - height : place[2];
@@ -858,11 +874,23 @@
             const area = layout.repositories[r], x = area.x + area.cx, y = area.y + area.cy, root = layout.bubbles[layout.hub[r]];
             return [[x, y + area.r, 3], [x, y - area.r, -3], [x + area.r, y, 0, 1], [x - area.r, y, 0, -1], [root.x, root.y, Math.min(activity.layout.REPOSITORY_R * k, MAX_FILE_PX * 1.6) + 3]];
         }
+        /** Whether a place in the world is left of the picture, in the reach. Without a reach nothing is: also what is a little outside has its turn with the others. */
+        function isLeft(x) { return scene.reach > 0 && x * k + transform.x < 0; }
+        /**
+         * Whether a repository gets its name after those of the picture: the name that it has lies in the reach as a whole, or it has none and its circle does. Else it has a place in the picture or
+         * none, as without a reach: `boxes` loses the others.
+         */
+        function isAfter(r, boxes) {
+            const area = layout.repositories[r], own = boxes[before.get(r)];
+            if (own ? own.x1 < 0 : isLeft(area.x + area.cx + area.r)) return true;
+            boxes.forEach(function (b, p) { if (b && b.x1 < 0) boxes[p] = null; });
+            return false;
+        }
         /** What decides about the name of a repository, besides the zoom and the other names. */
         function describe(r) {
-            const style = r === selectedRepository ? 3 : isBright(r) ? 2 : scene.small.has(r) ? 1 : 0, places = placesOf(r), boxes = places.map(function (p) { return boxOf(scene.shortNames[r], style, p); });
+            const style = r === selectedRepository ? 3 : isBright(r) ? 2 : scene.small.has(r) ? 1 : 0, places = placesOf(r), boxes = places.map(function (p) { return boxOf(scene.shortNames[r], style, p); }), isLater = isAfter(r, boxes);
             boxes.forEach(function (b, p) { if (b) b.key = keyOf(r, p, style, scene.shortNames[r]); });
-            const one = { style: style, places: places, boxes: boxes, seen: boxes.reduce(function (sum, b, p) { return sum + (b ? 1 << p : 0); }, 0), dots: dots.get(r) || 0, was: known.get(r), isTried: false, blockers: [] };
+            const one = { style: style, places: places, boxes: boxes, seen: boxes.reduce(function (sum, b, p) { return sum + (b ? 1 << p : 0); }, 0), dots: dots.get(r) || 0, was: known.get(r), isLater: isLater, isTried: false, blockers: [] };
             if (one.was) one.was.was = null; // two times are enough
             one.isOther = !one.was || one.was.style !== style || one.was.seen !== one.seen || one.was.dots !== one.dots;
             names.known.set(r, one);
@@ -903,7 +931,7 @@
         /** Something went that was in the way of the name the last time. */
         function hasRoom(one) { return one.was.blockers.some(function (key) { return !there.has(key); }); }
         wanted.repositories.forEach(describe);
-        wanted.repositories.forEach(hold);
+        [false, true].forEach(function (isLater) { wanted.repositories.forEach(function (r) { if (names.known.get(r).isLater === isLater) hold(r); }); });
         const chosen = chosenName();
         function repository(r) {
             const area = layout.repositories[r], x = area.x + area.cx, y = area.y + area.cy, one = names.known.get(r), box = held.get(r);
@@ -915,15 +943,20 @@
             else if (one.style < 2 && (isZooming || back)) named = false;
             else if (isChosen && !one.isOther && one.was.isTried && !hasRoom(one)) { one.isTried = true; one.blockers = one.was.blockers; named = false; } // it would find none again
             else named = choose(r);
-            if (!named && left < scene.width && top < scene.height && left + size > 0 && top + size > 0) {
+            if (left < scene.width && top < scene.height && left + size > -scene.reach && top + size > 0) {
+                // Only what is in the picture is called unnamed, also when its name is in the reach as a whole.
+                const isInPicture = left + size > 0, isUnnamed = isInPicture && (!named || one.boxes[scene.named.get(r)].x1 < 0);
                 // Whether one gets its name back is decided at rest and when its time is over. Until then it is not called unnamed.
-                if (isZooming) { if (unnamed.has(r)) scene.list.unnamed.push(r); }
-                else if (back) scene.returns = Math.min(scene.returns, back);
-                else scene.list.unnamed.push(r);
+                if (isZooming) { if (isUnnamed && unnamed.has(r)) scene.list.unnamed.push(r); }
+                else if (!named && back) scene.returns = Math.min(scene.returns, back);
+                else if (isUnnamed) scene.list.unnamed.push(r);
             }
-            const pending = state.pending.get(area.id) || 0, status = state.statuses.get(area.id);
-            const about = status === 'Unknown' ? 'status unknown' : pending > 0 ? pending + (pending === 1 ? ' uncommitted change' : ' uncommitted changes') + (status === 'TooMany' ? ', too many to draw' : '') : '';
-            if (about) put(partId(layout, layout.hub[r], WHOLE), about, 1, [[x, y + area.r, 21], [x, y + area.r, 3], [x, y - area.r, -21]], r, r);
+        }
+        /** What is said about its uncommitted files. */
+        function about(r) {
+            const area = layout.repositories[r], x = area.x + area.cx, y = area.y + area.cy, pending = state.pending.get(area.id) || 0, status = state.statuses.get(area.id);
+            const text = status === 'Unknown' ? 'status unknown' : pending > 0 ? pending + (pending === 1 ? ' uncommitted change' : ' uncommitted changes') + (status === 'TooMany' ? ', too many to draw' : '') : '';
+            if (text) put(partId(layout, layout.hub[r], WHOLE), text, 1, [[x, y + area.r, 21], [x, y + area.r, 3], [x, y - area.r, -21]], r, r);
         }
         /** The number of the selected node when its name is placed here, or else -1. A repository has its name with the others. */
         function chosenName() {
@@ -958,21 +991,34 @@
         function file(f) { const away = f.r * k + 2 + (state.fresh.has(f.node) || levels.ended.has(f.node) ? FRESH_PX + 1 : 0); if (f.node !== chosen) put(f.id, displayText(model.name[f.node], 34), f.node === state.selected ? 3 : matches.has(f.node) ? 2 : 1, [[f.x, f.y, away], [f.x, f.y, -away]], -1, f.node); }
         const special = new Set(matches);
         if (state.selected >= 0) special.add(state.selected);
-        wanted.repositories.filter(function (r) { return active.has(r); }).forEach(repository);
-        wanted.files.forEach(function (f) { if (special.has(f.node)) file(f); });
-        // What was changed just now has its name as soon as it is a dot, and a while longer: until the end of the fade.
-        const isShort = k < NAMES_ZOOM, news = wanted.files.filter(function (f) { return !special.has(f.node) && (state.fresh.has(f.node) || isShort && isFading && levels.ended.has(f.node)); });
-        thereFirst(news, function (f) { return f.id; }).forEach(file);
-        thereFirst(wanted.repositories.filter(function (r) { return !active.has(r); }), function (r) { return r; }).forEach(repository);
+        const isShort = k < NAMES_ZOOM;
         wanted.folders.sort(function (a, b) { return layout.bubbles[b].r - layout.bubbles[a].r || a - b; });
-        thereFirst(wanted.folders, function (n) { return partId(layout, n, HUB); }).forEach(function (n) {
-            const b = layout.bubbles[n], bright = b.folder === state.selected ? 3 : special.has(b.folder) ? 2 : 1;
-            if (b.folder !== chosen || !b.first) put(partId(layout, n, HUB), folderText(n), bright, [[b.x, b.y + b.r, 1], [b.x, b.y - b.r, -1]], -1, b.folder);
-        });
+        placeNames(false);
+        if (scene.reach > 0) placeNames(true);
         scene.list.unnamed.sort(function (a, b) { return a - b; });
         names.unnamed = new Set(scene.list.unnamed);
-        if (!isShort) thereFirst(wanted.files, function (f) { return f.id; }).forEach(function (f) { if (!special.has(f.node) && !state.fresh.has(f.node)) file(f); });
         before.forEach(function (_, id) { if (!scene.named.has(id)) gone.set(id, now); });
+
+        /** The names of the picture, or with `isReach` those of the reach. */
+        function placeNames(isReach) {
+            const files = wanted.files.filter(function (f) { return isLeft(f.x) === isReach; }), folders = wanted.folders.filter(function (n) { return isLeft(layout.bubbles[n].x) === isReach; });
+            function both(r) {
+                const area = layout.repositories[r];
+                if (names.known.get(r).isLater === isReach) repository(r);
+                if (isLeft(area.x + area.cx) === isReach) about(r);
+            }
+            wanted.repositories.filter(function (r) { return active.has(r); }).forEach(both);
+            files.forEach(function (f) { if (special.has(f.node)) file(f); });
+            // What was changed just now has its name as soon as it is a dot, and a while longer: until the end of the fade.
+            const news = files.filter(function (f) { return !special.has(f.node) && (state.fresh.has(f.node) || isShort && isFading && levels.ended.has(f.node)); });
+            thereFirst(news, function (f) { return f.id; }).forEach(file);
+            thereFirst(wanted.repositories.filter(function (r) { return !active.has(r); }), function (r) { return r; }).forEach(both);
+            thereFirst(folders, function (n) { return partId(layout, n, HUB); }).forEach(function (n) {
+                const b = layout.bubbles[n], bright = b.folder === state.selected ? 3 : special.has(b.folder) ? 2 : 1;
+                if (b.folder !== chosen || !b.first) put(partId(layout, n, HUB), folderText(n), bright, [[b.x, b.y + b.r, 1], [b.x, b.y - b.r, -1]], -1, b.folder);
+            });
+            if (!isShort) thereFirst(files, function (f) { return f.id; }).forEach(function (f) { if (!special.has(f.node) && !state.fresh.has(f.node)) file(f); });
+        }
     }
 
     function square(v) { return v * v; }
@@ -1009,7 +1055,7 @@
         const b = scene.built;
         if (!b || scene.dirty || now >= scene.returns || now >= scene.fadedAt || scene.names.isWaiting && now >= restOf(scene) || scene.seen.model !== scene.model.revision || scene.seen.layout !== scene.layout.revision || isNameOut(scene, transform)) return true;
         const ratio = transform.k / b.k;
-        return ratio > SCALE_RATIO || ratio < 1 / SCALE_RATIO || -transform.x / transform.k < b.left || -transform.y / transform.k < b.top ||
+        return ratio > SCALE_RATIO || ratio < 1 / SCALE_RATIO || (-transform.x - scene.reach) / transform.k < b.left || -transform.y / transform.k < b.top ||
             (scene.width - transform.x) / transform.k > b.right || (scene.height - transform.y) / transform.k > b.bottom;
     }
 

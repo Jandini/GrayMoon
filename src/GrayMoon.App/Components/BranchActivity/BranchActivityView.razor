@@ -1,7 +1,10 @@
 @using GrayMoon.App.Services.BranchActivity
 @* The map of one context with its controls, details and outline. What is marked with data-activity belongs to activity-host.js: the map, the minimap,
-   the progress and the author are written there, so nothing in these elements is rendered from a value. *@
-<section class="branch-activity" aria-label="Branch Activity" @key="_mapNumber" @ref="_root">
+   the progress and the author are written there, so nothing in these elements is rendered from a value. The tools, the panel and the handle are the exception:
+   the script only reads and hears them. *@
+@* Holds the map on the full page in theatre mode. It is before the section and not in its @key: it stays when a new map replaces the old one, and two maps can have their picture in it for a moment. *@
+<div class="branch-activity-space" data-activity="pageSpace" aria-hidden="true" @ref="_pageSpace"></div>
+<section class="branch-activity @(IsExpanded ? "branch-activity--expanded" : "")" aria-label="Branch Activity" @key="_mapNumber" @ref="_root">
     @if (HasStrips)
     {
         <div class="gm-strips">
@@ -52,115 +55,119 @@
             }
         </div>
     }
-    @* The splitter of Changes (git-changes-splitter.js), with a width that Changes and the review share (data-width-of). The panel stays in the page when it is hidden: the script knows its element. *@
-    <div class="graymoon-splitter git-changes-splitter branch-activity__body @(HasPanel ? "" : "git-changes-splitter--review-expanded")" id="activity-splitter" data-workspace-id="@WorkspaceId" data-width-of="activity" data-min-width-percent="10">
-        <aside class="graymoon-splitter__left git-changes-splitter__left branch-activity-panel" aria-label="Details and outline">
-            @if (_script is not null && IsOpen && _report.IsInspectorOpen)
-            {
-                <div class="branch-activity-panel__switches">
-                    <BranchActivitySwitch Label="What the panel shows" First="Details" Second="Outline" @bind-IsSecond="_showsOutline" @bind-IsSecond:after="KeepPanelAsync" />
-                    @if (_showsOutline)
-                    {
-                        <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" @bind-IsSecond="_listsCommits" @bind-IsSecond:after="KeepPanelAsync" />
-                    }
-                    @if (_report.OpensChanges)
-                    {
-                        <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="Show the working changes (Enter)" @onclick="@(() => RunAsync("review", null, null))">Changes</button>
-                    }
-                    else
-                    {
-                        <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(_report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(_report.Moment is null)" @onclick="@(() => RunAsync("review", null, null))">Review</button>
-                    }
-                </div>
-                <div class="branch-activity-panel__content gm-thin-scrollbar">
-                    @if (_showsOutline && !_listsCommits && _report.HasUncommitted && WorkingChanges is not null)
-                    {
-                        @WorkingChanges(_report.Selection)
-                    }
-                    else if (_showsOutline)
-                    {
-                        <BranchActivityOutline Script="_script" Version="@_report.OutlineVersion" Follow="_report.OutlineFollow" ShowsCommits="_listsCommits" Commit="@_report.OutlineCommit" Search="_report.Search" />
-                    }
-                    else
-                    {
-                        @if (_report.Search is { } search)
+    @* All that is in the space. The page messages are not. *@
+    <div class="branch-activity__view">
+        <div class="branch-activity__space" data-activity="space" aria-hidden="true"></div>
+        @* The splitter of Changes (git-changes-splitter.js), with a width that Changes and the review share (data-width-of). The panel stays in the page when it is hidden: the script knows its element. *@
+        <div class="graymoon-splitter git-changes-splitter branch-activity__body @(HasPanel ? "" : "git-changes-splitter--review-expanded")" id="activity-splitter" data-workspace-id="@WorkspaceId" data-width-of="activity" data-min-width-percent="10">
+            <aside class="graymoon-splitter__left git-changes-splitter__left branch-activity-panel" data-activity="panel" aria-label="Details and outline">
+                @if (_script is not null && IsOpen && _report.IsInspectorOpen)
+                {
+                    <div class="branch-activity-panel__switches">
+                        <BranchActivitySwitch Label="What the panel shows" First="Details" Second="Outline" @bind-IsSecond="_showsOutline" @bind-IsSecond:after="KeepPanelAsync" />
+                        @if (_showsOutline)
                         {
-                            <BranchActivitySearchResults Search="search" Script="_script" ContextId="ContextId" />
+                            <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" @bind-IsSecond="_listsCommits" @bind-IsSecond:after="KeepPanelAsync" />
                         }
-                        <BranchActivityInspector Report="_report" Script="_script" Monitoring="_status?.Monitoring" OnRefresh="id => RefreshAsync(id)" />
-                    }
-                    @if (_report.StorageProblem is not null)
-                    {
-                        <p class="branch-activity-panel__quiet">This browser does not keep the position and the layout for the next visit.</p>
-                    }
-                    @if (_report.ForgottenPins > 0)
-                    {
-                        <p class="branch-activity-panel__quiet">Too many things were moved by hand. The ones moved longest ago went back: @_report.ForgottenPins.</p>
-                    }
+                        @if (_report.OpensChanges)
+                        {
+                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="Show the working changes (Enter)" @onclick="@(() => RunAsync("review", null, null))">Changes</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(_report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(_report.Moment is null)" @onclick="@(() => RunAsync("review", null, null))">Review</button>
+                        }
+                    </div>
+                    <div class="branch-activity-panel__content gm-thin-scrollbar">
+                        @if (_showsOutline && !_listsCommits && _report.HasUncommitted && WorkingChanges is not null)
+                        {
+                            @WorkingChanges(_report.Selection)
+                        }
+                        else if (_showsOutline)
+                        {
+                            <BranchActivityOutline Script="_script" Version="@_report.OutlineVersion" Follow="_report.OutlineFollow" ShowsCommits="_listsCommits" Commit="@_report.OutlineCommit" Search="_report.Search" />
+                        }
+                        else
+                        {
+                            @if (_report.Search is { } search)
+                            {
+                                <BranchActivitySearchResults Search="search" Script="_script" ContextId="ContextId" />
+                            }
+                            <BranchActivityInspector Report="_report" Script="_script" Monitoring="_status?.Monitoring" OnRefresh="id => RefreshAsync(id)" />
+                        }
+                        @if (_report.StorageProblem is not null)
+                        {
+                            <p class="branch-activity-panel__quiet">This browser does not keep the position and the layout for the next visit.</p>
+                        }
+                        @if (_report.ForgottenPins > 0)
+                        {
+                            <p class="branch-activity-panel__quiet">Too many things were moved by hand. The ones moved longest ago went back: @_report.ForgottenPins.</p>
+                        }
+                    </div>
+                }
+            </aside>
+            <div class="graymoon-splitter__handle git-changes-splitter__handle" data-activity="handle" aria-hidden="true"></div>
+            <div class="graymoon-splitter__right branch-activity__stage" data-activity="stage" tabindex="0" role="application" aria-label="Map of the repositories and their files" aria-describedby="@_helpId">
+                <span id="@_helpId" class="visually-hidden">Arrows move the map, plus and minus zoom, 0 shows all of it. Space plays or pauses, the brackets go one commit back or on, Home and End go to the ends. F follows the changes, L goes live, M switches the sound, Enter reviews the moment, or shows the working changes when they are what the map shows. Slash searches. The map tools appear with the keyboard focus. The outline has all data as text.</span>
+                <div class="branch-activity__canvas" data-activity="canvas" aria-hidden="true"></div>
+                <bdi class="branch-activity__author" data-activity="author"></bdi>
+                <svg class="branch-activity__minimap" data-activity="minimap" aria-hidden="true" focusable="false" hidden>
+                    <g class="branch-activity__minimap-map" data-activity="map"></g>
+                    <rect class="branch-activity__minimap-window" data-activity="window"></rect>
+                </svg>
+                <div class="branch-activity__state" hidden="@(!ShowsProgress)">
+                    <p class="branch-activity__state-text" role="status" data-activity="progressText"></p>
+                    <div class="branch-activity__progress" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><div class="branch-activity__progress-bar" data-activity="progress"></div></div>
                 </div>
-            }
-        </aside>
-        <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
-        <div class="graymoon-splitter__right branch-activity__stage" data-activity="stage" tabindex="0" role="application" aria-label="Map of the repositories and their files" aria-describedby="@_helpId">
-            <span id="@_helpId" class="visually-hidden">Arrows move the map, plus and minus zoom, 0 shows all of it. Space plays or pauses, the brackets go one commit back or on, Home and End go to the ends. F follows the changes, L goes live, M switches the sound, Enter reviews the moment, or shows the working changes when they are what the map shows. Slash searches. The map tools appear with the keyboard focus. The outline has all data as text.</span>
-            <div class="branch-activity__canvas" data-activity="canvas" aria-hidden="true"></div>
-            <bdi class="branch-activity__author" data-activity="author"></bdi>
-            <svg class="branch-activity__minimap" data-activity="minimap" aria-hidden="true" focusable="false" hidden>
-                <g class="branch-activity__minimap-map" data-activity="map"></g>
-                <rect class="branch-activity__minimap-window" data-activity="window"></rect>
-            </svg>
-            <div class="branch-activity__state" hidden="@(!ShowsProgress)">
-                <p class="branch-activity__state-text" role="status" data-activity="progressText"></p>
-                <div class="branch-activity__progress" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><div class="branch-activity__progress-bar" data-activity="progress"></div></div>
+                @if (!ShowsProgress && _report.Phase is not (BranchActivityPhase.Loading or BranchActivityPhase.Open))
+                {
+                    <div class="branch-activity__state">
+                        @switch (_report.Phase)
+                        {
+                            case BranchActivityPhase.Failed:
+                                <Callout Severity="MessageSeverity.Error" Title="The history could not be loaded." Text="@_report.Error" ActionsBelow="true">
+                                    <Actions><button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="TryAgainAsync">Try again</button></Actions>
+                                </Callout>
+                                break;
+                            case BranchActivityPhase.Waiting:
+                                <h2 class="branch-activity__state-title">@NotReadTitle</h2>
+                                break;
+                            case BranchActivityPhase.Empty:
+                                <h2 class="branch-activity__state-title">No repositories</h2>
+                                <p class="branch-activity__state-text">The map appears when repositories are added.</p>
+                                break;
+                            case BranchActivityPhase.Gone:
+                                <h2 class="branch-activity__state-title">This Feature is not here any more</h2>
+                                <p class="branch-activity__state-text">Select another one to see its activity.</p>
+                                break;
+                        }
+                    </div>
+                }
+                @if (IsOpen)
+                {
+                    <div class="branch-activity__tools" role="toolbar" aria-label="Map" data-activity="tools">
+                        @ExpandButton
+                        <button type="button" class="btn btn-sm btn-secondary" title="Zoom in (+)" aria-label="Zoom in" @onclick="@(() => RunAsync("zoom", 1))"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-secondary" title="Zoom out (-)" aria-label="Zoom out" @onclick="@(() => RunAsync("zoom", -1))"><i class="bi bi-dash-lg" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-secondary" title="Show the whole map (0)" aria-label="Show the whole map" @onclick="@(() => RunAsync("fit"))"><i class="bi bi-aspect-ratio" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-secondary @(_report.IsFollowing ? "active" : "")" title="Follow the changes (F)" aria-label="Follow the changes" aria-pressed="@Bool(_report.IsFollowing)" @onclick="@(() => RunAsync("setFollowing", !_report.IsFollowing))"><i class="bi bi-crosshair" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-secondary @(_report.ShowsCommit ? "active" : "")" title="@CommitTitle" aria-label="This commit" aria-pressed="@Bool(_report.ShowsCommit)" @onclick="@(() => RunAsync("setShowsCommit", !_report.ShowsCommit))"><i class="bi bi-layers-half" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-secondary @(_report.ShowsAllDependencies ? "active" : "")" title="Show all dependencies" aria-label="Show all dependencies" aria-pressed="@Bool(_report.ShowsAllDependencies)" @onclick="@(() => RunAsync("setAllDependencies", !_report.ShowsAllDependencies))"><i class="bi bi-diagram-3" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-secondary" title="Reset the layout: moved things go back, the moment stays" aria-label="Reset the layout" @onclick="@(() => RunAsync("resetLayout"))"><i class="bi bi-bounding-box" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-secondary @(_report.IsTheatreOn ? "active" : "")" title="@TheatreTitle" aria-label="Theatre" aria-pressed="@Bool(_report.IsTheatreOn)" @onclick="@(() => RunAsync("setTheatre", !_report.IsTheatreOn))"><i class="bi bi-film" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-secondary @(_report.IsSoundOn ? "active" : "")" title="@SoundTitle" aria-label="Sound" aria-pressed="@Bool(_report.IsSoundOn)" @onclick="@(() => RunAsync("setSound", !_report.IsSoundOn))"><i class="bi @(_report.IsSoundOn ? "bi-volume-up" : "bi-volume-mute")" aria-hidden="true"></i></button>
+                        <button type="button" class="btn btn-sm btn-secondary @(_report.IsInspectorOpen ? "active" : "")" title="Details and outline" aria-label="Details and outline" aria-pressed="@Bool(_report.IsInspectorOpen)" @onclick="@(() => RunAsync("setInspectorOpen", !_report.IsInspectorOpen))"><i class="bi bi-layout-sidebar" aria-hidden="true"></i></button>
+                    </div>
+                }
+                else if (IsExpanded)
+                {
+                    <div class="branch-activity__tools">@ExpandButton</div>
+                }
             </div>
-            @if (!ShowsProgress && _report.Phase is not (BranchActivityPhase.Loading or BranchActivityPhase.Open))
-            {
-                <div class="branch-activity__state">
-                    @switch (_report.Phase)
-                    {
-                        case BranchActivityPhase.Failed:
-                            <Callout Severity="MessageSeverity.Error" Title="The history could not be loaded." Text="@_report.Error" ActionsBelow="true">
-                                <Actions><button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="TryAgainAsync">Try again</button></Actions>
-                            </Callout>
-                            break;
-                        case BranchActivityPhase.Waiting:
-                            <h2 class="branch-activity__state-title">@NotReadTitle</h2>
-                            break;
-                        case BranchActivityPhase.Empty:
-                            <h2 class="branch-activity__state-title">No repositories</h2>
-                            <p class="branch-activity__state-text">The map appears when repositories are added.</p>
-                            break;
-                        case BranchActivityPhase.Gone:
-                            <h2 class="branch-activity__state-title">This Feature is not here any more</h2>
-                            <p class="branch-activity__state-text">Select another one to see its activity.</p>
-                            break;
-                    }
-                </div>
-            }
-            @if (IsOpen)
-            {
-                <div class="branch-activity__tools" role="toolbar" aria-label="Map" data-activity="tools">
-                    @ExpandButton
-                    <button type="button" class="btn btn-sm btn-secondary" title="Zoom in (+)" aria-label="Zoom in" @onclick="@(() => RunAsync("zoom", 1))"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-sm btn-secondary" title="Zoom out (-)" aria-label="Zoom out" @onclick="@(() => RunAsync("zoom", -1))"><i class="bi bi-dash-lg" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-sm btn-secondary" title="Show the whole map (0)" aria-label="Show the whole map" @onclick="@(() => RunAsync("fit"))"><i class="bi bi-aspect-ratio" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-sm btn-secondary @(_report.IsFollowing ? "active" : "")" title="Follow the changes (F)" aria-label="Follow the changes" aria-pressed="@Bool(_report.IsFollowing)" @onclick="@(() => RunAsync("setFollowing", !_report.IsFollowing))"><i class="bi bi-crosshair" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-sm btn-secondary @(_report.ShowsCommit ? "active" : "")" title="@CommitTitle" aria-label="This commit" aria-pressed="@Bool(_report.ShowsCommit)" @onclick="@(() => RunAsync("setShowsCommit", !_report.ShowsCommit))"><i class="bi bi-layers-half" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-sm btn-secondary @(_report.ShowsAllDependencies ? "active" : "")" title="Show all dependencies" aria-label="Show all dependencies" aria-pressed="@Bool(_report.ShowsAllDependencies)" @onclick="@(() => RunAsync("setAllDependencies", !_report.ShowsAllDependencies))"><i class="bi bi-diagram-3" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-sm btn-secondary" title="Reset the layout: moved things go back, the moment stays" aria-label="Reset the layout" @onclick="@(() => RunAsync("resetLayout"))"><i class="bi bi-bounding-box" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-sm btn-secondary @(_report.IsSkyOn ? "active" : "")" title="@SkyTitle" aria-label="Sky" aria-pressed="@Bool(_report.IsSkyOn)" @onclick="@(() => RunAsync("setSky", !_report.IsSkyOn))"><i class="bi bi-stars" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-sm btn-secondary @(_report.IsSoundOn ? "active" : "")" title="@SoundTitle" aria-label="Sound" aria-pressed="@Bool(_report.IsSoundOn)" @onclick="@(() => RunAsync("setSound", !_report.IsSoundOn))"><i class="bi @(_report.IsSoundOn ? "bi-volume-up" : "bi-volume-mute")" aria-hidden="true"></i></button>
-                    <button type="button" class="btn btn-sm btn-secondary @(_report.IsInspectorOpen ? "active" : "")" title="Details and outline" aria-label="Details and outline" aria-pressed="@Bool(_report.IsInspectorOpen)" @onclick="@(() => RunAsync("setInspectorOpen", !_report.IsInspectorOpen))"><i class="bi bi-layout-sidebar" aria-hidden="true"></i></button>
-                </div>
-            }
-            else if (IsExpanded)
-            {
-                <div class="branch-activity__tools">@ExpandButton</div>
-            }
         </div>
+        <BranchActivityTimeline @ref="_timeline" Status="_report.Playback" IsWaiting="IsWaiting" OnPlay="@(() => RunAsync("play"))" OnPause="@(() => RunAsync("pause"))" OnFirst="@(() => RunAsync("first"))" OnLast="@(() => RunAsync("last"))" OnPrevious="@(() => RunAsync("previous"))" OnNext="@(() => RunAsync("next"))"
+                                OnReplay="@(() => RunAsync("replay"))" OnGoLive="@(() => RunAsync("goLive"))" OnSpeedChanged="@(speed => RunAsync("setSpeed", speed))" />
     </div>
-    <BranchActivityTimeline @ref="_timeline" Status="_report.Playback" IsWaiting="IsWaiting" OnPlay="@(() => RunAsync("play"))" OnPause="@(() => RunAsync("pause"))" OnFirst="@(() => RunAsync("first"))" OnLast="@(() => RunAsync("last"))" OnPrevious="@(() => RunAsync("previous"))" OnNext="@(() => RunAsync("next"))"
-                            OnReplay="@(() => RunAsync("replay"))" OnGoLive="@(() => RunAsync("goLive"))" OnSpeedChanged="@(speed => RunAsync("setSpeed", speed))" />
 </section>
 
 @code {
@@ -174,7 +181,7 @@
     };
 
     /// <summary>Only an icon: why there are no stars, or that the choice is not kept, is said here.</summary>
-    private string SkyTitle => _report.SkyProblem.Length > 0 ? $"Sky. {_report.SkyProblem}" : "Sky";
+    private string TheatreTitle => _report.TheatreProblem.Length > 0 ? $"Theatre. {_report.TheatreProblem}" : "Theatre";
 
     /// <summary>Only an icon: why it is silent although it is on is said here.</summary>
     private string SoundTitle => _report is { IsSoundOn: true, SoundProblem.Length: > 0 } ? $"Sound (M). {_report.SoundProblem}" : "Sound (M)";

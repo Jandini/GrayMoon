@@ -58,6 +58,7 @@ public sealed partial class BranchActivityView(
     private readonly string _helpId = "branch-activity-help-" + Guid.NewGuid().ToString("N");
     private readonly string _visit = Guid.NewGuid().ToString("N"); // the maps of one visit share what they know about the speed of the machine
     private ElementReference _root;
+    private ElementReference _pageSpace; // one for all maps: it is outside the element that a new map replaces
     private BranchActivityTimeline? _timeline;
     private BranchActivityReport _report = new();
     private BranchActivityStatus? _status;
@@ -169,6 +170,7 @@ public sealed partial class BranchActivityView(
                     number,
                     timeline = _timelineModule,
                     timelineElement = _timeline!.Element,
+                    pageSpace = _pageSpace,
                 }),
                 logger);
         }

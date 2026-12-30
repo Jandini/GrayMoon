@@ -78,6 +78,34 @@ public sealed class ActivitySkyScriptTests
         Assert.True(scripts.Run("at.x += 5; more = go(16);").Is("more && stars.x > 0.9"));
     }
 
+    // In theatre mode the stars are also behind the panel and the playback bar: the space is larger than the map area.
+
+    [Fact]
+    public void The_tile_is_that_of_the_whole_space_and_the_middle_that_of_the_map_area()
+    {
+        var scripts = Sky("function space(ms, isStill) { now += ms; return sky.step(stars, at, width, height, now, isStill === true, 1400, 800); } stars = sky.create(); space(16); at = { x: 605, y: 245, k: 1 }; space(16);");
+
+        Assert.Equal(1470, scripts.Number("stars.tile"), 9);
+        Assert.Equal(-105 * 0.104 / 1470, scripts.Number("way(stars.x)"), 9);
+        Assert.Equal(105 * 0.104 / 1470, scripts.Number("way(stars.y)"), 9);
+        // A zoom around the middle of the map area is only a zoom.
+        scripts.Run("stars = sky.create(); at = { x: 500, y: 350, k: 1 }; space(16); at.k = 2; space(16);");
+        Assert.Equal([0, 0], scripts.Get<double[]>("[stars.x, stars.y]"));
+        Assert.Equal(0.2, scripts.Number("way(stars.fly)"), 9);
+        // The higher side counts too, and still stars have the same tile.
+        Assert.Equal(2100, scripts.Run("stars = sky.create(); sky.step(stars, at, width, height, now, true, 1400, 2000);").Number("stars.tile"), 9);
+    }
+
+    [Fact]
+    public void Another_space_alone_is_no_movement()
+    {
+        var scripts = Sky("moves(320); rests(); var before = JSON.stringify([stars.x, stars.y, stars.fly]); now += 16; var more = sky.step(stars, at, width, height, now, false, 1400, 800);");
+
+        Assert.False(scripts.Is("more"));
+        Assert.Equal([0.6, 1470], scripts.Get<double[]>("[stars.glow, stars.tile]"));
+        Assert.True(scripts.Is("JSON.stringify([stars.x, stars.y, stars.fly]) === before && stars.x !== 0"));
+    }
+
     [Fact]
     public void A_place_stays_in_its_tile_after_a_jump_and_a_long_way()
     {

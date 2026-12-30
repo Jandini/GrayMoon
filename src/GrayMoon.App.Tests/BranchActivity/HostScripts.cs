@@ -54,7 +54,7 @@ internal sealed class HostScripts
         window.requestAnimationFrame = function (act) { var id = world.next++; world.frames.set(id, act); return id; };
         window.cancelAnimationFrame = function (id) { world.frames.delete(id); };
 
-        /** An event goes as in a browser: first down to its element through those that listen with capture, then up through the others. What stops it lets the same element hear it to the end. The key of an event that names none is empty. */
+        /** An event goes as in a browser: first down to its element through those that listen with capture, then up through the others. What stops it lets the same element hear it to the end. A scroll does not go up: above its element only those hear it that listen with capture. The key of an event that names none is empty. */
         function gmTarget(more) {
             var list = [];
             function isCapture(how) { return how === true || !!(how && how.capture); }
@@ -68,7 +68,7 @@ internal sealed class HostScripts
                     for (var at = this; at; at = at.up) way.push(at);
                     function hear(at, capture) { if (!event.isStopped) at.fired.slice().forEach(function (l) { if (l[0] === t && l[2] === capture) l[1](event); }); }
                     way.slice().reverse().forEach(function (one) { hear(one, true); });
-                    way.forEach(function (one) { hear(one, false); });
+                    way.slice(0, t === 'scroll' || t === 'scrollend' ? 1 : way.length).forEach(function (one) { hear(one, false); });
                     return event;
                 }
             }, more || {});
@@ -79,10 +79,11 @@ internal sealed class HostScripts
         }
         /** `looks`: the pseudo-classes that it matches, for example ':focus-visible'; null: the browser does not know such a selector. */
         function gmElement(tag) {
-            var children = [];
-            return gmTarget({ tag: tag || 'div', attributes: {}, style: {}, textContent: '', isConnected: true, children: children, looks: [],
+            var children = [], classes = new Set();
+            return gmTarget({ classList: { contains: function (c) { return classes.has(c); }, toggle: function (c, on) { if (on) classes.add(c); else classes.delete(c); } }, tag: tag || 'div', attributes: {}, style: {}, textContent: '', isConnected: true, children: children, looks: [],
                 matches: function (s) { if (!this.looks) throw new Error('no such selector'); return this.looks.indexOf(s) >= 0; },
                 setAttribute: function (n, v) { this.attributes[n] = v; }, toggleAttribute: function (n, on) { if (on) this.attributes[n] = ''; else delete this.attributes[n]; },
+                appendChild: function (one) { if (one.parent) one.remove(); one.parent = this; children.push(one); }, remove: function () { var at = this.parent ? this.parent.children.indexOf(this) : -1; if (at >= 0) this.parent.children.splice(at, 1); this.parent = null; },
                 replaceChildren: function () { children.length = 0; children.push.apply(children, arguments); },
                 closest: function (s) { return s.split(',').some(function (p) { return p.trim() === tag || p.trim() === '[' + tag + ']'; }) ? this : this.up && this.up.closest ? this.up.closest(s) : null; },
                 contains: function (e) { return e !== page.body && !e.isOutside; }, getBoundingClientRect: function () { return { left: 10, top: 20 }; },
@@ -105,7 +106,8 @@ internal sealed class HostScripts
         function Observer(act) { this.act = act; world.observers++; world.last = world.last || {}; }
         Observer.prototype = { observe: function (e) { (this.seen = this.seen || []).push(e); }, disconnect: function () { world.observers--; } };
         var ResizeObserver = window.ResizeObserver = function (act) { Observer.call(this, act); world.sizes = this; }, IntersectionObserver = window.IntersectionObserver = function (act) { Observer.call(this, act); world.sights = this; };
-        ResizeObserver.prototype = IntersectionObserver.prototype = Observer.prototype;
+        var MutationObserver = window.MutationObserver = function (act) { Observer.call(this, act); world.looks = this; };
+        ResizeObserver.prototype = IntersectionObserver.prototype = MutationObserver.prototype = Observer.prototype;
         window.DOMPoint = function (x, y) { this.x = x; this.y = y; this.matrixTransform = function (m) { return m(this); }; };
         var DOMPoint = window.DOMPoint;
         window.getComputedStyle = function (e) { return { visibility: e && e.visibility, getPropertyValue: function (name) { return ' ' + name + ' '; } }; };
@@ -148,12 +150,28 @@ internal sealed class HostScripts
             frames.forEach(function (f) { f[1](stamp === undefined ? world.now : stamp); });
         }
 
-        // look: whether the renderer has the look with stars, looks: each one that was asked for. stars: a copy of the sky in the last picture.
-        var drawing = { made: 0, ended: 0, draws: 0, list: null, sizes: [], at: null, tokens: '', unready: 0, look: null, looks: [], changed: 0, stars: null, starsFail: false };
+        // look: whether the renderer has the look with stars, looks: each one that was asked for. stars: a copy of the sky in the last picture, area: what it got of the free area.
+        // holder: the element that has the canvas now, places: how often it was moved. steps: what was done to it, one after the other.
+        var drawing = { area: undefined, holder: null, places: 0, steps: [], made: 0, ended: 0, draws: 0, list: null, sizes: [], at: null, tokens: '', unready: 0, look: null, looks: [], changed: 0, stars: null, starsFail: false };
         window.grayMoonActivity.renderer = {
-            theme: function (read, choice) { drawing.tokens = read('--bg-primary'); drawing.looks.push(choice.stars); return { stars: choice.stars }; },
-            create: function () { drawing.made++; return { setLook: function (theme) { drawing.look = theme.stars; drawing.changed++; }, init: function (c, theme, ask) { drawing.ask = ask; drawing.look = theme.stars; c.replaceChildren(gmElement('canvas')); }, resize: function (w, h, d) { drawing.sizes.push([w, h, d]); },
-                draw: function (list, t, stars) { if (drawing.fails || drawing.starsFail && stars) throw new Error('The GPU is gone.'); drawing.stars = stars && Object.assign({}, stars); drawing.draws++; drawing.list = list; drawing.at = t; if (drawing.unready > 0) { drawing.unready--; return true; } }, dispose: function () { drawing.ended++; } }; }
+            theme: function (read, choice) { drawing.tokens = read('--bg-primary'); drawing.looks.push(choice.stars); return { stars: choice.stars, shade: choice.stars ? { light: 0.16, inside: 15, width: 48 } : null }; },
+            create: function () {
+                var own = gmElement('canvas');
+                function putIn(container) { container.appendChild(own); drawing.holder = container; }
+                drawing.made++;
+                return {
+                    init: function (c, theme, ask) { drawing.ask = ask; drawing.look = theme.stars; putIn(c); },
+                    setLook: function (theme) { drawing.look = theme.stars; drawing.changed++; drawing.steps.push('look'); },
+                    place: function (c) { if (drawing.placeFails) throw new Error('It cannot be moved.'); drawing.places++; drawing.steps.push('place'); putIn(c); },
+                    resize: function (w, h, d) { drawing.sizes.push([w, h, d]); drawing.steps.push('resize'); },
+                    draw: function (list, t, stars, area) {
+                        if (drawing.fails || drawing.starsFail && stars) throw new Error('The GPU is gone.');
+                        drawing.stars = stars && Object.assign({}, stars); drawing.area = area; drawing.draws++; drawing.list = list; drawing.at = t; drawing.steps.push('draw');
+                        if (drawing.unready > 0) { drawing.unready--; return true; }
+                    },
+                    dispose: function () { drawing.ended++; own.remove(); }
+                };
+            }
         };
 
         // Three repositories with `count` commits each, one after the other in time.
@@ -165,10 +183,34 @@ internal sealed class HostScripts
         }
 
         var parts = {}, reports = [], calls = [], shown = [], host = null, timelineCalls = null, timelineEnds = 0;
-        var root = Object.assign(gmElement('section'), { ownerDocument: page, up: page, querySelector: function (s) { if (s === '[data-activity-outline]') return world.outline || null; var name = /"(\w+)"/.exec(s)[1]; if (parts[name]) return parts[name];
+        // Where things are on the screen: left, top, width and height. Without a place of its own the view and the body are where the stage is, and the panel is closed.
+        // `lost` moves the page host away from where its style says. `missing`: the parts that this page does not have.
+        var places = { stage: [10, 20], view: null, body: null, panel: [0, 0, 0, 0], main: [0, 0, 1200, 900], article: [0, 56, 1200, 844], lost: [0, 0] }, missing = [], article = gmElement('article'), main = gmElement('main'), pageSpace = gmElement();
+        function gmBox(left, top, width, height) { return { left: left, top: top, width: width, height: height, right: left + width, bottom: top + height }; }
+        function gmPlace(name) { var stage = parts.stage, at = places[name] || places.stage.concat(stage.clientWidth, stage.clientHeight); if (name === 'view') drawing.steps.push('boxes'); return gmBox.apply(null, at); }
+        function gmPlaced(name) { return { getBoundingClientRect: function () { return gmPlace(name); } }; }
+        Object.assign(main, gmPlaced('main'), { up: page });
+        Object.assign(article, gmPlaced('article'), { up: main });
+        pageSpace.getBoundingClientRect = function () { var s = this.style; return gmBox(parseFloat(s.left || 0) + places.lost[0], parseFloat(s.top || 0) + places.lost[1], parseFloat(s.width || 0), parseFloat(s.height || 0)); };
+        /** The size of the stage goes with its place. The browser tells the host of it with `gmSized`, the way it does: with what has another size. */
+        function gmStageAt(left, top, width, height) { places.stage = [left, top]; parts.stage.clientWidth = width; parts.stage.clientHeight = height; }
+        function gmSized() { world.sizes.act(Array.from(arguments).map(function (one) { return { target: one }; })); }
+        /** The panel beside the map, 22rem wide with its border, and the splitter of 6 px. */
+        function gmPanelBeside() { places.view = [9, 19, 1360, 762]; places.body = [9, 19, 1360, 702]; places.panel = [10, 20, 352, 700]; gmStageAt(368, 20, 1000, 700); }
+        /** The panel below the map, in a body that scrolls: the map is `gone` px above its upper edge. */
+        function gmPanelBelow(gone) { places.view = [10, 20, 600, 560]; places.body = [10, 20, 600, 500]; places.panel = [10, 320 - gone, 600, 400]; gmStageAt(10, 20 - gone, 600, 300); }
+        /** The whole page belongs to the map, or not: the class of the section, which the browser tells the host of. */
+        function gmExpand(on) { root.classList.toggle('branch-activity--expanded', on); if (world.looks) world.looks.act([]); }
+        function isTheatre() { return 'data-activity-theatre' in root.attributes; }
+        function isUsed() { return 'data-activity-panel-used' in root.attributes; }
+
+        var root = Object.assign(gmElement('section'), { ownerDocument: page, up: article, querySelector: function (s) { if (s === '[data-activity-outline]') return world.outline || null; var name = /"(\w+)"/.exec(s)[1]; if (missing.indexOf(name) >= 0) return null; if (parts[name]) return parts[name];
             parts[name] = Object.assign(gmElement(name === 'minimap' || name === 'tools' ? 'data-activity="' + name + '"' : undefined), { clientWidth: world.isNotShown ? 0 : 1000, clientHeight: world.isNotShown ? 0 : 700, parentNode: gmElement() });
             // The stage lies in the root, and the root in the page: what happens on the map is heard there too.
-            if (name === 'stage') parts.stage.up = root;
+            if (name === 'stage') Object.assign(parts.stage, { up: root, parentElement: Object.assign(gmElement(), gmPlaced('body'), { up: root }), getBoundingClientRect: function () { return gmBox(places.stage[0], places.stage[1], this.clientWidth, this.clientHeight); } });
+            if (name === 'space') Object.assign(parts.space, gmPlaced('view'), { up: root });
+            if (name === 'panel') Object.assign(parts.panel, gmPlaced('panel'), { up: root });
+            if (name === 'handle') parts.handle.up = root;
             // The buttons of the map and the minimap lie in the stage, and one pixel of the minimap is two units of the map.
             if (name === 'tools') parts.tools.up = parts.stage;
             if (name === 'minimap') Object.assign(parts.minimap, { up: parts.stage, getScreenCTM: function () { return { inverse: function () { return function (p) { return { x: 2 * p.x, y: 2 * p.y }; }; } }; } });
@@ -178,7 +220,7 @@ internal sealed class HostScripts
         /** `visit`: that of the page, which the map belongs to. */
         function gmMount(id, visit) {
             parts = {}; reports = []; calls = []; shown = []; world.down.clear();
-            host = window.grayMoonActivity.host.mount(root, { workspaceId: 1, contextId: id || 1, visit: visit || 'a visit', timelineElement: gmElement(),
+            host = window.grayMoonActivity.host.mount(root, { workspaceId: 1, contextId: id || 1, visit: visit || 'a visit', timelineElement: gmElement(), pageSpace: missing.indexOf('pageSpace') < 0 ? pageSpace : null,
                 calls: { invokeMethodAsync: function (name, number, value) { if (isCut) { world.cut = (world.cut || 0) + 1; return Promise.reject(new Error('no circuit')); } if (name === 'OnReport') { reports.push(gmCopy(value)); world.reportedAt = world.now; } else calls.push([name, value === undefined ? null : gmCopy(value)]); return Promise.resolve(); } },
                 timeline: { mount: function (_, handlers) { timelineCalls = handlers; return { setTrack: function (t) { shown.track = t; }, show: function (info, options) { shown.push([info.position, options.unseen]); }, cancel: function () { world.cutDrags = (world.cutDrags || 0) + 1; timelineCalls.cancel(); }, dispose: function () { timelineEnds++; } }; } } });
         }

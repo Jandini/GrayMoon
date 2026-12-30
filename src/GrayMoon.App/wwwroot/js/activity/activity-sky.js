@@ -2,8 +2,10 @@
 // time and the camera of each frame, and activity-renderer.js draws what the sky says.
 //
 //   create()                                                a new sky, at the rest level
-//   step(sky, transform, width, height, now, isStill)       one frame. `transform` is that of the map, `width` and `height` are the map area in CSS pixels. True while the
-//                                                           brightness is still on its way: then it wants to be called again in the next frame
+//   step(sky, transform, width, height, now, isStill, spaceWidth, spaceHeight)
+//                                                           one frame. `transform` is that of the map, `width` and `height` are the map area in CSS pixels, and the last two the whole
+//                                                           space with stars, when it is larger than that. True while the brightness is still on its way: then it wants to be called
+//                                                           again in the next frame
 //   rest(sky)                                               the rest level at once. The next step moves nothing, and every star stays where it is
 //
 // A sky is { x, y, fly, glow, tile }, and what it remembers of the last frame. `x` and `y`: how far the stars were moved to a side, in tiles, 0 to 1. `fly`: how far
@@ -15,7 +17,7 @@
     const activity = window.grayMoonActivity = window.grayMoonActivity || {};
 
     const REST = 0.6, NEARLY = 0.01; // the brightness at rest, and how near to it counts as there
-    const TILE = 1.05; // of the longer side of the map area
+    const TILE = 1.05; // of the longer side of the space
     const FAR_SHARE = 0.104; // so much of the way of the map the farthest star goes. The shader makes it more for the nearer ones
     const DEPTH_SHARE = 0.2; // so much of the depth the stars go for one doubling of the zoom
     const HOLD_MS = 200, UP_MS = 160, DOWN_MS = 250; // full level after the last movement; how fast the brightness goes up and down
@@ -36,8 +38,8 @@
     /** The part after the whole tiles, also for a way to the other side. */
     function wrap(v) { return v - Math.floor(v); }
 
-    function step(sky, transform, width, height, now, isStill) {
-        sky.tile = Math.max(width, height) * TILE;
+    function step(sky, transform, width, height, now, isStill, spaceWidth, spaceHeight) {
+        sky.tile = Math.max(spaceWidth || width, spaceHeight || height) * TILE;
         if (isStill) { rest(sky); return false; }
 
         const k = transform.k, x = (width / 2 - transform.x) / k, y = (height / 2 - transform.y) / k; // the middle of the map area in the world
