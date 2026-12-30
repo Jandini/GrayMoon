@@ -200,8 +200,10 @@ repair-feature               WorkspaceFeatureOperations (Feature Status Repair, 
 rollback-feature             WorkspaceFeatureOperations (Feature Status Roll back)
 remove-external-worktree     WorkspaceExternalWorktreeOperations
 enable-workspace-repository  WorkspaceRepositoryOperations
-disable-workspace-repository, remove-workspace, remove-workspace-repositories
+disable-workspace-repository, remove-workspace
                              WorkspaceRepositoryOperations (folders are detached first)
+remove-workspace-repositories
+                             WorkspaceRepositoryOperations (the shared files first, then the folders are detached)
 codegraph-init               WorkspaceCodeGraphActivation (watching an index build from Workspace settings)
 local-settings-reconcile     WorkspaceManifestService (reading graymoon.local.json again, skipped while busy)
 reference-mode               WorkspaceReferenceOperations (read only on / off for one or all repositories, and the default)
@@ -209,6 +211,20 @@ legacy TryStart              treated as structural; also REST WorkspaceCommandHt
 ```
 
 Remove Feature is not structural and takes no Workspace lock (section 3A).
+
+**Lock order for the shared files.** `WorkspaceManifestService` has one gate per Workspace (`TagPinGates`) around each of its writes to `graymoon.json`, `.gitignore` and `codegraph.json`, together with the read before it, so a tag that is recorded during a settings save waits and then changes the new definition. The structural lock is taken first, the gate second. Code in the gate reads the database and does not write it, and it never calls a method that takes the gate, because the gate is not reentrant. What changes the file outside GrayMoon is found by the conditional write (03, section 4A).
+
+**Order of a removal** (`WorkspaceRepositoryOperations.RemoveSourcesAsync`, `remove-workspace-repositories`):
+
+```text
+1  shared files     WriteSharedFilesAsync with RemovedRepositoryUrls. Not written: nothing is removed. Not known (the Worker's
+                    answer was lost): the removal stops and compares again; no hook and no row has changed
+2  hooks, watchers  WorkspaceRepositoryDetacher
+3  rows             profile, removed and added links; from here on an abort does not stop it
+4  added Sources    this computer's read only default, then WriteSharedFilesAsync with AddedRepositoryIds; a failure is a warning
+```
+
+The definition is first because it owns the list: once it is changed, no write and no Sync brings the repository back. A failure in step 2 or 3 names the step, and the repository is then a Source that the definition does not list. The definition is compared again after such a failure, so the banner names it. Without a Workspace repository step 1 does nothing and the messages are those of the detach.
 
 Adding repositories to a Feature (`add-feature-repositories`, `FeatureAdmissionService.AddRepositoriesAsync`, section 5C) takes the context lock of that Feature only.
 
@@ -457,7 +473,8 @@ SeedProjections   SeedInitialFeatureProjectionsAsync (idempotent), then Feature 
 EffectiveVersions started, not awaited: FeatureVersionStage.Start arms the finalization barrier again and returns. The
                   stage resolves the effective versions of the new context (EffectiveVersionResolver, own scope): every
                   repository is on its branch point, so this is where the Worker and the registry are asked
-CodeGraph         when Create asked for an index: InitializeCodeGraphAsync (the definition switch is not required), then the watch (section 5F)
+CodeGraph         when Create asked for an index: InitializeCodeGraphAsync (the definition switch is not required), then the watch (section 5F).
+                  A definition of the Feature that cannot be read is a warning of the result; there is no index and no watch
 ```
 
 - Worktree paths are built from the persisted `ManagedFeatureStorageRoot` with `WorkerPath.Combine`. Do not call the path resolver inside the intent transaction: it opens a second `AppDbContext`, and a write through that one would wait for the write lease this transaction holds (section 20, "SQLite writer rules").
@@ -612,10 +629,10 @@ A `NeedsRepair` row without a state row is left to Repair, which reads the repos
 
 Optional (`FeatureCodeGraphService`). `"codegraph": true` in the Workspace definition is the workspace-wide switch for maintaining `codegraph.json`, and for Repair. The managed `.gitignore` section lists `/.codegraph/` whatever the switch says. Create follows the New Feature checkbox instead.
 
-- At the end of Create Feature, only when the dialog asked for an index, `InitCodeGraph` makes the Worker's `CodeGraphCli` start `codegraph init -v` in the Feature root in the background (its own full build; up to 1 h). The build outlives the App's command timeout. The same init runs at the end of Repair Feature only when the switch is on.
+- At the end of Create Feature, only when the dialog asked for an index, `InitCodeGraph` makes the Worker's `CodeGraphCli` start `codegraph init -v` in the Feature root in the background (its own full build; up to 1 h). The build outlives the App's command timeout. The same init runs at the end of Repair Feature only when the switch is on. Before it, `codegraph.json` is written in the Feature root, and only there.
 - The operation then watches it with repeated `WatchCodeGraphInit` calls, each following the build for at most 60 s (`CodeGraphCli.WatchWait`) and replaying the buffered output from a line offset into the overlay terminal. The watch runs inside `IWorkspaceLockedOperation.RunBackgroundableAsync`, so the overlay shows Background instead of Abort; Background stops only the watch, the build continues and the operation (and its structural lock) completes. Create watches only when it asked for the index, and that watch does not require the switch. `gm_feature_create` passes `watchCodeGraphBuild: false`, so its operation ends when the Feature is ready.
 - At the start of Remove / Roll back Feature, before any worktree goes, `UninitCodeGraph` always runs: it stops a running build and the CodeGraph processes named in the `.codegraph` pid files `daemon.pid`, `writer.pid`, `rebuild.pid` and `codegraph.lock` (only while still a `node` process started before its pid file), runs `codegraph uninit`, and deletes `.codegraph` when that fails. Both delete the whole folder, so afterwards the Worker puts back the files of `.codegraph` that Git tracks there (`CodeGraphCli.RestoreTrackedIndexFilesAsync`: `git ls-files -- .codegraph`, then `git checkout -- .codegraph`; a Workspace repository can have `.codegraph/.gitignore` committed). The checkout is then as Git has it, and the re-check before the root worktree is removed does not find a repository that "changed since the check". When the files cannot be put back the outcome is still `Removed`, with a message the App logs as a warning. A Feature with no index returns `NotInitialized`.
-- Every CodeGraph failure is logged only and never fails the Feature operation.
+- Every CodeGraph failure is logged and never fails the Feature operation. When `graymoon.json` of the Feature is there and cannot be read, `InitializeAsync` answers `DefinitionUnreadable`: neither `InitCodeGraph` nor the watch is sent, the Feature stays Ready, and the reason is `CreateFeatureResult.Warning` or `RepairFeatureResult.Warning`. When a later step of Create fails, its text has this reason too.
 
 ---
 

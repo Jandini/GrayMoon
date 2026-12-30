@@ -600,7 +600,8 @@ public sealed partial class WorkspaceFeatureOperations(
             var error = DescribeOperationFailure(ex, "Create feature");
             return isScoped
                 ? WithRepositories(await TakeBackCreationAsync(contextId, feature.WorkspaceFeatureId, error, indexWarning))
-                : await FailCreatedFeatureAsync(feature.WorkspaceFeatureId, contextId, error);
+                : await FailCreatedFeatureAsync(
+                    feature.WorkspaceFeatureId, contextId, indexWarning is null ? error : $"{error.Trim().TrimEnd('.')}. {indexWarning}");
         }
         finally
         {

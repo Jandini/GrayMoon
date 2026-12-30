@@ -91,6 +91,43 @@ public sealed class ManifestDriftBannerTests
         Assert.DoesNotContain("does not have Web.", await page.Renderer.HtmlAsync(), StringComparison.Ordinal);
     }
 
+    /// <summary>The files are written: only the comparison after it is what failed, and what differs now is not known.</summary>
+    [Fact]
+    public async Task A_comparison_that_fails_after_write_back_does_not_say_that_the_write_failed()
+    {
+        var written = false;
+        await using var page = await OpenableAsync(() => written ? throw new InvalidOperationException("The disk is busy.") : Pending(1, "Web"));
+        page.Of<IWorkspaceManifestService>().Answers["WriteSharedFilesAsync"] = _ =>
+        {
+            written = true;
+            return Task.FromResult(new WorkspaceSharedFilesResult(WorkspaceDefinitionOutcome.WrittenOrEqual));
+        };
+        await page.OpenAsync();
+        await ShowsAsync(page, "does not have Web.", hasWriteBack: true);
+
+        await page.Renderer.ClickAsync(WriteBack);
+
+        await ShowsAsync(page, Title, hasWriteBack: false);
+        Assert.DoesNotContain("does not have Web.", await page.Renderer.HtmlAsync(), StringComparison.Ordinal);
+        Assert.Equal(
+            ["Workspace definition written to disk.", "Could not compare the written Workspace definition with this Workspace: The disk is busy."],
+            page.Toasts.Toasts.Select(t => t.Message));
+    }
+
+    [Fact]
+    public async Task A_write_that_fails_says_so_and_write_back_stays()
+    {
+        await using var page = await OpenableAsync(() => Pending(1, "Web"));
+        page.Of<IWorkspaceManifestService>().Answers["WriteSharedFilesAsync"] = _ => throw new InvalidOperationException("The disk is busy.");
+        await page.OpenAsync();
+        await ShowsAsync(page, "does not have Web.", hasWriteBack: true);
+
+        await page.Renderer.ClickAsync(WriteBack);
+
+        await ShowsAsync(page, "does not have Web.", hasWriteBack: true);
+        Assert.Equal(["Could not write the Workspace definition: The disk is busy."], page.Toasts.Toasts.Select(t => t.Message));
+    }
+
     /// <summary>A save whose definition was not written, or a git pull outside GrayMoon, compares while the page is open.</summary>
     [Fact]
     public async Task A_new_comparison_that_the_page_did_not_make_is_shown_when_it_reloads()

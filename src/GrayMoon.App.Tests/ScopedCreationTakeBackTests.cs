@@ -137,9 +137,9 @@ public sealed class ScopedCreationTakeBackTests
             services.AddScoped<FeatureCodeGraphService>();
             services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>(_ => new RecordingManifestService { CodeGraphConfigResult = new("Not read.", "bad json") });
         });
-        var progress = new SynchronousProgress(report =>
+        var progress = new GrayMoon.App.Services.Orchestration.SynchronousProgress(message =>
         {
-            if (report.Message == "Feature 'scoped' is ready.")
+            if (message == "Feature 'scoped' is ready.")
                 throw new IOException("The page is gone.");
         });
 
@@ -148,11 +148,6 @@ public sealed class ScopedCreationTakeBackTests
         Assert.True(result.Success, result.Error);
         Assert.Contains("did not finish: The page is gone. The CodeGraph index was not started: graymoon.json of this Feature could not be read (bad json).", result.Warning, StringComparison.Ordinal);
         Assert.Equal(WorkspaceFeatureLifecycleState.Ready, (await fx.FeatureAsync("scoped"))!.LifecycleState);
-    }
-
-    private sealed class SynchronousProgress(Action<GrayMoon.Application.OperationProgress> report) : IProgress<GrayMoon.Application.OperationProgress>
-    {
-        public void Report(GrayMoon.Application.OperationProgress value) => report(value);
     }
 
     /// <summary>The removal that a person asked for is the one that decides about it, also while it still waits.</summary>

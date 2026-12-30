@@ -630,6 +630,14 @@ runs on the thread pool while the dispatcher may be rendering the page.
     registered, or a Feature that exists. Without a record (a worktree the
     removal unregistered, a pending-delete marker) it deletes only GrayMoon's
     own entries.
+11. **The repository list of a Workspace definition changes only by an
+    explicit edit.** `graymoon.json` owns the list. A write passes a
+    `WorkspaceDefinitionEdit` that names what a person added or removed;
+    "not in this Workspace" is never a reason to remove an entry, and "in this
+    Workspace" is never a reason to add one. `.gitignore` and `codegraph.json`
+    take their names from the same definition. One that cannot be read stops
+    the write; the database never replaces it.
+    `docs/architecture/06-developer-extension-guide.md`, section 20D.
 
 ### Failures, cancellation and waiting
 

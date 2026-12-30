@@ -397,6 +397,33 @@ public sealed class CodeGraphWorkspaceTests
         Assert.Equal("Ready", feature.LifecycleState);
     }
 
+    /// <summary>The Feature Status dialog shows the stored reason, and the dialog of a failed creation is closed by then.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_create_that_fails_after_the_index_step_keeps_the_warning_of_the_index(bool isDefinitionUnreadable)
+    {
+        await using var ctx = await NewCreateContextAsync(new RecordingManifestService
+        {
+            CodeGraphSwitchAbsent = true,
+            CodeGraphConfigResult = isDefinitionUnreadable ? new("Not read.", "bad json") : new(),
+        });
+        var progress = new GrayMoon.App.Services.Orchestration.SynchronousProgress(message =>
+        {
+            if (message == "Feature 'feature/indexed' is ready.")
+                throw new IOException("The page is gone");
+        });
+
+        var result = await CreateFeatureAsync(ctx, createCodeGraphIndex: null, watchCodeGraphBuild: false, progress);
+
+        var error = isDefinitionUnreadable
+            ? "The page is gone. The CodeGraph index was not started: graymoon.json of this Feature could not be read (bad json)."
+            : "The page is gone";
+        Assert.Equal((false, "NeedsRepair", error), (result.Success, result.Condition, result.Error));
+        await using var scope = ctx.CreateScope();
+        Assert.Equal(error, (await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().GetFeatureStatusAsync(result.ContextId!.Value))!.LastError);
+    }
+
     [Fact]
     public async Task Feature_watch_follows_a_create_that_ignored_the_switch()
     {
@@ -537,12 +564,13 @@ public sealed class CodeGraphWorkspaceTests
         return ctx;
     }
 
-    private static async Task<CreateFeatureResult> CreateFeatureAsync(SyncStateTestContext ctx, bool? createCodeGraphIndex, bool watchCodeGraphBuild)
+    private static async Task<CreateFeatureResult> CreateFeatureAsync(
+        SyncStateTestContext ctx, bool? createCodeGraphIndex, bool watchCodeGraphBuild, IProgress<GrayMoon.Application.OperationProgress>? progress = null)
     {
         await using var scope = ctx.CreateScope();
         return await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>()
             .CreateFeatureAsync(
-                ctx.WorkspaceId, "feature/indexed", WorkspaceFeatureBaseKindApplication.CurrentWorkspace,
+                ctx.WorkspaceId, "feature/indexed", WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress,
                 createCodeGraphIndex: createCodeGraphIndex, watchCodeGraphBuild: watchCodeGraphBuild)
             .WaitAsync(TimeSpan.FromSeconds(10));
     }

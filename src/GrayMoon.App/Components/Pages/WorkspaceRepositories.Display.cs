@@ -101,10 +101,7 @@ public sealed partial class WorkspaceRepositories
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.LogDebug(ex, "Reading the Workspace definition differences failed for workspace {WorkspaceId}", workspaceId);
-            if (!IsLatestManifestComparison(workspaceId, comparison))
-                return;
-            _manifestDrift = null;
-            _manifestDriftDetailText = null;
+            ForgetManifestDrift(workspaceId, comparison);
         }
 
         await InvokeAsync(StateHasChanged);
@@ -161,8 +158,8 @@ public sealed partial class WorkspaceRepositories
                 return;
             }
 
-            await CompareManifestAsync(workspaceId, ++_manifestDriftComparison);
             ToastService.Show("Workspace definition written to disk.");
+            await CompareAfterWriteAsync(workspaceId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -174,6 +171,31 @@ public sealed partial class WorkspaceRepositories
             _isResolvingManifestDrift = false;
             await InvokeAsync(StateHasChanged);
         }
+    }
+
+    /// <summary>The definition is written: a failure here says only that nobody knows what still differs.</summary>
+    private async Task CompareAfterWriteAsync(int workspaceId)
+    {
+        var comparison = ++_manifestDriftComparison;
+        try
+        {
+            await CompareManifestAsync(workspaceId, comparison);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Comparing the written Workspace definition failed for workspace {WorkspaceId}", workspaceId);
+            ToastService.ShowError($"Could not compare the written Workspace definition with this Workspace: {ex.Message}");
+            ForgetManifestDrift(workspaceId, comparison);
+        }
+    }
+
+    /// <summary>The differences are not known any more: the plain banner is left, unless a later comparison has answered.</summary>
+    private void ForgetManifestDrift(int workspaceId, int comparison)
+    {
+        if (!IsLatestManifestComparison(workspaceId, comparison))
+            return;
+        _manifestDrift = null;
+        _manifestDriftDetailText = null;
     }
 
     /// <summary>Drift banner "Dismiss": clears <c>Workspaces.ManifestDriftDetectedAt</c> until the next detection.</summary>
