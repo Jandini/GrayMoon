@@ -1301,7 +1301,7 @@ the parent is AgentHeadCommit                                      the new commi
 anything else                                                      no mark
 ```
 
-So no other commit is ever below the marked ones, and a commit of a person above them changes `HeadCommit`. Two limits follow. While the hook of a person's commit above an agent commit is missed, the card comes only when the repository is read again. A fetch stores the count and not the commit, so between an agent commit and its late hook the card can appear until the hook arrives.
+So no other commit is ever below the marked ones, and a commit of a person above them changes `HeadCommit`. Three limits follow. While the hook of a person's commit above an agent commit is missed, the card comes only when the repository is read again. A fetch stores the count and not the commit, so between an agent commit and its late hook the card can appear until the hook arrives. There is one mark per repository in a context: when a person switches the branch or resets it below the marked commits and an agent then commits again, the card can appear for the earlier agent commits.
 
 `WorkspaceRepositoryStateWriter.WriteAgentCommitMarksAsync` is the only writer: it updates existing state rows of one context without reading them, bumps `StateRevision` when a row changed, and never writes the link. A hook, a fetch and a push leave the columns alone.
 
