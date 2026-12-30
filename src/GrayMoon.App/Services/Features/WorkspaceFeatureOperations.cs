@@ -463,6 +463,7 @@ public sealed partial class WorkspaceFeatureOperations(
             : result;
         // Set once the version stage has taken over: it then releases the hold on the Checkout syncs, not this method.
         var versionStageStarted = false;
+        string? indexWarning = null;
         try
         {
             // The Worker keeps the Checkout sync of each new worktree back while worktrees are created and released
@@ -581,15 +582,14 @@ public sealed partial class WorkspaceFeatureOperations(
             // Only the New Feature dialog selects the new Feature; an MCP create leaves the person's selection as it is.
             if (selectAsWorkspaceContext)
                 await selectedContextService.SetSelectedAsync(workspaceId, contextId, cancellationToken);
-            var warning = createCodeGraphIndex
-                ? await InitializeCodeGraphAsync(workspaceId, contextId, progress, cancellationToken, honorDefinitionSwitch: false)
-                : null;
+            if (createCodeGraphIndex)
+                indexWarning = await InitializeCodeGraphAsync(workspaceId, contextId, progress, cancellationToken, honorDefinitionSwitch: false);
             await WriteMcpContextFilesAsync(workspaceId, cancellationToken);
             progress?.Report(new OperationProgress($"Feature '{name}' is ready."));
             return WithRepositories(new CreateFeatureResult
             {
                 Success = true,
-                Warning = warning,
+                Warning = indexWarning,
                 ContextId = contextId,
                 WorkspaceFeatureId = feature.WorkspaceFeatureId
             });
@@ -599,7 +599,7 @@ public sealed partial class WorkspaceFeatureOperations(
             logger.LogWarning(ex, "Feature Create failed after the Feature was saved. WorkspaceId={WorkspaceId} FeatureName={FeatureName}", workspaceId, name);
             var error = DescribeOperationFailure(ex, "Create feature");
             return isScoped
-                ? WithRepositories(await TakeBackCreationAsync(contextId, feature.WorkspaceFeatureId, error))
+                ? WithRepositories(await TakeBackCreationAsync(contextId, feature.WorkspaceFeatureId, error, indexWarning))
                 : await FailCreatedFeatureAsync(feature.WorkspaceFeatureId, contextId, error);
         }
         finally

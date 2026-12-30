@@ -93,7 +93,9 @@ public sealed class WorkspaceSharedFilesTests
         AssertListed(s.Disk, Main, "Api");
         Assert.Equal("basic", s.Disk.Parse().Workspace.Profile.Type);
         // It stays in the Workspace, and the difference is known.
-        Assert.Equal(["Web"], (await s.Service.DetectDriftAsync(s.WorkspaceId)).RemovedRepositories);
+        var drift = await s.Service.DetectDriftAsync(s.WorkspaceId);
+        Assert.Equal(["Web"], drift.RemovedRepositories);
+        Assert.Equal((false, "The Workspace definition does not have Web."), (drift.HasOnlyPendingDifferences, drift.DescribeUnlistedRepositories()));
     }
 
     [Fact]
@@ -296,6 +298,85 @@ public sealed class WorkspaceSharedFilesTests
         Assert.Equal(names, disk.IgnoredNames(folder));
         Assert.Equal(names, disk.IncludedNames(folder));
     }
+
+    // --- Which differences are only pending repositories (R15, AC17) ---
+
+    public enum Difference { None, OwnConnector, Unlisted, Profile, Default, ReadOnly, UnusedConnector, ConnectorOfASource, WorkspaceRepository, MissingConnector, NoDefinition, NotReadable }
+
+    [Theory]
+    [InlineData(Difference.None, true)]
+    [InlineData(Difference.OwnConnector, true)]
+    [InlineData(Difference.Unlisted, false)]
+    [InlineData(Difference.Profile, false)]
+    [InlineData(Difference.Default, false)]
+    [InlineData(Difference.ReadOnly, false)]
+    [InlineData(Difference.UnusedConnector, false)]
+    [InlineData(Difference.ConnectorOfASource, false)]
+    [InlineData(Difference.WorkspaceRepository, false)]
+    [InlineData(Difference.MissingConnector, false)]
+    [InlineData(Difference.NoDefinition, false)]
+    [InlineData(Difference.NotReadable, false)]
+    public async Task Only_a_pending_repository_and_its_connector_are_pending_differences(Difference other, bool isOnlyPending)
+    {
+        await using var s = await CreateAsync();
+        // Impact has a connector of its own; the other pending repository uses the one of the Sources.
+        var shared = new WorkspaceManifestRepository("Docs", "https://github.com/acme/Docs.git", s.Built.Repositories[0].ConnectorUrl);
+        var own = With(s.Built, Impact);
+        s.Disk.Seed(Main, other switch
+        {
+            Difference.None => With(s.Built, shared),
+            Difference.OwnConnector => own,
+            Difference.Unlisted => Without(own, "Web"),
+            Difference.Profile => WithOldProfile(own),
+            Difference.Default => own with { Workspace = own.Workspace with { Reference = true }, Repositories = [.. own.Repositories.Select(r => r with { Reference = false })] },
+            Difference.ReadOnly => Edit(own, "Web", r => r with { Reference = true }),
+            Difference.UnusedConnector => own with { Connectors = [.. own.Connectors, own.Connectors[0] with { Url = "https://unused.example.com" }] },
+            Difference.ConnectorOfASource => Edit(own, "Web", r => r with { ConnectorUrl = Impact.ConnectorUrl }),
+            Difference.WorkspaceRepository => With(own, new("ws-root", "https://github.com/acme/ws-root", s.Built.Repositories[0].ConnectorUrl)),
+            Difference.MissingConnector => own with { Connectors = [.. own.Connectors.Where(c => c.Url == Impact.ConnectorUrl)] },
+            _ => own,
+        });
+        if (other == Difference.NoDefinition)
+            s.Disk.Files.Remove($"{Main}/graymoon.json");
+        if (other == Difference.NotReadable)
+            s.Disk.Files[$"{Main}/graymoon.json"] = "{ this is not json";
+
+        var drift = await s.Service.DetectDriftAsync(s.WorkspaceId);
+
+        Assert.True(drift.HasDrift);
+        Assert.Equal(isOnlyPending, drift.HasOnlyPendingDifferences);
+        Assert.Equal(await s.Fixture.GetDriftTimestampAsync(s.WorkspaceId), drift.DetectedAt);
+    }
+
+    /// <summary>What write-back leaves is pending, so it is not offered a second time.</summary>
+    [Fact]
+    public async Task After_write_back_only_the_pending_repository_differs()
+    {
+        await using var s = await CreateAsync();
+        s.Disk.Seed(Main, With(Without(s.Built, "Web"), Impact));
+        Assert.Equal("The Workspace definition does not have Web.", (await s.Service.DetectDriftAsync(s.WorkspaceId)).DescribeUnlistedRepositories());
+
+        await s.Service.WriteSharedFilesAsync(s.WorkspaceId, new WorkspaceDefinitionEdit { AddAllUnlisted = true });
+
+        var drift = await s.Service.DetectDriftAsync(s.WorkspaceId);
+        Assert.True(drift.HasOnlyPendingDifferences);
+        Assert.Null(drift.DescribeUnlistedRepositories());
+        Assert.Equal(["Impact"], drift.AddedRepositories);
+    }
+
+    [Fact]
+    public async Task A_definition_that_agrees_has_no_pending_difference()
+    {
+        await using var s = await CreateAsync();
+        s.Disk.Seed(Main, s.Built);
+
+        var drift = await s.Service.DetectDriftAsync(s.WorkspaceId);
+
+        Assert.Equal((false, false, (DateTime?)null), (drift.HasDrift, drift.HasOnlyPendingDifferences, drift.DetectedAt));
+    }
+
+    private static WorkspaceManifest Edit(WorkspaceManifest manifest, string name, Func<WorkspaceManifestRepository, WorkspaceManifestRepository> change) =>
+        manifest with { Repositories = [.. manifest.Repositories.Select(r => r.Name == name ? change(r) : r)] };
 
     private static WorkspaceManifest With(WorkspaceManifest manifest, WorkspaceManifestRepository repository) => manifest with
     {

@@ -128,6 +128,33 @@ public sealed class ScopedCreationTakeBackTests
         Assert.Equal(WorkspaceFeatureLifecycleState.Ready, (await fx.FeatureAsync("scoped"))!.LifecycleState);
     }
 
+    /// <summary>Both are for the person: which step did not finish, and why there is no index.</summary>
+    [Fact]
+    public async Task A_failure_after_the_index_step_keeps_the_warning_of_the_index()
+    {
+        await using var fx = await Fixture.StartAsync(services =>
+        {
+            services.AddScoped<FeatureCodeGraphService>();
+            services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>(_ => new RecordingManifestService { CodeGraphConfigResult = new("Not read.", "bad json") });
+        });
+        var progress = new SynchronousProgress(report =>
+        {
+            if (report.Message == "Feature 'scoped' is ready.")
+                throw new IOException("The page is gone.");
+        });
+
+        var result = await fx.CreateAsync("scoped", createCodeGraphIndex: true, progress: progress);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Contains("did not finish: The page is gone. The CodeGraph index was not started: graymoon.json of this Feature could not be read (bad json).", result.Warning, StringComparison.Ordinal);
+        Assert.Equal(WorkspaceFeatureLifecycleState.Ready, (await fx.FeatureAsync("scoped"))!.LifecycleState);
+    }
+
+    private sealed class SynchronousProgress(Action<GrayMoon.Application.OperationProgress> report) : IProgress<GrayMoon.Application.OperationProgress>
+    {
+        public void Report(GrayMoon.Application.OperationProgress value) => report(value);
+    }
+
     /// <summary>The removal that a person asked for is the one that decides about it, also while it still waits.</summary>
     [Fact]
     public async Task A_leftover_with_a_pending_removal_is_not_looked_at()
@@ -580,13 +607,14 @@ public sealed class ScopedCreationTakeBackTests
                 .Select(c => c.WorkspaceFeatureContextId).SingleAsync());
         }
 
-        public async Task<CreateFeatureResult> CreateAsync(string name, CancellationToken cancellationToken = default)
+        public async Task<CreateFeatureResult> CreateAsync(
+            string name, CancellationToken cancellationToken = default, bool? createCodeGraphIndex = false, IProgress<GrayMoon.Application.OperationProgress>? progress = null)
         {
             await using var db = await DbAsync();
             var source = await db.Repositories.Where(r => r.RepositoryName == Source).Select(r => r.RepositoryId).SingleAsync(CancellationToken.None);
             await using var scope = Ctx.CreateScope();
             return await ((WorkspaceFeatureOperations)scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>())
-                .CreateFeatureWithRepositoriesAsync(Ctx.WorkspaceId, name, [source], cancellationToken: cancellationToken);
+                .CreateFeatureWithRepositoriesAsync(Ctx.WorkspaceId, name, [source], progress: progress, cancellationToken: cancellationToken, createCodeGraphIndex: createCodeGraphIndex);
         }
 
         /// <summary>What an App that stopped during a creation leaves: the rows, and what the Worker had made by then.</summary>

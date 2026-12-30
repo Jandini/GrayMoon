@@ -382,12 +382,7 @@ public sealed class WorkspaceIncomingRepositories(
             : string.Empty;
     }
 
-    private static string Names(IReadOnlyList<string> names)
-    {
-        var listed = string.Join(", ", names.Take(WorkspaceManifestDrift.MaxNamedRepositories));
-        var more = names.Count - WorkspaceManifestDrift.MaxNamedRepositories;
-        return more > 0 ? $"{listed} and {more} more" : listed;
-    }
+    private static string Names(IReadOnlyList<string> names) => WorkspaceManifestDrift.JoinNames(names);
 
     /// <summary>Turns the fetch's repository count into the messages the Repositories page shows. Reports in the caller's order.</summary>
     private sealed class FetchProgress(IProgress<OperationProgress>? progress) : IProgress<int>

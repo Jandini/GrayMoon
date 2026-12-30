@@ -1,0 +1,158 @@
+using System.Reflection;
+using GrayMoon.App.Data;
+using GrayMoon.App.Tests.ChangesPage;
+using GrayMoon.Application.WorkspaceManifest;
+using Microsoft.AspNetCore.Components;
+using Microsoft.EntityFrameworkCore;
+
+namespace GrayMoon.App.Tests.RepositoriesPageContext;
+
+/// <summary>
+/// The strip about a Workspace definition that differs. It always has a text and Dismiss. It offers to write the definition
+/// only when that changes something: a repository that only the definition lists stays in it.
+/// </summary>
+public sealed class ManifestDriftBannerTests
+{
+    private const string Title = "Workspace definition on disk differs from this Workspace.", WriteBack = "Write Workspace definition to disk", Dismiss = "Dismiss</button>";
+    private const string PendingText = "acme/Impact could not be added: a Feature exists.";
+
+    private static readonly DateTime First = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    private static WorkspaceManifestDrift Pending(int minute, params string[] unlisted) => new(true, null, ["Impact"], unlisted, [], [], [])
+    {
+        IncomingRepositories = [new("Impact", "https://github.com/acme/Impact.git", "https://github.com", false)],
+        DetectedAt = First.AddMinutes(minute),
+    };
+
+    [Fact]
+    public async Task With_only_pending_repositories_there_is_no_write_back()
+    {
+        await using var page = await OpenableAsync(() => Pending(1));
+
+        await page.OpenAsync();
+
+        await ShowsAsync(page, PendingText, hasWriteBack: false);
+    }
+
+    [Fact]
+    public async Task With_one_more_difference_write_back_is_there_and_the_unlisted_repository_is_named()
+    {
+        await using var page = await OpenableAsync(() => Pending(1, "Web"));
+
+        await page.OpenAsync();
+
+        await ShowsAsync(page, PendingText + " The Workspace definition does not have Web.", hasWriteBack: true);
+    }
+
+    [Fact]
+    public async Task Write_back_is_not_offered_before_the_differences_are_known()
+    {
+        await using var page = await OpenableAsync(() => Pending(1, "Web"));
+        var held = page.HoldNext(page.Of<IWorkspaceManifestService>(), "DetectDriftAsync");
+        await page.OpenAsync();
+        await page.UntilAsync(() => held.IsAsked, "the page compares");
+
+        await ShowsAsync(page, Title, hasWriteBack: false);
+
+        held.Release();
+        await ShowsAsync(page, "does not have Web.", hasWriteBack: true);
+    }
+
+    [Fact]
+    public async Task A_comparison_that_fails_leaves_the_text_and_Dismiss_and_is_not_repeated_on_each_render()
+    {
+        await using var page = await OpenableAsync(() => throw new InvalidOperationException("Worker not connected."));
+
+        await page.OpenAsync();
+        await RenderAgainAsync(page);
+        await RenderAgainAsync(page);
+
+        await ShowsAsync(page, Title, hasWriteBack: false);
+        Assert.Single(page.Of<IWorkspaceManifestService>().Named("DetectDriftAsync"));
+    }
+
+    /// <summary>The pending repository still differs after the write, so the strip stays.</summary>
+    [Fact]
+    public async Task After_write_back_the_strip_says_only_what_still_differs()
+    {
+        var written = false;
+        await using var page = await OpenableAsync(() => written ? Pending(2) : Pending(1, "Web"));
+        page.Of<IWorkspaceManifestService>().Answers["WriteSharedFilesAsync"] = _ =>
+        {
+            written = true;
+            return Task.FromResult(new WorkspaceSharedFilesResult(WorkspaceDefinitionOutcome.WrittenOrEqual));
+        };
+        await page.OpenAsync();
+        await ShowsAsync(page, "does not have Web.", hasWriteBack: true);
+
+        await page.Renderer.ClickAsync(WriteBack);
+
+        await ShowsAsync(page, PendingText, hasWriteBack: false);
+        Assert.DoesNotContain("does not have Web.", await page.Renderer.HtmlAsync(), StringComparison.Ordinal);
+    }
+
+    /// <summary>A save whose definition was not written, or a git pull outside GrayMoon, compares while the page is open.</summary>
+    [Fact]
+    public async Task A_new_comparison_that_the_page_did_not_make_is_shown_when_it_reloads()
+    {
+        var current = Pending(1);
+        await using var page = await OpenableAsync(() => current);
+        await page.OpenAsync();
+        await ShowsAsync(page, PendingText, hasWriteBack: false);
+        var asked = page.Of<IWorkspaceManifestService>().Named("DetectDriftAsync").Count;
+        await page.CallAsync("ReloadWorkspaceDataFromFreshScopeAsync");
+        await RenderAgainAsync(page);
+        Assert.Equal(asked, page.Of<IWorkspaceManifestService>().Named("DetectDriftAsync").Count);
+
+        current = Pending(5, "Web");
+        await StoreAsync(page, current.DetectedAt);
+        await page.CallAsync("ReloadWorkspaceDataFromFreshScopeAsync");
+        await RenderAgainAsync(page);
+
+        await ShowsAsync(page, "does not have Web.", hasWriteBack: true);
+    }
+
+    /// <summary>A page whose Workspace differs; the comparison stores when it was made, as the service does.</summary>
+    private static async Task<RepositoriesPageFixture> OpenableAsync(Func<WorkspaceManifestDrift> compare)
+    {
+        var page = await RepositoriesPageFixture.CreateAsync();
+        await StoreAsync(page, First);
+        page.Of<IWorkspaceManifestService>().Answers["DetectDriftAsync"] = _ => CompareAsync();
+        page.Of<IWorkspaceIncomingRepositories>().Answers["DescribeAsync"] = _ => Task.FromResult<string?>(PendingText);
+        return page;
+
+        async Task<WorkspaceManifestDrift> CompareAsync()
+        {
+            var drift = compare();
+            await StoreAsync(page, drift.DetectedAt);
+            return drift;
+        }
+    }
+
+    private static Task RenderAgainAsync(RepositoriesPageFixture page) => page.OnPageAsync(() =>
+    {
+        typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page.Page, null);
+        return Task.CompletedTask;
+    });
+
+    private static async Task StoreAsync(RepositoriesPageFixture page, DateTime? detectedAt)
+    {
+        await using var db = await page.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        await db.Workspaces.ExecuteUpdateAsync(s => s.SetProperty(w => w.ManifestDriftDetectedAt, detectedAt));
+    }
+
+    private static async Task ShowsAsync(RepositoriesPageFixture page, string text, bool hasWriteBack)
+    {
+        var html = "";
+        for (var i = 0; i < 300 && !(html.Contains(text, StringComparison.Ordinal) && html.Contains(WriteBack, StringComparison.Ordinal) == hasWriteBack); i++)
+        {
+            await Task.Delay(10);
+            html = await page.Renderer.HtmlAsync();
+        }
+
+        Assert.Contains(Title, html, StringComparison.Ordinal);
+        Assert.Contains(text, html, StringComparison.Ordinal);
+        Assert.Contains(Dismiss, html, StringComparison.Ordinal);
+        Assert.Equal(hasWriteBack, html.Contains(WriteBack, StringComparison.Ordinal));
+    }
+}

@@ -101,7 +101,10 @@
                 {
                     <Callout Severity="MessageSeverity.Warning" Strip="true" Title="@ManifestDriftBannerBaseText" Text="@_manifestDriftDetailText">
                         <Actions>
-                            <button type="button" class="gm-callout__btn gm-callout__btn--primary" disabled="@_isResolvingManifestDrift" @onclick="WriteWorkspaceDefinitionToDiskAsync">Write Workspace definition to disk</button>
+                            @if (ShowManifestWriteBack)
+                            {
+                                <button type="button" class="gm-callout__btn gm-callout__btn--primary" disabled="@_isResolvingManifestDrift" @onclick="WriteWorkspaceDefinitionToDiskAsync">Write Workspace definition to disk</button>
+                            }
                             <button type="button" class="gm-callout__btn" disabled="@_isResolvingManifestDrift" @onclick="DismissManifestDriftAsync">Dismiss</button>
                         </Actions>
                     </Callout>

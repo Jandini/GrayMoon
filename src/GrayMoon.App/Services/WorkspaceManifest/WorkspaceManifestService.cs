@@ -1139,15 +1139,14 @@ public sealed class WorkspaceManifestService(
         }
         else
         {
-            var databaseManifest = await BuildFromDatabaseAsync(workspaceId, cancellationToken);
-            drift = Compare(fileManifest, databaseManifest);
+            var local = await ReadDatabaseAsync(workspaceId, cancellationToken);
+            drift = Compare(fileManifest, local.Manifest, local.WorkspaceRepositoryUrl);
         }
 
-        await PersistDriftAsync(workspaceId, drift.HasDrift, cancellationToken);
-        return drift;
+        return drift with { DetectedAt = await PersistDriftAsync(workspaceId, drift.HasDrift, cancellationToken) };
     }
 
-    private static WorkspaceManifestDrift Compare(WorkspaceManifest file, WorkspaceManifest database)
+    private static WorkspaceManifestDrift Compare(WorkspaceManifest file, WorkspaceManifest database, string? workspaceRepositoryUrl)
     {
         var added = new List<string>();
         var incoming = new List<GrayMoon.Application.WorkspaceManifest.WorkspaceManifestIncomingRepository>();
@@ -1179,6 +1178,17 @@ public sealed class WorkspaceManifestService(
         var addedConnectors = fileConnectors.Except(databaseConnectors, StringComparer.OrdinalIgnoreCase).ToList();
         var removedConnectors = databaseConnectors.Except(fileConnectors, StringComparer.OrdinalIgnoreCase).ToList();
 
+        // Write-back keeps a pending repository with its connector. It removes an entry of the Workspace repository itself, and
+        // gives a listed Source the connector of the database, so a connector that one of those refers to is not pending.
+        var workspaceUrl = RepositoryUrlIdentity.NormalizeRepositoryUrl(workspaceRepositoryUrl);
+        var listsWorkspaceRepository = workspaceUrl.Length > 0 && fileByUrl.ContainsKey(workspaceUrl);
+        var referrers = fileByUrl.ToLookup(
+            p => RepositoryUrlIdentity.NormalizeConnectorUrl(p.Value.ConnectorUrl), p => p.Key, StringComparer.OrdinalIgnoreCase);
+        var pendingConnectors = addedConnectors
+            .Where(connector => referrers.Contains(connector) && referrers[connector].All(url =>
+                !databaseByUrl.ContainsKey(url) && !string.Equals(url, workspaceUrl, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
         var changedProfile = new List<string>();
         var fileProfile = file.Workspace.Profile;
         var databaseProfile = database.Workspace.Profile;
@@ -1208,6 +1218,8 @@ public sealed class WorkspaceManifestService(
             ChangedReference = changedReference,
             ReferenceDefaultChanged = referenceDefaultChanged,
             IncomingRepositories = incoming,
+            ListsWorkspaceRepository = listsWorkspaceRepository,
+            PendingConnectors = pendingConnectors,
         };
     }
 
@@ -1231,15 +1243,17 @@ public sealed class WorkspaceManifestService(
 
     private static WorkspaceManifestDrift ParseFailure(string reason) => new(true, reason, [], [], [], [], []);
 
-    private async Task PersistDriftAsync(int workspaceId, bool hasDrift, CancellationToken cancellationToken)
+    /// <summary>Stores when the definition was found to differ, and returns what is stored.</summary>
+    private async Task<DateTime?> PersistDriftAsync(int workspaceId, bool hasDrift, CancellationToken cancellationToken)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var workspace = await db.Workspaces.FirstOrDefaultAsync(w => w.WorkspaceId == workspaceId, cancellationToken);
         if (workspace is null)
-            return;
+            return null;
 
         workspace.ManifestDriftDetectedAt = hasDrift ? DateTime.UtcNow : null;
         await db.SaveChangesAsync(cancellationToken);
+        return workspace.ManifestDriftDetectedAt;
     }
 
     private async Task<(WorkspaceFeatureContextId ContextId, WorkerWorkspaceArgs Args)> GetSpecialContextArgsAsync(

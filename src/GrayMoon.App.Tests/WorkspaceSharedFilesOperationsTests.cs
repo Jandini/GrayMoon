@@ -84,7 +84,9 @@ public sealed class WorkspaceSharedFilesOperationsTests
         s.Disk.WriteError = null;
         Assert.Null(await s.Manifest.SyncDefinitionToDiskAsync(s.WorkspaceId));
         AssertListed(s.Disk, "Api", "Impact", "Web");
-        Assert.Equal(["Docs"], (await s.Manifest.DetectDriftAsync(s.WorkspaceId)).RemovedRepositories);
+        var drift = await s.Manifest.DetectDriftAsync(s.WorkspaceId);
+        Assert.Equal(["Docs"], drift.RemovedRepositories);
+        Assert.Equal((false, "The Workspace definition does not have Docs."), (drift.HasOnlyPendingDifferences, drift.DescribeUnlistedRepositories()));
     }
 
     [Fact]
