@@ -53,7 +53,7 @@ internal sealed class HostScripts
         window.requestAnimationFrame = function (act) { var id = world.next++; world.frames.set(id, act); return id; };
         window.cancelAnimationFrame = function (id) { world.frames.delete(id); };
 
-        /** An event goes as in a browser: first down to its element through those that listen with capture, then up through the others. What stops it lets the same element hear it to the end. */
+        /** An event goes as in a browser: first down to its element through those that listen with capture, then up through the others. What stops it lets the same element hear it to the end. The key of an event that names none is empty. */
         function gmTarget(more) {
             var list = [];
             function isCapture(how) { return how === true || !!(how && how.capture); }
@@ -61,7 +61,7 @@ internal sealed class HostScripts
                 addEventListener: function (t, h, how) { list.push([t, h, isCapture(how)]); world.listeners++; },
                 removeEventListener: function (t, h, how) { var i = list.findIndex(function (l) { return l[0] === t && l[1] === h && l[2] === isCapture(how); }); if (i < 0) throw new Error('not there: ' + t); list.splice(i, 1); world.listeners--; },
                 fire: function (t, e) {
-                    var event = Object.assign({ type: t, defaultPrevented: false, isStopped: false, preventDefault: function () { event.defaultPrevented = true; }, stopPropagation: function () { event.isStopped = true; } }, e || {});
+                    var event = Object.assign({ type: t, key: '', defaultPrevented: false, isStopped: false, preventDefault: function () { event.defaultPrevented = true; }, stopPropagation: function () { event.isStopped = true; } }, e || {});
                     if (t === 'pointerdown') world.down.add(event.pointerId); else if (t === 'pointerup' || t === 'pointercancel') world.down.delete(event.pointerId);
                     var way = [];
                     for (var at = this; at; at = at.up) way.push(at);
@@ -163,8 +163,10 @@ internal sealed class HostScripts
         }
 
         var parts = {}, reports = [], calls = [], shown = [], host = null, timelineCalls = null, timelineEnds = 0;
-        var root = Object.assign(gmElement('section'), { ownerDocument: page, querySelector: function (s) { if (s === '[data-activity-outline]') return world.outline || null; var name = /"(\w+)"/.exec(s)[1]; if (parts[name]) return parts[name];
+        var root = Object.assign(gmElement('section'), { ownerDocument: page, up: page, querySelector: function (s) { if (s === '[data-activity-outline]') return world.outline || null; var name = /"(\w+)"/.exec(s)[1]; if (parts[name]) return parts[name];
             parts[name] = Object.assign(gmElement(name === 'minimap' || name === 'tools' ? 'data-activity="' + name + '"' : undefined), { clientWidth: world.isNotShown ? 0 : 1000, clientHeight: world.isNotShown ? 0 : 700, parentNode: gmElement() });
+            // The stage lies in the root, and the root in the page: what happens on the map is heard there too.
+            if (name === 'stage') parts.stage.up = root;
             // The buttons of the map and the minimap lie in the stage, and one pixel of the minimap is two units of the map.
             if (name === 'tools') parts.tools.up = parts.stage;
             if (name === 'minimap') Object.assign(parts.minimap, { up: parts.stage, getScreenCTM: function () { return { inverse: function () { return function (p) { return { x: 2 * p.x, y: 2 * p.y }; }; } }; } });

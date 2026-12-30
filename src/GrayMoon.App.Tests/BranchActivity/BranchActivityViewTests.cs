@@ -115,6 +115,38 @@ public sealed class BranchActivityViewTests
         Assert.DoesNotContain("plays or stops", help, StringComparison.Ordinal);
     }
 
+    /// <summary>Only the tools of the map fade (<c>branch-activity.css</c>). While there is no map, the button of the full page is alone, and it stays.</summary>
+    [Fact]
+    public async Task The_full_page_button_that_is_alone_is_not_marked_as_the_tools_of_the_map()
+    {
+        var (fixture, _) = await StartAsync(more: new() { [nameof(BranchActivityView.IsExpanded)] = true });
+        await using var _f = fixture;
+
+        foreach (var phase in new[] { BranchActivityPhase.Loading, BranchActivityPhase.Failed })
+        {
+            var alone = ToolsOf(await fixture.ReportAsync(new BranchActivityReport { Phase = phase }));
+            Assert.StartsWith("<div class=\"branch-activity__tools\">", alone, StringComparison.Ordinal);
+            Assert.Equal("Show the page header", Assert.Single(Regex.Matches(alone, "<button[^>]*aria-label=\"([^\"]*)\"")).Groups[1].Value);
+        }
+
+        Assert.Matches("^<div class=\"branch-activity__tools\"[^>]* data-activity=\"tools\">", ToolsOf(await fixture.ReportAsync(Open)));
+    }
+
+    /// <summary>The script marks the stage when something over the map is faded. The page writes the same stage for every report, so no render takes a mark away or adds one.</summary>
+    [Fact]
+    public async Task No_report_changes_an_attribute_of_the_stage()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+
+        var stages = new List<string>();
+        foreach (var report in new[] { new BranchActivityReport { Phase = BranchActivityPhase.Loading }, Open with { IsFollowing = false, IsInspectorOpen = false }, Open with { IsFollowing = true, IsSoundOn = true, IsInspectorOpen = true, ShowsCommit = true, ShowsAllDependencies = true }, new BranchActivityReport { Phase = BranchActivityPhase.Gone } })
+            stages.Add(Assert.Single(Regex.Matches(await fixture.ReportAsync(report), "<div [^>]*data-activity=\"stage\"[^>]*>")).Value);
+
+        Assert.Single(stages.Distinct());
+        Assert.DoesNotContain("faded", stages[0], StringComparison.Ordinal);
+    }
+
     private static string ToolsOf(string html) => Regex.Match(html, "<div class=\"branch-activity__tools\"[\\s\\S]*?</div>").Value;
 
     [Fact]

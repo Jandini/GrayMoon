@@ -103,6 +103,19 @@
     max-height: calc(100% - 8.5rem); /* the minimap, and a gap above and below both */
     gap: 0.25rem;
     cursor: default;
+    transition: opacity 0.2s linear;
+}
+
+/* The host writes the mark (activity-fade.js). Faded: not seen and not pressed, but in the tab order. The lone full page button has no data-activity and never fades. */
+.branch-activity__stage[data-activity-tools-faded] > .branch-activity__tools[data-activity="tools"] {
+    opacity: 0;
+    pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .branch-activity__tools {
+        transition: none;
+    }
 }
 
 .branch-activity__state {

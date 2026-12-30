@@ -17,7 +17,8 @@
 //                     names this map there, because a call can still be on its way when the map has ended
 //   timeline          the module BranchActivityTimeline.razor.js, and timelineElement its element
 // Elements of the view have data-activity="...": stage, canvas, author, minimap (with map and window in it), progress and progressText. What is in them is
-// written here and never rendered by Blazor. A list with data-activity-keys handles the keys of LIST_KEYS itself.
+// written here and never rendered by Blazor. A list with data-activity-keys handles the keys of LIST_KEYS itself. The element "tools" with the buttons of the
+// map comes and goes with the page, so it is never kept. While these buttons are faded, the stage has the mark data-activity-tools-faded; without it they are visible.
 //
 // .NET hears of discrete events only. A report is the whole state and not a difference, one is under way at a time, and one that says nothing new is not
 // sent. While the playback runs, the commit in it follows at most once in REPORT_MS; the timeline shows every step without .NET.
@@ -41,6 +42,7 @@
     const NARROW_MS = 8000; // so long after the last new place the camera comes nearer again
     const FRESH_MS = 60000, FALL_STEP_MS = 5000; // so long a changed file has its ring and name in Live; then those of some seconds lose them together
     const HAND_MS = 3000, KEPT_TARGETS = 3, ROOM = 20; // see followOutline
+    const SHOW_MS = 3000; // so long the buttons of the map stay after the last use, see activity-fade.js
     const CALM_MS = 30000, MOST_CALM_MS = 480000, AGAIN_MS = 10000; // see judge
     const STOP_MS = 250; // see isStop
     const GONE = new Error('The generation is gone.');
@@ -49,6 +51,7 @@
     const OVER_THE_PAGE = '.modal.show, [aria-modal="true"], dialog[open], .loading-overlay.show, .dropdown-menu.show, [role="menu"]';
     const FIELDS = 'input, select, textarea, [contenteditable]';
     const INTERACTIVE = FIELDS + ', button, a, summary';
+    const TOOLS = '[data-activity="tools"]', TOOLS_FADED = 'data-activity-tools-faded';
     const SVG = 'http://www.w3.org/2000/svg';
 
     function clock() { return window.performance.now(); }
@@ -146,7 +149,14 @@
         function later(act, ms) {
             const timer = window.setTimeout(function () { timers.delete(timer); act(); }, ms);
             timers.add(timer);
+            return timer;
         }
+        function cancel(timer) { window.clearTimeout(timer); timers.delete(timer); }
+        // The buttons of the map. What uses them holds them: 'hover', 'focus', and 'press' and 'touch' of each pointer.
+        const tools = activity.fade.create({ showMs: SHOW_MS, clock: clock, later: later, cancel: cancel, write: function (isShown) { stage.toggleAttribute(TOOLS_FADED, !isShown); } });
+        removals.push(function () { stage.toggleAttribute(TOOLS_FADED, false); });
+        let cursor = null; // where the cursor was last
+
         function pause() { return new Promise(function (resolve) { later(resolve, 0); }); }
         function isVisible() { return shown && inSight && !page.hidden; }
 
@@ -337,7 +347,13 @@
             if (scene) loadError = text; else { phase = 'failed'; error = text; }
         }
 
-        function setPhase(next) { phase = next; if (next !== 'failed') error = null; note(); }
+        function setPhase(next) {
+            const opens = next === 'open' && phase !== 'open';
+            phase = next;
+            if (next !== 'failed') error = null;
+            if (opens) { syncFocus(); tools.reveal(); } // the page brings the buttons now
+            note();
+        }
 
         async function ask(job, rest) {
             const signal = job.controller.signal; // the job gets another one when its generation is gone
@@ -1640,6 +1656,41 @@
             byHand(function () { C.zoomAt(camera, p.x, p.y, Math.exp(-Math.max(-300, Math.min(300, delta)) * (e.ctrlKey ? 0.01 : 0.0015))); });
         }
 
+        // When the buttons of the map are visible. These listeners hear an event before the one it is for, so nothing that stops it hides it from them.
+
+        function isInTools(target) { return !!(target && target.closest && target.closest(TOOLS)); }
+
+        /** The cursor is on the map. The browser also says so when something else comes below a cursor at rest: only another place is a movement. */
+        function onCursor(e) {
+            if (e.pointerType === 'touch') return;
+            const was = cursor;
+            cursor = { x: e.clientX, y: e.clientY };
+            if (was && (was.x !== cursor.x || was.y !== cursor.y)) tools.reveal();
+            if (isInTools(e.target)) tools.hold('hover'); else tools.release('hover');
+        }
+        function onCursorGone() { tools.release('hover'); }
+
+        function onPress(e) {
+            tools.reveal();
+            if (e.pointerType === 'touch') tools.hold('touch', e.pointerId);
+            if (isInTools(e.target)) tools.hold('press', e.pointerId);
+        }
+        /** Anywhere in the page: the pointer is lifted, or moves without a button because the browser did not say when it was lifted. */
+        function onPressEnd(e) {
+            if (e.type === 'pointermove' && (e.pointerType === 'touch' || e.buttons !== 0)) return;
+            tools.release('press', e.pointerId);
+            if (e.type !== 'pointermove') tools.release('touch', e.pointerId);
+        }
+        function onBlur() { tools.release('press'); tools.release('touch'); }
+
+        /** Only a focus that the browser shows counts: a press leaves one too. */
+        function syncFocus() {
+            const at = page.activeElement;
+            let isSeen = isInTools(at);
+            if (isSeen) try { isSeen = at.matches(':focus-visible'); } catch (unknown) { isSeen = true; } // an old browser does not know it
+            if (isSeen) tools.hold('focus'); else tools.release('focus');
+        }
+
         // The minimap lies in the stage and has its pointer for itself: nothing of it reaches the map below.
 
         function onMinimapDown(e) {
@@ -1683,8 +1734,19 @@
             stepFile(way);
         }
 
+        /** What the buttons of the map show as pressed. */
+        function toolState() { return [camera.following, state.showsCommit, state.showAllEdges, state.inspectorOpen, sound.isOn].join(); }
+
+        /** A key that changes one of the buttons shows them. */
         function onKeyDown(e) {
+            syncFocus(); // a focus can become visible with a key
+            const before = toolState();
             onFileKey(e);
+            onMapKey(e);
+            if (toolState() !== before) tools.reveal();
+        }
+
+        function onMapKey(e) {
             if (!scene || !isVisible() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
             const target = e.target, isOnPage = target === page.body || target === page.documentElement;
             if ((!isOnPage && !root.contains(target)) || isCovered()) return;
@@ -2165,6 +2227,7 @@
             endGesture(false);
             pointers.clear();
             miniPointer = null;
+            onCursorGone(); // the browser does not say so for a map that is hidden
             if (frameRequest) window.cancelAnimationFrame(frameRequest);
             frameRequest = 0;
             restWatch();
@@ -2407,6 +2470,13 @@
         function endDrag(end) { const r = end(playback); tick(); free(); lookAtSaves(); save(); note(); wake(); return r; }
 
         ['pointermove', 'pointerdown', 'pointerup', 'wheel', 'touchmove', 'keydown', 'scroll'].forEach(function (type) { listen(root, type, onHand, { capture: true, passive: true }); });
+        const first = { capture: true, passive: true };
+        ['pointermove', 'pointerover'].forEach(function (type) { listen(stage, type, onCursor, first); });
+        listen(stage, 'pointerdown', onPress, first);
+        listen(stage, 'pointerleave', onCursorGone);
+        ['pointermove', 'pointerup', 'pointercancel'].forEach(function (type) { listen(page, type, onPressEnd, first); });
+        listen(window, 'blur', onBlur);
+        ['focusin', 'focusout'].forEach(function (type) { listen(stage, type, syncFocus); });
         listen(stage, 'pointerdown', onPointerDown);
         listen(stage, 'pointermove', onPointerMove);
         listen(stage, 'pointerup', onPointerUp);

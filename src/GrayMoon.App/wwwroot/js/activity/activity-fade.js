@@ -16,7 +16,7 @@
 
     /**
      * `options`: { showMs, clock, later, cancel, write }. `clock()` is the time in milliseconds, `later(act, ms)` returns the timer that `cancel(timer)` ends, and
-     * `write(isShown)` is called for each change and for nothing else.
+     * `write(isShown)` is called for each change and for nothing else. It must not call the fader.
      */
     function create(options) {
         const holds = new Map(); // the ids of each kind that is there

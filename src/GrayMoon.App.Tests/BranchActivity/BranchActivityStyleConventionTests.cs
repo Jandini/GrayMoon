@@ -40,6 +40,27 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("display: none;", Rule(".branch-activity__author:empty"), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The host writes the mark on the stage. A press at the place of faded tools goes to the map from the first moment, and the keyboard and a screen reader still
+    /// find the buttons: they have no <c>visibility</c> and no <c>display</c> there. The button that is alone while there is no map has no <c>data-activity</c>, and nothing else has the mark.
+    /// </summary>
+    [Fact]
+    public void Faded_tools_take_no_press_and_stay_there_for_the_keyboard()
+    {
+        const string Faded = ".branch-activity__stage[data-activity-tools-faded] > .branch-activity__tools[data-activity=\"tools\"]";
+        Assert.Equal("opacity: 0; pointer-events: none;", Regex.Replace(Rule(Faded), "\\s+", " ").Trim());
+        Assert.Equal([Faded], Regex.Matches(Css, "([^{}]+)\\{").SelectMany(m => m.Groups[1].Value.Split(',')).Select(s => s.Trim()).Where(s => s.Contains("tools-faded", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void The_tools_fade_quickly_and_without_a_fade_for_whom_movement_disturbs()
+    {
+        Assert.Contains("transition: opacity 0.2s linear;", Rule(".branch-activity__tools"), StringComparison.Ordinal);
+        var still = Regex.Match(Css, "@media \\(prefers-reduced-motion: reduce\\) \\{(?<rules>(?:[^{}]*\\{[^{}]*\\})*)\\s*\\}");
+        Assert.Matches("\\.branch-activity__tools[^{}]*\\{\\s*transition: none;\\s*\\}", still.Groups["rules"].Value);
+        Assert.InRange(Css.IndexOf("transition: opacity 0.2s linear;", StringComparison.Ordinal), 0, still.Index); // as strong, so the later one wins
+    }
+
     [Fact]
     public void A_hash_has_a_fixed_width_and_gets_its_color_under_the_pointer()
     {
