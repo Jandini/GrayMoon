@@ -817,13 +817,19 @@ public sealed class WorkspaceReferenceOperationsTests
 
         public int DefinitionWrites => Log.Count(entry => entry == "definition");
 
-        public Task<OperationResult> WriteAuthoritativeManifestAsync(int workspaceId, CancellationToken cancellationToken = default)
+        public Task<GrayMoon.Application.WorkspaceManifest.WorkspaceSharedFilesResult> WriteSharedFilesAsync(int workspaceId, GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionEdit edit, CancellationToken cancellationToken = default)
         {
+            Assert.Same(GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionEdit.None, edit);
             lock (_log)
                 _log.Add("definition");
             OnDefinitionWrite?.Invoke();
-            return Task.FromResult(DefinitionFailure is null ? OperationResult.Ok() : OperationResult.Fail(DefinitionFailure));
+            return Task.FromResult(DefinitionFailure is null
+                ? new GrayMoon.Application.WorkspaceManifest.WorkspaceSharedFilesResult(GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionOutcome.WrittenOrEqual)
+                : new GrayMoon.Application.WorkspaceManifest.WorkspaceSharedFilesResult(GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionOutcome.NotWritten, DefinitionFailure));
         }
+
+        public Task<OperationResult> WriteAuthoritativeManifestAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
 
         public Task<OperationResult> SetRepositoryReferenceRevisionsAsync(int workspaceId, IReadOnlyList<WorkspaceRepositoryReferenceRevisionChange> changes, CancellationToken cancellationToken = default)
         {

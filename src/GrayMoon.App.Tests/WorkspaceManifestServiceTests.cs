@@ -65,6 +65,7 @@ public sealed class WorkspaceManifestServiceTests
     public async Task Write_manifest_sends_WriteRepositoryFile_to_workspace_repository_root()
     {
         await using var fixture = await ManifestTestFixture.CreateAsync();
+        fixture.Bridge.RespondWithoutFile();
         var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
         var service = fixture.CreateService();
 
@@ -125,7 +126,7 @@ public sealed class WorkspaceManifestServiceTests
                 .Select(repository => repository.Name == "Api" ? repository with { Tag = "v1.0.0", Commit = sha } : repository)
                 .ToList()
         };
-        fixture.Bridge.RespondWithFile(new WorkspaceManifestFile().Serialize(pinned));
+        fixture.Bridge.RespondWithFile(ScriptedWorkerBridge.WithOtherProfile(new WorkspaceManifestFile().Serialize(pinned)));
 
         var result = await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId);
 
@@ -526,7 +527,7 @@ public sealed class WorkspaceManifestServiceTests
         };
         // GrayMoon still has the old pattern; a repository or profile change must not put it back over the edit.
         await fixture.AddVersionFileAsync(workspace, "Api", "src/a.props", "A={web}");
-        fixture.Bridge.RespondWithFile(new WorkspaceManifestFile().Serialize(fileManifest));
+        fixture.Bridge.RespondWithFile(ScriptedWorkerBridge.WithOtherProfile(new WorkspaceManifestFile().Serialize(fileManifest)));
 
         var result = await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId);
 
@@ -703,6 +704,7 @@ public sealed class WorkspaceManifestServiceTests
     public async Task Write_manifest_does_not_store_recent_open_in_tools()
     {
         await using var fixture = await ManifestTestFixture.CreateAsync();
+        fixture.Bridge.RespondWithoutFile();
         var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
         var service = fixture.CreateService();
 
@@ -729,12 +731,16 @@ internal sealed class ScriptedWorkerBridge : IWorkerBridge
 
     public List<(string Command, object Args)> Sent { get; } = [];
 
+    /// <summary>The token of each command in <see cref="Sent"/>.</summary>
+    public List<CancellationToken> Tokens { get; } = [];
+
     public Func<string, object, WorkerCommandResponse> Handler { get; set; } =
         (_, _) => new WorkerCommandResponse(true, new { success = true, removed = true }, null);
 
     public Task<WorkerCommandResponse> SendCommandAsync(string command, object args, CancellationToken cancellationToken = default)
     {
         Sent.Add((command, args));
+        Tokens.Add(cancellationToken);
         return Task.FromResult(Handler(command, args));
     }
 
@@ -743,6 +749,22 @@ internal sealed class ScriptedWorkerBridge : IWorkerBridge
         Handler = (command, _) => command == "GetFileContents"
             ? new WorkerCommandResponse(true, new { content }, null)
             : new WorkerCommandResponse(true, new { success = true, written = true, removed = true }, null);
+
+    /// <summary>The checkout has no file; every write succeeds.</summary>
+    public void RespondWithoutFile() =>
+        Handler = (command, _) => command == "GetFileContents"
+            ? new WorkerCommandResponse(true, new { errorMessage = "File not found" }, null)
+            : new WorkerCommandResponse(true, new { success = true, written = true }, null);
+
+    /// <summary>
+    /// <paramref name="definition"/> as it was before the profile of the seeded Workspace changed, so a write has something
+    /// to do: a definition that is equal already is not written.
+    /// </summary>
+    public static string WithOtherProfile(string definition)
+    {
+        Assert.Contains("\"type\": \"basic\"", definition, StringComparison.Ordinal);
+        return definition.Replace("\"type\": \"basic\"", "\"type\": \"dotnet\"", StringComparison.Ordinal);
+    }
 }
 
 internal sealed class FakeFeatureContextResolver(bool isSpecialWorkspace = true) : IWorkspaceFeatureContextResolver

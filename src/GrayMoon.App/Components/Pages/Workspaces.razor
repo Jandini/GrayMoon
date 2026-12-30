@@ -814,6 +814,9 @@
                     return;
                 }
 
+                foreach (var note in saved.Warnings ?? [])
+                    ToastService.Show(note);
+
                 await SyncWorkspaceDefinitionAsync(editingWorkspaceId.Value);
                 await PendingActionsService.RefreshAsync(editingWorkspaceId.Value, WorkspaceRepository, WorkspaceProjectRepository);
 

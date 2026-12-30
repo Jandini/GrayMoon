@@ -65,8 +65,8 @@ public sealed class WorkspaceManifestReferenceTests
         var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
         await SetReferenceAsync(fixture, workspace, "Api", true);
         var service = fixture.CreateService();
-        fixture.Bridge.RespondWithFile(File.Serialize(WithApi(
-            await service.BuildFromDatabaseAsync(workspace.WorkspaceId), api => api with { Branch = "main", Commit = Sha })));
+        fixture.Bridge.RespondWithFile(ScriptedWorkerBridge.WithOtherProfile(File.Serialize(WithApi(
+            await service.BuildFromDatabaseAsync(workspace.WorkspaceId), api => api with { Branch = "main", Commit = Sha }))));
 
         var result = await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId);
 
@@ -118,8 +118,8 @@ public sealed class WorkspaceManifestReferenceTests
 
         fixture.Bridge.RespondWithFile(unlocked);
         Assert.True((await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId)).Success);
-        var writes = fixture.Bridge.Sent.Where(sent => sent.Command == "WriteRepositoryFile").ToList();
-        Assert.Equal(unlocked, ManifestTestFixture.ToJson(writes[1].Args).GetProperty("content").GetString());
+        // The second save is identical, so the file is not written again.
+        Assert.Equal(unlocked, WrittenContent(fixture));
 
         await SetReferenceAsync(fixture, workspace, "Api", true);
         Assert.True((await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId)).Success);
@@ -137,7 +137,7 @@ public sealed class WorkspaceManifestReferenceTests
         var service = fixture.CreateService();
         var v1 = File.Serialize(await service.BuildFromDatabaseAsync(workspace.WorkspaceId));
         Assert.Contains("\"version\": 1", v1);
-        fixture.Bridge.RespondWithFile(v1);
+        fixture.Bridge.RespondWithFile(ScriptedWorkerBridge.WithOtherProfile(v1));
 
         var result = await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId);
 

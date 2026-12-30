@@ -65,7 +65,7 @@ public sealed class WorkspaceRepositoryOperationsTests
 
         Assert.True(result.Success, result.Error);
         Assert.Single(fixture.Bridge.Sent, s => s.Command == "AttachWorkspaceRepository");
-        Assert.Equal(["gitignore", "manifest"], fixture.Manifest.Calls.ToArray());
+        Assert.Equal(["shared"], fixture.Manifest.Calls.ToArray());
         // One link, now the Workspace repository, starting clean: nothing of the Source checkout's state is carried over.
         var link = Assert.Single(await fixture.GetLinksAsync(workspace.WorkspaceId));
         Assert.Equal(WorkspaceRepositoryRole.Workspace, link.Role);
@@ -125,7 +125,7 @@ public sealed class WorkspaceRepositoryOperationsTests
         var result = await fixture.Operations.EnableWorkspaceRepositoryAsync(workspace.WorkspaceId, root.RepositoryId);
 
         Assert.True(result.Success, result.Error);
-        Assert.Equal(["gitignore", "manifest"], fixture.Manifest.Calls.ToArray());
+        Assert.Equal(["shared"], fixture.Manifest.Calls.ToArray());
         var warning = Assert.Single(result.Warnings!);
         Assert.Equal(
             "The repository's files were checked out into the Workspace folder, which is now its working copy. 3 files already in the Workspace folder were kept instead of the repository's versions: .claude/settings.local.json, CLAUDE.md and 1 more. They show in Changes.",
@@ -159,7 +159,7 @@ public sealed class WorkspaceRepositoryOperationsTests
         var result = await fixture.Operations.EnableWorkspaceRepositoryAsync(workspace.WorkspaceId, root.RepositoryId);
 
         Assert.True(result.Success, result.Error);
-        Assert.Equal(["gitignore", "manifest"], fixture.Manifest.Calls.ToArray());
+        Assert.Equal(["shared"], fixture.Manifest.Calls.ToArray());
         Assert.Equal([root.RepositoryId], fixture.GitChangesScans);
         var link = Assert.Single(await fixture.GetLinksAsync(workspace.WorkspaceId));
         Assert.Equal(WorkspaceRepositoryRole.Workspace, link.Role);
@@ -208,7 +208,7 @@ public sealed class WorkspaceRepositoryOperationsTests
         Assert.True(result.Success, result.Error);
         Assert.Equal(["AttachWorkspaceRepository", "CreateBranch"], order.Take(2).ToArray());
         // The files are written only after the branch exists.
-        Assert.Equal(["gitignore", "manifest"], fixture.Manifest.Calls.ToArray());
+        Assert.Equal(["shared"], fixture.Manifest.Calls.ToArray());
         var create = Assert.Single(fixture.Bridge.Sent, s => s.Command == "CreateBranch");
         var args = ManifestTestFixture.ToJson(create.Args);
         Assert.Equal(SetupBranch, args.GetProperty("newBranchName").GetString());
@@ -308,7 +308,7 @@ public sealed class WorkspaceRepositoryOperationsTests
         Assert.True(result.Success, result.Error);
         Assert.DoesNotContain(fixture.Bridge.Sent, s => s.Command == "CreateBranch");
         // An adopted folder keeps its files; an empty repository gets them on its unborn branch as before.
-        Assert.Equal(adoptedExisting ? [] : new[] { "gitignore", "manifest" }, fixture.Manifest.Calls.ToArray());
+        Assert.Equal(adoptedExisting ? [] : new[] { "shared" }, fixture.Manifest.Calls.ToArray());
     }
 
     [Fact]
@@ -1035,7 +1035,7 @@ internal sealed class OperationsFixture : IAsyncDisposable
     /// <summary>What agents asked for, in the same database.</summary>
     public AgentApprovalStores Approvals { get; }
 
-    private OperationsFixture(ManifestTestFixture seed)
+    private OperationsFixture(ManifestTestFixture seed, bool writesSharedFiles)
     {
         _seed = seed;
         MonitoringPause = TestMonitoringPause.Create(Audits);
@@ -1060,7 +1060,7 @@ internal sealed class OperationsFixture : IAsyncDisposable
             Remote,
             Remote,
             new WorkspaceManifestFile(),
-            Manifest,
+            writesSharedFiles ? seed.CreateService() : Manifest,
             TestCoordinator.Over(Lock),
             new FakeWorkspacePathResolver(seed.Factory),
             new FakeFeatureContextResolver(),
@@ -1079,7 +1079,9 @@ internal sealed class OperationsFixture : IAsyncDisposable
             gitChangesListening: new(new(), MonitoringPause));
     }
 
-    public static async Task<OperationsFixture> CreateAsync() => new(await ManifestTestFixture.CreateAsync());
+    /// <param name="writesSharedFiles">The real manifest service instead of <see cref="Manifest"/>, for a <see cref="SharedFilesDisk"/>.</param>
+    public static async Task<OperationsFixture> CreateAsync(bool writesSharedFiles = false) =>
+        new(await ManifestTestFixture.CreateAsync(), writesSharedFiles);
 
     /// <summary>The same definition through the connector (preflight) and in the cloned root (Worker read).</summary>
     public void UseDefinition(string? content)
@@ -1199,6 +1201,21 @@ internal sealed class RecordingManifestService(IWorkspaceManifestService? inner 
 
     public Task<WorkspaceManifest> BuildFromDatabaseAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         inner?.BuildFromDatabaseAsync(workspaceId, cancellationToken) ?? throw new NotSupportedException();
+
+    /// <summary>The edits of the "shared" calls.</summary>
+    public List<WorkspaceDefinitionEdit> Edits { get; } = [];
+
+    public Task<WorkspaceSharedFilesResult> WriteSharedFilesAsync(int workspaceId, WorkspaceDefinitionEdit edit, CancellationToken cancellationToken = default)
+    {
+        Calls.Add("shared");
+        Edits.Add(edit);
+        return Task.FromResult(ManifestResult.Success
+            ? new WorkspaceSharedFilesResult(WorkspaceDefinitionOutcome.WrittenOrEqual)
+            {
+                FailedFiles = GitIgnoreResult.Success ? [] : [new WorkspaceSharedFileFailure(".gitignore", GitIgnoreResult.Error!)],
+            }
+            : new WorkspaceSharedFilesResult(WorkspaceDefinitionOutcome.NotWritten, ManifestResult.Error));
+    }
 
     public Task<GrayMoon.Application.OperationResult> WriteAuthoritativeManifestAsync(int workspaceId, CancellationToken cancellationToken = default)
     {

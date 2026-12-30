@@ -158,6 +158,9 @@ public sealed class WorkspaceManifestDriftTriggerTests
         public Task<WorkspaceManifest> BuildFromDatabaseAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<GrayMoon.Application.WorkspaceManifest.WorkspaceSharedFilesResult> WriteSharedFilesAsync(int workspaceId, GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionEdit edit, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<OperationResult> WriteAuthoritativeManifestAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 

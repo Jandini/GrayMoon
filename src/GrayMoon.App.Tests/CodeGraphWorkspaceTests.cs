@@ -193,7 +193,7 @@ public sealed class CodeGraphWorkspaceTests
         var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
         var service = fixture.CreateService();
         var definition = new WorkspaceManifestFile().Serialize(await service.BuildFromDatabaseAsync(workspace.WorkspaceId) with { CodeGraph = true });
-        fixture.Bridge.RespondWithFile(definition);
+        fixture.Bridge.RespondWithFile(ScriptedWorkerBridge.WithOtherProfile(definition));
 
         var result = await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId);
 
@@ -263,16 +263,20 @@ public sealed class CodeGraphWorkspaceTests
     }
 
     [Theory]
-    [InlineData(true, new[] { "gitignore", "manifest", "codegraph" })]
-    [InlineData(false, new[] { "gitignore", "manifest" })]
+    [InlineData(true, new[] { "ws/graymoon.json", "ws/.gitignore", "ws/codegraph.json" })]
+    [InlineData(false, new[] { "ws/graymoon.json", "ws/.gitignore" })]
     public async Task Sync_definition_writes_codegraph_config_only_when_enabled(bool enabled, string[] expected)
     {
-        var manifest = new RecordingManifestService { CodeGraphEnabled = enabled };
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var disk = new SharedFilesDisk(fixture.Bridge);
+        disk.Files["ws/graymoon.json"] = new WorkspaceManifestFile().Serialize(new WorkspaceManifest(
+            1, new WorkspaceManifestWorkspace(new WorkspaceManifestProfile("dotnet", "none", "none")), [], [], CodeGraph: enabled));
 
-        var error = await manifest.SyncDefinitionToDiskAsync(7);
+        var error = await fixture.CreateService().SyncDefinitionToDiskAsync(workspace.WorkspaceId);
 
         Assert.Null(error);
-        Assert.Equal(expected, manifest.Calls);
+        Assert.Equal(expected, disk.Written);
     }
 
     [Fact]

@@ -190,8 +190,8 @@ public sealed class WorkspaceIncomingRepositories(
             if (!merged.Success)
                 warnings.Add($"The version files of the Workspace definition were not imported: {merged.Error}");
 
-            // Membership changed: the new folders must be ignored by the Workspace repository. The definition itself
-            // is not written. When everything was added it already matches; when not, a write would drop what is missing.
+            // The new folders must be ignored by the Workspace repository. The definition itself is not written: it
+            // lists them already, and the .gitignore section takes its names from it.
             var gitIgnore = await manifestService.WriteManagedGitIgnoreAsync(workspaceId, cancellationToken);
             if (!gitIgnore.Success)
                 warnings.Add($"Could not update .gitignore in the Workspace repository: {gitIgnore.Error}");

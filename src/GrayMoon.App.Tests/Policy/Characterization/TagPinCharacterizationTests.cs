@@ -294,6 +294,9 @@ public sealed class TagPinCharacterizationTests
         public Task<WorkspaceManifest> BuildFromDatabaseAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<GrayMoon.Application.WorkspaceManifest.WorkspaceSharedFilesResult> WriteSharedFilesAsync(int workspaceId, GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionEdit edit, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<OperationResult> WriteAuthoritativeManifestAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             Task.FromResult(OperationResult.Ok());
 

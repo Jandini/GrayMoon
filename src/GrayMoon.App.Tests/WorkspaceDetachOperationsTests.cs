@@ -377,11 +377,36 @@ public sealed class WorkspaceDetachOperationsTests
         var result = await fixture.Operations.SaveWorkspaceAsync(workspace.WorkspaceId, workspace.Name, [apiId], null);
 
         Assert.False(result.Success);
-        Assert.StartsWith(DetachFailureText.RepositoriesNotRemoved, result.Error);
-        Assert.Contains("save again", result.Error);
+        // The definition was changed before the hooks, so the text names the step that stopped.
+        Assert.StartsWith("Web was not removed completely: the step \"Git hooks\" failed.", result.Error);
+        Assert.Contains("Save again", result.Error);
         Assert.Contains("Web: the Worker is still working in", Assert.Single(result.RepoErrors!).Value);
         var kept = Assert.Single(await fixture.GetLinksAsync(workspace.WorkspaceId), l => l.RepositoryId == webId);
         Assert.Equal("feature/in-progress", kept.BranchName);
+    }
+
+    [Fact]
+    public async Task Without_a_workspace_repository_a_failed_detach_writes_no_file_and_does_not_speak_of_a_definition()
+    {
+        await using var fixture = await OperationsFixture.CreateAsync(writesSharedFiles: true);
+        var workspace = await fixture.Seed.SeedWorkspaceWithRootRepositoryAsync();
+        await using (var seed = new AppDbContext(fixture.Seed.Options))
+            await seed.WorkspaceRepositories.Where(l => l.Role == WorkspaceRepositoryRole.Workspace).ExecuteDeleteAsync();
+        var apiId = await RepositoryIdAsync(fixture, "Api");
+        var disk = new SharedFilesDisk(fixture.Bridge)
+        {
+            Other = (command, args) => DetachScript.Answer(command, args, repository =>
+                DetachScript.Failed(repository, "WorkerBusy", @"C:\work\ws\Web", "A git process did not stop.")),
+        };
+
+        var result = await fixture.Operations.SaveWorkspaceAsync(workspace.WorkspaceId, workspace.Name, [apiId], null);
+
+        Assert.False(result.Success);
+        Assert.StartsWith(DetachFailureText.RepositoriesNotRemoved, result.Error);
+        Assert.Contains("save again", result.Error);
+        Assert.DoesNotContain("graymoon.json", result.Error);
+        Assert.Empty(disk.Files);
+        Assert.Equal(2, (await fixture.GetLinksAsync(workspace.WorkspaceId)).Count);
     }
 
     [Fact]

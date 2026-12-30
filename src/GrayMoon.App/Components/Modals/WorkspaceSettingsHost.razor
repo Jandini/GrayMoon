@@ -348,6 +348,8 @@
             }
 
             stored = true;
+            foreach (var note in saved.Warnings ?? [])
+                ToastService.Show(note);
 
             var repositoryIdBeforeSave = _originalRepositoryId;
             var repositoryError = await ApplyRepositoryChangeAsync(workspaceId);

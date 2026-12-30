@@ -3,6 +3,7 @@ using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Models.Api;
 using GrayMoon.App.Services.GitHub;
+using GrayMoon.App.Services.Jobs;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
@@ -14,9 +15,13 @@ namespace GrayMoon.App.Services.WorkspaceManifest;
 // Inside the namespace, so WorkspaceManifest binds to the type and not to this namespace.
 using GrayMoon.Common.Manifest;
 using IWorkspaceManifestService = GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService;
+using WorkspaceDefinitionEdit = GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionEdit;
+using WorkspaceDefinitionOutcome = GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionOutcome;
 using WorkspaceManifestDrift = GrayMoon.Application.WorkspaceManifest.WorkspaceManifestDrift;
 using WorkspaceRepositoryReferenceRevisionChange = GrayMoon.Application.WorkspaceManifest.WorkspaceRepositoryReferenceRevisionChange;
 using WorkspaceRepositoryTagPinChange = GrayMoon.Application.WorkspaceManifest.WorkspaceRepositoryTagPinChange;
+using WorkspaceSharedFileFailure = GrayMoon.Application.WorkspaceManifest.WorkspaceSharedFileFailure;
+using WorkspaceSharedFilesResult = GrayMoon.Application.WorkspaceManifest.WorkspaceSharedFilesResult;
 using WorkspaceVersionFilesState = GrayMoon.Application.WorkspaceManifest.WorkspaceVersionFilesState;
 using WorkspaceVersionFilesStatus = GrayMoon.Application.WorkspaceManifest.WorkspaceVersionFilesStatus;
 
@@ -45,9 +50,11 @@ public sealed class WorkspaceManifestService(
     public const string DefinitionNotFoundMessage = "The Workspace definition was not found.";
 
     /// <summary>
-    /// One gate per Workspace for the read-change-write of recorded revisions (tag pins and the revisions of
-    /// read-only repositories). Repositories of one Workspace are checked out in parallel, each in its own scope,
-    /// so without it two changes read the same file and the later write drops the earlier one.
+    /// One gate per Workspace for every read-change-write of the shared files: the definition, its recorded revisions
+    /// (tag pins and the revisions of read-only repositories), switches and version files, <c>.gitignore</c> and
+    /// <c>codegraph.json</c>. Repositories of one Workspace are checked out in parallel, each in its own scope, so without
+    /// it two changes read the same file and the later write drops the earlier one. It is taken after the structural
+    /// lock, and code that holds it never calls a method that takes it.
     /// </summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, SemaphoreSlim> TagPinGates = new();
 
@@ -186,18 +193,7 @@ public sealed class WorkspaceManifestService(
                 return OperationResult.Ok();
 
             // The file is updated in the working tree only. The user commits the Workspace repository.
-            var write = await WorkspaceRepositoryFileAccess.WriteConditionalAsync(
-                workerBridge, args, manifestFile.FileName, content, readSha, cancellationToken);
-
-            // The Worker reads text without its byte order mark but hashes the bytes: a file that has one is still
-            // the file that was read.
-            if (write is { Conflict: true, CurrentSha256: { } currentSha }
-                && string.Equals(currentSha, WorkspaceLocalSettings.Hash("\uFEFF" + read.Content), StringComparison.OrdinalIgnoreCase))
-            {
-                write = await WorkspaceRepositoryFileAccess.WriteConditionalAsync(
-                    workerBridge, args, manifestFile.FileName, content, currentSha, cancellationToken);
-            }
-
+            var write = await WriteReadDefinitionAsync(args, read.Content, content, cancellationToken);
             if (write.Conflict)
                 return OperationResult.Fail(DefinitionChangedOnDiskMessage);
             return write.Error is null ? OperationResult.Ok() : OperationResult.Fail(write.Error);
@@ -211,6 +207,30 @@ public sealed class WorkspaceManifestService(
         {
             gate.Release();
         }
+    }
+
+    /// <summary>
+    /// Writes the definition only while it still is the file that was read; <paramref name="readContent"/> is null when
+    /// there was none.
+    /// </summary>
+    private async Task<(bool Conflict, string? Error)> WriteReadDefinitionAsync(
+        WorkerWorkspaceArgs args, string? readContent, string content, CancellationToken cancellationToken)
+    {
+        var write = await WorkspaceRepositoryFileAccess.WriteConditionalAsync(
+            workerBridge, args, manifestFile.FileName, content,
+            readContent is null ? null : WorkspaceLocalSettings.Hash(readContent), cancellationToken);
+
+        // The Worker reads text without its byte order mark but hashes the bytes: a file that has one is still the file
+        // that was read.
+        if (readContent is not null
+            && write is { Conflict: true, CurrentSha256: { } currentSha }
+            && string.Equals(currentSha, WorkspaceLocalSettings.Hash("\uFEFF" + readContent), StringComparison.OrdinalIgnoreCase))
+        {
+            write = await WorkspaceRepositoryFileAccess.WriteConditionalAsync(
+                workerBridge, args, manifestFile.FileName, content, currentSha, cancellationToken);
+        }
+
+        return (write.Conflict, write.Error);
     }
 
     public async Task<WorkspaceVersionFilesState> CheckVersionFilesAsync(int workspaceId, CancellationToken cancellationToken = default)
@@ -480,52 +500,172 @@ public sealed class WorkspaceManifestService(
             .ToList();
     }
 
-    public async Task<OperationResult> WriteAuthoritativeManifestAsync(int workspaceId, CancellationToken cancellationToken = default)
+    public async Task<WorkspaceSharedFilesResult> WriteSharedFilesAsync(
+        int workspaceId, WorkspaceDefinitionEdit edit, CancellationToken cancellationToken = default)
     {
+        var gate = TagPinGates.GetOrAdd(workspaceId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
         try
         {
-            var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
-            if (args.WorkspaceRepositoryName is null)
+            var written = await WriteDefinitionAsync(workspaceId, edit, cancellationToken);
+            if (written.Definition is not { } definition)
+                return written.Result;
+
+            // The definition is on disk, so an abort no longer stops this: both files follow it, also when the first fails.
+            var failed = new List<WorkspaceSharedFileFailure>();
+            var gitIgnore = await TryWriteGitIgnoreAsync(workspaceId, written.Args, written.Names, CancellationToken.None);
+            if (!gitIgnore.Success)
+                failed.Add(new(WorkspaceRepositoryFileAccess.GitIgnoreFilePath, gitIgnore.Error ?? "unknown error"));
+
+            // codegraph.json is shared wiring: only the shared switch maintains it, never this computer's override.
+            if (definition.CodeGraph == true)
+            {
+                var codeGraph = await TryWriteCodeGraphConfigAsync(workspaceId, written.Args, written.Names, CancellationToken.None);
+                if (!codeGraph.Success)
+                    failed.Add(new(CodeGraphConfigFile.FilePath, codeGraph.Error ?? "unknown error"));
+            }
+
+            return written.Result with { FailedFiles = failed };
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public async Task<OperationResult> WriteAuthoritativeManifestAsync(int workspaceId, CancellationToken cancellationToken = default)
+    {
+        var gate = TagPinGates.GetOrAdd(workspaceId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var (result, _, _, _) = await WriteDefinitionAsync(workspaceId, WorkspaceDefinitionEdit.None, cancellationToken);
+            if (!result.HasWorkspaceRepository)
                 return new OperationResult(true, NoWorkspaceRepositoryMessage);
+            return result.Definition == WorkspaceDefinitionOutcome.WrittenOrEqual
+                ? OperationResult.Ok()
+                : OperationResult.Fail(result.DefinitionError ?? "The Workspace definition could not be written.");
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
 
-            var manifest = await BuildFromDatabaseAsync(workspaceId, cancellationToken);
-            var read = await WorkspaceRepositoryFileAccess.ReadAsync(
-                workerBridge, args, manifestFile.FileName, cancellationToken);
+    /// <summary>
+    /// Joins the definition on disk with the database (<see cref="WorkspaceDefinitionMerge"/>) and writes it when it
+    /// differs. The caller holds the gate. <c>Definition</c> is null when the dependent files must not be written.
+    /// </summary>
+    private async Task<(WorkspaceSharedFilesResult Result, WorkspaceManifest? Definition, IReadOnlyList<string> Names, WorkerWorkspaceArgs Args)>
+        WriteDefinitionAsync(int workspaceId, WorkspaceDefinitionEdit edit, CancellationToken cancellationToken)
+    {
+        WorkerWorkspaceArgs args = default!;
+        string? readContent;
+        string content;
+        WorkspaceManifest merged;
+        IReadOnlyList<string> names;
+        try
+        {
+            (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
+            if (args.WorkspaceRepositoryName is null)
+                return (WorkspaceSharedFilesResult.NoWorkspaceRepository, null, [], args);
+
+            var read = await ReadDefinitionAsync(args, cancellationToken);
             if (read.Error is not null)
-                return OperationResult.Fail($"Could not read the Workspace definition: {read.Error}");
-            WorkspaceManifest? existing = null;
-            if (read.Found
-                && !string.IsNullOrWhiteSpace(read.Content)
-                && (!manifestFile.TryParse(read.Content, out existing, out var existingError) || existing is null))
-            {
-                // A definition this GrayMoon cannot read is never replaced: it may hold what a person or a newer
-                // GrayMoon wrote, and the file-owned sections have no copy anywhere else.
-                return OperationResult.Fail(
-                    $"{manifestFile.FileName} could not be read ({existingError ?? "unknown error"}). Nothing was written; fix the file by hand.");
-            }
+                return (NotWritten(read.Error), null, [], args);
 
-            if (existing is not null)
-            {
-                manifest = WorkspaceManifestSchemaPolicy.KeepSchema(manifest, existing);
-                manifest = WorkspaceRepositoryRevisionPins.CopyOnto(manifest, existing);
-                // File-owned sections: the database has no copy of them, so the file's value is kept.
-                manifest = manifest with { CodeGraph = existing.CodeGraph, Ai = existing.Ai, Mcp = existing.Mcp };
+            var local = await ReadDatabaseAsync(workspaceId, cancellationToken);
+            merged = WorkspaceDefinitionMerge.Merge(
+                read.Definition, local.Manifest, local.SourceUrlsById, local.WorkspaceRepositoryUrl, edit);
+            names = WorkspaceDefinitionMerge.RepositoryNames(merged, local.Manifest, local.WorkspaceRepositoryUrl);
+            content = manifestFile.Serialize(merged);
+            readContent = read.Content;
+            if (readContent is not null && string.Equals(content, readContent.Replace("\r\n", "\n"), StringComparison.Ordinal))
+                return (new(WorkspaceDefinitionOutcome.WrittenOrEqual), merged, names, args);
 
-                // The Versions page is the only writer of versionFiles in an existing file, after it compared them with the
-                // database: an edit made outside GrayMoon must not be lost because a repository or the profile changed.
-                manifest = manifest with { VersionFiles = existing.VersionFiles };
-            }
-
-            var content = manifestFile.Serialize(manifest);
-            // The Worker writes only when the content differs (onlyIfChanged), so an unchanged definition is not rewritten.
-            return await WorkspaceRepositoryFileAccess.WriteAsync(
-                workerBridge, args, manifestFile.FileName, content, cancellationToken);
+            // The last moment an abort can stop the write: after this it is sent, and what it did must be known.
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Writing the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
-            return OperationResult.Fail(ex.Message);
+            logger.LogWarning(ex, "Building the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
+            return (NotWritten(ex.Message), null, [], args);
         }
+
+        string? error;
+        try
+        {
+            // The file is updated in the working tree only. The user commits the Workspace repository.
+            var write = await WriteReadDefinitionAsync(args, readContent, content, CancellationToken.None);
+            if (write.Conflict)
+                return (NotWritten(DefinitionChangedOnDiskMessage), null, [], args);
+            error = write.Error;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Writing the Workspace definition failed. WorkspaceId={WorkspaceId}", workspaceId);
+            error = ex.Message;
+        }
+
+        if (error is null)
+            return (new(WorkspaceDefinitionOutcome.WrittenOrEqual), merged, names, args);
+
+        // The flag is never lowered, so one that an earlier command raised hides whether this write was answered: then
+        // the state is not known either.
+        var outcome = OperationAmbient.Current is { ReplyLost: true }
+            ? WorkspaceDefinitionOutcome.NotKnown
+            : WorkspaceDefinitionOutcome.NotWritten;
+        return (new(outcome, error), null, [], args);
+
+        static WorkspaceSharedFilesResult NotWritten(string reason) => new(WorkspaceDefinitionOutcome.NotWritten, reason);
+    }
+
+    /// <summary>
+    /// The definition of the checkout. All three are null when it has none; an error when the file exists and cannot be
+    /// read, which an empty file is too. A definition this GrayMoon cannot read is never replaced: it may hold what a
+    /// person or a newer GrayMoon wrote, and the file-owned sections have no copy anywhere else.
+    /// </summary>
+    private async Task<(WorkspaceManifest? Definition, string? Content, string? Error)> ReadDefinitionAsync(
+        WorkerWorkspaceArgs args, CancellationToken cancellationToken)
+    {
+        var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, manifestFile.FileName, cancellationToken);
+        if (read.Error is not null)
+            return (null, null, $"Could not read the Workspace definition: {read.Error}");
+        if (!read.Found)
+            return (null, null, null);
+
+        var content = read.Content ?? string.Empty;
+        return manifestFile.TryParse(content, out var definition, out var parseError) && definition is not null
+            ? (definition, content, null)
+            : (null, null, $"{manifestFile.FileName} could not be read ({parseError ?? "unknown error"}). Nothing was written; fix the file by hand.");
+    }
+
+    /// <summary>What the merge needs from the database: the values, the URL of each Source, and the Workspace repository's URL.</summary>
+    private async Task<(WorkspaceManifest Manifest, IReadOnlyDictionary<int, string> SourceUrlsById, string? WorkspaceRepositoryUrl)> ReadDatabaseAsync(
+        int workspaceId, CancellationToken cancellationToken)
+    {
+        var manifest = await BuildFromDatabaseAsync(workspaceId, cancellationToken);
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var links = await db.WorkspaceRepositories
+            .AsNoTracking()
+            .Where(l => l.WorkspaceId == workspaceId && l.Repository != null)
+            .Select(l => new { l.RepositoryId, l.Role, l.Repository!.CloneUrl })
+            .ToListAsync(cancellationToken);
+        return (
+            manifest,
+            links.Where(l => l.Role == WorkspaceRepositoryRole.Source).ToDictionary(l => l.RepositoryId, l => l.CloneUrl),
+            links.FirstOrDefault(l => l.Role == WorkspaceRepositoryRole.Workspace)?.CloneUrl);
+    }
+
+    /// <summary>The folder names for a dependent file that is written on its own, from the definition of its checkout.</summary>
+    private async Task<(IReadOnlyList<string> Names, string? Error)> ReadRepositoryNamesAsync(
+        int workspaceId, WorkerWorkspaceArgs args, CancellationToken cancellationToken)
+    {
+        var read = await ReadDefinitionAsync(args, cancellationToken);
+        if (read.Error is not null)
+            return ([], read.Error);
+        var local = await ReadDatabaseAsync(workspaceId, cancellationToken);
+        return (WorkspaceDefinitionMerge.RepositoryNames(read.Definition, local.Manifest, local.WorkspaceRepositoryUrl), null);
     }
 
     public Task<OperationResult> SetRepositoryTagPinsAsync(
@@ -608,28 +748,80 @@ public sealed class WorkspaceManifestService(
 
     public async Task<OperationResult> WriteManagedGitIgnoreAsync(int workspaceId, CancellationToken cancellationToken = default)
     {
+        var gate = TagPinGates.GetOrAdd(workspaceId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
         try
         {
             var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
             if (args.WorkspaceRepositoryName is null)
                 return new OperationResult(true, NoWorkspaceRepositoryMessage);
 
-            var read = await WorkspaceRepositoryFileAccess.ReadAsync(
-                workerBridge, args, WorkspaceRepositoryFileAccess.GitIgnoreFilePath, cancellationToken);
-            if (read.Error is not null)
-                return OperationResult.Fail(read.Error);
-
-            var manifest = await BuildFromDatabaseAsync(workspaceId, cancellationToken);
-            // CodeGraph's data folder and graymoon.local.json are never committed, whatever anyone's switches say:
-            // otherwise `codegraph uninit` (which deletes the folder) leaves tracked files deleted and git refuses to
-            // remove the Feature worktree, and personal settings would be shared.
-            var content = ManagedGitIgnoreSection.Apply(read.Content, manifest.Repositories.Select(r => r.Name));
-            return await WorkspaceRepositoryFileAccess.WriteAsync(
-                workerBridge, args, WorkspaceRepositoryFileAccess.GitIgnoreFilePath, content, cancellationToken);
+            var (names, error) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
+            return error is null
+                ? await TryWriteGitIgnoreAsync(workspaceId, args, names, cancellationToken)
+                : OperationResult.Fail(error);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Writing the managed .gitignore section failed. WorkspaceId={WorkspaceId}", workspaceId);
+            return OperationResult.Fail(ex.Message);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>The managed <c>.gitignore</c> section with <paramref name="names"/>. The caller holds the gate.</summary>
+    private Task<OperationResult> TryWriteGitIgnoreAsync(
+        int workspaceId, WorkerWorkspaceArgs args, IReadOnlyList<string> names, CancellationToken cancellationToken) =>
+        // CodeGraph's data folder and graymoon.local.json are never committed, whatever anyone's switches say:
+        // otherwise `codegraph uninit` (which deletes the folder) leaves tracked files deleted and git refuses to
+        // remove the Feature worktree, and personal settings would be shared.
+        TryWriteDependentFileAsync(
+            workspaceId, args, WorkspaceRepositoryFileAccess.GitIgnoreFilePath, names,
+            existing => ManagedGitIgnoreSection.Apply(existing, names), cancellationToken);
+
+    /// <summary><c>codegraph.json</c> with <paramref name="names"/>. The caller holds the gate.</summary>
+    private Task<OperationResult> TryWriteCodeGraphConfigAsync(
+        int workspaceId, WorkerWorkspaceArgs args, IReadOnlyList<string> names, CancellationToken cancellationToken) =>
+        TryWriteDependentFileAsync(
+            workspaceId, args, CodeGraphConfigFile.FilePath, names,
+            existing => CodeGraphConfigFile.Apply(existing, names), cancellationToken);
+
+    /// <summary>
+    /// Reads a file that lists the repository folders and writes what <paramref name="apply"/> makes of it (null: the file
+    /// is not valid). Names come from a file that others edit: one that is not a folder name could add lines or patterns
+    /// of its own, so then the file is not written and the reason names the entry.
+    /// </summary>
+    private async Task<OperationResult> TryWriteDependentFileAsync(
+        int workspaceId,
+        WorkerWorkspaceArgs args,
+        string filePath,
+        IReadOnlyList<string> names,
+        Func<string?, string?> apply,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (WorkspaceDefinitionMerge.NameThatIsNoFolder(names) is { } invalid)
+            {
+                var shown = string.Concat(invalid.Select(c => char.IsControl(c) ? ' ' : c));
+                return OperationResult.Fail(
+                    $"the name '{shown}' in {manifestFile.FileName} is not a folder name. Correct it in that file and try again.");
+            }
+
+            var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, filePath, cancellationToken);
+            if (read.Error is not null)
+                return OperationResult.Fail(read.Error);
+            var content = apply(read.Content);
+            if (content is null)
+                return OperationResult.Fail($"{filePath} is not a valid JSON object; fix it by hand.");
+            return await WorkspaceRepositoryFileAccess.WriteAsync(workerBridge, args, filePath, content, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Writing {FilePath} failed. WorkspaceId={WorkspaceId}", filePath, workspaceId);
             return OperationResult.Fail(ex.Message);
         }
     }
@@ -884,6 +1076,8 @@ public sealed class WorkspaceManifestService(
         WorkspaceFeatureContextId? contextId = null,
         CancellationToken cancellationToken = default)
     {
+        var gate = TagPinGates.GetOrAdd(workspaceId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
         try
         {
             var targetContextId = contextId
@@ -893,23 +1087,19 @@ public sealed class WorkspaceManifestService(
             if (args.WorkspaceRepositoryName is null)
                 return new OperationResult(true, NoWorkspaceRepositoryMessage);
 
-            var read = await WorkspaceRepositoryFileAccess.ReadAsync(
-                workerBridge, args, CodeGraphConfigFile.FilePath, cancellationToken);
-            if (read.Error is not null)
-                return OperationResult.Fail(read.Error);
-
-            var manifest = await BuildFromDatabaseAsync(workspaceId, cancellationToken);
-            var content = CodeGraphConfigFile.Apply(read.Content, manifest.Repositories.Select(r => r.Name));
-            if (content is null)
-                return OperationResult.Fail($"{CodeGraphConfigFile.FilePath} is not a valid JSON object; fix it by hand.");
-
-            return await WorkspaceRepositoryFileAccess.WriteAsync(
-                workerBridge, args, CodeGraphConfigFile.FilePath, content, cancellationToken);
+            var (names, error) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
+            return error is null
+                ? await TryWriteCodeGraphConfigAsync(workspaceId, args, names, cancellationToken)
+                : OperationResult.Fail(error);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Writing codegraph.json failed. WorkspaceId={WorkspaceId}", workspaceId);
             return OperationResult.Fail(ex.Message);
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 
@@ -1214,42 +1404,15 @@ internal static class WorkspaceRepositoryFileAccess
 public static class WorkspaceManifestHooks
 {
     /// <summary>
-    /// Regenerates the managed <c>.gitignore</c> section, then the Workspace definition, then <c>codegraph.json</c> when the
-    /// definition has <c>"codegraph": true</c>. Does nothing when the
-    /// Workspace has no Workspace repository. Never throws; returns the first failure message for the caller to
-    /// show as a toast, or null when everything was written (or there was nothing to write).
+    /// Writes the shared files (<see cref="IWorkspaceManifestService.WriteSharedFilesAsync"/>) without adding or removing a
+    /// repository; a service from <c>ForContext</c> writes that checkout. Returns what failed for the caller to show as a
+    /// toast, or null when every file has its content or the Workspace has no Workspace repository.
     /// </summary>
     public static async Task<string?> SyncDefinitionToDiskAsync(
         this IWorkspaceManifestService manifestService,
         int workspaceId,
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            // A service from ForContext writes all three files into that context's Workspace repository checkout.
-            var gitIgnore = await manifestService.WriteManagedGitIgnoreAsync(workspaceId, cancellationToken);
-            if (!gitIgnore.Success)
-                return $"Could not update .gitignore in the Workspace repository: {gitIgnore.Error}";
-
-            var manifest = await manifestService.WriteAuthoritativeManifestAsync(workspaceId, cancellationToken);
-            if (!manifest.Success)
-                return $"Could not write the Workspace definition: {manifest.Error}";
-
-            // codegraph.json is shared wiring: only the shared switch maintains it, never this computer's override.
-            if (await manifestService.GetSharedCodeGraphSwitchAsync(workspaceId, cancellationToken) == true)
-            {
-                var codeGraph = await manifestService.WriteCodeGraphConfigAsync(workspaceId, cancellationToken: cancellationToken);
-                if (!codeGraph.Success)
-                    return $"Could not update codegraph.json in the Workspace repository: {codeGraph.Error}";
-            }
-
-            return null;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return $"Could not write the Workspace definition: {ex.Message}";
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        (await manifestService.WriteSharedFilesAsync(workspaceId, WorkspaceDefinitionEdit.None, cancellationToken)).Describe();
 
     /// <summary>
     /// Fire-and-forget drift detection with its own DI scope (AGENTS.md rule 3), so it never reuses a circuit's

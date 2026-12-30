@@ -57,6 +57,33 @@ public sealed class WorkspaceIncomingRepositoriesTests
     }
 
     [Fact]
+    public async Task When_only_one_of_two_listed_repositories_can_be_added_the_other_stays_in_the_shared_files()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var extra = await fixture.AddRepositoryAsync(await GitHubConnectorAsync(fixture), "Extra", ExtraUrl);
+        var built = await fixture.CreateService().BuildFromDatabaseAsync(workspace.WorkspaceId);
+        var disk = new SharedFilesDisk(fixture.Bridge);
+        disk.Seed(ManifestTestFixture.WorkspaceFolder, built with
+        {
+            Repositories =
+            [
+                .. built.Repositories,
+                new WorkspaceManifestRepository("Extra", ExtraUrl, GitHubUrl),
+                new WorkspaceManifestRepository("Other", "https://github.com/acme/Other.git", GitHubUrl),
+            ],
+        });
+        var before = disk.Snapshot();
+
+        var result = await Create(fixture, new FakeRefresher()).AddAsync(workspace.WorkspaceId);
+
+        Assert.Equal([extra.RepositoryId], result.AddedRepositoryIds);
+        Assert.Equal(["acme/Other"], result.NotAdded.Select(n => n.Name));
+        Assert.Equal(["Api", "Extra", "Other", "Web"], disk.IgnoredNames());
+        Assert.Equal(before, disk.Files);
+    }
+
+    [Fact]
     public async Task An_unknown_repository_is_fetched_and_then_linked()
     {
         await using var fixture = await ManifestTestFixture.CreateAsync();

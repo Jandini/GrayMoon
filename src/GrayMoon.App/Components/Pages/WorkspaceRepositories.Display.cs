@@ -4,6 +4,7 @@ using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.Orchestration;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.WorkspaceManifest;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Services.WorkspaceManifest;
 using Microsoft.AspNetCore.Components;
@@ -106,7 +107,7 @@ public sealed partial class WorkspaceRepositories
         }
     }
 
-    /// <summary>Drift banner "Write Workspace definition to disk": rewrites .gitignore and the manifest (D5, D12), then re-checks drift (D8).</summary>
+    /// <summary>Drift banner "Write Workspace definition to disk": adds the repositories it does not list, keeps the ones only it lists, then re-checks drift (D8).</summary>
     private async Task WriteWorkspaceDefinitionToDiskAsync()
     {
         if (_isResolvingManifestDrift)
@@ -116,8 +117,8 @@ public sealed partial class WorkspaceRepositories
         StateHasChanged();
         try
         {
-            var error = await ManifestService.SyncDefinitionToDiskAsync(WorkspaceId);
-            if (error is not null)
+            var files = await ManifestService.WriteSharedFilesAsync(WorkspaceId, new WorkspaceDefinitionEdit { AddAllUnlisted = true });
+            if (files.Describe() is { } error)
             {
                 ToastService.ShowError(error);
                 return;

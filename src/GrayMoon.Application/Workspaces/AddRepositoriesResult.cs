@@ -10,6 +10,6 @@ public sealed record AddRepositoriesResult(
 
     public static AddRepositoriesResult Refused(string refusal) => new([], [], refusal);
 
-    /// <summary>The repositories were added, but something after it did not work (this computer's read only default). Null otherwise.</summary>
+    /// <summary>The repositories were added, but something after it did not work (this computer's read only default, or a shared file). Null otherwise.</summary>
     public string? Warning { get; init; }
 }

@@ -41,7 +41,7 @@ public static class WorkspaceDefinitionMerge
         var values = WorkspaceRepositoryRevisionPins.CopyOnto(
             WorkspaceManifestSchemaPolicy.KeepSchema(local, existing),
             existing with { Repositories = listed });
-        var sourcesByUrl = DistinctEntries(values.Repositories, excluded).ToDictionary(Key, StringComparer.OrdinalIgnoreCase);
+        var sourcesByUrl = ByUrl(DistinctEntries(values.Repositories, excluded));
 
         // An entry without its own value takes the default, so a changed default would change a pending repository.
         var oldDefault = existing.Workspace.Reference ?? false;
@@ -63,7 +63,8 @@ public static class WorkspaceDefinitionMerge
             pending.Add(kept);
         }
 
-        // What is left in sourcesByUrl is unlisted.
+        // What is left in sourcesByUrl is unlisted. A Source without a URL is not in it: nothing could tell on the next
+        // write that its entry is there already.
         var added = UrlSet(edit.AddedRepositoryIds.Select(id => sourceUrlsById.GetValueOrDefault(id)));
         repositories.AddRange(sourcesByUrl.Values.Where(source => edit.AddAllUnlisted || added.Contains(Key(source))));
 
@@ -95,19 +96,43 @@ public static class WorkspaceDefinitionMerge
         if (definition is null)
             return sources.Select(source => source.Name).ToList();
 
-        var namesByUrl = sources.ToDictionary(Key, source => source.Name, StringComparer.OrdinalIgnoreCase);
+        var sourcesByUrl = ByUrl(sources);
         return DistinctEntries(definition.Repositories, excluded)
-            .Select(entry => namesByUrl.GetValueOrDefault(Key(entry), entry.Name))
+            .Select(entry => sourcesByUrl.GetValueOrDefault(Key(entry), entry).Name)
             .ToList();
     }
 
-    /// <summary>The entries that are not excluded; of two with the same URL the first, as drift detection reads them.</summary>
+    /// <summary>
+    /// The first of <paramref name="names"/> that is not one folder below the Workspace, or null. The rule is the one the
+    /// Worker has for repository names. A blank name is not reported: the files leave it out.
+    /// </summary>
+    public static string? NameThatIsNoFolder(IEnumerable<string> names) =>
+        names.FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)
+            && (name is "." or ".."
+                || name.IndexOfAny(InvalidNameChars) >= 0
+                || name.Any(char.IsControl)
+                || name[0] == ' '
+                || name[^1] is '.' or ' '));
+
+    // The Windows set on every OS, so a definition is judged the same on every computer.
+    private static readonly char[] InvalidNameChars = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+
+    /// <summary>
+    /// The entries that are not excluded; of two with the same URL the first, as drift detection reads them. Entries
+    /// without a URL cannot be compared, so each of them stays.
+    /// </summary>
     private static List<WorkspaceManifestRepository> DistinctEntries(
-        IReadOnlyList<WorkspaceManifestRepository>? repositories, HashSet<string> excluded) =>
-        (repositories ?? [])
-            .DistinctBy(Key, StringComparer.OrdinalIgnoreCase)
-            .Where(repository => !excluded.Contains(Key(repository)))
+        IReadOnlyList<WorkspaceManifestRepository>? repositories, HashSet<string> excluded)
+    {
+        var seen = new HashSet<string>(excluded, StringComparer.OrdinalIgnoreCase);
+        return (repositories ?? [])
+            .Where(repository => Key(repository) is var key && (key.Length == 0 || seen.Add(key)))
             .ToList();
+    }
+
+    /// <summary>Distinct entries by URL, without those that have none.</summary>
+    private static Dictionary<string, WorkspaceManifestRepository> ByUrl(IEnumerable<WorkspaceManifestRepository> repositories) =>
+        repositories.Where(repository => Key(repository).Length > 0).ToDictionary(Key, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The connectors that one of <paramref name="repositories"/> names; of two with the same URL the first.</summary>
     private static List<WorkspaceManifestConnector> UsedConnectors(

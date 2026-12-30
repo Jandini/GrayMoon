@@ -25,14 +25,10 @@ public sealed partial class WorkspaceRepositoryOperations
                 if (!added.Success)
                     return OperationResult.Fail(added.Refusal!);
 
-                // A new Source starts with the shared default; this computer's default (graymoon.local.json) then
-                // applies, still under the lock, so no operation sees the new link in between.
-                if (localSettings is not null && added.Added.Count > 0)
-                {
-                    var problem = await localSettings.AdoptNewSourcesAsync(workspaceId, added.Added, token);
-                    if (problem is not null)
-                        added = added with { Warning = problem };
-                }
+                // Still under the lock, so no operation sees the new link without its settings and its entry.
+                var warnings = await CompleteAddedSourcesAsync(workspaceId, added.Added);
+                if (warnings.Count > 0)
+                    added = added with { Warning = string.Join(" ", warnings) };
 
                 return OperationResult.Ok();
             },

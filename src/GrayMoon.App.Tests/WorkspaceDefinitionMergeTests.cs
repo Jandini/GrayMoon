@@ -293,6 +293,31 @@ public sealed class WorkspaceDefinitionMergeTests
         Assert.Equal([Api], Merge(null, Definition([Api, root])).Repositories);
     }
 
+    // --- Entries without a URL (R4) ---
+
+    [Fact]
+    public void Entries_without_a_url_cannot_be_compared_and_each_of_them_stays()
+    {
+        var first = Repository("First") with { RepositoryUrl = "" };
+        var second = Repository("Second") with { RepositoryUrl = " " };
+        var existing = Definition([Api, first, second]);
+
+        // A Source without a URL (Web here) is not one of them.
+        var merged = Merge(existing, Definition([Api, Web with { RepositoryUrl = "" }]), new WorkspaceDefinitionEdit { AddAllUnlisted = true });
+
+        Assert.Equal([Api, first, second], merged.Repositories);
+        Assert.Equal(["Api", "First", "Second"], WorkspaceDefinitionMerge.RepositoryNames(existing, Definition([Api]), RootUrl));
+    }
+
+    [Fact]
+    public void Without_a_definition_sources_without_a_url_are_all_listed()
+    {
+        var local = Definition([Api with { RepositoryUrl = "" }, Web with { RepositoryUrl = "" }]);
+
+        Assert.Equal(local.Repositories, Merge(null, local).Repositories);
+        Assert.Equal(["Api", "Web"], WorkspaceDefinitionMerge.RepositoryNames(null, local, RootUrl));
+    }
+
     // --- No definition (R13, AC16) ---
 
     [Fact]

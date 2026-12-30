@@ -234,8 +234,7 @@ public sealed partial class WorkspaceRepositoryOperations(
         if (!attach.Success)
             return OperationResult.Fail(attach.Error ?? "Attaching the Workspace repository failed.");
 
-        // A folder that is already this repository keeps its graymoon.json. Rewriting it from the database
-        // would drop version files and repositories that have not been imported yet.
+        // A folder that is already this repository keeps its graymoon.json: the person decides about the differences.
         if (!attach.AdoptedExisting)
         {
             // A repository with no commits has no default branch to protect, so it gets no setup branch.
@@ -250,22 +249,22 @@ public sealed partial class WorkspaceRepositoryOperations(
                 }
             }
 
-            // (g) .gitignore first, then the Workspace definition. The link and the attached repository stay in place on
-            // failure: the drift banner offers "Write Workspace definition to disk" to repair the definition later.
-            progress.Report("Writing .gitignore...");
-            var gitIgnore = await manifestService.WriteManagedGitIgnoreAsync(workspaceId, cancellationToken);
-            if (!gitIgnore.Success)
+            // (g) The shared files. The repositories of a cloned definition stay and every Source is added. The link and
+            // the attached repository stay in place on failure: the drift banner offers "Write Workspace definition to
+            // disk" to repair the definition later.
+            progress.Report("Writing Workspace definition...");
+            var files = await manifestService.WriteSharedFilesAsync(
+                workspaceId, new WorkspaceDefinitionEdit { AddAllUnlisted = true }, cancellationToken);
+            if (files.Definition != WorkspaceDefinitionOutcome.WrittenOrEqual)
             {
                 return OperationResult.Fail(
-                    $"The Workspace repository was attached, but .gitignore could not be updated: {gitIgnore.Error}");
+                    $"The Workspace repository was attached, but the Workspace definition could not be written: {files.DefinitionError}");
             }
 
-            progress.Report("Writing Workspace definition...");
-            var manifest = await manifestService.WriteAuthoritativeManifestAsync(workspaceId, cancellationToken);
-            if (!manifest.Success)
+            if (files.FailedFiles.Count > 0)
             {
-                return OperationResult.Fail(
-                    $"The Workspace repository was attached, but the Workspace definition could not be written: {manifest.Error}");
+                var failed = string.Join(" ", files.FailedFiles.Select(f => $"{f.FileName} could not be updated: {f.Error}"));
+                return OperationResult.Fail($"The Workspace repository was attached, but {failed}");
             }
         }
         else
@@ -544,7 +543,7 @@ public sealed partial class WorkspaceRepositoryOperations(
     /// <summary>
     /// The restored definition is rewritten only when it is complete on this computer and its canonical form differs
     /// (for example duplicate entries, or the Workspace repository listed as its own Source repository). A definition
-    /// with repositories, connectors or version files that are missing here is never rewritten: that would drop them from the file.
+    /// with repositories, connectors or version files that are missing here stays as it was committed.
     /// A leftover <c>workspace.name</c> is not a reason to rewrite, so restoring under another local name does not dirty the repository.
     /// </summary>
     private async Task<bool> IsDefinitionRewriteRequiredAsync(
