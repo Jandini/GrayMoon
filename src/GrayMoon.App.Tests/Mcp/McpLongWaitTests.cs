@@ -116,6 +116,26 @@ public sealed class McpLongWaitTests
     /// <summary>What the tool says of undecided or unfinished work.</summary>
     private static (string? State, string? Next) StillOpen(string tool) => tool == Authorization ? ("awaiting_approval", "wait") : ("running", "check_operation");
 
+    /// <summary>A person closes the Workspace to agents during the wait: the operation is not shown any more, also when it ended.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_operation_of_a_Workspace_closed_during_the_wait_is_not_shown(bool ends)
+    {
+        await using var f = await StartAsync();
+        var waiting = f.CallAsync(Operation);
+        await f.BegunAsync(TimeSpan.FromMinutes(30));
+        await using (var db = await f.Server.CreateDbAsync())
+            await db.Workspaces.Where(w => w.WorkspaceId == f.WorkspaceId).ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, false));
+
+        if (ends)
+            f.Release.SetResult();
+        else
+            f.Server.Clock.Advance(TimeSpan.FromMinutes(30));
+
+        Assert.Equal("OperationNotFound", RefusalOf(await waiting.WaitAsync(Deadline)).Reason);
+    }
+
     // ---- waitMs
 
     [Theory]
