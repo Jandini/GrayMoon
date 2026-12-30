@@ -783,14 +783,53 @@ public sealed class WorkspaceManifestService(
         // remove the Feature worktree, and personal settings would be shared.
         TryWriteDependentFileAsync(
             workspaceId, args, WorkspaceRepositoryFileAccess.GitIgnoreFilePath, names,
-            existing => ManagedGitIgnoreSection.Apply(existing, names), cancellationToken);
+            existing => Task.FromResult(ManagedGitIgnoreSection.Apply(existing, names)), cancellationToken);
 
     /// <summary><c>codegraph.json</c> with <paramref name="names"/>. The caller holds the gate.</summary>
     private Task<OperationResult> TryWriteCodeGraphConfigAsync(
         int workspaceId, WorkerWorkspaceArgs args, IReadOnlyList<string> names, CancellationToken cancellationToken) =>
         TryWriteDependentFileAsync(
             workspaceId, args, CodeGraphConfigFile.FilePath, names,
-            existing => CodeGraphConfigFile.Apply(existing, names), cancellationToken);
+            async existing => CodeGraphConfigFile.Apply(
+                existing, names,
+                await FindDotNetRepositoriesAsync(
+                    args, CodeGraphConfigFile.NamesWithoutBuildOutputDecision(existing, names), cancellationToken)),
+            cancellationToken);
+
+    /// <summary>
+    /// The repositories of <paramref name="names"/> that have a <c>.csproj</c> in the checkout. The disk is asked, not the
+    /// project table: only a .NET dependency workspace fills that. A repository that is not cloned, or a search that
+    /// fails, is not .NET for this write and is asked again at the next one.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> FindDotNetRepositoriesAsync(
+        WorkerWorkspaceArgs args, IReadOnlyList<string> names, CancellationToken cancellationToken)
+    {
+        var found = new List<string>();
+        foreach (var name in names)
+        {
+            var response = await workerBridge.SendCommandAsync("SearchFiles", new
+            {
+                workspaceName = args.WorkspaceFolderName,
+                repositoryName = name,
+                searchPattern = "*.csproj",
+                workspaceRoot = args.WorkspaceRoot,
+                workspaceRepositoryName = args.WorkspaceRepositoryName
+            }, cancellationToken);
+            if (!response.Success)
+            {
+                logger.LogWarning("Could not look for .NET projects in {Repository}: {Error}", name, response.Error);
+                continue;
+            }
+
+            if (response.Data is not null
+                && WorkerResponseJson.DeserializeWorkerResponse<WorkerSearchFilesResponse>(response.Data)?.Files is { Count: > 0 })
+                found.Add(name);
+        }
+
+        return found;
+    }
+
+    private sealed record WorkerSearchFilesResponse(List<System.Text.Json.JsonElement>? Files);
 
     /// <summary>
     /// Reads a file that lists the repository folders and writes what <paramref name="apply"/> makes of it (null: the file
@@ -802,7 +841,7 @@ public sealed class WorkspaceManifestService(
         WorkerWorkspaceArgs args,
         string filePath,
         IReadOnlyList<string> names,
-        Func<string?, string?> apply,
+        Func<string?, Task<string?>> apply,
         CancellationToken cancellationToken)
     {
         try
@@ -817,7 +856,7 @@ public sealed class WorkspaceManifestService(
             var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, filePath, cancellationToken);
             if (read.Error is not null)
                 return OperationResult.Fail(read.Error);
-            var content = apply(read.Content);
+            var content = await apply(read.Content);
             if (content is null)
                 return OperationResult.Fail($"{filePath} is not a valid JSON object; fix it by hand.");
             return await WorkspaceRepositoryFileAccess.WriteAsync(workerBridge, args, filePath, content, cancellationToken);
