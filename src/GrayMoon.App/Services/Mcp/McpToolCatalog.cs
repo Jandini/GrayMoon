@@ -37,6 +37,7 @@ public static class McpToolCatalog
 
     public static async ValueTask<CallToolResult> CallToolAsync(RequestContext<CallToolRequestParams> context, CancellationToken cancellationToken)
     {
+        var startedAt = context.Services!.GetRequiredService<TimeProvider>().GetUtcNow();
         var caller = RequireCaller(context);
         var name = context.Params?.Name;
         var tool = Tools(context).FirstOrDefault(t => string.Equals(t.Definition.Name, name, StringComparison.Ordinal));
@@ -64,8 +65,13 @@ public static class McpToolCatalog
             throw new McpProtocolException(error, McpErrorCode.InvalidParams);
 
         await RecordSeenAsync(context, caller, cancellationToken);
-        var call = new McpToolCall(caller, new McpArguments(context.Params.Arguments), context.Server, context.Params.ProgressToken);
-        return await tool.CallAsync(call, cancellationToken);
+        var call = new McpToolCall(caller, new McpArguments(context.Params.Arguments), context.Server, context.Params.ProgressToken, startedAt);
+        // In a session (a client with initialize) the SDK ends its own token only for notifications/cancelled, not for a dropped
+        // request. No later request can fetch the answer, so the call ends with its request there too.
+        var request = context.Services!.GetRequiredService<IHttpContextAccessor>().HttpContext
+            ?? throw new McpProtocolException("The tool call has no HTTP request.", McpErrorCode.InternalError);
+        using var dropped = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, request.RequestAborted);
+        return await tool.CallAsync(call, dropped.Token);
     }
 
     /// <summary>The registered tools in their fixed order.</summary>

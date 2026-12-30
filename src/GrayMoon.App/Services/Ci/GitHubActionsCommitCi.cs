@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.RegularExpressions;
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
@@ -44,9 +45,23 @@ internal sealed partial class GitHubActionsCommitCi(IServiceScopeFactory scopeFa
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Could not read the GitHub Actions runs of repository {RepositoryId}", query.RepositoryId);
-            return CiCommitStatus.Unknown($"GitHub did not answer: {ex.Message}");
+            return IsRefusal(ex)
+                ? CiCommitStatus.Unknown($"GitHub refused the read: {ex.Message}")
+                : CiCommitStatus.WithoutAnswer($"GitHub did not answer: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// GitHub answered, and says no: a rejected token, no access, no such repository. The next read gets the same, so nobody
+    /// waits for it. A rate limit and a request timeout pass by themselves.
+    /// </summary>
+    internal static bool IsRefusal(Exception ex) =>
+        ex is GitHubHttpRequestException { StatusCode: { } status } refused
+        && (int)status is >= 400 and < 500
+        && status is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests)
+        // GitHub's own text and headers: the message of the exception mentions the rate limit for every 403.
+        && refused.RateLimit?.Remaining is not <= 0
+        && !GitHubApiErrorHelper.LooksLikeRateLimit(status, refused.RawErrorContent);
 
     public async Task<IReadOnlyList<CiJobFailure>> ReadFailuresAsync(int repositoryId, string runId, int maxLogs, CancellationToken cancellationToken)
     {

@@ -102,8 +102,6 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddSignalR();
         builder.Services.AddGrayMoonMcpCore();
         builder.Services.AddGrayMoonMcpServer("0.0.0-test");
-        // The clock is manual, so a call does not wait for a decision unless the test registers its own McpApprovalWait.
-        builder.Services.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(TimeSpan.Zero));
         builder.Services.AddSingleton<GrayMoon.App.Services.Ci.IWorkspaceCiProviderResolver>(new FakeCi { IsEnabled = false });
         var folders = new FakeContextFolders();
         builder.Services.AddSingleton<GrayMoon.Application.Features.IWorkspaceContextPathResolver>(folders);
@@ -188,6 +186,32 @@ internal sealed class McpTestServer : IAsyncDisposable
             ClientInfo = new Implementation { Name = clientName, Version = "1.0" },
             ProtocolVersion = protocolVersion,
         });
+    }
+
+    /// <summary>Returns once a tool call is in its long wait: the manual clock then holds the timer of its next progress message.</summary>
+    public async Task UntilCallWaitsAsync(Task call)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (!(Clock.NextTimerDelay <= McpCallWait.ProgressInterval))
+        {
+            Assert.False(call.IsCompleted, "The call answered without a long wait.");
+            await Task.Delay(5, deadline.Token);
+        }
+    }
+
+    /// <summary>The answer of a call that waits for a decision nobody makes: time passes until the limit of the call.</summary>
+    public async Task<CallToolResult> AnswerAtLimitAsync(Task<CallToolResult> call)
+    {
+        await UntilCallWaitsAsync(call);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (!call.IsCompleted)
+        {
+            if (Clock.NextTimerDelay <= McpCallWait.ProgressInterval)
+                Clock.Advance(McpCallWait.ProgressInterval);
+            await Task.Delay(20, deadline.Token);
+        }
+
+        return await call;
     }
 
     public HttpClient CreateHttpClient() => new() { BaseAddress = Endpoint };

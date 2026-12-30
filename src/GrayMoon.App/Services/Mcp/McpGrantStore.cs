@@ -62,6 +62,12 @@ public readonly record struct McpAccessChange(bool Changed, int RevokedAuthoriza
 public sealed class McpGrantStore(
     IDbContextFactory<AppDbContext> dbContextFactory, TimeProvider timeProvider, Operations.WorkAuthorizationStore? authorizations = null)
 {
+    /// <summary>
+    /// Raised after a grant was revoked, replaced or given other permissions, on any thread, so a call that waits reads the grant
+    /// again. Subscribers remove their handler.
+    /// </summary>
+    public event Action? Changed;
+
     private static readonly TimeSpan SeenWriteInterval = TimeSpan.FromMinutes(1);
 
     /// <summary>
@@ -105,6 +111,8 @@ public sealed class McpGrantStore(
         await transaction.CommitAsync(cancellationToken);
         if (revoked > 0)
             authorizations?.NotifyChanged();
+        if (replaced.Count > 0)
+            Changed?.Invoke();
         return (ToSummary(row), token);
     }
 
@@ -136,6 +144,7 @@ public sealed class McpGrantStore(
         await transaction.CommitAsync(cancellationToken);
         if (revoked > 0)
             authorizations?.NotifyChanged();
+        Changed?.Invoke();
         return new McpAccessChange(true, revoked);
     }
 
@@ -193,6 +202,8 @@ public sealed class McpGrantStore(
         await transaction.CommitAsync(cancellationToken);
         if (authorizationsRevoked > 0)
             authorizations?.NotifyChanged();
+        if (revoked)
+            Changed?.Invoke();
         return revoked;
     }
 

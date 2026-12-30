@@ -11,21 +11,18 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// exist in GrayMoon's UI alone. <c>get</c> and <c>release</c> see only the calling
 /// grant's rows; another grant's id looks like an unknown one.
 /// </summary>
-public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizationStore authorizations) : IMcpTool
+public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizationStore authorizations, McpCallWait callWait) : IMcpTool
 {
     private const string Request = "request";
     private const string Get = "get";
     private const string Release = "release";
-
-    /// <summary>Under the shortest tool timeout of the supported clients, as <see cref="McpApprovalWait"/>.</summary>
-    private const int MaxWaitMs = 45000;
 
     private static readonly string[] OnlyForRequest = ["operations", "note", "hours"];
 
     public McpToolDefinition Definition { get; } = new(
         "gm_authorization",
         "Work authorization",
-        "Only when the user wants commits or pushes you may not make: ask them to allow it in one Feature for a limited time. request, then tell the user to approve it in GrayMoon, on the Agents page, and go on with other work; get waits for the decision; release gives it back when the work is done.",
+        "Only when the user wants commits or pushes you may not make: ask them to allow it in one Feature for a limited time. request, then tell the user to approve it in GrayMoon, on the Agents page; do other work, then get waits for the decision; release gives it back when the work is done.",
         McpSchema.Object(
             McpProperty.Enum("action", "What to do.", [Request, Get, Release], required: true),
             McpProperty.Integer("workspaceId", "Workspace id. get, release: or authorizationId."),
@@ -34,7 +31,7 @@ public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizati
             McpProperty.String("note", "request: why, for the user.", maxLength: WorkAuthorizationStore.NoteLimit),
             McpProperty.Integer("hours", "request: fewer hours than the default 8.", minimum: 1, maximum: WorkAuthorizationStore.MaxRequestedHours),
             McpProperty.String("authorizationId", "get, release: the id from request.", maxLength: 64),
-            McpProperty.Integer("waitMs", "Milliseconds to wait for the decision (default 0).", minimum: 0, maximum: MaxWaitMs)),
+            McpProperty.Integer("waitMs", "Milliseconds to wait for the decision (default 0). No other work: the maximum.", minimum: 0, maximum: McpCallWait.MaxWaitMs)),
         McpCapabilities.Read,
         ReadOnly: false,
         OptedInOnly: true,
@@ -61,7 +58,7 @@ public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizati
             return ToResult(await authorizations.GetAsync(found.AuthorizationId, cancellationToken) ?? found, context);
         }
 
-        return ToResult(await authorizations.WaitForDecisionAsync(found!.AuthorizationId, WaitOf(arguments), cancellationToken) ?? found, context);
+        return await DecidedAsync(call, found!, context, cancellationToken);
     }
 
     private async Task<CallToolResult> RequestAsync(McpToolCall call, CancellationToken cancellationToken)
@@ -102,7 +99,16 @@ public sealed class AuthorizationTool(McpWorkspaceAccess access, WorkAuthorizati
                 Payload(request.Authorization, context));
         }
 
-        return ToResult(await authorizations.WaitForDecisionAsync(request.Authorization.AuthorizationId, WaitOf(call.Arguments), cancellationToken) ?? request.Authorization, context);
+        return await DecidedAsync(call, request.Authorization, context, cancellationToken);
+    }
+
+    /// <summary>The authorization once a person decided it, or as it is when <c>waitMs</c> or the call's own limit is over.</summary>
+    private async Task<CallToolResult> DecidedAsync(McpToolCall call, WorkAuthorization authorization, McpContextRef? context, CancellationToken cancellationToken)
+    {
+        var waited = await callWait.RunAsync(
+            call, WaitOf(call.Arguments), authorization.State == WorkAuthorizationState.Pending ? authorization.ExpiresAt : null,
+            (wait, token) => authorizations.WaitForDecisionAsync(authorization.AuthorizationId, wait, token), cancellationToken);
+        return waited.Refusal ?? ToResult(waited.Value ?? authorization, context);
     }
 
     /// <summary>The caller's authorization by its id, or its open one of the named context.</summary>

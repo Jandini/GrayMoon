@@ -37,8 +37,14 @@ public sealed record CiRun(string Id, string Name, CiState State, string? Url);
 /// What CI says about one commit: its latest run per pipeline and the state of them together.
 /// <paramref name="Detail"/> says why when there is no run or no answer.
 /// </summary>
-public sealed record CiCommitStatus(CiState State, IReadOnlyList<CiRun> Runs, string? Detail = null)
+/// <param name="NoAnswer">
+/// The provider did not answer this read, so the next one may. <see cref="CiState.Unknown"/> alone does not say that: a
+/// missing connector and a conclusion this build does not know give it too.
+/// </param>
+public sealed record CiCommitStatus(CiState State, IReadOnlyList<CiRun> Runs, string? Detail = null, bool NoAnswer = false)
 {
+    public static CiCommitStatus WithoutAnswer(string detail) => new(CiState.Unknown, [], detail, NoAnswer: true);
+
     public static CiCommitStatus Unknown(string detail) => new(CiState.Unknown, [], detail);
 
     public static CiCommitStatus Of(IReadOnlyList<CiRun> runs) => new(CiStates.Combine(runs.Select(r => r.State)), runs);

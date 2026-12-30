@@ -59,7 +59,8 @@ public sealed record McpToolDefinition(
 }
 
 /// <summary>One call of a tool, after the grant was checked and the arguments were validated against its schema.</summary>
-public sealed record McpToolCall(McpCaller Caller, McpArguments Arguments, McpServer Server, ProgressToken? ProgressToken);
+/// <param name="StartedAt">When GrayMoon got the call: every wait of the call counts from here (<see cref="McpCallWait"/>).</param>
+public sealed record McpToolCall(McpCaller Caller, McpArguments Arguments, McpServer Server, ProgressToken? ProgressToken, DateTimeOffset StartedAt);
 
 /// <summary>
 /// A GrayMoon MCP tool. Implementations are scoped (one per request) and registered in <see cref="McpToolCatalog"/>'s

@@ -67,7 +67,7 @@ public sealed class AgentDecisionDesktopNotifierTests
         // Two changes that add nothing, then one that does: only the last is sent.
         Assert.True(await f.Approvals.ApproveAsync(first.ApprovalId));
         Assert.Equal(ApprovalUseResult.Granted, await f.Approvals.TryUseAsync(first.ApprovalId, f.GrantId, "feature.remove",
-            GrayMoon.Application.Operations.OperationScope.Context(f.A.WorkspaceId, f.A.Feature), "args", "evidence"));
+            GrayMoon.Application.Operations.OperationScope.Context(f.A.WorkspaceId, f.A.Feature), "args", "evidence", GrayMoon.Application.Operations.OperationId.New()));
         var last = await f.RequestApprovalAsync(f.B);
 
         Assert.Equal(last.ApprovalId, (await SentWhenAsync(f, 3))[2].Id);

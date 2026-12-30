@@ -76,6 +76,7 @@ public static partial class Migrations
         (41, "Repositories a stopped Feature removal left behind", dbContext => MigrateFeatureRemovingRowsAsync(dbContext)),
         (42, "Repositories a stopped Feature creation did not try", dbContext => MigrateFeatureUntriedRowsAsync(dbContext)),
         (43, "Agent commit mark", dbContext => MigrateAgentCommitMarkAsync(dbContext)),
+        (44, "Operation that used an approval", dbContext => MigrateApprovalConsumedByOperationAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>

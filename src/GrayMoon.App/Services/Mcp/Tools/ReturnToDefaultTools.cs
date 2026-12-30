@@ -266,8 +266,9 @@ public static class McpReturnToDefault
 /// <c>gm_return_to_default</c>: returns the selected Workspace repositories to their default branch. The analysis is read
 /// inside the admitted work. Safe repositories run without approval. A repository that needs review is left untouched and
 /// reported Blocked, and the same call requests a person's review of exactly those repositories and facts (when the client
-/// may ask for destructive work); a call with that <c>approvalId</c> waits for the decision, reads everything again and
-/// returns them. A change since the review runs nothing at all.
+/// may ask for destructive work); a call with that <c>approvalId</c> waits for the decision, reads everything again, also what
+/// the client may do and whether the Workspace is still open to agents, and returns them. A change since the review runs
+/// nothing at all.
 /// </summary>
 public sealed class ReturnToDefaultTool(
     McpWorkspaceAccess access,
@@ -276,8 +277,8 @@ public sealed class ReturnToDefaultTool(
     IServiceScopeFactory scopeFactory,
     IDbContextFactory<AppDbContext> dbContextFactory,
     IWorkerBridge worker,
-    TimeProvider clock,
-    McpApprovalWait approvalWait) : IMcpTool
+    McpGrantStore grants,
+    McpCallWait callWait) : IMcpTool
 {
     public McpToolDefinition Definition { get; } = new(
         "gm_return_to_default",
@@ -298,15 +299,18 @@ public sealed class ReturnToDefaultTool(
         var approvalId = call.Arguments.StringOrNull("approvalId");
         if (approvalId is not null)
         {
-            if (!call.Caller.Has(McpCapabilities.Destructive))
-            {
-                var missing = McpCapabilityPresets.MissingFor(call.Caller, McpCapabilities.Destructive);
-                return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
-                    McpCapabilityPresets.MissingMessageOfListedTool("Returning repositories that need review", missing), new { missing });
-            }
-
-            if (await McpApprovalGate.RefuseUnlessApprovedAsync(approvals, clock, approvalId, call.Caller, McpReturnToDefault.Intent.Intent, approvalWait.Wait, cancellationToken) is { } notApproved)
+            if (await RefuseWithoutReviewPermissionAsync(call, cancellationToken) is { } notAllowed)
+                return notAllowed;
+            if (await McpApprovalGate.RefuseUnlessApprovedAsync(
+                    approvals, callWait, operations, access, call, approvalId, McpReturnToDefault.Intent.Intent, cancellationToken) is { } notApproved)
                 return notApproved;
+
+            // Again: the person can have taken half an hour, and closed the Workspace or reduced the client meanwhile.
+            (context, refusal) = await McpReturnToDefault.ResolveAsync(access, call, cancellationToken);
+            if (refusal is not null)
+                return refusal;
+            if (await RefuseWithoutReviewPermissionAsync(call, cancellationToken) is { } takenAway)
+                return takenAway;
         }
 
         if (McpMutationStarts.RefuseWithoutWorker(worker) is { } noWorker)
@@ -315,9 +319,11 @@ public sealed class ReturnToDefaultTool(
         var deleteRemote = McpReturnToDefault.RemoteChoice(call);
         var ids = await McpReturnToDefault.SelectAsync(dbContextFactory, context!, call.Arguments, cancellationToken);
         var scope = McpReturnToDefault.ScopeOf(context!);
-        return await operations.StartAsync(McpMutationStarts.Start(call, McpReturnToDefault.Intent, scope, context,
+        OperationId? own = null;
+        var result = await operations.StartAsync(McpMutationStarts.Start(call, McpReturnToDefault.Intent, scope, context,
             approvalId is null ? McpCapabilities.LocalMutation : McpCapabilities.LocalMutation | McpCapabilities.Destructive, ownApproval: approvalId is not null), async (op, ct) =>
         {
+            own = op.Id;
             if (ids.Count == 0)
                 return OperationReportNoChange();
 
@@ -336,7 +342,7 @@ public sealed class ReturnToDefaultTool(
             {
                 // Used only against facts read again now: a change since the review runs nothing, safe ones included.
                 var use = await approvals.TryUseAsync(approvalId, call.Caller.GrantId, McpReturnToDefault.Intent.Intent, scope,
-                    McpReturnToDefault.ArgumentsFingerprint(context, deleteRemote, review), McpReturnToDefault.EvidenceFingerprint(review), ct);
+                    McpReturnToDefault.ArgumentsFingerprint(context, deleteRemote, review), McpReturnToDefault.EvidenceFingerprint(review), op.Id, ct);
                 if (use == ApprovalUseResult.NotFound)
                 {
                     return new OperationOutcomeReport(OperationOutcomeStatus.Blocked,
@@ -368,28 +374,53 @@ public sealed class ReturnToDefaultTool(
                 : returned == 0 && waiting > 0 && failed == 0 ? OperationOutcomeStatus.Blocked
                 : returned == 0 ? OperationOutcomeStatus.Failed
                 : OperationOutcomeStatus.Partial;
+            OperationReportDetail? detail = null;
             var message = $"Returned {McpReturnToDefault.Repositories(returned)} to the default branch; {failed} failed.";
             if (waiting > 0)
             {
                 message += $" {waiting} {(waiting == 1 ? "needs" : "need")} a person's review and {(waiting == 1 ? "was" : "were")} left untouched.";
-                message += await RequestReviewAsync(call, context, scope, deleteRemote, review, ct);
+                if (await RequestReviewAsync(call, context, scope, deleteRemote, review, ct) is { } requested)
+                {
+                    message += $" The review was requested: ask the user to approve it in GrayMoon, on the Agents page, do other work, then call gm_return_to_default with the same selection and approvalId {requested}; it waits for the decision.";
+                    // Not ask_user, which the outcome alone gives: that ends the agent's turn, and no open call could wake it.
+                    detail = new OperationReportDetail(NextAction: McpResult.Name(McpNextAction.Wait));
+                }
+                else
+                {
+                    message += " This client may not request that review: ask the user to return them in GrayMoon.";
+                }
             }
 
-            return new OperationOutcomeReport(status, message, targets);
+            return new OperationOutcomeReport(status, message, targets) { Detail = detail };
         }, cancellationToken);
+        return approvalId is null
+            ? result
+            : await McpApprovalGate.UsedByAnotherAsync(approvals, callWait, operations, access, call, approvalId, () => own, cancellationToken) ?? result;
     }
 
-    /// <summary>Requests the person's review of the repositories left untouched, and says what the agent does next.</summary>
-    private async Task<string> RequestReviewAsync(
+    /// <summary>The refusal of a client that may not return reviewed repositories, by the grant as it is now, not as the call came with it.</summary>
+    private async Task<CallToolResult?> RefuseWithoutReviewPermissionAsync(McpToolCall call, CancellationToken cancellationToken)
+    {
+        if (await grants.GetActiveAsync(call.Caller.GrantId, cancellationToken) is not { } grant)
+            return McpCallWait.AccessRemoved();
+        if (grant.Has(McpCapabilities.Destructive))
+            return null;
+        var missing = McpCapabilityPresets.MissingFor(grant, McpCapabilities.Destructive);
+        return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser,
+            McpCapabilityPresets.MissingMessageOfListedTool("Returning repositories that need review", missing), new { missing });
+    }
+
+    /// <summary>Requests the person's review of the repositories left untouched. The approval id, or null when the client may not ask.</summary>
+    private async Task<string?> RequestReviewAsync(
         McpToolCall call, McpContextRef context, OperationScope scope, bool deleteRemote, IReadOnlyList<McpReturnToDefault.Entry> review, CancellationToken cancellationToken)
     {
-        if (!call.Caller.Has(McpCapabilities.Destructive))
-            return " This client may not request that review: ask the user to return them in GrayMoon.";
+        if (await grants.GetActiveAsync(call.Caller.GrantId, cancellationToken) is not { } grant || !grant.Has(McpCapabilities.Destructive))
+            return null;
         var approval = await approvals.RequestAsync(
             call.Caller.GrantId, McpReturnToDefault.Intent.Intent, scope,
             McpReturnToDefault.ArgumentsFingerprint(context, deleteRemote, review), McpReturnToDefault.EvidenceFingerprint(review),
             McpReturnToDefault.ReviewSummary(context, review), cancellationToken);
-        return $" The review was requested: ask the user to approve it in GrayMoon, on the Agents page, then call gm_return_to_default with the same selection and approvalId {approval.ApprovalId}; it waits for the decision.";
+        return approval.ApprovalId;
     }
 
     private static OperationOutcomeReport OperationReportNoChange() =>

@@ -340,4 +340,22 @@ public static partial class Migrations
         await AddNullableTextColumnIfMissingAsync(conn, "OperationReceipts", "AuthorizationId");
         logger?.LogDebug("WorkAuthorizations, McpGrants.MaxCapabilities and OperationReceipts.AuthorizationId are present.");
     }
+
+    /// <summary>
+    /// Strict step 44: adds the nullable <c>OperationApprovals.ConsumedByOperationId</c>, the operation that used an approval.
+    /// Existing rows keep null: who used them was not recorded. Idempotent. No try/catch: a failure reaches
+    /// <see cref="RunStrictStepAsync"/>, which rolls back.
+    /// </summary>
+    public static async Task MigrateApprovalConsumedByOperationAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        if (!await TableExistsAsync(conn, "OperationApprovals"))
+            return;
+
+        await AddNullableTextColumnIfMissingAsync(conn, "OperationApprovals", "ConsumedByOperationId");
+        logger?.LogDebug("OperationApprovals.ConsumedByOperationId is present.");
+    }
 }

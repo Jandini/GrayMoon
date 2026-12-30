@@ -66,6 +66,7 @@ internal static class McpMutationStarts
         call.Arguments.StringOrNull("idempotencyKey"),
         McpOperations.Fingerprint(descriptor.Intent, call.Arguments.Raw),
         McpOperations.WaitOf(call.Arguments),
+        McpCallWait.EndOf(call),
         context?.ContextId,
         needed,
         ownApproval);

@@ -49,7 +49,11 @@ public sealed class McpReturnToDefaultToolTests
         McpTestServer Server, int WorkspaceId, int ContextId, int[] RepositoryIds,
         Func<IReadOnlyList<int>, ReturnToDefaultPlan>[] Analyze,
         List<(IReadOnlyList<int> Ids, ReturnToDefaultOptions Options)> Executions,
-        List<IReadOnlyList<int>> Analyses);
+        List<IReadOnlyList<int>> Analyses,
+        Task?[] ReturnEnds)
+    {
+        public OperationApprovalStore Approvals => Server.Services.GetRequiredService<OperationApprovalStore>();
+    }
 
     /// <summary>
     /// Three repositories on <c>topic</c> and one on <c>main</c>: repo0 has a merged pull request (safe), repo1 has nothing
@@ -60,6 +64,7 @@ public sealed class McpReturnToDefaultToolTests
         var executions = new List<(IReadOnlyList<int>, ReturnToDefaultOptions)>();
         var analyses = new List<IReadOnlyList<int>>();
         var analyze = new Func<IReadOnlyList<int>, ReturnToDefaultPlan>[1];
+        var returnEnds = new Task?[1];
         var (sync, _) = McpFake<IWorkspaceSyncOperations>.Create(new()
         {
             ["AnalyzeReturnToDefaultAsync"] = args =>
@@ -73,9 +78,15 @@ public sealed class McpReturnToDefaultToolTests
             {
                 lock (executions)
                     executions.Add(((IReadOnlyList<int>)args[2]!, (ReturnToDefaultOptions)args[3]!));
-                return Task.FromResult(OperationResult.Ok());
+                return ReturnedAsync();
             },
         });
+        async Task<OperationResult> ReturnedAsync()
+        {
+            await (returnEnds[0] ?? Task.CompletedTask);
+            return OperationResult.Ok();
+        }
+
         var server = await McpTestServer.StartAsync(s => s.AddScoped(_ => sync));
         server.Worker.IsWorkerConnected = true;
         var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 4);
@@ -98,7 +109,7 @@ public sealed class McpReturnToDefaultToolTests
             Repo(ids[1], "alpha-repo1", ahead: 0, prState: null),
             Repo(ids[2], "alpha-repo2", ahead: 3, prState: "closed"),
         }.Where(r => requested.Contains(r.RepositoryId)).ToArray());
-        return new Fixture(server, workspaceId, contextId, ids, analyze, executions, analyses);
+        return new Fixture(server, workspaceId, contextId, ids, analyze, executions, analyses, returnEnds);
     }
 
     private static int[] Returned(Fixture f) => f.Executions.SelectMany(e => e.Ids).Order().ToArray();
@@ -143,9 +154,13 @@ public sealed class McpReturnToDefaultToolTests
         Assert.DoesNotContain("alpha-repo0", requested.Summary);
         var approvalId = requested.ApprovalId;
         Assert.Contains($"approvalId {approvalId}", first.GetProperty("summary").GetString());
+        // The agent goes on and calls again: that open call is what the decision ends.
+        Assert.Equal("wait", first.GetProperty("nextAction").GetString());
+        Assert.Contains("do other work, then call", first.GetProperty("summary").GetString());
         f.Executions.Clear();
 
-        var pending = McpResultReader.Read(await Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, branch = "topic", approvalId })).Payload;
+        var pending = McpResultReader.Read(await f.Server.AnswerAtLimitAsync(
+            Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, branch = "topic", approvalId }))).Payload;
         Assert.Equal("ApprovalPending", pending.GetProperty("reason").GetString());
         Assert.Empty(f.Executions);
 
@@ -195,6 +210,148 @@ public sealed class McpReturnToDefaultToolTests
         Assert.Empty(await f.Server.Services.GetRequiredService<OperationApprovalStore>().ListPendingAsync());
         Assert.Equal("CapabilityRequired", refused.GetProperty("reason").GetString());
         Assert.Empty(f.Executions);
+    }
+
+    /// <summary>Requests the review of repo2, the only one that needs it, and returns the approval id.</summary>
+    private static async Task<string> RequestedReviewAsync(Fixture f, McpClient client)
+    {
+        await Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, repositoryIds = new[] { f.RepositoryIds[2] }, waitMs = 15000 });
+        return Assert.Single(await f.Approvals.ListPendingAsync()).ApprovalId;
+    }
+
+    private static Task<CallToolResult> ReturnReviewedAsync(Fixture f, McpClient client, string approvalId, int waitMs = 15000) =>
+        Call(client, "gm_return_to_default", new { workspaceId = f.WorkspaceId, repositoryIds = new[] { f.RepositoryIds[2] }, approvalId, waitMs });
+
+    [Theory]
+    [InlineData(true, "wait")]
+    [InlineData(false, "ask_user")]
+    public async Task Only_a_requested_review_gives_the_next_action_wait(bool mayAsk, string nextAction)
+    {
+        var f = await StartAsync();
+        await using var owned = f.Server;
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", mayAsk ? MayAskForReview : Local));
+
+        var (status, receipt) = McpResultReader.Read(await Call(client, "gm_return_to_default",
+            new { workspaceId = f.WorkspaceId, repositoryIds = new[] { f.RepositoryIds[2] }, waitMs = 15000 }));
+
+        Assert.Equal("Blocked", receipt.GetProperty("outcome").GetString());
+        Assert.Equal(nextAction, receipt.GetProperty("nextAction").GetString());
+        Assert.EndsWith($"nextAction={nextAction}", status);
+        Assert.Equal(mayAsk ? 1 : 0, (await f.Approvals.ListPendingAsync()).Count);
+    }
+
+    [Fact]
+    public async Task A_call_with_the_approval_waits_for_the_person_and_then_returns_the_repository()
+    {
+        var f = await StartAsync();
+        await using var owned = f.Server;
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", MayAskForReview));
+        var approvalId = await RequestedReviewAsync(f, client);
+
+        var call = ReturnReviewedAsync(f, client, approvalId);
+        await f.Server.UntilCallWaitsAsync(call);
+        Assert.Empty(f.Executions);
+        Assert.True(await f.Approvals.ApproveAsync(approvalId));
+
+        Assert.Equal("Succeeded", McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload.GetProperty("outcome").GetString());
+        Assert.Equal([f.RepositoryIds[2]], Returned(f));
+    }
+
+    /// <summary>Regression: the Workspace and the permissions of the client were read before the wait only.</summary>
+    [Theory]
+    [InlineData("closed", "WorkspaceNotFoundOrInaccessible")]
+    [InlineData("reduced", "CapabilityRequired")]
+    public async Task What_a_person_takes_away_while_the_call_waits_counts_at_the_start(string change, string reason)
+    {
+        var f = await StartAsync();
+        await using var owned = f.Server;
+        var (grant, token) = await f.Server.Grants.CreateAsync("claude", MayAskForReview);
+        await using var client = await f.Server.ConnectAsync(token);
+        var approvalId = await RequestedReviewAsync(f, client);
+        f.Analyses.Clear();
+
+        var call = ReturnReviewedAsync(f, client, approvalId);
+        await f.Server.UntilCallWaitsAsync(call);
+        if (change == "reduced")
+        {
+            await f.Server.Grants.SetCapabilitiesAsync(grant.GrantId, Local);
+        }
+        else
+        {
+            await using var db = await f.Server.CreateDbAsync();
+            await db.Workspaces.ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, false));
+        }
+
+        Assert.True(await f.Approvals.ApproveAsync(approvalId));
+        var refused = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+
+        Assert.Equal(reason, refused.GetProperty("reason").GetString());
+        if (change == "reduced")
+            Assert.Contains("ask_to_merge_or_remove", refused.GetProperty("message").GetString());
+        Assert.Empty(f.Analyses);
+        Assert.Empty(f.Executions);
+    }
+
+    /// <summary>Regression: the return ran, its receipt was lost with the call, and the repeated call answered ApprovalUsed.</summary>
+    [Fact]
+    public async Task A_call_dropped_after_the_decision_is_repeated_and_gets_the_receipt_of_the_return()
+    {
+        var f = await StartAsync();
+        await using var owned = f.Server;
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", MayAskForReview));
+        var approvalId = await RequestedReviewAsync(f, client);
+        var returnEnds = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.ReturnEnds[0] = returnEnds.Task;
+
+        using var dropped = new CancellationTokenSource();
+        var call = client.CallToolAsync("gm_return_to_default",
+            new Dictionary<string, object?> { ["workspaceId"] = f.WorkspaceId, ["repositoryIds"] = new[] { f.RepositoryIds[2] }, ["approvalId"] = approvalId, ["waitMs"] = 15000 },
+            cancellationToken: dropped.Token).AsTask();
+        await f.Server.UntilCallWaitsAsync(call);
+        Assert.True(await f.Approvals.ApproveAsync(approvalId));
+        for (var i = 0; i < 1200 && Count() == 0; i++)
+            await Task.Delay(25);
+        Assert.Equal(1, Count());
+        await dropped.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+        returnEnds.SetResult();
+
+        var receipt = McpResultReader.Read(await ReturnReviewedAsync(f, client, approvalId)).Payload;
+
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.True(receipt.GetProperty("replayed").GetBoolean());
+        Assert.Equal((await f.Approvals.GetAsync(approvalId))!.ConsumedByOperationId!.Value.Value, receipt.GetProperty("operationId").GetString());
+        Assert.Equal(1, Count());
+
+        int Count()
+        {
+            lock (f.Executions)
+                return f.Executions.Count;
+        }
+    }
+
+    [Fact]
+    public async Task An_operation_that_ends_before_it_uses_the_approval_leaves_it_for_the_next_call()
+    {
+        var f = await StartAsync();
+        await using var owned = f.Server;
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", MayAskForReview));
+        var approvalId = await RequestedReviewAsync(f, client);
+        Assert.True(await f.Approvals.ApproveAsync(approvalId));
+
+        var readable = f.Analyze[0];
+        f.Analyze[0] = _ => PlanOf(f.WorkspaceId) with { AnalysisFailed = true, AnalysisError = "The Worker did not answer." };
+        var blocked = McpResultReader.Read(await ReturnReviewedAsync(f, client, approvalId)).Payload;
+        Assert.Equal("Blocked", blocked.GetProperty("outcome").GetString());
+        Assert.Empty(f.Executions);
+
+        f.Analyze[0] = readable;
+        var receipt = McpResultReader.Read(await ReturnReviewedAsync(f, client, approvalId)).Payload;
+
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.NotEqual(blocked.GetProperty("operationId").GetString(), receipt.GetProperty("operationId").GetString());
+        Assert.False(receipt.TryGetProperty("replayed", out _));
+        Assert.Equal([f.RepositoryIds[2]], Returned(f));
     }
 
     // Decided 2026-12-17: the remote delete does not depend on the push permission. The old code refused an explicit

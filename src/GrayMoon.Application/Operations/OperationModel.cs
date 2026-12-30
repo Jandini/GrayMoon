@@ -360,6 +360,7 @@ public enum ApprovalState
 /// fingerprint and the evidence fingerprint (the state the person saw). Any difference, a second use or the expiry
 /// time makes it useless. Decided only in GrayMoon.
 /// </summary>
+/// <param name="ConsumedByOperationId">The operation that used it; null until then, and when it was used before GrayMoon recorded that.</param>
 public sealed record OperationApproval(
     string ApprovalId,
     int GrantId,
@@ -371,4 +372,5 @@ public sealed record OperationApproval(
     ApprovalState State,
     DateTimeOffset RequestedAt,
     DateTimeOffset ExpiresAt,
-    DateTimeOffset? DecidedAt);
+    DateTimeOffset? DecidedAt,
+    OperationId? ConsumedByOperationId);

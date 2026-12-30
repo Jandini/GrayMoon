@@ -315,7 +315,7 @@ public sealed partial class FeatureAdditionTests
                 values["repositoryIds"] = ids;
             var arguments = values.ToDictionary(v => v.Key, v => JsonSerializer.SerializeToElement(v.Value));
             Assert.Null(tool.Definition.Input.Validate(arguments));
-            var result = await tool.CallAsync(new McpToolCall(Agent, new McpArguments(arguments), null!, null), CancellationToken.None);
+            var result = await tool.CallAsync(new McpToolCall(Agent, new McpArguments(arguments), null!, null, DateTimeOffset.UtcNow), CancellationToken.None);
             return McpResultReader.Read(result).Payload;
         }
 

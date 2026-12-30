@@ -11,6 +11,7 @@ using ModelContextProtocol.Protocol;
 namespace GrayMoon.App.Services.Mcp;
 
 /// <summary>What an MCP mutation tool asks the coordinator to start.</summary>
+/// <param name="WaitUntil">When the waits of the call end at the latest (<see cref="McpCallWait.EndOf"/>), also before <paramref name="Wait"/> is over.</param>
 /// <param name="ContextId">
 /// The context the work is for, also when it locks the whole Workspace; null only for work that has none (Create Feature).
 /// </param>
@@ -30,6 +31,7 @@ public sealed record McpOperationStart(
     string? IdempotencyKey,
     string ArgumentsFingerprint,
     TimeSpan Wait,
+    DateTimeOffset WaitUntil,
     int? ContextId,
     McpCapabilities Needed,
     bool OwnApproval = false,
@@ -42,13 +44,15 @@ public sealed record McpOperationStart(
 /// admits the work (hold, lock), and the call waits a bounded time for it to settle. Work that relies on a work
 /// authorization starts only after its use was recorded while it was still approved.
 /// The request never owns the work: a dropped request or a timed-out wait changes nothing about the operation, and
-/// only <c>gm_operation</c> with <c>cancel</c> or a person cancels it. A wait needs no progress token, so it works for a client
-/// that sends none.
+/// only <c>gm_operation</c> with <c>cancel</c> or a person cancels it. The wait here is short and needs no
+/// progress token; the long ones are <see cref="McpCallWait"/>'s.
 /// </summary>
 public sealed class McpOperations
 {
     public static readonly TimeSpan DefaultWait = TimeSpan.FromSeconds(5);
-    public static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(15);
+
+    /// <summary>The longest wait of a call that starts an operation; a longer one is followed with <c>gm_operation</c>.</summary>
+    public static readonly TimeSpan LongestStartWait = TimeSpan.FromSeconds(15);
 
     /// <summary>The argument names that never take part in the fingerprint: they do not change what is done.</summary>
     private static readonly HashSet<string> UnfingerprintedArguments = new(StringComparer.Ordinal) { "idempotencyKey", "waitMs" };
@@ -96,9 +100,9 @@ public sealed class McpOperations
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
     }
 
-    /// <summary>The wait a call asked for with <c>waitMs</c>, at most <see cref="MaxWait"/>.</summary>
+    /// <summary>The wait a call asked for with <c>waitMs</c>, at most <see cref="LongestStartWait"/>.</summary>
     public static TimeSpan WaitOf(McpArguments arguments, TimeSpan? unlessAsked = null) =>
-        arguments.IntOrNull("waitMs") is { } ms ? TimeSpan.FromMilliseconds(Math.Min(ms, (int)MaxWait.TotalMilliseconds)) : unlessAsked ?? DefaultWait;
+        arguments.IntOrNull("waitMs") is { } ms ? TimeSpan.FromMilliseconds(Math.Min(ms, (int)LongestStartWait.TotalMilliseconds)) : unlessAsked ?? DefaultWait;
 
     /// <summary>
     /// The receipt of the operation this key already started (or the refusal of a key used with other arguments); null when
@@ -110,7 +114,7 @@ public sealed class McpOperations
             return null;
         if (!string.Equals(found.Fingerprint, start.ArgumentsFingerprint, StringComparison.Ordinal))
             return KeyReused();
-        return await ReceiptAsync(start.Caller, found.Id, afterSequence: null, start.Wait, replayed: true, requestToken, brief: start.BriefOnSuccess);
+        return await ReceiptAsync(start.Caller, found.Id, afterSequence: null, WaitLeft(start), replayed: true, requestToken, brief: start.BriefOnSuccess);
     }
 
     /// <summary>
@@ -139,6 +143,12 @@ public sealed class McpOperations
             return null;
         return await ReplayAsync(start, requestToken)
             ?? await _effective.RefuseAsync(access, needed, start.Scope.WorkspaceId, start.ContextId, what, requestToken, without: without);
+    }
+
+    private TimeSpan WaitLeft(McpOperationStart start)
+    {
+        var left = start.WaitUntil - _timeProvider.GetUtcNow();
+        return left <= TimeSpan.Zero ? TimeSpan.Zero : left < start.Wait ? left : start.Wait;
     }
 
     private static string? KeyOf(McpOperationStart start) =>
@@ -223,7 +233,7 @@ public sealed class McpOperations
             _admission.Release();
         }
 
-        return await ReceiptAsync(start.Caller, id, afterSequence: null, start.Wait, replayed, requestToken, plan: replayed ? null : plan, brief: start.BriefOnSuccess)
+        return await ReceiptAsync(start.Caller, id, afterSequence: null, WaitLeft(start), replayed, requestToken, plan: replayed ? null : plan, brief: start.BriefOnSuccess)
                ?? McpResult.Refused("OperationNotFound", McpNextAction.None, $"Operation {id} is no longer known.");
     }
 
@@ -248,9 +258,11 @@ public sealed class McpOperations
     /// <param name="stopped">The operation that was admitted and did no work, because its authorization ended in between.</param>
     private async Task<CallToolResult> RefuseStartAsync(McpOperationStart start, McpEffective access, CancellationToken requestToken, OperationId? stopped = null)
     {
-        if (start.Caller.DependsOnContext)
+        // From the grant as it is now, not as the call came with it. A stopped operation relied on an authorization: its refusal
+        // names it, also when the grant now has the permission everywhere and nothing is missing.
+        if (stopped is not null || access.Grant is not { DependsOnContext: false } grant)
             return await _effective.RefuseAsync(access, start.Needed, start.Scope.WorkspaceId, start.ContextId, "This operation", requestToken, stopped);
-        var missing = McpCapabilityPresets.MissingFor(start.Caller, start.Needed);
+        var missing = McpCapabilityPresets.MissingFor(grant, start.Needed);
         return McpResult.Refused("CapabilityRequired", McpNextAction.AskUser, McpCapabilityPresets.MissingMessageOfListedTool("This operation", missing), new { missing });
     }
 
@@ -296,6 +308,10 @@ public sealed class McpOperations
                 if (!changed)
                     break;
             }
+
+            // The Workspace can have been closed to agents during the wait.
+            if (wait > TimeSpan.Zero && access is not null && await access.GetAsync(snapshot.Scope.WorkspaceId, requestToken) is null)
+                return null;
 
             var unchanged = afterSequence is { } after && snapshot.Sequence <= after && !snapshot.State.IsFinished();
             return new McpOperationView(McpReceipt.From(snapshot), snapshot.Targets, unchanged);
