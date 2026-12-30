@@ -233,9 +233,11 @@ public sealed class McpMergeToolTests
         var waiting = await StartRunAsync(client, arguments);
         Assert.Equal(first.GetProperty("operationId").GetString(), waiting.GetProperty("operationId").GetString());
         Assert.True(waiting.GetProperty("replayed").GetBoolean());
+        // The admitted run requests the authorization, so the receipts can be answered before it is stored.
+        var authorization = await f.PendingAsync();
         Assert.Single(await f.Store.ListPendingAsync());
 
-        Assert.True(await f.Store.ApproveAsync((await f.PendingAsync()).AuthorizationId));
+        Assert.True(await f.Store.ApproveAsync(authorization.AuthorizationId));
         await f.SettledAsync(client, first);
         f.Plan = Plan with { Targets = [.. Plan.Targets.Select(t => t with { State = MergeTargetState.Merged })] };
         var after = await StartRunAsync(client, arguments);

@@ -121,31 +121,54 @@ public sealed class GitBoundaryForOtherProgramsTests
             scenario.Break(BrokenGit.Removed);
         var before = Snapshot(Path.Combine(scenario.Outer, ".git"));
         var done = Path.Combine(scenario.Root, "codegraph-ran");
-        using var host = new WorkerCommandHost(WriteCodeGraph(scenario.Root, done));
+        using var host = new WorkerCommandHost(WriteCodeGraph(scenario.Root, done).Executable);
 
-        await host.RunAsync("InitCodeGraph", new InitCodeGraphRequest { TargetRoot = scenario.Nested });
-        for (var waited = 0; !File.Exists(done) && waited < 600; waited++)
-            await Task.Delay(50);
+        await RunIndexBuildAsync(host, scenario.Nested, done);
 
-        Assert.True(File.Exists(done), "The stand-in for codegraph did not run.");
         Assert.Equal("", Differences(before, Snapshot(Path.Combine(scenario.Outer, ".git"))));
         if (healthy)
             Assert.True(File.Exists(Path.Combine(scenario.Nested, ".git", "refs", "heads", "from-codegraph")));
     }
 
-    /// <summary>A script in the place of codegraph that runs git in its folder, like the real program does.</summary>
-    private static string WriteCodeGraph(string folder, string done)
+    [Fact]
+    public async Task The_stand_in_for_codegraph_starts_while_its_script_is_still_open_for_writing()
+    {
+        using var scenario = Create();
+        var done = Path.Combine(scenario.Root, "codegraph-ran");
+        var codeGraph = WriteCodeGraph(scenario.Root, done);
+        using var host = new WorkerCommandHost(codeGraph.Executable);
+
+        using (new FileStream(codeGraph.Script, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            await RunIndexBuildAsync(host, scenario.Nested, done);
+    }
+
+    private static async Task RunIndexBuildAsync(WorkerCommandHost host, string root, string done)
+    {
+        await host.RunAsync("InitCodeGraph", new InitCodeGraphRequest { TargetRoot = root });
+        for (var waited = 0; !File.Exists(done) && waited < 600; waited++)
+            await Task.Delay(50);
+
+        Assert.True(File.Exists(done), "The stand-in for codegraph did not run.");
+    }
+
+    /// <summary>
+    /// A script in the place of codegraph that runs git in its folder, like the real program does. Elsewhere than Windows
+    /// the executable is a link to the checked-in launcher (see <c>AiCliRunnerTests.FakeCli</c>): the script written here
+    /// is only read, so starting it cannot fail with "Text file busy" (issue 580).
+    /// </summary>
+    private static (string Executable, string Script) WriteCodeGraph(string folder, string done)
     {
         if (OperatingSystem.IsWindows())
         {
             var file = Path.Combine(folder, "codegraph.cmd");
             File.WriteAllText(file, $"@echo off\r\ngit update-ref refs/heads/from-codegraph HEAD\r\necho done> \"{done}\"\r\nexit /b 0\r\n");
-            return file;
+            return (file, file);
         }
 
-        var script = Path.Combine(folder, "codegraph");
-        File.WriteAllText(script, $"#!/bin/sh\ngit update-ref refs/heads/from-codegraph HEAD\necho done > '{done}'\nexit 0\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        return script;
+        var link = Path.Combine(folder, "codegraph");
+        var script = link + ".body";
+        File.WriteAllText(script, $"git update-ref refs/heads/from-codegraph HEAD\necho done > '{done}'\nexit 0\n");
+        File.CreateSymbolicLink(link, AiCliRunnerTests.UnixLauncher.Value);
+        return (link, script);
     }
 }
