@@ -195,6 +195,9 @@ public sealed class ChangesCommitTool(
 {
     public const int MaxMessageLength = 5000;
 
+    /// <summary>A commit takes seconds: one answer with the result is cheaper than a second call to ask for it.</summary>
+    private static readonly TimeSpan DefaultWait = TimeSpan.FromSeconds(15);
+
     public McpToolDefinition Definition { get; } = new(
         "gm_changes_commit",
         "Commit changes",
@@ -223,8 +226,7 @@ public sealed class ChangesCommitTool(
         var descriptor = push ? CommitAndPush : OperationDescriptors.ChangesCommit;
         var start = McpMutationStarts.Start(call, descriptor, McpMutationStarts.ScopeOf(context!, descriptor), context, needed) with
         {
-            // A commit takes seconds: one answer with the result is cheaper than a second call to ask for it.
-            Wait = McpOperations.WaitOf(call.Arguments, McpOperations.MaxWait),
+            Wait = McpOperations.WaitOf(call.Arguments, DefaultWait),
             BriefOnSuccess = true,
         };
         // Before anything is read: after a commit there is nothing left to commit, and a retry must get its receipt.

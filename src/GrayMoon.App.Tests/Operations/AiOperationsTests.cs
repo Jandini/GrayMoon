@@ -596,7 +596,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         var approval = await _approvals.RequestAsync(1, "pull-request.merge", scope, "args", "evidence", "Merge");
         Assert.True(await controls.ApproveAsync(approval.ApprovalId));
 
-        Assert.Equal(ApprovalUseResult.Granted, await _approvals.TryUseAsync(approval.ApprovalId, 1, "pull-request.merge", scope, "args", "evidence"));
+        Assert.Equal(ApprovalUseResult.Granted, await _approvals.TryUseAsync(approval.ApprovalId, 1, "pull-request.merge", scope, "args", "evidence", OperationId.New()));
 
         var release = Latch();
         var operation = await StartAgentWorkAsync(release);

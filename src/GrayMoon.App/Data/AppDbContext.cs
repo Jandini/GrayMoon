@@ -254,6 +254,7 @@ public partial class AppDbContext : DbContext
             entity.Property(a => a.ArgumentsFingerprint).IsRequired().HasMaxLength(64);
             entity.Property(a => a.EvidenceFingerprint).IsRequired().HasMaxLength(64);
             entity.Property(a => a.Summary).IsRequired().HasMaxLength(4000);
+            entity.Property(a => a.ConsumedByOperationId).HasMaxLength(32);
             entity.HasIndex(a => a.State);
         });
 

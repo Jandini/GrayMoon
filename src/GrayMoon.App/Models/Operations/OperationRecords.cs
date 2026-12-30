@@ -123,4 +123,7 @@ public sealed class OperationApprovalRecord
     public DateTime? DecidedAt { get; set; }
 
     public DateTime? ConsumedAt { get; set; }
+
+    /// <summary>The operation that used it: a repeated call gets that operation's receipt. Null on rows used before the column existed.</summary>
+    public string? ConsumedByOperationId { get; set; }
 }

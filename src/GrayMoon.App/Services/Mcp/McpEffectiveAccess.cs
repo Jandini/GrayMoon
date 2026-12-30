@@ -36,8 +36,8 @@ public sealed record McpAuthorizationInfo(string AuthorizationId, string State, 
 /// <summary>
 /// The one answer to "may this client commit or push here": the grant's base, and in a Feature also what an approved,
 /// unexpired work authorization of the same grant and context adds, never above the ceiling a person set. Read from the
-/// database for every question, so a revoked grant, a lowered ceiling or an ended authorization counts at once. A grant
-/// that is not opted in is answered from its base alone, as before work authorizations existed. A merge and a reviewed
+/// database for every question and every caller, never from the grant the call came with: a call can have waited for half an
+/// hour, and a revoked grant, a lowered ceiling or an ended authorization counts at once. A merge and a reviewed
 /// return to default have a person's approval of their own: they take commit and push from the ceiling
 /// (<see cref="CoversWithOwnApproval"/>) and always need Destructive in the base.
 /// </summary>
@@ -53,8 +53,6 @@ public sealed class McpEffectiveAccess(IDbContextFactory<AppDbContext> dbContext
     /// <param name="ownApproval">The work waits for its own approval by a person, see <see cref="CoversWithOwnApproval"/>.</param>
     public async Task<McpEffective> ResolveAsync(McpCaller caller, int workspaceId, int? contextId, CancellationToken cancellationToken, bool ownApproval = false)
     {
-        if (!caller.DependsOnContext)
-            return new McpEffective(caller, caller.Capabilities, null, caller.Capabilities);
         if (await grants.GetActiveAsync(caller.GrantId, cancellationToken) is not { } grant)
             return new McpEffective(null, McpCapabilities.None, null, McpCapabilities.None);
         if (contextId is not { } id)
@@ -82,10 +80,12 @@ public sealed class McpEffectiveAccess(IDbContextFactory<AppDbContext> dbContext
         McpEffective access, McpCapabilities needed, int workspaceId, int? contextId, string what, CancellationToken cancellationToken,
         OperationId? stopped = null, string? without = null)
     {
+        if (access.Grant is null)
+            return McpCallWait.AccessRemoved(stopped?.Value);
         var lacking = needed & ~access.Capabilities;
         var missing = McpCapabilityPresets.NamesOf(lacking);
         // In a Feature the client may do it, or may ask for it; the main checkouts have neither.
-        var inFeatureOnly = lacking != McpCapabilities.None && access.Grant is { } grant && (lacking & ~(grant.Ceiling & ~grant.Capabilities)) == McpCapabilities.None;
+        var inFeatureOnly = lacking != McpCapabilities.None && (lacking & ~(access.Grant.Ceiling & ~access.Grant.Capabilities)) == McpCapabilities.None;
         var elevatable = inFeatureOnly && contextId is { } id && await IsFeatureAsync(workspaceId, id, cancellationToken);
         var hint = elevatable ? ElevatableHint(access.Open, missing)
             : lacking == McpCapabilities.None ? "This client's own permissions include it now, so it needs no authorization."

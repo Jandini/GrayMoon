@@ -45,6 +45,16 @@ internal sealed class ManualClock : TimeProvider
         return timer;
     }
 
+    /// <summary>How many timers are waiting. Code that woke up has not armed its next one yet.</summary>
+    public int ArmedTimers
+    {
+        get
+        {
+            lock (_gate)
+                return _timers.Count(t => t.Due is not null);
+        }
+    }
+
     /// <summary>Time until the soonest armed timer, or null when nothing is waiting.</summary>
     public TimeSpan? NextTimerDelay
     {
@@ -62,6 +72,18 @@ internal sealed class ManualClock : TimeProvider
                 }
 
                 return next is { } dueAt ? dueAt - _now : null;
+            }
+        }
+    }
+
+    /// <summary>Time until each armed timer: how a test sees that a wait began and how long it may take.</summary>
+    public IReadOnlyList<TimeSpan> TimerDelays
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _timers.Where(t => t.Due is not null).Select(t => t.Due!.Value - _now)];
             }
         }
     }

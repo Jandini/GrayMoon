@@ -396,29 +396,33 @@ public sealed class OperationJournalTests : IAsyncLifetime
         Assert.Equal(ExecutionState.Settled, settled.State);
     }
 
+    private static readonly OperationId FirstUse = new("op-first");
+
     [Fact]
     public async Task An_approval_works_once_only_for_its_exact_operation_and_evidence_and_only_until_it_expires()
     {
         var scope = OperationScope.Context(WorkspaceId, ContextA);
         var approval = await _approvals.RequestAsync(1, "changes.discard", scope, "args-1", "evidence-1", "Undo 3 files in example-api");
-        Assert.Equal(ApprovalUseResult.Pending, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1"));
+        Assert.Equal(ApprovalUseResult.Pending, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1", FirstUse));
         Assert.Single(await _approvals.ListPendingAsync());
 
         Assert.True(await _approvals.ApproveAsync(approval.ApprovalId));
         Assert.False(await _approvals.ApproveAsync(approval.ApprovalId));
-        Assert.Equal(ApprovalUseResult.NotFound, await _approvals.TryUseAsync(approval.ApprovalId, 2, "changes.discard", scope, "args-1", "evidence-1"));
-        Assert.Equal(ApprovalUseResult.NotFound, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-2", "evidence-1"));
-        Assert.Equal(ApprovalUseResult.NotFound, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.commit", scope, "args-1", "evidence-1"));
-        Assert.Equal(ApprovalUseResult.NotFound, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", OperationScope.Context(WorkspaceId, ContextB), "args-1", "evidence-1"));
-        Assert.Equal(ApprovalUseResult.Stale, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-2"));
+        Assert.Equal(ApprovalUseResult.NotFound, await _approvals.TryUseAsync(approval.ApprovalId, 2, "changes.discard", scope, "args-1", "evidence-1", FirstUse));
+        Assert.Equal(ApprovalUseResult.NotFound, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-2", "evidence-1", FirstUse));
+        Assert.Equal(ApprovalUseResult.NotFound, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.commit", scope, "args-1", "evidence-1", FirstUse));
+        Assert.Equal(ApprovalUseResult.NotFound, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", OperationScope.Context(WorkspaceId, ContextB), "args-1", "evidence-1", FirstUse));
+        Assert.Equal(ApprovalUseResult.Stale, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-2", FirstUse));
 
-        Assert.Equal(ApprovalUseResult.Granted, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1"));
-        Assert.Equal(ApprovalUseResult.Consumed, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1"));
+        Assert.Null((await _approvals.GetAsync(approval.ApprovalId))!.ConsumedByOperationId);
+        Assert.Equal(ApprovalUseResult.Granted, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1", FirstUse));
+        Assert.Equal(ApprovalUseResult.Consumed, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1", new OperationId("op-second")));
+        Assert.Equal(FirstUse, (await _approvals.GetAsync(approval.ApprovalId))!.ConsumedByOperationId);
 
         var late = await _approvals.RequestAsync(1, "changes.discard", scope, "args-1", "evidence-1", "Undo again");
         Assert.True(await _approvals.ApproveAsync(late.ApprovalId));
         _clock.Advance(OperationApprovalStore.DefaultLifetime);
-        Assert.Equal(ApprovalUseResult.Expired, await _approvals.TryUseAsync(late.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1"));
+        Assert.Equal(ApprovalUseResult.Expired, await _approvals.TryUseAsync(late.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1", FirstUse));
         Assert.Empty(_holds.ListActive());
     }
 
@@ -430,7 +434,7 @@ public sealed class OperationJournalTests : IAsyncLifetime
 
         Assert.True(await _approvals.DenyAsync(approval.ApprovalId, "GrayMoon"));
 
-        Assert.Equal(ApprovalUseResult.Denied, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1"));
+        Assert.Equal(ApprovalUseResult.Denied, await _approvals.TryUseAsync(approval.ApprovalId, 1, "changes.discard", scope, "args-1", "evidence-1", FirstUse));
         Assert.Equal(OperationHoldReason.ApprovalDenied, Assert.Single(_holds.ListActive(WorkspaceId)).Reason);
         Assert.Equal(AdmissionRefusal.Held, _coordinator.TryAdmit(Request(Commit, scope, GrantTwo), (_, _) => Task.FromResult(OperationOutcomeReport.Succeeded())).Refusal);
     }

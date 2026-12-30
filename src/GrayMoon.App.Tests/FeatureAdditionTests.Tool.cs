@@ -356,14 +356,21 @@ public sealed partial class FeatureAdditionTests
 
     private sealed partial class Fixture
     {
-        public static Task<Fixture> StartWithToolAsync(Action<IServiceCollection>? configureServices = null) => StartAsync(services =>
+        public static async Task<Fixture> StartWithToolAsync(Action<IServiceCollection>? configureServices = null)
         {
-            services.AddOptions();
-            services.AddSignalR();
-            services.AddSingleton<OperationJournal>();
-            services.AddGrayMoonMcpCore();
-            configureServices?.Invoke(services);
-        });
+            var fixture = await StartAsync(services =>
+            {
+                services.AddOptions();
+                services.AddSignalR();
+                services.AddSingleton<OperationJournal>();
+                services.AddGrayMoonMcpCore();
+                configureServices?.Invoke(services);
+            });
+            // Every start reads the grant of its caller again, so the agent needs a real one.
+            var (grant, _) = await fixture.Ctx.Resolve<McpGrantStore>().CreateAsync(Agent.ClientId, Agent.Capabilities);
+            Assert.Equal(Agent.GrantId, grant.GrantId);
+            return fixture;
+        }
 
         public async Task<JsonElement> CallToolAsync(string[] names, WorkspaceFeatureContextId? context = null, string? key = null)
         {
@@ -382,7 +389,7 @@ public sealed partial class FeatureAdditionTests
                 workspaceId = Ctx.WorkspaceId, contextId = (context ?? ContextId).Value, repositoryIds = ids, idempotencyKey = key, waitMs = 15000,
             }))!;
             Assert.Null(tool.Definition.Input.Validate(arguments));
-            CallToolResult result = await tool.CallAsync(new McpToolCall(Agent, new McpArguments(arguments), null!, null), CancellationToken.None);
+            CallToolResult result = await tool.CallAsync(new McpToolCall(Agent, new McpArguments(arguments), null!, null, DateTimeOffset.UtcNow), CancellationToken.None);
             return McpResultReader.Read(result).Payload;
         }
 

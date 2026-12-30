@@ -12,14 +12,27 @@ public sealed record McpCiWaitView(int GrantId, string ClientLabel, int Workspac
 /// One entry per client and context: calls made in parallel share it, and a wait that ended while CI still ran stays
 /// for <see cref="NextCallGrace"/>, because the agent is told to call again. Any other end removes it at once.
 /// </para>
+/// <para>
+/// It also remembers, for longer than an entry, since when a commit has no CI run, so the time a client waits for one
+/// goes on in its next call (<see cref="WithoutRunSince"/>).
+/// </para>
 /// </summary>
 public sealed class McpCiWaits(TimeProvider clock) : IDisposable
 {
     /// <summary>How long an entry outlives a call that answered "pending": the time an agent needs to call again.</summary>
     internal static readonly TimeSpan NextCallGrace = TimeSpan.FromSeconds(30);
 
+    /// <summary>How long a client waits for the CI run of one commit to start.</summary>
+    internal static readonly TimeSpan RunStartLimit = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long after its last read a commit without a run is remembered.</summary>
+    internal static readonly TimeSpan WithoutRunMemory = TimeSpan.FromMinutes(30);
+
     private readonly object _gate = new();
     private readonly Dictionary<(int GrantId, int ContextId), Entry> _entries = [];
+
+    /// <summary>The commits without a run: when that was read first and last.</summary>
+    private readonly Dictionary<(int GrantId, int ContextId, int RepositoryId, string Commit), (DateTimeOffset First, DateTimeOffset Last)> _withoutRun = [];
 
     private sealed class Entry(McpCaller caller, int workspaceId, int contextId, DateTimeOffset startedAt)
     {
@@ -73,6 +86,35 @@ public sealed class McpCiWaits(TimeProvider clock) : IDisposable
         if (changed)
             Changed?.Invoke();
         return new Call(this, key);
+    }
+
+    /// <summary>
+    /// When this client first read that CI has no run for the commit. <paramref name="readAt"/> is this read, which is the
+    /// first one when nothing is remembered. Each read also drops what was last read longer ago than
+    /// <see cref="WithoutRunMemory"/>, of every client.
+    /// </summary>
+    public DateTimeOffset WithoutRunSince(int grantId, int contextId, int repositoryId, string commit, DateTimeOffset readAt)
+    {
+        var key = (grantId, contextId, repositoryId, commit);
+        lock (_gate)
+        {
+            foreach (var (old, times) in _withoutRun)
+            {
+                if (readAt - times.Last >= WithoutRunMemory)
+                    _withoutRun.Remove(old);
+            }
+
+            var first = _withoutRun.TryGetValue(key, out var known) ? known.First : readAt;
+            _withoutRun[key] = (first, readAt);
+            return first;
+        }
+    }
+
+    /// <summary>A run of the commit started, so there is nothing left to count.</summary>
+    public void RunStarted(int grantId, int contextId, int repositoryId, string commit)
+    {
+        lock (_gate)
+            _withoutRun.Remove((grantId, contextId, repositoryId, commit));
     }
 
     private static bool Apply(Entry entry, IEnumerable<OperationRepositoryProgress> repositories)
@@ -130,6 +172,7 @@ public sealed class McpCiWaits(TimeProvider clock) : IDisposable
             foreach (var entry in _entries.Values)
                 entry.Expiry?.Dispose();
             _entries.Clear();
+            _withoutRun.Clear();
         }
     }
 

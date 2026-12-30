@@ -141,6 +141,7 @@ public sealed class OperationApprovalStore(
     /// The agent uses an approval for the exact operation it was made for. Granted only once, only while unexpired,
     /// and only when the grant, intent, scope and arguments match and the evidence is unchanged.
     /// </summary>
+    /// <param name="operationId">The operation that uses it, recorded in the same update: a repeated call answers with its receipt.</param>
     public async Task<ApprovalUseResult> TryUseAsync(
         string approvalId,
         int grantId,
@@ -148,6 +149,7 @@ public sealed class OperationApprovalStore(
         OperationScope scope,
         string argumentsFingerprint,
         string evidenceFingerprint,
+        OperationId operationId,
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -183,10 +185,11 @@ public sealed class OperationApprovalStore(
             .Where(a => a.ApprovalId == approvalId && a.State == (int)ApprovalState.Approved)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(a => a.State, (int)ApprovalState.Consumed)
-                .SetProperty(a => a.ConsumedAt, now), cancellationToken);
+                .SetProperty(a => a.ConsumedAt, now)
+                .SetProperty(a => a.ConsumedByOperationId, operationId.Value), cancellationToken);
         if (won != 1)
             return ApprovalUseResult.Consumed;
-        logger?.LogInformation("AI approval {ApprovalId} used: {Intent}, grant {GrantId}", approvalId, intent, grantId);
+        logger?.LogInformation("AI approval {ApprovalId} used by operation {OperationId}: {Intent}, grant {GrantId}", approvalId, operationId.Value, intent, grantId);
         Changed?.Invoke();
         return ApprovalUseResult.Granted;
     }
@@ -257,5 +260,6 @@ public sealed class OperationApprovalStore(
         (ApprovalState)row.State,
         new DateTimeOffset(DateTime.SpecifyKind(row.RequestedAt, DateTimeKind.Utc)),
         new DateTimeOffset(DateTime.SpecifyKind(row.ExpiresAt, DateTimeKind.Utc)),
-        row.DecidedAt is { } d ? new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc)) : null);
+        row.DecidedAt is { } d ? new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc)) : null,
+        row.ConsumedByOperationId is { } usedBy ? new OperationId(usedBy) : null);
 }

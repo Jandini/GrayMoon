@@ -319,6 +319,36 @@ public sealed class McpAccessUnitTests
         Assert.Equal(("wa_1", (int?)null), (row.AuthorizationId, row.RequestedHours));
     }
 
+    // Step 44: who used an approval was not recorded before, so an old row stays used without an operation.
+    [Fact]
+    public async Task A_version_43_database_gets_the_operation_of_an_approval_and_keeps_its_approvals()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.CreateSchemaAsync();
+        db.OperationApprovals.Add(new Models.Operations.OperationApprovalRecord
+        {
+            ApprovalId = "a1", McpGrantId = 1, Intent = "pull-request.merge", WorkspaceId = 2, ContextId = 3, ArgumentsFingerprint = "args", EvidenceFingerprint = "evidence",
+            Summary = "Merge", State = (int)GrayMoon.Application.Operations.ApprovalState.Consumed, RequestedAt = DateTime.UtcNow, ExpiresAt = DateTime.UtcNow, ConsumedAt = DateTime.UtcNow,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        const string column = "SELECT COUNT(*) FROM pragma_table_info('OperationApprovals') WHERE name = 'ConsumedByOperationId' AND type = 'TEXT' AND \"notnull\" = 0;";
+        // The migrated column is the one of a fresh database.
+        Assert.Equal(1L, await ScalarAsync(connection, column));
+        await ExecuteAsync(connection, "ALTER TABLE OperationApprovals DROP COLUMN ConsumedByOperationId;");
+        await ExecuteAsync(connection, "PRAGMA user_version = 43;");
+
+        await Migrations.RunAllAsync(db, NullLogger.Instance, new ManualClock(), _ => Task.FromResult(true));
+
+        Assert.Equal((long)Migrations.StrictSteps.Max(s => s.Version), await ScalarAsync(connection, "PRAGMA user_version;"));
+        Assert.Equal(1L, await ScalarAsync(connection, column));
+        var row = await db.OperationApprovals.AsNoTracking().SingleAsync();
+        Assert.Equal(("a1", (int)GrayMoon.Application.Operations.ApprovalState.Consumed, (string?)null), (row.ApprovalId, row.State, row.ConsumedByOperationId));
+        await Migrations.MigrateApprovalConsumedByOperationAsync(db);
+    }
+
     [Fact]
     public void The_principal_of_a_request_carries_the_ceiling_and_a_ceiling_adds_commit_and_push_only()
     {

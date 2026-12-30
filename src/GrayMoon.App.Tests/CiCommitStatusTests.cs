@@ -1,5 +1,12 @@
+using System.Net;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Ci;
+using GrayMoon.App.Services.GitHub;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrayMoon.App.Tests;
 
@@ -35,6 +42,43 @@ public sealed class CiCommitStatusTests
     [InlineData("something_new", null, CiState.Unknown)]
     public void An_unfamiliar_answer_is_unknown_and_never_green(string status, string? conclusion, CiState expected) =>
         Assert.Equal(expected, GitHubActionsCommitCi.StateOf(status, conclusion));
+
+    private sealed class FailingScopes : IServiceScopeFactory
+    {
+        public IServiceScope CreateScope() => throw new HttpRequestException("503");
+    }
+
+    /// <summary>All of these are unknown, but only a read nobody answered can go better the next time.</summary>
+    [Fact]
+    public async Task Only_a_read_that_failed_is_without_an_answer()
+    {
+        var query = new CiCommitQuery(1, "topic", "a");
+        var failed = await new GitHubActionsCommitCi(new FailingScopes(), NullLogger.Instance).ReadStatusAsync(query, CancellationToken.None);
+        Assert.Equal((CiState.Unknown, true), (failed.State, failed.NoAnswer));
+        Assert.Contains("503", failed.Detail);
+
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        TestDatabaseSchema.CopyInto(connection);
+        await using var services = new ServiceCollection().AddDbContextFactory<AppDbContext>(o => o.UseSqlite(connection)).BuildServiceProvider();
+        var withoutConnector = await new GitHubActionsCommitCi(services.GetRequiredService<IServiceScopeFactory>(), NullLogger.Instance).ReadStatusAsync(query, CancellationToken.None);
+        Assert.Equal((CiState.Unknown, false), (withoutConnector.State, withoutConnector.NoAnswer));
+
+        var strange = CiCommitStatus.Of(GitHubActionsCommitCi.RunsOfCommit([Run(1, "a", conclusion: "something_new")], "a"));
+        Assert.Equal((CiState.Unknown, false), (strange.State, strange.NoAnswer));
+    }
+
+    /// <summary>A refusal is an answer: waiting for a better one would hold a call open for nothing.</summary>
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "Bad credentials", true)]
+    [InlineData(HttpStatusCode.Forbidden, "Resource not accessible by personal access token", true)]
+    [InlineData(HttpStatusCode.NotFound, "Not Found", true)]
+    [InlineData(HttpStatusCode.Forbidden, "API rate limit exceeded for user ID 1.", false)]
+    [InlineData(HttpStatusCode.TooManyRequests, "Too many requests", false)]
+    [InlineData(HttpStatusCode.RequestTimeout, "Timeout", false)]
+    [InlineData(HttpStatusCode.BadGateway, "Bad gateway", false)]
+    public void Only_a_refusal_of_GitHub_counts_as_its_answer(HttpStatusCode status, string message, bool refusal) =>
+        Assert.Equal(refusal, GitHubActionsCommitCi.IsRefusal(new GitHubHttpRequestException("GitHub API failed. If this is a rate limit, wait.", status, rateLimit: null, message)));
 
     [Fact]
     public void The_worst_state_decides_for_several_runs()

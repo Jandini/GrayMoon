@@ -491,7 +491,7 @@ public sealed partial class FeatureAdditionTests
                 workspaceId = Ctx.WorkspaceId, contextId = (context ?? ContextId).Value, idempotencyKey = key, waitMs = 15000,
             }))!;
             Assert.Null(tool.Definition.Input.Validate(arguments));
-            return McpResultReader.Read(await tool.CallAsync(new McpToolCall(Agent, new McpArguments(arguments), null!, null), CancellationToken.None)).Payload;
+            return McpResultReader.Read(await tool.CallAsync(new McpToolCall(Agent, new McpArguments(arguments), null!, null, DateTimeOffset.UtcNow), CancellationToken.None)).Payload;
         }
     }
 }

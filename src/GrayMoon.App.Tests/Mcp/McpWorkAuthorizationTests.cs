@@ -689,16 +689,21 @@ public sealed class McpWorkAuthorizationTests
         Assert.Equal(["commit"], f.Changes);
     }
 
-    /// <summary>A wider base revokes the authorization too: the stopped call then needs no new one, only a new key.</summary>
-    [Fact]
-    public async Task An_operation_stopped_because_the_permissions_grew_is_told_to_run_again_and_not_to_ask()
+    /// <summary>
+    /// A wider base revokes the authorization too: the stopped call then needs no new one, only a new key. Also when the
+    /// client may now do everything everywhere, so that its grant depends on no context any more.
+    /// </summary>
+    [Theory]
+    [InlineData(McpCapabilities.Commit)]
+    [InlineData(Push)]
+    public async Task An_operation_stopped_because_the_permissions_grew_is_told_to_run_again_and_not_to_ask(McpCapabilities added)
     {
         await using var f = await StartAsync();
         var (client, grantId) = await f.ConnectAsync();
         await using var owned = client;
         await f.ApprovedAsync(grantId, McpCapabilities.Commit);
 
-        var refusal = Refused(await WhenAdmittedAsync(f, async () => await f.Server.Grants.SetCapabilitiesAsync(grantId, Local | McpCapabilities.Commit),
+        var refusal = Refused(await WhenAdmittedAsync(f, async () => await f.Server.Grants.SetCapabilitiesAsync(grantId, Local | added),
             () => Call(client, "gm_changes_commit", f.Commit(key: "k1"))), "AuthorizationRequired");
 
         // Nothing to ask the user for: the same call with a new key.
@@ -709,6 +714,24 @@ public sealed class McpWorkAuthorizationTests
         Assert.Contains("needs no authorization", refusal.GetProperty("details").GetProperty("hint").GetString());
         Assert.Empty(f.Changes);
         Succeeded(await Call(client, "gm_changes_commit", f.Commit(key: "k2")));
+    }
+
+    [Fact]
+    public async Task An_operation_stopped_because_the_grant_was_revoked_names_the_reason_and_the_operation()
+    {
+        await using var f = await StartAsync();
+        var (client, grantId) = await f.ConnectAsync();
+        await using var owned = client;
+        await f.ApprovedAsync(grantId);
+
+        var refusal = Refused(await WhenAdmittedAsync(f, () => f.Server.Grants.RevokeAsync(grantId), () => Call(client, "gm_changes_commit", f.Commit())),
+            "CapabilityRequired");
+
+        await using var db = await f.Server.CreateDbAsync();
+        var stopped = (await db.OperationReceipts.SingleAsync()).OperationId;
+        Assert.Equal($"The access of this client was removed or replaced. {stopped} did no work.", refusal.GetProperty("message").GetString());
+        Assert.Equal("ask_user", refusal.GetProperty("nextAction").GetString());
+        Assert.Empty(f.Changes);
     }
 
     /// <summary>Runs <paramref name="change"/> once, after the operation of <paramref name="call"/> was admitted and before its work may run.</summary>
@@ -760,7 +783,7 @@ public sealed class McpWorkAuthorizationTests
         var operations = f.Server.Services.GetRequiredService<McpOperations>();
         var optedIn = (await f.Server.Grants.GetActiveAsync(grantId))!;
         McpOperationStart Start(McpCaller caller, int? contextId) => new(caller, OperationDescriptors.ChangesCommit,
-            OperationScope.Structural(f.WorkspaceId), null, "fingerprint", TimeSpan.FromSeconds(15), contextId, McpCapabilities.Commit);
+            OperationScope.Structural(f.WorkspaceId), null, "fingerprint", TimeSpan.FromSeconds(15), f.Server.Clock.GetUtcNow().AddMinutes(1), contextId, McpCapabilities.Commit);
         Task<OperationOutcomeReport?> Work(IOperationContext operation, CancellationToken cancellationToken)
         {
             f.Changes.Add("work");
@@ -768,7 +791,9 @@ public sealed class McpWorkAuthorizationTests
         }
 
         Refused(await operations.StartAsync(Start(optedIn, null), Work, CancellationToken.None), "AuthorizationRequired", elevatable: false);
-        Refused(await operations.StartAsync(Start(optedIn with { MaxCapabilities = null }, f.FeatureId), Work, CancellationToken.None), "CapabilityRequired");
+        var (other, otherId) = await f.ConnectAsync("codex", max: null);
+        await using var ownedToo = other;
+        Refused(await operations.StartAsync(Start((await f.Server.Grants.GetActiveAsync(otherId))!, f.FeatureId), Work, CancellationToken.None), "CapabilityRequired");
         Assert.Empty(f.Changes);
         Succeeded(await operations.StartAsync(Start(optedIn, f.FeatureId), Work, CancellationToken.None));
         Assert.Equal(["work"], f.Changes);
@@ -892,7 +917,7 @@ public sealed class McpWorkAuthorizationTests
     [InlineData("""{"action":"release"}""", McpCapabilities.LocalMutation, false)]
     public void Only_get_and_release_are_callable_by_a_client_that_may_not_ask(string arguments, McpCapabilities capabilities, bool callable)
     {
-        var definition = new AuthorizationTool(null!, null!).Definition;
+        var definition = new AuthorizationTool(null!, null!, null!).Definition;
         var caller = new McpCaller(1, "claude", capabilities);
 
         Assert.False(definition.IsAvailableTo(caller));

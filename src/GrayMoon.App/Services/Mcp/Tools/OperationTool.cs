@@ -30,7 +30,8 @@ internal static class McpOperationArguments
 /// safe point and the receipt says what was done. Another grant's or a person's operation looks like an unknown one.
 /// Without <c>operationId</c> it lists the operations newest first, which is how one is found after a lost reply.
 /// </summary>
-public sealed class OperationTool(OperationCoordinator coordinator, McpOperations operations, OperationJournal journal, McpWorkspaceAccess access) : IMcpTool
+public sealed class OperationTool(OperationCoordinator coordinator, McpOperations operations, OperationJournal journal, McpWorkspaceAccess access,
+    McpCallWait callWait) : IMcpTool
 {
     private const int DefaultTargets = 50;
     private const int DefaultList = 20;
@@ -45,7 +46,7 @@ public sealed class OperationTool(OperationCoordinator coordinator, McpOperation
         "Follow an operation this client started: state, outcome, progress, per-target counts and first results, nextAction. Waits up to waitMs for it to settle. cancel: true asks to stop it at its next safe point. Without operationId: lists this client's operations, newest first, to find one after a lost reply, timeout or restart.",
         McpSchema.Object(
             McpOperationArguments.OperationId,
-            McpOperationArguments.WaitMs,
+            McpProperty.Integer("waitMs", "Milliseconds to wait for it to settle or change (default 5000). No other work: the maximum.", minimum: 0, maximum: McpCallWait.MaxWaitMs),
             McpProperty.Integer("afterSequence", "Sequence of the previous receipt; return as soon as anything changed after it.", minimum: 0, maximum: long.MaxValue),
             McpProperty.Enum("targets", "Every per-repository result, paged: all, or problems.", ["all", "problems"]),
             McpProperty.Boolean("cancel", "Only when the user wants it stopped."),
@@ -90,9 +91,12 @@ public sealed class OperationTool(OperationCoordinator coordinator, McpOperation
         }
 
         // A next page is read from what is there now: waiting would change the list the cursor belongs to.
-        var wait = cursor is null ? McpOperations.WaitOf(call.Arguments) : TimeSpan.Zero;
-        var view = await operations.ViewAsync(call.Caller, new OperationId(id), call.Arguments.LongOrNull("afterSequence"), wait, cancellationToken, access);
-        if (view is null)
+        var asked = cursor is null ? WaitOf(call.Arguments) : TimeSpan.Zero;
+        var waited = await callWait.RunAsync(call, asked, expiresAt: null,
+            (wait, token) => operations.ViewAsync(call.Caller, new OperationId(id), call.Arguments.LongOrNull("afterSequence"), wait, token, access), cancellationToken);
+        if (waited.Refusal is not null)
+            return waited.Refusal;
+        if (waited.Value is not { } view)
             return McpOperationArguments.NotFound(id);
 
         var receipt = view.Receipt with { Unchanged = view.Unchanged ? true : null };
@@ -178,7 +182,11 @@ public sealed class OperationTool(OperationCoordinator coordinator, McpOperation
         if (result is CancelResult.NotFound or CancelResult.NotAllowed)
             return McpOperationArguments.NotFound(id);
 
-        return await operations.ReceiptAsync(call.Caller, operationId, null, McpOperations.WaitOf(call.Arguments), replayed: false, cancellationToken, access)
-               ?? McpOperationArguments.NotFound(id);
+        var waited = await callWait.RunAsync(call, WaitOf(call.Arguments), expiresAt: null,
+            (wait, token) => operations.ReceiptAsync(call.Caller, operationId, null, wait, replayed: false, token, access), cancellationToken);
+        return waited.Refusal ?? waited.Value ?? McpOperationArguments.NotFound(id);
     }
+
+    private static TimeSpan WaitOf(McpArguments arguments) =>
+        arguments.IntOrNull("waitMs") is { } ms ? TimeSpan.FromMilliseconds(ms) : McpOperations.DefaultWait;
 }

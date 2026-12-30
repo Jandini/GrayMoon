@@ -22,8 +22,7 @@ public static class McpHosting
     {
         services.AddSingleton<McpAccessState>();
         services.AddSingleton<McpGrantStore>();
-        services.AddSingleton(new McpApprovalWait());
-        services.AddSingleton(new McpCiWait());
+        services.AddSingleton<McpCallWait>();
         services.AddSingleton<McpCiWaits>();
 
         // Per circuit: the Agents page's and navigation item's view of AI work and the person's controls.
@@ -80,6 +79,8 @@ public static class McpHosting
     public static IServiceCollection AddGrayMoonMcpServer(this IServiceCollection services, string version)
     {
         services.AddSingleton<McpEndpointRegistration>();
+        // McpToolCatalog ends a call whose HTTP request was dropped.
+        services.AddHttpContextAccessor();
         services
             .AddMcpServer(options =>
             {

@@ -37,10 +37,11 @@ public static class McpResult
 
     /// <summary>
     /// A destructive action was reviewed and a person's approval was requested: something was accepted (the request),
-    /// nothing was run. The agent passes the approval id back once the person approved it in GrayMoon.
+    /// nothing was run. The next action is wait, not ask_user: the agent calls again with the approval id, and that open call is
+    /// what the person's decision ends.
     /// </summary>
     public static CallToolResult ApprovalRequested(string approvalId, object payload) =>
-        Build($"approvalId={approvalId} state=awaiting_approval nextAction={Name(McpNextAction.AskUser)}", payload, isError: false);
+        Build($"approvalId={approvalId} state=awaiting_approval nextAction={Name(McpNextAction.Wait)}", payload, isError: false);
 
     /// <summary>The state of a work authorization: an answer, never a refusal, whatever the person decided.</summary>
     public static CallToolResult Authorization(string authorizationId, string state, McpNextAction nextAction, object payload) =>

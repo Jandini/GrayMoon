@@ -14,7 +14,8 @@ namespace GrayMoon.App.Tests.Mcp;
 
 /// <summary>
 /// The single merge of gm_merge (repositoryId), a destructive action (step E): it runs only after a person's one-time
-/// approval of the exact action, the approval is used once, and a change since the review runs nothing.
+/// approval of the exact action, the approval is used once, and a change since the review runs nothing. The first call
+/// answers at once; the call with the approval waits for the person.
 /// </summary>
 public sealed class McpDestructiveToolTests
 {
@@ -30,35 +31,46 @@ public sealed class McpDestructiveToolTests
     // ---- gm_merge with repositoryId ----
 
     /// <summary>The merge engine's answer to which method each repository uses, for one repository with these options.</summary>
-    private static IWorkspaceMergeOperations MethodsOf(MergeMethodOptions options) => McpFake<IWorkspaceMergeOperations>.Create(new()
+    private static IWorkspaceMergeOperations MethodsOf(MergeMethodOptions options, Func<Task>? whileRead) => McpFake<IWorkspaceMergeOperations>.Create(new()
     {
-        ["PlanMethodsAsync"] = args =>
-        {
-            var target = ((IReadOnlyList<MergeMethodTarget>)args[1]!).Single();
-            return Task.FromResult(((MergeMethod?)args[2] ?? options.Default) is { } method && options.Allowed.Contains(method)
-                ? new MergeMethodPlan(new Dictionary<int, MergeMethod> { [target.RepositoryId] = method }, [], [], [])
-                : new MergeMethodPlan(new Dictionary<int, MergeMethod>(), [new MergeMethodRefusal(target.RepositoryName, options.Allowed)], [], []));
-        },
+        ["PlanMethodsAsync"] = args => PlanAsync(options, args, whileRead),
     }).Item1;
 
+    private static async Task<MergeMethodPlan> PlanAsync(MergeMethodOptions options, object?[] args, Func<Task>? whileRead)
+    {
+        if (whileRead is not null)
+            await whileRead();
+        var target = ((IReadOnlyList<MergeMethodTarget>)args[1]!).Single();
+        return ((MergeMethod?)args[2] ?? options.Default) is { } method && options.Allowed.Contains(method)
+            ? new MergeMethodPlan(new Dictionary<int, MergeMethod> { [target.RepositoryId] = method }, [], [], [])
+            : new MergeMethodPlan(new Dictionary<int, MergeMethod>(), [new MergeMethodRefusal(target.RepositoryName, options.Allowed)], [], []);
+    }
+
+    /// <param name="whileRead">Runs whenever a call reads the facts of the merge.</param>
+    /// <param name="mergeEnds">The provider answers a merge once this is done.</param>
     private static async Task<(McpTestServer Server, int WorkspaceId, int RepositoryId, List<object?[]> Merges)> StartMergeAsync(
-        TimeSpan? approvalWait = null, MergeMethodOptions? methods = null, MergeResult? answer = null)
+        MergeMethodOptions? methods = null, MergeResult? answer = null, Func<Task>? whileRead = null, Task? mergeEnds = null)
     {
         var merges = new List<object?[]>();
         var (pullRequests, _) = McpFake<IWorkspacePullRequestOperations>.Create(new()
         {
             ["MergeAsync"] = args =>
             {
-                merges.Add(args);
-                return Task.FromResult(answer ?? new MergeResult(true, null));
+                lock (merges)
+                    merges.Add(args);
+                return MergedAsync();
             },
         });
+        async Task<MergeResult> MergedAsync()
+        {
+            await (mergeEnds ?? Task.CompletedTask);
+            return answer ?? new MergeResult(true, null);
+        }
+
         var server = await McpTestServer.StartAsync(s =>
         {
             s.AddScoped(_ => pullRequests);
-            s.AddScoped(_ => MethodsOf(methods ?? GrayMoon.App.Tests.Operations.TestMergeMethods.All));
-            if (approvalWait is { } wait)
-                s.AddSingleton(new GrayMoon.App.Services.Mcp.Tools.McpApprovalWait(wait));
+            s.AddScoped(_ => MethodsOf(methods ?? GrayMoon.App.Tests.Operations.TestMergeMethods.All, whileRead));
         });
         var (workspaceId, contextId) = await server.AddWorkspaceAsync("alpha", repositories: 1);
         await using var db = await server.CreateDbAsync();
@@ -86,11 +98,14 @@ public sealed class McpDestructiveToolTests
         var merge = new { workspaceId, repositoryId, method = "squash" };
 
         var (status, requested) = McpResultReader.Read(await Call(client, "gm_merge", merge));
-        Assert.Contains("state=awaiting_approval", status);
+        // ask_user would end the agent's turn, and no open call could then wake it.
+        Assert.EndsWith("state=awaiting_approval nextAction=wait", status);
         var approvalId = requested.GetProperty("approvalId").GetString()!;
 
-        var pending = McpResultReader.Read(await Call(client, "gm_merge", new { workspaceId, repositoryId, method = "squash", approvalId })).Payload;
+        var (pendingStatus, pending) = McpResultReader.Read(await server.AnswerAtLimitAsync(
+            Call(client, "gm_merge", new { workspaceId, repositoryId, method = "squash", approvalId })));
         Assert.Equal("ApprovalPending", pending.GetProperty("reason").GetString());
+        Assert.EndsWith("nextAction=wait", pendingStatus);
         Assert.Empty(merges);
 
         Assert.True(await ApproveAsync(server, approvalId));
@@ -110,27 +125,32 @@ public sealed class McpDestructiveToolTests
 
         var again = McpResultReader.Read(await Call(client, "gm_merge",
             new { workspaceId, repositoryId, method = "squash", approvalId })).Payload;
-        Assert.Equal("ApprovalUsed", again.GetProperty("reason").GetString());
+        // Regression: it answered ApprovalUsed, so an agent that lost the first answer had to ask the person anew.
+        Assert.Equal(receipt.GetProperty("operationId").GetString(), again.GetProperty("operationId").GetString());
+        Assert.Equal("Succeeded", again.GetProperty("outcome").GetString());
+        Assert.True(again.GetProperty("replayed").GetBoolean());
+        Assert.False(receipt.TryGetProperty("replayed", out _));
         Assert.Single(merges);
     }
 
-    // The 2026-12-13 session: the request returned at once, the person approved, and nothing told the agent, so the
-    // pull request was never merged. The request now waits for the decision and merges by itself.
+    /// <summary>Asks for the merge and returns the approval id. The answer comes at once, whatever the person does.</summary>
+    private static async Task<string> RequestedAsync(McpClient client, object merge) =>
+        McpResultReader.Read(await Call(client, "gm_merge", merge).WaitAsync(TimeSpan.FromSeconds(30))).Payload.GetProperty("approvalId").GetString()!;
+
+    // The 2026-12-13 session: the person approved, and nothing told the agent, so the pull request was never merged. The call
+    // with the approval is open while the person decides, and merges by itself.
     [Fact]
-    public async Task A_merge_request_that_is_approved_while_it_waits_merges_in_the_same_call()
+    public async Task A_merge_call_with_the_approval_waits_for_the_person_and_then_merges()
     {
-        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync(TimeSpan.FromSeconds(30));
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync();
         await using var owned = server;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayMerge));
-        var approvals = server.Services.GetRequiredService<OperationApprovalStore>();
+        var approvalId = await RequestedAsync(client, new { workspaceId, repositoryId, method = "squash" });
 
-        var call = Call(client, "gm_merge",
-            new { workspaceId, repositoryId, method = "squash", waitMs = 15000 });
-        var approvalId = await PendingApprovalIdAsync(approvals);
-        Assert.False(call.IsCompleted);
+        var call = Call(client, "gm_merge", new { workspaceId, repositoryId, method = "squash", approvalId, waitMs = 15000 });
+        await server.UntilCallWaitsAsync(call);
         Assert.Empty(merges);
-
-        Assert.True(await approvals.ApproveAsync(approvalId));
+        Assert.True(await ApproveAsync(server, approvalId));
 
         var receipt = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
         Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
@@ -138,32 +158,146 @@ public sealed class McpDestructiveToolTests
     }
 
     [Fact]
-    public async Task A_merge_request_that_is_denied_while_it_waits_merges_nothing()
+    public async Task A_merge_that_is_denied_while_the_call_waits_merges_nothing()
     {
-        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync(TimeSpan.FromSeconds(30));
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync();
         await using var owned = server;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayMerge));
-        var approvals = server.Services.GetRequiredService<OperationApprovalStore>();
+        var approvalId = await RequestedAsync(client, new { workspaceId, repositoryId, method = "squash" });
 
-        var call = Call(client, "gm_merge",
-            new { workspaceId, repositoryId, method = "squash" });
-        Assert.True(await approvals.DenyAsync(await PendingApprovalIdAsync(approvals), "user_ui"));
+        var call = Call(client, "gm_merge", new { workspaceId, repositoryId, method = "squash", approvalId });
+        await server.UntilCallWaitsAsync(call);
+        Assert.True(await server.Services.GetRequiredService<OperationApprovalStore>().DenyAsync(approvalId, "user_ui"));
 
         var denied = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
         Assert.Equal("ApprovalDenied", denied.GetProperty("reason").GetString());
         Assert.Empty(merges);
     }
 
-    private static async Task<string> PendingApprovalIdAsync(OperationApprovalStore approvals)
+    /// <summary>Regression: the facts were read before the wait, so an approval after a push merged the head of before it.</summary>
+    [Fact]
+    public async Task A_head_that_moves_while_the_call_waits_is_not_merged()
     {
-        for (var attempt = 0; attempt < 600; attempt++)
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync();
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayMerge));
+        var approvalId = await RequestedAsync(client, new { workspaceId, repositoryId, method = "squash" });
+
+        var call = Call(client, "gm_merge", new { workspaceId, repositoryId, method = "squash", approvalId, waitMs = 15000 });
+        await server.UntilCallWaitsAsync(call);
+        await SetHeadAsync(server, Head.Replace('0', 'e'));
+        Assert.True(await ApproveAsync(server, approvalId));
+
+        var receipt = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        Assert.Equal("Blocked", receipt.GetProperty("outcome").GetString());
+        Assert.Empty(merges);
+    }
+
+    /// <summary>Regression: the Workspace access was read before the wait only.</summary>
+    [Fact]
+    public async Task A_Workspace_closed_to_agents_while_the_call_waits_is_refused()
+    {
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync();
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayMerge));
+        var approvalId = await RequestedAsync(client, new { workspaceId, repositoryId, method = "squash" });
+
+        var call = Call(client, "gm_merge", new { workspaceId, repositoryId, method = "squash", approvalId, waitMs = 15000 });
+        await server.UntilCallWaitsAsync(call);
+        await using (var db = await server.CreateDbAsync())
+            await db.Workspaces.ExecuteUpdateAsync(s => s.SetProperty(w => w.McpEnabled, false));
+        Assert.True(await ApproveAsync(server, approvalId));
+
+        var refused = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        Assert.Equal("WorkspaceNotFoundOrInaccessible", refused.GetProperty("reason").GetString());
+        Assert.Empty(merges);
+    }
+
+    /// <summary>Regression: the merge ran, its receipt was lost with the call, and the repeated call answered ApprovalUsed.</summary>
+    [Fact]
+    public async Task A_call_dropped_after_the_decision_is_repeated_and_gets_the_receipt_of_the_merge()
+    {
+        var mergeEnds = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync(mergeEnds: mergeEnds.Task);
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayMerge));
+        var approvalId = await RequestedAsync(client, new { workspaceId, repositoryId });
+
+        using var dropped = new CancellationTokenSource();
+        var call = client.CallToolAsync("gm_merge",
+            new Dictionary<string, object?> { ["workspaceId"] = workspaceId, ["repositoryId"] = repositoryId, ["approvalId"] = approvalId, ["waitMs"] = 15000 },
+            cancellationToken: dropped.Token).AsTask();
+        await server.UntilCallWaitsAsync(call);
+        Assert.True(await ApproveAsync(server, approvalId));
+        for (var i = 0; i < 1200 && Count() == 0; i++)
+            await Task.Delay(25);
+        Assert.Equal(1, Count());
+        await dropped.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+
+        var running = McpResultReader.Read(await Call(client, "gm_merge", new { workspaceId, repositoryId, approvalId, waitMs = 0 })).Payload;
+        Assert.Equal("running", running.GetProperty("state").GetString());
+        mergeEnds.SetResult();
+        var receipt = McpResultReader.Read(await Call(client, "gm_merge", new { workspaceId, repositoryId, approvalId, waitMs = 15000 })).Payload;
+
+        Assert.Equal("Succeeded", receipt.GetProperty("outcome").GetString());
+        Assert.Equal(running.GetProperty("operationId").GetString(), receipt.GetProperty("operationId").GetString());
+        Assert.True(receipt.GetProperty("replayed").GetBoolean());
+        Assert.Equal(1, Count());
+
+        int Count()
         {
-            if ((await approvals.ListPendingAsync()).FirstOrDefault() is { } pending)
-                return pending.ApprovalId;
-            await Task.Delay(50);
+            lock (merges)
+                return merges.Count;
+        }
+    }
+
+    /// <summary>
+    /// Two calls passed the check of one approval. The second reads the facts while the first merges, and then finds a used
+    /// approval, or facts that allow no merge: it answers with what happened, not with its own refusal.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_call_that_finds_its_approval_used_by_another_answers_with_the_receipt_of_that_one(bool factsRefuseTheSecond)
+    {
+        Func<Task>? whileRead = null;
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync(GrayMoon.App.Tests.Operations.TestMergeMethods.Only(MergeMethod.Merge), whileRead: () => Interlocked.Exchange(ref whileRead, null)?.Invoke() ?? Task.CompletedTask);
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayMerge));
+        var approvalId = await RequestedAsync(client, new { workspaceId, repositoryId });
+        Assert.True(await ApproveAsync(server, approvalId));
+
+        JsonElement first = default;
+        whileRead = async () =>
+            first = McpResultReader.Read(await Call(client, "gm_merge", new { workspaceId, repositoryId, approvalId, waitMs = 15000 })).Payload;
+        var second = McpResultReader.Read(await Call(client, "gm_merge",
+            new { workspaceId, repositoryId, method = factsRefuseTheSecond ? "squash" : "merge", approvalId, waitMs = 15000 })).Payload;
+
+        Assert.Equal("Succeeded", first.GetProperty("outcome").GetString());
+        Assert.Equal("Succeeded", second.GetProperty("outcome").GetString());
+        Assert.Equal(first.GetProperty("operationId").GetString(), second.GetProperty("operationId").GetString());
+        Assert.True(second.GetProperty("replayed").GetBoolean());
+        Assert.Single(merges);
+    }
+
+    [Fact]
+    public async Task A_used_approval_whose_operation_is_not_known_any_more_answers_that_it_was_used()
+    {
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync();
+        await using var owned = server;
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayMerge));
+        var approvalId = await RequestedAsync(client, new { workspaceId, repositoryId });
+        await using (var db = await server.CreateDbAsync())
+        {
+            await db.OperationApprovals.ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.State, (int)GrayMoon.Application.Operations.ApprovalState.Consumed).SetProperty(a => a.ConsumedByOperationId, "gone"));
         }
 
-        throw new TimeoutException("The merge call did not request an approval.");
+        var used = McpResultReader.Read(await Call(client, "gm_merge", new { workspaceId, repositoryId, approvalId })).Payload;
+
+        Assert.Equal("ApprovalUsed", used.GetProperty("reason").GetString());
+        Assert.Empty(merges);
     }
 
     [Fact]
@@ -222,7 +356,7 @@ public sealed class McpDestructiveToolTests
     [Fact]
     public async Task A_merge_without_a_method_uses_the_repository_s_default_and_a_forbidden_one_requests_nothing()
     {
-        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync(TimeSpan.FromSeconds(30), GrayMoon.App.Tests.Operations.TestMergeMethods.Only(MergeMethod.Merge));
+        var (server, workspaceId, repositoryId, merges) = await StartMergeAsync(GrayMoon.App.Tests.Operations.TestMergeMethods.Only(MergeMethod.Merge));
         await using var owned = server;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayMerge));
         var approvals = server.Services.GetRequiredService<OperationApprovalStore>();
@@ -233,23 +367,22 @@ public sealed class McpDestructiveToolTests
         Assert.Contains("(allowed: merge)", refused.GetProperty("message").GetString());
         Assert.Empty(await approvals.ListPendingAsync());
 
-        var call = Call(client, "gm_merge", new { workspaceId, repositoryId, waitMs = 15000 });
-        Assert.True(await approvals.ApproveAsync(await PendingApprovalIdAsync(approvals)));
-        await call.WaitAsync(TimeSpan.FromSeconds(30));
+        var approvalId = await RequestedAsync(client, new { workspaceId, repositoryId });
+        Assert.True(await approvals.ApproveAsync(approvalId));
+        await Call(client, "gm_merge", new { workspaceId, repositoryId, approvalId, waitMs = 15000 });
         Assert.Equal(MergeMethod.Merge, (MergeMethod)Assert.Single(merges)[3]!);
     }
 
     [Fact]
     public async Task A_method_GitHub_refuses_at_the_merge_is_named_by_its_reason()
     {
-        var (server, workspaceId, repositoryId, _) = await StartMergeAsync(TimeSpan.FromSeconds(30), answer: new MergeResult(false, "Squash merges are not allowed on this repository.", MethodNotAllowed: true));
+        var (server, workspaceId, repositoryId, _) = await StartMergeAsync(answer: new MergeResult(false, "Squash merges are not allowed on this repository.", MethodNotAllowed: true));
         await using var owned = server;
         await using var client = await server.ConnectAsync(await server.GrantAsync("claude", MayMerge));
-        var approvals = server.Services.GetRequiredService<OperationApprovalStore>();
+        var approvalId = await RequestedAsync(client, new { workspaceId, repositoryId });
+        Assert.True(await ApproveAsync(server, approvalId));
 
-        var call = Call(client, "gm_merge", new { workspaceId, repositoryId, waitMs = 15000 });
-        Assert.True(await approvals.ApproveAsync(await PendingApprovalIdAsync(approvals)));
-        var receipt = McpResultReader.Read(await call.WaitAsync(TimeSpan.FromSeconds(30))).Payload;
+        var receipt = McpResultReader.Read(await Call(client, "gm_merge", new { workspaceId, repositoryId, approvalId, waitMs = 15000 })).Payload;
 
         Assert.Equal("Failed", receipt.GetProperty("outcome").GetString());
         Assert.StartsWith("MergeMethodNotAllowed: Squash merges are not allowed", receipt.GetProperty("summary").GetString());
