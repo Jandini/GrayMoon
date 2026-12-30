@@ -61,7 +61,7 @@ public sealed class WorkerRepositoryNameAndLinkValidationTests : IDisposable
     [InlineData("Re*po")]
     public void A_repository_name_that_is_not_one_folder_name_is_refused(string name)
     {
-        Assert.NotNull(WorkerRepositoryPaths.GetRepositoryNameRejection(name));
+        Assert.NotNull(RepositoryFolderName.GetRejection(name));
         Assert.Throws<ArgumentException>(() => WorkerRepositoryPaths.Resolve(Path.Combine(_root, "ws"), name, null));
         // Not even as the Workspace repository, where the name is not combined into the path.
         Assert.Throws<ArgumentException>(() => WorkerRepositoryPaths.Resolve(Path.Combine(_root, "ws"), name, name));
@@ -75,7 +75,7 @@ public sealed class WorkerRepositoryNameAndLinkValidationTests : IDisposable
     [InlineData("Repo With Space")]
     public void An_ordinary_repository_name_is_accepted(string name)
     {
-        Assert.Null(WorkerRepositoryPaths.GetRepositoryNameRejection(name));
+        Assert.Null(RepositoryFolderName.GetRejection(name));
         Assert.Equal(Path.Combine(_root, "ws", name), WorkerRepositoryPaths.Resolve(Path.Combine(_root, "ws"), name, null));
     }
 

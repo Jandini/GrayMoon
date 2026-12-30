@@ -113,6 +113,51 @@ public sealed class WorkspaceSharedFilesTests
         Assert.All(s.Disk.Written, key => Assert.StartsWith(Feature + "/", key, StringComparison.Ordinal));
     }
 
+    /// <summary>Which repositories have a worktree in the Feature decides nothing: the names are those of its definition (R10, AC14).</summary>
+    [Fact]
+    public async Task A_Feature_with_worktrees_for_only_some_Sources_keeps_every_repository_of_its_definition()
+    {
+        await using var s = await CreateAsync();
+        await SeedFeatureWithOnlyApiAsync(s);
+        s.Disk.Seed(Main, s.Built);
+        // Every file has to be written, so nothing here is right only because it was right before.
+        s.Disk.Seed(Feature, WithOldProfile(With(s.Built, Impact)));
+        s.Disk.Files[$"{Feature}/{SharedFilesDisk.GitIgnore}"] = "bin/\n";
+        s.Disk.Files[$"{Feature}/{SharedFilesDisk.CodeGraph}"] = "{}";
+
+        Assert.Null(await s.For(inFeature: true).SyncDefinitionToDiskAsync(s.WorkspaceId));
+        AssertListed(s.Disk, Feature, "Api", "Impact", "Web");
+        Assert.Equal(3, s.Disk.Written.Count);
+
+        // The write before the index of a Feature.
+        s.Disk.Files[$"{Feature}/{SharedFilesDisk.CodeGraph}"] = "{}";
+        Assert.Null((await s.Service.WriteCodeGraphConfigAsync(s.WorkspaceId, FeatureFolderPathResolver.Feature)).Error);
+        AssertListed(s.Disk, Feature, "Api", "Impact", "Web");
+    }
+
+    private static async Task SeedFeatureWithOnlyApiAsync(Setup s)
+    {
+        await using var db = await s.Fixture.Factory.CreateDbContextAsync();
+        db.WorkspaceFeatureContexts.Add(new WorkspaceFeatureContext
+        {
+            WorkspaceFeatureContextId = FeatureFolderPathResolver.Feature.Value,
+            WorkspaceId = s.WorkspaceId,
+            Kind = WorkspaceFeatureContextKind.Feature,
+            WorkspaceFeature = new WorkspaceFeature { WorkspaceId = s.WorkspaceId, Name = Feature, LifecycleState = WorkspaceFeatureLifecycleState.Ready },
+            FeatureRepositories =
+            [
+                new WorkspaceFeatureRepository
+                {
+                    WorkspaceRepositoryId = await db.WorkspaceRepositories.Where(l => l.Repository!.RepositoryName == "Api").Select(l => l.WorkspaceRepositoryId).SingleAsync(),
+                    WorktreePath = @"C:\work\feature-x\Api",
+                    BaseCommitSha = Sha,
+                    State = WorkspaceFeatureRepositoryState.Ready,
+                },
+            ],
+        });
+        await db.SaveChangesAsync();
+    }
+
     // --- A definition that cannot be read (R12, AC15) ---
 
     [Theory]

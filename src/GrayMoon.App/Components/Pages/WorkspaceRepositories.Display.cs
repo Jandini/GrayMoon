@@ -62,6 +62,9 @@ public sealed partial class WorkspaceRepositories
     /// <summary>Counts the comparisons of this page: an answer that a later one overtook is not shown.</summary>
     private int _manifestDriftComparison;
 
+    /// <summary>The comparison of the load path while it runs: Dismiss and write-back end it, because its result would bring the banner back.</summary>
+    private (Task Task, CancellationTokenSource Cancel)? _manifestDriftLoad;
+
     /// <summary>
     /// Write-back is offered when it changes something. A pending repository stays a difference afterwards, so with only
     /// those there is nothing to write; before the differences are known, nobody can tell.
@@ -94,17 +97,44 @@ public sealed partial class WorkspaceRepositories
         _manifestDriftAskedFor = workspace.ManifestDriftDetectedAt;
         var workspaceId = WorkspaceId;
         var comparison = ++_manifestDriftComparison;
+        _manifestDriftLoad?.Cancel.Cancel();
+        using var cancel = new CancellationTokenSource();
         try
         {
-            await CompareManifestAsync(workspaceId, comparison);
+            var load = CompareManifestAsync(workspaceId, comparison, cancel.Token);
+            _manifestDriftLoad = (load, cancel);
+            await load;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.LogDebug(ex, "Reading the Workspace definition differences failed for workspace {WorkspaceId}", workspaceId);
             ForgetManifestDrift(workspaceId, comparison);
         }
+        finally
+        {
+            if (_manifestDriftLoad?.Cancel == cancel)
+                _manifestDriftLoad = null;
+        }
 
         await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>
+    /// Ends the comparison of the load path and waits until it is over: it stores what it finds in the database, so nothing
+    /// may clear or replace that before. Call on the dispatcher.
+    /// </summary>
+    private async Task StopManifestDriftLoadAsync()
+    {
+        if (_manifestDriftLoad is not { } load)
+            return;
+        load.Cancel.Cancel();
+        await load.Task.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        // Not answered: a banner that stays, because clearing it failed, compares again.
+        InvalidateManifestDriftDetails();
     }
 
     /// <summary>The page can show another Workspace, or have compared again, while a comparison is awaited.</summary>
@@ -112,12 +142,12 @@ public sealed partial class WorkspaceRepositories
         !_disposed && WorkspaceId == workspaceId && _manifestDriftComparison == comparison;
 
     /// <summary>Compares and shows what differs. The caller handles a failure and renders. Call on the dispatcher.</summary>
-    private async Task CompareManifestAsync(int workspaceId, int comparison)
+    private async Task CompareManifestAsync(int workspaceId, int comparison, CancellationToken cancellationToken = default)
     {
-        var drift = await ManifestService.DetectDriftAsync(workspaceId);
+        var drift = await ManifestService.DetectDriftAsync(workspaceId, cancellationToken);
         string?[] parts =
         [
-            await IncomingRepositories.DescribeAsync(workspaceId, drift),
+            await IncomingRepositories.DescribeAsync(workspaceId, drift, cancellationToken),
             drift.DescribeUnlistedRepositories(),
             drift.DescribeReferenceDifferences(),
         ];
@@ -151,6 +181,7 @@ public sealed partial class WorkspaceRepositories
         StateHasChanged();
         try
         {
+            await StopManifestDriftLoadAsync();
             var files = await ManifestService.WriteSharedFilesAsync(workspaceId, new WorkspaceDefinitionEdit { AddAllUnlisted = true });
             if (files.Describe() is { } error)
             {
@@ -205,12 +236,14 @@ public sealed partial class WorkspaceRepositories
             return;
 
         _isResolvingManifestDrift = true;
+        var workspaceId = WorkspaceId;
         StateHasChanged();
         try
         {
+            await StopManifestDriftLoadAsync();
             await using var db = await DbContextFactory.CreateDbContextAsync();
             await db.Workspaces
-                .Where(w => w.WorkspaceId == WorkspaceId)
+                .Where(w => w.WorkspaceId == workspaceId)
                 .ExecuteUpdateAsync(s => s.SetProperty(w => w.ManifestDriftDetectedAt, (DateTime?)null));
             await ReloadWorkspaceHeaderRowAsync();
         }

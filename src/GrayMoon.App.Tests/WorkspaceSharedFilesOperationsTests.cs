@@ -291,6 +291,32 @@ public sealed class WorkspaceSharedFilesOperationsTests
         Assert.Equal(["Api", "Web"], await s.SourceNamesAsync());
     }
 
+    /// <summary>The hooks are gone when the abort arrives, so the rows go too: a Source without hooks would be left otherwise.</summary>
+    [Fact]
+    public async Task A_removal_that_is_aborted_when_the_hooks_are_removed_still_deletes_the_rows()
+    {
+        await using var s = await CreateAsync();
+        var isAborted = false;
+        s.Disk.Other = (command, args) =>
+        {
+            var answer = DetachScript.Answer(command, args);
+            if (command == WorkerHubMethods.DetachRepositories)
+            {
+                OperationAmbient.Current!.Abort();
+                isAborted = OperationAmbient.Current.CancellationToken.IsCancellationRequested;
+            }
+
+            return answer;
+        };
+
+        var result = await s.SaveAsync("Web", "Docs");
+
+        Assert.True(isAborted);
+        Assert.True(result.Success, result.Error);
+        AssertListed(s.Disk, "Docs", "Impact", "Web");
+        Assert.Equal(["Docs", "Web"], await s.SourceNamesAsync());
+    }
+
     // --- Enable (R17, AC19, AC20, AC24) ---
 
     [Fact]

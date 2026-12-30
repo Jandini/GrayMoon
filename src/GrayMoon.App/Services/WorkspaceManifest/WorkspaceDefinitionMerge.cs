@@ -103,19 +103,11 @@ public static class WorkspaceDefinitionMerge
     }
 
     /// <summary>
-    /// The first of <paramref name="names"/> that is not one folder below the Workspace, or null. The rule is the one the
-    /// Worker has for repository names. A blank name is not reported: the files leave it out.
+    /// The first of <paramref name="names"/> that is not one folder below the Workspace, or null. The rule is the one of
+    /// the Worker (<see cref="RepositoryFolderName"/>). A blank name is not reported: the files leave it out.
     /// </summary>
     public static string? NameThatIsNoFolder(IEnumerable<string> names) =>
-        names.FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)
-            && (name is "." or ".."
-                || name.IndexOfAny(InvalidNameChars) >= 0
-                || name.Any(char.IsControl)
-                || name[0] == ' '
-                || name[^1] is '.' or ' '));
-
-    // The Windows set on every OS, so a definition is judged the same on every computer.
-    private static readonly char[] InvalidNameChars = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+        names.FirstOrDefault(name => !string.IsNullOrWhiteSpace(name) && RepositoryFolderName.GetRejection(name) is not null);
 
     /// <summary>
     /// The entries that are not excluded; of two with the same URL the first, as drift detection reads them. Entries

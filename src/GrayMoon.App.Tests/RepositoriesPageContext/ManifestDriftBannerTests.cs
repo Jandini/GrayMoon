@@ -149,6 +149,104 @@ public sealed class ManifestDriftBannerTests
         await ShowsAsync(page, "does not have Web.", hasWriteBack: true);
     }
 
+    /// <summary>
+    /// The first comparison waits for the Worker and stores what it finds, so one that ends after Dismiss would undo it, on
+    /// the page and in the database.
+    /// </summary>
+    [Fact]
+    public async Task Dismiss_during_the_first_comparison_stays_dismissed()
+    {
+        await using var page = await OpenableAsync(() => Pending(1, "Web"));
+        var worker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        page.Of<IWorkspaceManifestService>().Answers["DetectDriftAsync"] = args => CompareWhenTheWorkerAnswersAsync((CancellationToken)args![1]!);
+        await page.OpenAsync();
+        await page.UntilAsync(() => page.Of<IWorkspaceManifestService>().Named("DetectDriftAsync").Count == 1, "the page compares");
+        await ShowsAsync(page, Title, hasWriteBack: false);
+
+        await page.Renderer.ClickAsync("Dismiss");
+        await page.UntilAsync(() => page.Field<GrayMoon.App.Models.Workspace>("workspace").ManifestDriftDetectedAt is null, "the banner goes");
+        worker.SetResult();
+        await ended.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await RenderAgainAsync(page);
+        await page.CallAsync("ReloadWorkspaceDataFromFreshScopeAsync");
+        await RenderAgainAsync(page);
+
+        Assert.DoesNotContain(Title, await page.Renderer.HtmlAsync(), StringComparison.Ordinal);
+        await using var db = await page.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        Assert.Null((await db.Workspaces.AsNoTracking().SingleAsync()).ManifestDriftDetectedAt);
+
+        async Task<WorkspaceManifestDrift> CompareWhenTheWorkerAnswersAsync(CancellationToken token)
+        {
+            try
+            {
+                await worker.Task.WaitAsync(token);
+                var drift = Pending(1, "Web");
+                await StoreAsync(page, drift.DetectedAt);
+                return drift;
+            }
+            finally
+            {
+                ended.TrySetResult();
+            }
+        }
+    }
+
+    /// <summary>The page compares again while write-back is offered: what that comparison read is out of date after the write.</summary>
+    [Fact]
+    public async Task Write_back_during_a_comparison_is_not_undone_by_its_older_result()
+    {
+        await using var page = await OpenableAsync(() => Pending(1, "Web"));
+        await page.OpenAsync();
+        await ShowsAsync(page, "does not have Web.", hasWriteBack: true);
+
+        var worker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var written = false;
+        var service = page.Of<IWorkspaceManifestService>();
+        service.Answers["DetectDriftAsync"] = args => written ? CompareWrittenAsync() : CompareWhenTheWorkerAnswersAsync((CancellationToken)args![1]!);
+        service.Answers["WriteSharedFilesAsync"] = _ =>
+        {
+            written = true;
+            return Task.FromResult(new WorkspaceSharedFilesResult(WorkspaceDefinitionOutcome.WrittenOrEqual));
+        };
+        await StoreAsync(page, First.AddMinutes(5));
+        await page.CallAsync("ReloadWorkspaceDataFromFreshScopeAsync");
+        await RenderAgainAsync(page);
+        await page.UntilAsync(() => service.Named("DetectDriftAsync").Count == 2, "the page compares again");
+
+        await page.Renderer.ClickAsync(WriteBack);
+        await page.UntilAsync(() => page.Field<GrayMoon.App.Models.Workspace>("workspace").ManifestDriftDetectedAt is null, "the banner goes");
+        worker.SetResult();
+        await ended.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Before a reload: that would compare once more and hide what was stored.
+        await using var db = await page.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
+        Assert.Null((await db.Workspaces.AsNoTracking().SingleAsync()).ManifestDriftDetectedAt);
+        Assert.DoesNotContain(Title, await page.Renderer.HtmlAsync(), StringComparison.Ordinal);
+
+        async Task<WorkspaceManifestDrift> CompareWrittenAsync()
+        {
+            await StoreAsync(page, null);
+            return new WorkspaceManifestDrift(false, null, [], [], [], [], []);
+        }
+
+        async Task<WorkspaceManifestDrift> CompareWhenTheWorkerAnswersAsync(CancellationToken token)
+        {
+            try
+            {
+                await worker.Task.WaitAsync(token);
+                var drift = Pending(5, "Web");
+                await StoreAsync(page, drift.DetectedAt);
+                return drift;
+            }
+            finally
+            {
+                ended.TrySetResult();
+            }
+        }
+    }
+
     /// <summary>A page whose Workspace differs; the comparison stores when it was made, as the service does.</summary>
     private static async Task<RepositoriesPageFixture> OpenableAsync(Func<WorkspaceManifestDrift> compare)
     {
