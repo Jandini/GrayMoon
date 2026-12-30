@@ -154,6 +154,22 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Equal(["branch-activity-menu__button", "branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
     }
 
+    /// <summary>The canvas covers a line inside the map, so the frame around it changes its color. No thickness and no shadow: the map keeps its size and its corners.</summary>
+    [Fact]
+    public void The_frame_around_the_map_gets_brighter_with_the_keyboard()
+    {
+        const string Frame = ".branch-activity__body:has(> .branch-activity__stage:focus-visible)";
+        Assert.Equal("outline: none;", Rule(".branch-activity__stage:focus-visible").Trim());
+        Assert.Equal("border-color: var(--focus-ring-outer);", Rule(Frame).Trim());
+        Assert.Contains("border: 1px solid var(--border-color);", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter"), StringComparison.Ordinal); // the frame
+        Assert.Matches("<div class=\"[^\"]*\\bgit-changes-splitter branch-activity__body ", Markup()); // one element has both, and the stage is in it
+    }
+
+    [Fact]
+    public void The_list_has_a_thin_line_with_the_keyboard() =>
+        Assert.Equal(["outline: 1px solid var(--focus-ring-outer)", "outline-offset: -1px", "border-radius: 0.375rem"],
+            Rule(".branch-activity-outline__rows:focus-visible").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+
     /// <summary>The frame of the focus is outside of the scrubber, and the body of the page cuts off what is outside of it.</summary>
     [Fact]
     public void The_frame_of_the_focus_has_room_at_both_ends_of_the_controls() =>

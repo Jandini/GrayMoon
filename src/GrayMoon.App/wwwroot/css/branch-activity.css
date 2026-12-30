@@ -34,10 +34,20 @@
     cursor: grabbing;
 }
 
-.branch-activity__stage:focus-visible,
 .branch-activity-outline__rows:focus-visible {
-    outline: 2px solid var(--focus-ring-outer);
-    outline-offset: -2px;
+    outline: 1px solid var(--focus-ring-outer);
+    outline-offset: -1px;
+    border-radius: 0.375rem; /* as the frame of the map */
+}
+
+/* The canvas covers an outline of the map, except for a part of a pixel at the right edge. So the frame around the map gets brighter. */
+.branch-activity__stage:focus-visible {
+    outline: none;
+}
+
+/* Over the border of .git-changes-splitter (git-changes.css): this selector is stronger, in any order. */
+.branch-activity__body:has(> .branch-activity__stage:focus-visible) {
+    border-color: var(--focus-ring-outer);
 }
 
 .branch-activity__canvas {
