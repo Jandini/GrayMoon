@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Services.Features;
@@ -242,6 +243,46 @@ public sealed class CodeGraphWorkspaceTests
 
         Assert.Equal(expected, await service.GetCodeGraphSwitchAsync(workspace.WorkspaceId));
     }
+
+    [Fact]
+    public void Build_output_of_a_dotnet_repository_is_excluded_once_and_a_removed_entry_stays_removed()
+    {
+        var first = CodeGraphConfigFile.Apply(null, ["Api", "Tool"], ["Api"])!;
+
+        Assert.Equal(["Api/**/bin/", "Api/**/obj/"], Excluded(first));
+        Assert.Equal(["Tool"], CodeGraphConfigFile.NamesWithoutBuildOutputDecision(first, ["Api", "Tool"]));
+        Assert.Equal(first, CodeGraphConfigFile.Apply(first, ["Api", "Tool"], ["Api"]));
+
+        var edited = JsonNode.Parse(first)!.AsObject();
+        edited["exclude"] = new JsonArray();
+        var later = CodeGraphConfigFile.Apply(edited.ToJsonString(), ["Api", "Tool", "Web"], ["Api", "Web"])!;
+
+        Assert.Equal(["Web/**/bin/", "Web/**/obj/"], Excluded(later));
+    }
+
+    [Fact]
+    public void A_pattern_for_every_folder_is_not_repeated_per_repository_and_other_entries_stay()
+    {
+        var content = CodeGraphConfigFile.Apply("""{ "exclude": ["**/bin/", "docs/"] }""", ["Api"], ["Api"])!;
+
+        Assert.Equal(["**/bin/", "docs/", "Api/**/obj/"], Excluded(content));
+    }
+
+    [Theory]
+    [InlineData("""{ "exclude": "docs/" }""")]
+    [InlineData("""{ "graymoon": true }""")]
+    public void A_property_of_another_shape_is_left_as_it_is(string existing)
+    {
+        var content = CodeGraphConfigFile.Apply(existing, ["Api"], ["Api"])!;
+
+        var expected = JsonNode.Parse(existing)!.AsObject();
+        var actual = JsonNode.Parse(content)!.AsObject();
+        actual.Remove("include");
+        Assert.True(JsonNode.DeepEquals(expected, actual));
+    }
+
+    private static string[] Excluded(string content) =>
+        JsonNode.Parse(content)!["exclude"]!.AsArray().Select(e => e!.GetValue<string>()).ToArray();
 
     [Fact]
     public async Task Write_codegraph_config_creates_the_file_in_the_workspace_repository()

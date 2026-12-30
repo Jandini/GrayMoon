@@ -45,6 +45,9 @@ internal sealed class SharedFilesDisk
     /// <summary>Every command that is not a read or write of a file.</summary>
     public Func<string, object, WorkerCommandResponse> Other { get; set; } = (command, args) => DetachScript.Answer(command, args);
 
+    /// <summary>Repository folders that hold a <c>.csproj</c>.</summary>
+    public HashSet<string> DotNetFolders { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     public string this[string key] => Files[key];
 
     public Dictionary<string, string> Snapshot() => new(Files, StringComparer.Ordinal);
@@ -81,6 +84,12 @@ internal sealed class SharedFilesDisk
 
     private WorkerCommandResponse Answer(string command, object args)
     {
+        if (command == "SearchFiles")
+        {
+            var repository = ManifestTestFixture.ToJson(args).GetProperty("repositoryName").GetString()!;
+            return new WorkerCommandResponse(true, new { files = DotNetFolders.Contains(repository) ? new[] { new { repositoryName = repository } } : [] }, null);
+        }
+
         if (command is not "GetFileContents" and not WorkerHubMethods.WriteRepositoryFile)
             return Other(command, args);
 
