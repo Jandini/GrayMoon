@@ -2144,7 +2144,7 @@ An agent sees only Workspaces that are on. It reads Workspace and Feature lists,
 
 The GrayMoon plugin holds seven short skills, each a guide for one kind of work (workspace, changes, publish, feature, merge, CI, operation recovery): which GrayMoon tool does the whole job across repositories, what needs you, and what never to do with git instead. It is optional. The MCP server itself tells every connected agent the basic rules, and a skill never lets an agent do more than you chose for it in Settings, AI agents.
 
-Home, **Plugin for AI tools** (only inside GrayMoon Desktop), has a guide for Claude Code, Codex, Grok Build and Cursor. Open one to see the commands to install and update the plugin, each with a copy button, and a link to that tool's own page about plugins. **Plugin source** opens the plugin on GitHub.
+GrayMoon shows no install guide for the plugin now: the **Plugin for AI tools** card on Home is hidden. The plugin is the GitHub repository `Jandini/GrayMoon.Skills`; install it with your AI tool's own plugin manager.
 
 - Your AI tool installs, updates and removes the plugin. GrayMoon runs none of these commands, does not check whether the plugin is installed, and a GrayMoon update does not change it.
 - When the plugin was written for another version of GrayMoon's tools, the agent tells you whether to update the plugin or GrayMoon. Nothing is blocked.

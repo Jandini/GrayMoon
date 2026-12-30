@@ -9,7 +9,7 @@ using Microsoft.JSInterop;
 
 namespace GrayMoon.App.Tests;
 
-/// <summary>Home, "Plugin for AI tools": guidance to each tool's own plugin manager, and nothing that manages a plugin.</summary>
+/// <summary>"Plugin for AI tools" (on no page now): guidance to each tool's own plugin manager, and nothing that manages a plugin.</summary>
 public sealed class AgentPluginOnboardingTests
 {
     private sealed class Clipboard : IJSRuntime
@@ -119,10 +119,11 @@ public sealed class AgentPluginOnboardingTests
         Assert.Equal(string.Empty, html.Trim());
     }
 
+    /// <summary>The card is hidden for now (it did not fit a small window); the component stays for a later place.</summary>
     [Fact]
-    public void Home_shows_the_guides_and_the_App_ships_no_skill()
+    public void Home_does_not_show_the_guides_and_the_App_ships_no_skill()
     {
-        Assert.Contains("<AgentPluginOnboarding />", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "Home.razor")));
+        Assert.DoesNotContain("<AgentPluginOnboarding", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "Home.razor")));
         Assert.Empty(ConventionSource.Files(ConventionSource.AppDirectory, "SKILL.md"));
         Assert.DoesNotContain(typeof(Settings).Assembly.GetManifestResourceNames(), n => n.Contains("skill", StringComparison.OrdinalIgnoreCase));
         Assert.False(Directory.Exists(Path.Combine(AppContext.BaseDirectory, "agent-plugin")));
