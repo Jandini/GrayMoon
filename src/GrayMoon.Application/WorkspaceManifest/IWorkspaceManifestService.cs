@@ -170,7 +170,7 @@ public interface IWorkspaceManifestService
     /// when there is no definition. Fails when the definition cannot be read. Does not check the <c>codegraph</c>
     /// setting; does nothing when the Workspace has no Workspace repository.
     /// </summary>
-    Task<OperationResult> WriteCodeGraphConfigAsync(int workspaceId, Features.WorkspaceFeatureContextId? contextId = null, CancellationToken cancellationToken = default);
+    Task<WorkspaceCodeGraphConfigResult> WriteCodeGraphConfigAsync(int workspaceId, Features.WorkspaceFeatureContextId? contextId = null, CancellationToken cancellationToken = default);
     Task<WorkspaceManifestDrift> DetectDriftAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>

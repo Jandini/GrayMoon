@@ -76,7 +76,9 @@ public sealed class FeatureRepairTool(McpWorkspaceAccess access, McpOperations o
         var repaired = tried.Count - failed.Count;
         var isAnyRepaired = repaired > 0 || result.IsFeatureRepaired;
         var isWhole = result.Success && failed.Count == 0;
-        var status = isWhole && !isAnyRepaired ? OperationOutcomeStatus.NoOp
+        var isNothingRepaired = isWhole && !isAnyRepaired;
+        var status = isWhole && result.Warning is not null ? OperationOutcomeStatus.Partial
+            : isNothingRepaired ? OperationOutcomeStatus.NoOp
             : isWhole && !result.IsRecomputeOwed ? OperationOutcomeStatus.Succeeded
             : isAnyRepaired ? OperationOutcomeStatus.Partial
             : isCancelled ? OperationOutcomeStatus.Cancelled
@@ -85,15 +87,17 @@ public sealed class FeatureRepairTool(McpWorkspaceAccess access, McpOperations o
             : failed.Count == 0 ? McpNextAction.AskUser
             : FeatureAddRepositoriesTool.FirstOf(failed.Select(r => FeatureAddRepositoriesTool.NextActionOf(r.NextAction!)).ToHashSet());
 
-        var summary = status == OperationOutcomeStatus.NoOp ? "Nothing needed repair." : $"Repaired {repaired} repositories.";
+        var summary = isNothingRepaired ? "Nothing needed repair." : $"Repaired {repaired} repositories.";
         if (failed.Count > 0)
             summary += $" {failed.Count} failed.";
         else if (!result.Success)
             summary += $" {result.Error}";
-        if (result.Success && status != OperationOutcomeStatus.NoOp)
+        if (result.Success && !isNothingRepaired)
             summary += failed.Count == 0 ? " The Feature is ready." : " The Feature is ready without what failed.";
         if (result.IsRecomputeOwed)
             summary += " The dependency levels are not written yet; the next sync of the Feature writes them.";
+        if (result.Warning is not null)
+            summary += $" Warning: {result.Warning}";
         summary += next == McpNextAction.AskUser ? " Do not repeat the call: ask the user." : FeatureAddRepositoriesTool.HowToRepeat(next);
         return new OperationOutcomeReport(status, summary, [.. tried.Select(ToTarget)])
         {

@@ -31,6 +31,10 @@
                     {
                         <Callout Severity="MessageSeverity.Error" Text="@_actionError" Class="mb-3" />
                     }
+                    @if (!string.IsNullOrWhiteSpace(_actionWarning))
+                    {
+                        <Callout Severity="MessageSeverity.Warning" Text="@_actionWarning" Class="mb-3" />
+                    }
                     @if (_actionResults is { Count: > 0 } actionResults)
                     {
                         var commonAction = CommonActionMessage(actionResults);
@@ -128,6 +132,7 @@
     private string? _featureName;
     private string? _featureError;
     private string? _actionError;
+    private string? _actionWarning;
     private IReadOnlyList<FeatureRepairRepositoryResult>? _actionResults;
     private List<FeatureStatusRepository> _rows = [];
     private WorkspaceFeatureContextId? _loadedFor;
@@ -150,6 +155,7 @@
         if (!keepActionFeedback)
         {
             _actionError = null;
+            _actionWarning = null;
             _actionResults = null;
         }
         _loadedFor = contextId;
@@ -190,22 +196,27 @@
             return;
         _busy = true;
         _actionError = null;
+        _actionWarning = null;
+        var featureName = _featureName;
         try
         {
             var result = await FeatureOperations.RepairFeatureAsync(contextId);
             if (!Shows(contextId))
             {
+                if (result.Warning is not null)
+                    Corner.Post(new CornerResult($"feature-repaired-{contextId.Value}", MessageSeverity.Warning, $"Feature {featureName} repaired.", result.Warning, [], DateTime.UtcNow));
                 await OnChanged.InvokeAsync();
                 return;
             }
 
             _actionResults = result.Repositories;
+            _actionWarning = result.Warning;
             if (!result.Success)
                 _actionError = result.Error;
             await LoadAsync(keepActionFeedback: true);
             await OnChanged.InvokeAsync();
-            // A repository that could not be added is told here and nowhere else.
-            if (result is { Success: true, StillAdmitting.Count: 0 } && Shows(contextId))
+            // A repository that could not be added, and a warning, are told here and nowhere else.
+            if (result is { Success: true, StillAdmitting.Count: 0, Warning: null } && Shows(contextId))
                 await CloseAsync();
         }
         catch (Exception ex)
@@ -226,6 +237,7 @@
             return;
         _busy = true;
         _actionError = null;
+        _actionWarning = null;
         var featureName = _featureName;
         try
         {
@@ -295,6 +307,7 @@
         _rows = [];
         _actionResults = null;
         _actionError = null;
+        _actionWarning = null;
         await OnClose.InvokeAsync();
     }
 

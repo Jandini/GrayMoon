@@ -335,7 +335,7 @@ public sealed class TagPinCharacterizationTests
         public Task<GrayMoon.Application.OperationResult> RecordAiProviderInUseAsync(int workspaceId, string providerId, string? model, CancellationToken cancellationToken = default) =>
             Task.FromResult(GrayMoon.Application.OperationResult.Ok());
 
-        public Task<OperationResult> WriteCodeGraphConfigAsync(int workspaceId, WorkspaceFeatureContextId? contextId = null, CancellationToken cancellationToken = default) =>
-            Task.FromResult(OperationResult.Ok());
+        public Task<GrayMoon.Application.WorkspaceManifest.WorkspaceCodeGraphConfigResult> WriteCodeGraphConfigAsync(int workspaceId, WorkspaceFeatureContextId? contextId = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new GrayMoon.Application.WorkspaceManifest.WorkspaceCodeGraphConfigResult());
     }
 }

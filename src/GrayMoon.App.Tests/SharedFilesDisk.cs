@@ -138,7 +138,7 @@ internal sealed class FeatureFolderPathResolver : IWorkspaceContextPathResolver
     public static readonly WorkspaceFeatureContextId Feature = new(42);
 
     public Task<string> GetContextRootAsync(WorkspaceFeatureContextId contextId, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
+        Task.FromResult($@"{ManifestTestFixture.WorkspaceRoot}\{(contextId == Feature ? FeatureFolder : ManifestTestFixture.WorkspaceFolder)}");
 
     public Task<string> GetRepositoryPathAsync(WorkspaceFeatureContextId contextId, int workspaceRepositoryId, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();

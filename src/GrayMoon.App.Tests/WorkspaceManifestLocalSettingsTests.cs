@@ -99,7 +99,11 @@ public sealed class WorkspaceManifestLocalSettingsTests
         {
             () => s.Service.WriteAuthoritativeManifestAsync(s.WorkspaceId),
             () => s.Service.WriteManagedGitIgnoreAsync(s.WorkspaceId),
-            () => s.Service.WriteCodeGraphConfigAsync(s.WorkspaceId),
+            async () =>
+            {
+                var written = await s.Service.WriteCodeGraphConfigAsync(s.WorkspaceId);
+                return new OperationResult(written.Success, written.Error);
+            },
             () => s.Service.WriteVersionFilesAsync(s.WorkspaceId, expectedSha256: null),
             () => s.Service.SetCodeGraphEnabledAsync(s.WorkspaceId, true),
             () => s.Service.SetMcpLocalAsync(s.WorkspaceId, false),

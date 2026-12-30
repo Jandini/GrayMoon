@@ -1298,13 +1298,19 @@ internal sealed class RecordingManifestService(IWorkspaceManifestService? inner 
     public Task<GrayMoon.Application.OperationResult> RecordAiProviderInUseAsync(int workspaceId, string providerId, string? model, CancellationToken cancellationToken = default) =>
         inner?.RecordAiProviderInUseAsync(workspaceId, providerId, model, cancellationToken) ?? Task.FromResult(GrayMoon.Application.OperationResult.Ok());
 
-    public Task<GrayMoon.Application.OperationResult> WriteCodeGraphConfigAsync(
+    public WorkspaceCodeGraphConfigResult CodeGraphConfigResult { get; set; } = new();
+
+    /// <summary>The context of each "codegraph" call; null is the main checkout.</summary>
+    public List<int?> CodeGraphConfigContexts { get; } = [];
+
+    public Task<WorkspaceCodeGraphConfigResult> WriteCodeGraphConfigAsync(
         int workspaceId,
         WorkspaceFeatureContextId? contextId = null,
         CancellationToken cancellationToken = default)
     {
         Calls.Add("codegraph");
-        return Task.FromResult(GrayMoon.Application.OperationResult.Ok());
+        CodeGraphConfigContexts.Add(contextId?.Value);
+        return Task.FromResult(CodeGraphConfigResult);
     }
 }
 

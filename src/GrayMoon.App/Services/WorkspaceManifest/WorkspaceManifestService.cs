@@ -15,6 +15,7 @@ namespace GrayMoon.App.Services.WorkspaceManifest;
 // Inside the namespace, so WorkspaceManifest binds to the type and not to this namespace.
 using GrayMoon.Common.Manifest;
 using IWorkspaceManifestService = GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService;
+using WorkspaceCodeGraphConfigResult = GrayMoon.Application.WorkspaceManifest.WorkspaceCodeGraphConfigResult;
 using WorkspaceDefinitionEdit = GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionEdit;
 using WorkspaceDefinitionOutcome = GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionOutcome;
 using WorkspaceManifestDrift = GrayMoon.Application.WorkspaceManifest.WorkspaceManifestDrift;
@@ -621,23 +622,25 @@ public sealed class WorkspaceManifestService(
     }
 
     /// <summary>
-    /// The definition of the checkout. All three are null when it has none; an error when the file exists and cannot be
-    /// read, which an empty file is too. A definition this GrayMoon cannot read is never replaced: it may hold what a
+    /// The definition of the checkout. All are null when it has none; an error when the file exists and cannot be
+    /// read, which an empty file is too. <c>Problem</c> is only the reason in that error, for a caller with its own sentence. A definition this GrayMoon cannot read is never replaced: it may hold what a
     /// person or a newer GrayMoon wrote, and the file-owned sections have no copy anywhere else.
     /// </summary>
-    private async Task<(WorkspaceManifest? Definition, string? Content, string? Error)> ReadDefinitionAsync(
+    private async Task<(WorkspaceManifest? Definition, string? Content, string? Error, string? Problem)> ReadDefinitionAsync(
         WorkerWorkspaceArgs args, CancellationToken cancellationToken)
     {
         var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, manifestFile.FileName, cancellationToken);
         if (read.Error is not null)
-            return (null, null, $"Could not read the Workspace definition: {read.Error}");
+            return (null, null, $"Could not read the Workspace definition: {read.Error}", read.Error);
         if (!read.Found)
-            return (null, null, null);
+            return (null, null, null, null);
 
         var content = read.Content ?? string.Empty;
-        return manifestFile.TryParse(content, out var definition, out var parseError) && definition is not null
-            ? (definition, content, null)
-            : (null, null, $"{manifestFile.FileName} could not be read ({parseError ?? "unknown error"}). Nothing was written; fix the file by hand.");
+        if (manifestFile.TryParse(content, out var definition, out var parseError) && definition is not null)
+            return (definition, content, null, null);
+
+        var problem = parseError ?? "unknown error";
+        return (null, null, $"{manifestFile.FileName} could not be read ({problem}). Nothing was written; fix the file by hand.", problem);
     }
 
     /// <summary>What the merge needs from the database: the values, the URL of each Source, and the Workspace repository's URL.</summary>
@@ -658,14 +661,14 @@ public sealed class WorkspaceManifestService(
     }
 
     /// <summary>The folder names for a dependent file that is written on its own, from the definition of its checkout.</summary>
-    private async Task<(IReadOnlyList<string> Names, string? Error)> ReadRepositoryNamesAsync(
+    private async Task<(IReadOnlyList<string> Names, string? Error, string? Problem)> ReadRepositoryNamesAsync(
         int workspaceId, WorkerWorkspaceArgs args, CancellationToken cancellationToken)
     {
         var read = await ReadDefinitionAsync(args, cancellationToken);
         if (read.Error is not null)
-            return ([], read.Error);
+            return ([], read.Error, read.Problem);
         var local = await ReadDatabaseAsync(workspaceId, cancellationToken);
-        return (WorkspaceDefinitionMerge.RepositoryNames(read.Definition, local.Manifest, local.WorkspaceRepositoryUrl), null);
+        return (WorkspaceDefinitionMerge.RepositoryNames(read.Definition, local.Manifest, local.WorkspaceRepositoryUrl), null, null);
     }
 
     public Task<OperationResult> SetRepositoryTagPinsAsync(
@@ -756,7 +759,7 @@ public sealed class WorkspaceManifestService(
             if (args.WorkspaceRepositoryName is null)
                 return new OperationResult(true, NoWorkspaceRepositoryMessage);
 
-            var (names, error) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
+            var (names, error, _) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
             return error is null
                 ? await TryWriteGitIgnoreAsync(workspaceId, args, names, cancellationToken)
                 : OperationResult.Fail(error);
@@ -1071,7 +1074,7 @@ public sealed class WorkspaceManifestService(
         }
     }
 
-    public async Task<OperationResult> WriteCodeGraphConfigAsync(
+    public async Task<WorkspaceCodeGraphConfigResult> WriteCodeGraphConfigAsync(
         int workspaceId,
         WorkspaceFeatureContextId? contextId = null,
         CancellationToken cancellationToken = default)
@@ -1085,17 +1088,19 @@ public sealed class WorkspaceManifestService(
                 ?? await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
             var args = await pathResolver.GetWorkerArgsAsync(targetContextId, cancellationToken);
             if (args.WorkspaceRepositoryName is null)
-                return new OperationResult(true, NoWorkspaceRepositoryMessage);
+                return new WorkspaceCodeGraphConfigResult();
 
-            var (names, error) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
-            return error is null
-                ? await TryWriteCodeGraphConfigAsync(workspaceId, args, names, cancellationToken)
-                : OperationResult.Fail(error);
+            var (names, error, problem) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
+            if (error is not null)
+                return new WorkspaceCodeGraphConfigResult(error, problem);
+
+            var written = await TryWriteCodeGraphConfigAsync(workspaceId, args, names, cancellationToken);
+            return new WorkspaceCodeGraphConfigResult(written.Success ? null : written.Error ?? "unknown error");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Writing codegraph.json failed. WorkspaceId={WorkspaceId}", workspaceId);
-            return OperationResult.Fail(ex.Message);
+            return new WorkspaceCodeGraphConfigResult(ex.Message);
         }
         finally
         {
