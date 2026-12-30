@@ -80,7 +80,7 @@ public sealed class ActivityDoubleClickScriptTests
                 { sha: 'a2', at: 20, files: ['M src/both.cs', 'D src/gone.cs', 'D src/came.cs', 'U src/back.cs', 'R src/old.cs > src/new.cs'] },
                 { sha: 'a3', at: 30, files: ['A src/last.cs', 'D src/first2.cs'] }] },
             { id: 2, name: 'web', commits: [{ sha: 'w1', at: 25, files: ['A pages/web.cs'] }] }])
-        """).Run(Clicks + more).Open().Run("host.goLive(); host.goLive();").Go(6000);
+        """).Run(Clicks + more).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000);
 
     private const string Clicks = """
             function twice(id, path, more) { var at = gmScreen(id, path); for (var i = 0; i < 2; i++) { press(at, more); release(at, more); } }
@@ -227,7 +227,7 @@ public sealed class ActivityDoubleClickScriptTests
             gmData('g', [{ id: 1, name: 'api', commits: [
                 { sha: 'a1', at: 10, files: ['A src/one.cs'] }, { sha: 'a2', at: 20, files: ['R src/one.cs > src/two.cs'] }, { sha: 'a3', at: 30, files: ['R src/two.cs > src/three.cs'] },
                 { sha: 'a4', at: 40, files: ['A src/other.cs'] }, { sha: 'a5', at: 50, files: ['R src/three.cs > src/four.cs'] }, { sha: 'a6', at: 60, files: ['A src/one.cs'] }, { sha: 'a7', at: 70, files: ['D src/four.cs'] }] }])
-            """).Run(Clicks).Open().Run("host.goLive(); host.goLive();").Go(6000).Run($"host.setShowsCommit(true); host.goTo(1, '{commit}'); go(1, '{path}');").Go(5000).Run($"twice(1, '{path}');").Go(3000);
+            """).Run(Clicks).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000).Run($"host.setShowsCommit(true); host.goTo(1, '{commit}'); go(1, '{path}');").Go(5000).Run($"twice(1, '{path}');").Go(3000);
         Assert.Equal(expected, host.Text("opened()"));
     }
 

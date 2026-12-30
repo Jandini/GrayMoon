@@ -32,7 +32,7 @@ public sealed class ActivitySoundHostScriptTests
     [Fact]
     public void While_it_is_off_a_story_makes_no_engine_and_no_call()
     {
-        var host = Host().Open().Run("told = []; host.replay();").Go(3000).Run("host.zoom(1);").Go(300).Run("host.pause(); host.next();").Go(300);
+        var host = Host().Open().Run("host.setSpeed(2); told = []; host.replay();").Go(3000).Run("host.zoom(1);").Go(300).Run("host.pause(); host.next();").Go(300);
 
         Assert.True(host.Number("drawing.draws") > 50);
         Assert.False(host.Is("last().isSoundOn"));
@@ -90,7 +90,7 @@ public sealed class ActivitySoundHostScriptTests
     {
         static string Heard(string choice)
         {
-            var host = Host().Open().Run($"host.setShowsCommit({choice}); key('m');").Go().Run("told = []; fed = []; host.replay();").Go(6000);
+            var host = Host().Open().Run($"host.setSpeed(2); host.setShowsCommit({choice}); key('m');").Go().Run("told = []; fed = []; host.replay();").Go(6000);
             Assert.Equal(choice, host.Text("'' + last().showsCommit"));
             Assert.True(host.Is("fed.some(function (f) { return /^[1-9]/.test(f); })"));
             return host.Text("told.join() + ' | ' + fed.join()");
@@ -112,7 +112,7 @@ public sealed class ActivitySoundHostScriptTests
         host.Run("host.play();");
         Assert.True(host.Is("sound.isReplay"));
         // To its end.
-        host.Run("host.replay();");
+        host.Run("host.setSpeed(2); host.replay();");
         Assert.True(host.Is("sound.isReplay"));
         host.Go(60000);
         Assert.Equal("Live", host.Text("last().playback.state"));
@@ -125,7 +125,7 @@ public sealed class ActivitySoundHostScriptTests
         var host = Host().Open().Run("host.setSound(true);");
         Assert.True(host.Is("sound.isReplay"));
 
-        host = Host().Open().Run("host.goLive();").Go(60000).Run("host.setSound(true);");
+        host = Host().Open().Run("host.setSpeed(2); host.goLive();").Go(60000).Run("host.setSound(true);");
         Assert.Equal("Live", host.Text("last().playback.state"));
         Assert.False(host.Is("sound.isReplay"));
 
@@ -141,7 +141,7 @@ public sealed class ActivitySoundHostScriptTests
     [Fact]
     public void A_mistake_in_the_sound_is_seen_and_the_map_goes_on()
     {
-        var host = Host().Open().Run("host.setSound(true); broken = 'feed'; var seen = 0, turn = gmTurn; gmTurn = function (ms) { try { turn(ms); } catch (e) { if (e.message !== 'the sound is broken') throw e; seen++; } }; var before = drawing.draws, position = last().playback.atEnd;").Go(60000);
+        var host = Host().Open().Run("host.setSpeed(2); host.setSound(true); broken = 'feed'; var seen = 0, turn = gmTurn; gmTurn = function (ms) { try { turn(ms); } catch (e) { if (e.message !== 'the sound is broken') throw e; seen++; } }; var before = drawing.draws, position = last().playback.atEnd;").Go(60000);
 
         Assert.True(host.Number("seen") > 1);
         Assert.True(host.Number("drawing.draws - before") > 50);
@@ -175,7 +175,7 @@ public sealed class ActivitySoundHostScriptTests
     public void A_commit_that_came_while_the_view_was_hidden_is_no_bell_when_it_is_back()
     {
         // The data was asked for before the view was hidden, and came afterwards.
-        var host = Host().Open().Run("host.goLive();").Go(60000).Run("host.setSound(true);").Go(10000)
+        var host = Host().Open().Run("host.setSpeed(2); host.goLive();").Go(60000).Run("host.setSound(true);").Go(10000)
             .Run("server.data = gmThree('g2', 7); host.load(); page.hidden = true; page.fire('visibilitychange');").Go(3000).Run("fed = []; page.hidden = false; page.fire('visibilitychange');").Go(500);
 
         Assert.Equal(21, host.Number("last().stepCount"));
@@ -187,7 +187,7 @@ public sealed class ActivitySoundHostScriptTests
     [Fact]
     public void Commits_that_are_made_up_for_after_the_return_are_no_bells()
     {
-        var host = Host().Open().Run("host.goLive();").Go(60000).Run("host.setSound(true);").Go(10000)
+        var host = Host().Open().Run("host.setSpeed(2); host.goLive();").Go(60000).Run("host.setSound(true);").Go(10000)
             .Run("page.hidden = true; page.fire('visibilitychange'); server.data = gmThree('g2', 7); host.load();").Go(3000).Run("fed = []; page.hidden = false; page.fire('visibilitychange');").Go(5000);
 
         Assert.Equal(21, host.Number("last().stepCount"));
@@ -206,7 +206,7 @@ public sealed class ActivitySoundHostScriptTests
     [Fact]
     public void Commits_are_made_up_for_also_when_the_first_read_after_the_return_fails()
     {
-        var host = Host().Open().Run("host.goLive();").Go(60000).Run("host.setSound(true);").Go(10000)
+        var host = Host().Open().Run("host.setSpeed(2); host.goLive();").Go(60000).Run("host.setSound(true);").Go(10000)
             .Run("page.hidden = true; page.fire('visibilitychange'); server.data = gmThree('g2', 7); host.load(); server.change = function (url) { return /manifest$/.test(url) ? { status: 500, body: { detail: 'Not now.' } } : null; };").Go(3000)
             .Run("fed = []; page.hidden = false; page.fire('visibilitychange');").Go(3000);
         Assert.Equal(18, host.Number("last().stepCount"));
@@ -224,7 +224,7 @@ public sealed class ActivitySoundHostScriptTests
     [InlineData(true)]
     public void Commits_of_a_read_that_began_before_the_view_was_hidden_are_no_bells_after_the_return(bool again)
     {
-        var host = Host().Open().Run("host.goLive();").Go(60000).Run("host.setSound(true);").Go(10000)
+        var host = Host().Open().Run("host.setSpeed(2); host.goLive();").Go(60000).Run("host.setSound(true);").Go(10000)
             .Run("server.change = function () { return 'never'; }; server.data = gmThree('g2', 7); host.load();").Go(100)
             .Run("page.hidden = true; page.fire('visibilitychange');" + (again ? "host.load();" : "")).Go(3000).Run("fed = []; page.hidden = false; page.fire('visibilitychange');").Go(100)
             .Run("server.change = function () { return null; };" + (again ? "var ask = window.fetch; window.fetch = function (url) { if (/manifest$/.test(url)) server.data = gmThree('g3', 8); return ask.apply(null, arguments); };" : "")).Go(5000);

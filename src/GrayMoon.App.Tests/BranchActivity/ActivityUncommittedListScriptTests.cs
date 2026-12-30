@@ -20,7 +20,7 @@ public sealed class ActivityUncommittedListScriptTests
             /** Opens these folders of a repository, whatever was open. */
             function openAll(id, paths) { paths.forEach(function (p) { var row = host.outline(0, 500).rows.filter(function (r) { return r.repositoryId === id && r.path === p; })[0]; if (row && !row.isExpanded) host.toggleOutline(id, p); }); }
             function rows() { return host.outline(0, 500).rows.map(function (r) { return r.depth + ' ' + r.name + (r.isUnknown ? ' [unknown]' : ''); }).join(', '); }
-            """).Open().Run("host.goLive(); host.goLive();").Go(6000);
+            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000);
         return host;
     }
 

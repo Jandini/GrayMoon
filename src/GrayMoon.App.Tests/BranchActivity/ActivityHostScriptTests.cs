@@ -12,7 +12,7 @@ public sealed class ActivityHostScriptTests
     /// <summary>A person who was here before and is at the end.</summary>
     private static HostScripts Rested(string data = "gmThree('g1', 6)")
     {
-        var host = new HostScripts(data).Open().Run("host.goLive(); host.goLive();").Go(6000);
+        var host = new HostScripts(data).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000);
         Assert.Equal("Live", host.Text("last().playback.state"));
         Assert.Equal(0, host.Number("world.frames.size"));
         return host;
@@ -21,7 +21,7 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void The_first_visit_loads_plays_to_the_end_and_rests_without_frames()
     {
-        var host = new HostScripts("gmThree('g1', 12)").Open();
+        var host = new HostScripts("gmThree('g1', 12)").Open().Run("host.setSpeed(2);");
         Assert.Equal("open Playing", host.Text("last().phase + ' ' + last().playback.state"));
         Assert.InRange(host.Number("server.most"), 2, 4);
 
@@ -39,7 +39,7 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void While_it_plays_dotnet_hears_of_each_step_but_at_most_twice_in_a_second()
     {
-        var host = new HostScripts("gmThree('g1', 40)").Open().Go(1000).Run("reports = [];").Go(10_000);
+        var host = new HostScripts("gmThree('g1', 40)").Open().Run("host.setSpeed(2);").Go(1000).Run("reports = [];").Go(10_000);
 
         Assert.Equal("Playing", host.Text("last().playback.state"));
         Assert.InRange(host.Number("reports.length"), 5, 21);
@@ -354,7 +354,7 @@ public sealed class ActivityHostScriptTests
     [InlineData("host.setShown(false);", "host.setShown(true);")]
     public void Out_of_view_nothing_moves_and_nothing_is_loaded(string hide, string show)
     {
-        var host = new HostScripts().Open().Run(hide + "var position = shown.length, draws = drawing.draws; server.data = gmThree('g2', 7); host.load();").Go(3000);
+        var host = new HostScripts().Open().Run("host.setSpeed(2); " + hide + "var position = shown.length, draws = drawing.draws; server.data = gmThree('g2', 7); host.load();").Go(3000);
         Assert.Equal([0, 0], host.Get<int[]>("[shown.length - position, drawing.draws - draws]"));
         Assert.Equal(0, host.Number("world.frames.size"));
 
@@ -487,8 +487,8 @@ public sealed class ActivityHostScriptTests
     /// 700 ms of it, at most half, are kept for looking.</summary>
     [Theory]
     [InlineData("host.replay();")]
-    [InlineData("host.setSpeed(2); host.replay();")]
-    [InlineData("host.goTo(1, 'api0'); host.pause(); host.next(); host.next(); host.setSpeed(8); host.setSpeed(1); host.play();")]
+    [InlineData("host.setSpeed(4); host.replay();")]
+    [InlineData("host.goTo(1, 'api0'); host.pause(); host.next(); host.next(); host.setSpeed(8); host.setSpeed(2); host.play();")]
     public void The_camera_hears_how_long_a_target_is_shown(string play)
     {
         var host = Rested().Run($$"""
@@ -509,7 +509,7 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void Replay_follows_the_work_again()
     {
-        var host = new HostScripts("gmThree('g1', 40)").Open(1200).Run("host.pause();" + Zoom).Go(1500);
+        var host = new HostScripts("gmThree('g1', 40)").Open(1200).Run("host.setSpeed(2); host.pause();" + Zoom).Go(1500);
         Assert.False(host.Is("last().isFollowing"));
 
         host.Run("var before = drawing.at; host.replay();").Go(3000);
@@ -532,7 +532,7 @@ public sealed class ActivityHostScriptTests
                 wasWaiting = s.names.isWaiting; k = t.k; wasPlaying.push(s.state.isPlaying);
                 return result;
             };
-            """).Open(1200).Run(before).Go(before.Contains("replay") ? 700 : 4000);
+            """).Open(1200).Run("host.setSpeed(2); " + before).Go(before.Contains("replay") ? 700 : 4000);
         host.Run("var act = world.now; came = 0; wasPlaying = [];" + act).Go(4000);
 
         Assert.True(host.Is("zoomed > act - 700")); // the view did zoom
@@ -543,7 +543,7 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void The_map_knows_while_a_replay_runs()
     {
-        var host = new HostScripts("gmThree('g1', 40)").Run("var isPlaying, update = S.update; S.update = function (s, t, now) { isPlaying = s.state.isPlaying; return update(s, t, now); };").Open(1200).Run("host.replay();").Go(500);
+        var host = new HostScripts("gmThree('g1', 40)").Run("var isPlaying, update = S.update; S.update = function (s, t, now) { isPlaying = s.state.isPlaying; return update(s, t, now); };").Open(1200).Run("host.setSpeed(2); host.replay();").Go(500);
         Assert.True(host.Is("isPlaying"));
         host.Run("host.pause();").Go(100);
         Assert.False(host.Is("isPlaying"));
@@ -552,7 +552,7 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void Play_after_a_pause_leaves_the_view_that_the_person_chose()
     {
-        var host = new HostScripts("gmThree('g1', 40)").Open(1200).Run("host.replay();").Go(1000).Run(Zoom + "host.pause();").Go(1500);
+        var host = new HostScripts("gmThree('g1', 40)").Open(1200).Run("host.setSpeed(2); host.replay();").Go(1000).Run(Zoom + "host.pause();").Go(1500);
         host.Run("var before = drawing.at, position = shown[shown.length - 1][0]; host.play();").Go(3000);
         Assert.True(host.Is("shown[shown.length - 1][0] > position")); // it plays
         Assert.False(host.Is("last().isFollowing"));
@@ -782,7 +782,7 @@ public sealed class ActivityHostScriptTests
     [InlineData("", 3000)] // left in the middle
     public void A_replay_that_was_left_goes_on_at_the_next_visit(string leave, int after)
     {
-        var host = new HostScripts("gmThree('g1', 12)").Run("gmMount();").Go(200).Go(after);
+        var host = new HostScripts("gmThree('g1', 12)").Run("gmMount();").Go(200).Run("host.setSpeed(2);").Go(after);
         Assert.Equal("open Playing", host.Text("last().phase + ' ' + last().playback.state"));
         host.Run($"var at = shown[shown.length - 1][0]; {leave} host.dispose(); server.data = gmThree('g2', 14); gmMount();").Go(200);
 
@@ -1011,7 +1011,7 @@ public sealed class ActivityHostScriptTests
             { id: 2, name: 'web', dependsOn: [], commits: [
                 { sha: 'w1', at: 2000, files: ['A pages/home.ts'] }, { sha: 'w2', at: 8000, files: ['A pages/end.ts'] }, { sha: 'w3', at: 9000, files: ['M pages/end.ts'] }, { sha: 'w4', at: 10000, files: ['M pages/end.ts'] },
                 { sha: 'w5', at: 11000, files: gmRange(0, 60).map(function (i) { return 'A many/f' + Math.floor(i / 6) + '/' + i + '.ts'; }) } ] }], 1000)
-        """).Open(9000).Run($"host.pause(); host.goTo(1, 'a1'); gmList('{kind}', {rows}); host.outlineShown();").Go();
+        """).Open().Run("host.setSpeed(2);").Go(8600).Run($"host.pause(); host.goTo(1, 'a1'); gmList('{kind}', {rows}); host.outlineShown();").Go();
 
     [Fact]
     public void The_outline_opens_the_way_to_what_the_commit_changed_and_closes_it_later()
@@ -1385,7 +1385,7 @@ public sealed class ActivityHostScriptTests
         function stop(milliseconds) { screenTime = world.now + milliseconds; gmTurn(milliseconds + 0.2, screenTime); }
         """;
 
-    private static HostScripts Watched(int commits = 40) => new HostScripts($"gmThree('g1', {commits})").Open(1200).Run(Screen + "screenTime = world.now;");
+    private static HostScripts Watched(int commits = 40) => new HostScripts($"gmThree('g1', {commits})").Open(1200).Run(Screen + "host.setSpeed(2); screenTime = world.now;");
 
     [Theory]
     [InlineData(30, 12)]

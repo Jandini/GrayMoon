@@ -137,7 +137,7 @@ public sealed class ActivityCircleScriptTests
 
     private static HostScripts Rested(string first = "")
     {
-        var host = new HostScripts("gmThree('g1', 12)").Run(Watch + first).Open().Run("host.goLive(); host.goLive();").Go(8000);
+        var host = new HostScripts("gmThree('g1', 12)").Run(Watch + first).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(8000);
         Assert.Equal(0, host.Number("world.frames.size"));
         return host;
     }
@@ -175,7 +175,7 @@ public sealed class ActivityCircleScriptTests
         var host = Rested().Run("host.setSpeed(8); host.replay(); seen = []; var most = 0, sum = 0;");
         for (var i = 0; i < 12; i++) host.Run("var at = last().moment, count = seen.length; gmTurn(700); most = Math.max(most, seen.length - count); sum += seen.length - count;");
         Assert.True(host.Is("sum > 2 && most === 1"), host.Text("JSON.stringify([most, sum, seen])"));
-        host.Go(6000);
+        host.Go(12_000);
         Assert.True(host.Is("seen[seen.length - 1].step === 35 && world.frames.size === 0"), host.Text("JSON.stringify(seen[seen.length - 1])"));
     }
 

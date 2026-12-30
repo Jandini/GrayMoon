@@ -110,9 +110,9 @@ public sealed class BranchActivityTimelineTests
             foreach (var label in Labels)
                 await r.ClickLabelledAsync(label);
             await r.ClickLabelledAsync("Speed 1x");
-            await r.ClickAsync("0.5x");
+            await r.ClickAsync("4x");
         });
-        Assert.Equal(["OnFirst", "OnPrevious", "OnPlay", "OnPause", "OnNext", "OnLast", "OnReplay", "speed 0.5"], paused);
+        Assert.Equal(["OnFirst", "OnPrevious", "OnPlay", "OnPause", "OnNext", "OnLast", "OnReplay", "speed 4"], paused);
     }
 
     [Fact]
@@ -137,13 +137,13 @@ public sealed class BranchActivityTimelineTests
     [Fact]
     public async Task The_speed_is_one_button_with_an_arrow_and_says_its_value()
     {
-        var html = (await RenderAsync(Paused with { Speed = 0.5 })).Html;
-        var speed = Regex.Match(html, "<button[^>]*aria-label=\"Speed 0.5x\"[^>]*>(?<parts>[\\s\\S]*?)</button>");
+        var html = (await RenderAsync(Paused with { Speed = 8 })).Html;
+        var speed = Regex.Match(html, "<button[^>]*aria-label=\"Speed 8x\"[^>]*>(?<parts>[\\s\\S]*?)</button>");
         Assert.Matches("title=\"Speed\"[^>]*aria-haspopup=\"menu\"[^>]*aria-expanded=\"false\"", speed.Value);
         Assert.Matches("</button>\\s*</div>\\s*<button[^>]*>\\s*<i class=\"bi bi-broadcast\"", html); // Live is the next one
-        Assert.Equal(["btn btn-sm btn-outline-secondary branch-activity-menu__value 0.5x", "btn btn-sm btn-outline-secondary dropdown-toggle dropdown-toggle-split gm-split-toggle "],
+        Assert.Equal(["btn btn-sm btn-outline-secondary branch-activity-menu__value 8x", "btn btn-sm btn-outline-secondary dropdown-toggle dropdown-toggle-split gm-split-toggle "],
             Regex.Matches(speed.Groups["parts"].Value, "<span class=\"(?<class>[^\"]*)\"[^>]*>(?<text>[^<]*)</span>").Select(p => p.Groups["class"].Value + " " + p.Groups["text"].Value));
-        // Wider than the longest one, so that nothing beside it moves, and the menu is never narrower than the button.
+        // As wide as before the speeds changed, so that nothing beside it moves, and the menu is never narrower than the button.
         var css = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "branch-activity.css"));
         Assert.Matches("__value \\{\\s*min-width: calc\\(5ch \\+ 1rem \\+ 2px\\);[^}:]*\\}", css);
         Assert.Matches("\\.branch-activity-menu__button ~ \\.dropdown-menu \\{\\s*width: max-content;\\s*min-width: 100%;", css);
@@ -165,7 +165,7 @@ public sealed class BranchActivityTimelineTests
         Assert.Equal(["speed 8"], raised);
         Assert.Matches("aria-label=\"Speed 2x\"[^>]*aria-haspopup=\"menu\"[^>]*aria-expanded=\"true\"", open);
         Assert.Matches("<ul class=\"dropdown-menu show [^\"]*gm-split-menu--up\"[^>]*role=\"menu\"[^>]*tabindex=\"-1\"", open);
-        Assert.Equal(["0.5x false", "1x false", "2x true", "4x false", "8x false"],
+        Assert.Equal(["1x false", "2x true", "4x false", "8x false"],
             Regex.Matches(open, "role=\"menuitemradio\" aria-checked=\"(?<on>\\w+)\"[^>]*>\\s*<i[^>]*></i>(?<name>[\\w.]+)").Select(m => m.Groups["name"].Value + " " + m.Groups["on"].Value));
         Assert.Matches("gm-split-menu--up \\{[^}]*top: auto;[^}]*bottom: 100%;", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "split-button.css")));
     }
@@ -323,7 +323,8 @@ public sealed class BranchActivityTimelineTests
     {
         var scripts = PlaybackScripts.Create().Run("var p = P.create({ speed: 2 }); P.open(p, gmLoaded([gmStory(gmEven(9))]), { position: 4, unseen: [7, 8] });");
 
-        Assert.Equal(scripts.Get<double[]>("P.SPEEDS"), BranchActivityTimeline.Speeds);
+        Assert.Equal([1, 2, 4, 8], BranchActivityTimeline.Speeds);
+        Assert.Equal(BranchActivityTimeline.Speeds, scripts.Get<double[]>("P.SPEEDS"));
         Assert.Equal(
             new BranchActivityTimelineStatus { State = BranchActivityPlaybackState.Paused, StepCount = 9, AtStart = false, AtEnd = false, Speed = 2 },
             scripts.Get<BranchActivityTimelineStatus>("P.status(p)"));

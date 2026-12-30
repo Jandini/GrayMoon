@@ -12,7 +12,7 @@ public sealed class ActivityOutlineFilterScriptTests
                 { sha: 'a3', at: 3000, subject: 'Words', by: 'Bob', files: ['M docs/guide.md'] }] },
             { id: 2, name: 'web', dependsOn: [], commits: [{ sha: 'w1', at: 4000, subject: 'Pages', by: 'Ada', files: gmRange(0, 130).map(function (i) { return 'A pages/view' + i + '.ts'; }).concat('A pages/reader.ts') }] },
             { id: 3, name: 'lib', dependsOn: [], commits: [{ sha: 'l1', at: 5000, subject: 'Library', by: 'Cyd', files: ['A x.c'] }] }], 1000)
-        """).Open(9000).Run($"host.goLive(); host.goLive(); gmList('{kind}', 30);").Go(3000);
+        """).Open().Run("host.setSpeed(2);").Go(8600).Run($"host.goLive(); host.goLive(); gmList('{kind}', 30);").Go(3000);
 
     private const string Reader = "0 api, 1 readers, 1 src/core, 2 reader.cs, 0 web, 1 pages, 2 reader.ts";
 

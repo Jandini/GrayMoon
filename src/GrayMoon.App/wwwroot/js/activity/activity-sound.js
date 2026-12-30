@@ -28,7 +28,7 @@
         cap: -9,
         // The bed.
         bedLevel: -30, bedDark: 350, bedBright: 1400, bedQ: 0.7, bedThirdFrom: 0.6, bedIn: 2500, bedOut: 1500, bedGlide: 400, bedDetune: 4,
-        lfoRate: 0.07, lfoLevel: 2, lfoFilter: 0.15, densityWindow: 10000, swellLevel: -34, swellMs: 1500,
+        lfoRate: 0.07, lfoLevel: 2, lfoFilter: 0.15, densityWindow: 20000, swellLevel: -34, swellMs: 1500,
         // The bells.
         bellQuiet: -20, bellLoud: -14, bellShort: 1200, bellLong: 2600, bellAttack: 5, bellOctave: 0, bellTone: 5000, bellWarmTone: 1600, warmth: 1,
         partial: -14, fifth: -16, octave: -10, largeFrom: 64, fullWeight: 1024, slowDecay: 1.3,
@@ -76,6 +76,7 @@
     };
 
     const STRUCTURAL = 3; // as in activity-playback.js
+    const SLOW_SPEED = 1; // the lowest speed of a replay: there is time for a note to ring longer, by `slowDecay`. Live and a single step have no speed.
     const IS_MERGE = 1, IS_INTEGRATION = 2; // BranchHistoryCommitFlags
     /**
      * The notes of a preset: scale in half tones from D4. As indexes of the scale: opening, lowest and held, the one that no commit sounds. By degree: below, how many degrees a
@@ -212,7 +213,7 @@
         // A story that goes on by itself is silent, also at its end. What is left is the next commit by hand, and a new one at the end.
         if (result.isLive || isLiveState(before) && isLiveState(status.state)) { happened(score, result, status, room, places, time.now, answer); return answer; }
         if (result.steps.length === 0 || (before !== 'Live' && before !== 'Paused') || (status.state !== 'Live' && status.state !== 'Paused')) return answer;
-        if (t.hasBells && roomFor(score, time.now) > 0) add(score, answer.notes, time.now, 0, [voiceOf(score, result.steps[0], { room: room, x: places[0], speed: status.speed, at: time.now })]);
+        if (t.hasBells && roomFor(score, time.now) > 0) add(score, answer.notes, time.now, 0, [voiceOf(score, result.steps[0], { room: room, x: places[0], isSlow: false, at: time.now })]);
         return answer;
     }
 
@@ -233,7 +234,7 @@
         const isBack = isEntering && now - live.last >= t.liveRest && !result.steps.length;
         live.last = now;
         if (isBack && t.hasBed) arrive(score, answer.notes, now, root);
-        if (result.steps.length > 0) committed(score, result.steps[0], { room: room, x: places[0], speed: status.speed, at: now }, answer.notes);
+        if (result.steps.length > 0) committed(score, result.steps[0], { room: room, x: places[0], isSlow: false, at: now }, answer.notes);
         if (saves.length > 0) saved(score, saves, room, now, answer.notes);
         const isLong = now - live.since >= t.liveLongAfter;
         answer.bed = { root: score.mode.roots[root], cutoff: mixTone(t.bedDark, t.bedBright, Math.min(1, live.saves.length / t.liveBusy) / 2), isWide: false, level: 0 };
@@ -325,6 +326,7 @@
 
     function replayed(score, step, notes, how) {
         const t = score.tuning, start = score.schedule.start, others = heardWith(score, step, how.speed), isPeak = step === score.peak, s = score.steps[step];
+        how.isSlow = how.speed === SLOW_SPEED;
         if (s.isFirst && t.hasBed) add(score, notes, how.at, how.after, [chordOf(t, 'swell', score.mode.swells[s.root], t.swellLevel, t.swellMs / 2, t.swellMs, t.padWarm)]);
         if (others < 0 || (!isPeak && !t.hasBells)) return;
         if (isPeak) {
@@ -359,7 +361,7 @@
         const t = score.tuning, mode = score.mode, s = score.steps[step], index = indexOf(score, step, t.bellOctave), warm = clamp(s.warmth * t.warmth, 0, 1), room = how.room;
         const note = {
             after: 0, kind: 'bell', wave: 'sine', frequency: pitch(mode, index), level: s.kind === 'integration' ? t.bellQuiet : mix(t.bellQuiet, t.bellLoud, Math.min(1, s.weight / Math.min(1, t.padFrom))),
-            attack: t.bellAttack, decay: mix(t.bellShort, t.bellLong, s.weight) * (how.speed < 1 ? t.slowDecay : 1),
+            attack: t.bellAttack, decay: mix(t.bellShort, t.bellLong, s.weight) * (how.isSlow ? t.slowDecay : 1),
             pan: panOf(t, room, how.x),
             partial: amplitude(t.partial) * (1 - warm), fifth: amplitude(t.fifth) * warm, below: pitch(mode, below(mode, index)), octave: s.isLarge ? amplitude(t.octave) : 0, lower: pitch(mode, octaveBelow(mode, index)),
             tone: mixTone(t.bellTone, t.bellWarmTone, warm)
@@ -382,7 +384,7 @@
         const share = clamp((s.weight - t.padFrom) / (1 - t.padFrom), 0, 1), warm = clamp(s.warmth * t.warmth, 0, 1), index = indexOf(score, step, t.bellOctave - 1), isDeleted = s.kind === 'deleted';
         return Object.assign(bell, {
             kind: 'pad', wave: 'sawtooth', frequency: pitch(score.mode, index), level: mix(t.padQuiet, t.padLoud, share), attack: mix(t.padRiseShort, t.padRiseLong, share),
-            decay: mix(t.padShort, t.padLong, share) * (how.speed < 1 ? t.slowDecay : 1), partial: 0, fifth: 0, lower: pitch(score.mode, octaveBelow(score.mode, index)),
+            decay: mix(t.padShort, t.padLong, share) * (how.isSlow ? t.slowDecay : 1), partial: 0, fifth: 0, lower: pitch(score.mode, octaveBelow(score.mode, index)),
             tone: isDeleted ? t.padSagClose : t.padClose, cutoffFrom: t.padLow, cutoffTo: mixTone(t.padLeast, mixTone(t.padHigh, t.padWarm, warm), share),
             detune: mix(t.padDetune, t.padWarmDetune, warm), bend: s.kind === 'added' ? t.bendAdded : t.bend, vibrato: t.vibrato, sag: isDeleted ? t.sag : 0
         });

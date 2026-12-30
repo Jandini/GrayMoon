@@ -112,7 +112,7 @@ public sealed class ActivityOneCommitScriptTests
                 while (p.position < 400) { t += 16; P.advance(p, t); var now = P.stepsShown(p, p.position); if (now.join() !== known) { known = now.join(); found.push([t, now[0], now[1], p.position]); } }
                 return found.filter(function (f) { return f.length === 4 && f[1] !== undefined; });
             }
-            var slow = run(0.5), fast = run(8);
+            var slow = run(1), fast = run(8);
             function areInOrder(list) { return list.every(function (f, i) { return f[1] < f[3] && f[2] >= f[3] && (i === 0 || f[1] === list[i - 1][2]); }); }
             var q = P.create({ speed: 8 }); P.open(q, model, { position: 100 });
             """);
@@ -132,7 +132,7 @@ public sealed class ActivityOneCommitScriptTests
             /** The level of the dot of a file. */
             function level(id, path) { var n = drawing.list.nodes, at = gmNode(id, path); for (var i = n.under; i < n.count; i++) if (n.node[i] === at) return n.level[i]; return 'none'; }
             function levels() { return [level(1, 'src/api.cs'), level(2, 'src/web.cs'), level(3, 'src/lib.cs')].join(' '); }
-            """).Open().Run("host.goLive(); host.goLive();").Go(6000);
+            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000);
         Assert.Equal(0, host.Number("world.frames.size"));
         return host;
     }
@@ -178,7 +178,7 @@ public sealed class ActivityOneCommitScriptTests
             """).Run("""
             function level(path) { var n = drawing.list.nodes, at = gmNode(1, path); for (var i = n.under; i < n.count; i++) if (n.node[i] === at) return n.level[i]; return 'none'; }
             function levels() { return last().moment.sha + ' ' + ['src/old.cs', 'src/one.cs', 'src/two.cs', 'src/side.cs'].map(level).join(' '); }
-            """).Open().Run("host.goLive(); host.goLive();").Go(6000).Run("host.pause(); host.setFollowing(false); host.setShowsCommit(true);").Go(1000);
+            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000).Run("host.pause(); host.setFollowing(false); host.setShowsCommit(true);").Go(1000);
         const string Merge = "merge 0 3 3 0";
         Assert.Equal("a3 3 3 0 3", host.Text("levels()"));
         host.Run("host.previous();").Go(1000);
@@ -190,7 +190,7 @@ public sealed class ActivityOneCommitScriptTests
         host.Run("timelineCalls.commit(); host.last();").Go(1000).Run("host.goTo(1, 'merge');").Go(1000);
         Assert.Equal(Merge, host.Text("levels()"));
 
-        host.Run("host.setSpeed(0.5); host.replay(); host.setFollowing(false); var seen = [];");
+        host.Run("host.setSpeed(1); host.replay(); host.setFollowing(false); var seen = [];");
         for (var i = 0; i < 1500 && !host.Is("last().playback.state !== 'Playing' && seen.length > 0"); i++)
             host.Go(16).Run("if (last().playback.state === 'Playing' && last().moment && last().moment.sha === 'merge' && seen.indexOf(levels()) < 0) seen.push(levels());");
         Assert.Contains(Merge, host.Get<string[]>("seen"));

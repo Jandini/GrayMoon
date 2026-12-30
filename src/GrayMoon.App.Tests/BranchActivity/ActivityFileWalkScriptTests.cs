@@ -114,7 +114,7 @@ public sealed class ActivityFileWalkScriptTests
             function where() { var r = last(), s = r.selection; return (r.isAtNow ? 'now' : r.playback.state) + ' ' + (r.moment ? r.moment.sha : '-') + ' ' + (s ? s.path : '-') + (r.isFollowing ? '' : ' not following') + (r.canPreviousFile ? '' : ' first') + (r.canNextFile ? '' : ' last'); }
             /** Where the camera is: the file is in the middle. */
             function isInView(id, path) { var at = gmScreen(id, path); return Math.abs(at.x - 500) < 500 && Math.abs(at.y - 350) < 350; }
-            """).Open(9000).Run(where).Go(3000);
+            """).Open().Run("host.setSpeed(2);").Go(8600).Run(where).Go(3000);
         return host;
     }
 
@@ -149,7 +149,7 @@ public sealed class ActivityFileWalkScriptTests
         Assert.Equal("now c4 w.ts", Press(host, 1));
         Assert.Equal("Live", host.Text("last().playback.state"));
 
-        host = Host("host.goTo(1, 'c1'); host.setSpeed(0.5); host.play(); host.stepFile(1);");
+        host = Host("host.goTo(1, 'c1'); host.setSpeed(1); host.play(); host.stepFile(1);");
         Assert.Equal("Paused c1", host.Text("last().playback.state + ' ' + last().moment.sha"));
     }
 

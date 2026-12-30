@@ -12,7 +12,7 @@ namespace GrayMoon.App.Components.BranchActivity;
 public sealed partial class BranchActivityTimeline
 {
     /// <summary>The same values as <c>activity.playback.SPEEDS</c>.</summary>
-    internal static readonly IReadOnlyList<double> Speeds = [0.5, 1, 2, 4, 8];
+    internal static readonly IReadOnlyList<double> Speeds = [1, 2, 4, 8];
     private static readonly IReadOnlyList<string> SpeedTexts = [.. Speeds.Select(SpeedText)];
 
     [Parameter, EditorRequired] public BranchActivityTimelineStatus Status { get; set; } = new();

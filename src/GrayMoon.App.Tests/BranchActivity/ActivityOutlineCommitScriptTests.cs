@@ -11,7 +11,7 @@ public sealed class ActivityOutlineCommitScriptTests
                 { sha: 'a2', at: 2000, subject: 'Faster', by: 'Bob', files: ['M src/core/reader.cs', 'D docs/guide.md', 'A src/web/one.ts'] },
                 { sha: 'a3', at: 3000, subject: 'Merge', by: 'Bob', files: [] }] },
             { id: 2, name: 'web', dependsOn: [], commits: [{ sha: 'w1', at: 4000, subject: 'Pages', by: 'Ada', files: ['A pages/reader.ts', 'A pages/view.ts'] }] }], 1000)
-        """).Open(9000).Run("""
+        """).Open().Run("host.setSpeed(2);").Go(8600).Run("""
         host.goLive(); host.goLive(); gmList('files', 30);
         function rows() { return host.outline(0, 99).rows.map(function (r) { return r.depth + ' ' + r.name + ' ' + (r.kind === 'File' ? r.change : r.touchedCount + (r.canExpand ? r.isExpanded ? '-' : '+' : '')); }).join(', '); }
         """).Go(3000).Run("host.pause(); host.setFollowing(false);").Go();
@@ -123,7 +123,7 @@ public sealed class ActivityOutlineCommitScriptTests
 
     /// <summary>In a replay every commit begins at the top of its list, and those that are too quick to be seen are one list, as they are one light on the map.</summary>
     [Theory]
-    [InlineData(1)]
+    [InlineData(2)]
     [InlineData(8)]
     public void The_tree_goes_with_the_commits_of_a_replay(int speed)
     {
@@ -150,6 +150,6 @@ public sealed class ActivityOutlineCommitScriptTests
 
         // Each file once, and in order: no list comes back.
         Assert.Equal(Enumerable.Range(0, 40), lists.SelectMany(l => l.Split(',').Select(int.Parse).Order()));
-        Assert.Equal(speed == 1, lists.All(l => !l.Contains(',')));
+        Assert.Equal(speed == 2, lists.All(l => !l.Contains(',')));
     }
 }

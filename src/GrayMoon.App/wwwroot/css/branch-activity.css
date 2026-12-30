@@ -247,7 +247,7 @@
     pointer-events: none;
 }
 
-/* Wider than the longest speed (3.5ch), so that nothing beside it moves. */
+/* As wide as before the speeds changed (5ch), so that nothing beside it moves. */
 .branch-activity-menu__value {
     min-width: calc(5ch + 1rem + 2px); /* with the padding and the border of .btn-sm */
 }

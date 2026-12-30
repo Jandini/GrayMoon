@@ -113,7 +113,7 @@ public sealed class ActivitySaveScriptTests
             /** Whether the camera is aimed at this file, and not at the whole map. It stands still when that is in view already. */
             function aimsAt(id, path) { var w = camera.wanted, at = L.placeOf(layoutNow, M.nodeAt(layoutNow.model, id, path)); return w !== 'overview' && at.x >= w.left && at.x <= w.right && at.y >= w.top && at.y <= w.bottom; }
             var L = window.grayMoonActivity.layout;
-            """).Open().Run("host.goLive(); host.goLive();").Go(6000);
+            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000);
         if (!isFollowing) host.Run("host.setFollowing(false);").Go(3000);
         host.Run(first).Go(6000);
         Assert.Equal(0, host.Number("world.frames.size + touched.length"));
