@@ -119,6 +119,8 @@ internal sealed class RepositoriesPageFixture : IAsyncDisposable
             services.AddSingleton(Recorder<IWorkspacePreparationOperations>.Create().Service);
             services.AddSingleton(Recorder<IWorkspaceUpdateAndPushOperations>.Create().Service);
             services.AddSingleton(Recorder<IWorkspaceBranchOccupancyService>.Create().Service);
+            services.AddScoped(sp => Recorder<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>.Create(
+                ActivatorUtilities.CreateInstance<GrayMoon.App.Services.WorkspaceManifest.WorkspaceManifestService>(sp)).Service);
             services.AddScoped<IComponentActivator, PageActivator>();
             // What a test does not need is there and says nothing.
             AddWhatIsMissing(services, typeof(WorkspaceRepositories));
@@ -499,7 +501,7 @@ internal sealed class RepositoriesPageFixture : IAsyncDisposable
 
         public IComponent CreateInstance(Type componentType)
         {
-            var isLeftOut = componentType.Assembly == page.Assembly && componentType != page && !componentType.IsAssignableTo(typeof(GrayMoon.App.Components.GitChanges.ScriptViewer));
+            var isLeftOut = componentType.Assembly == page.Assembly && componentType != page && componentType != typeof(GrayMoon.App.Components.Shared.Callout) && !componentType.IsAssignableTo(typeof(GrayMoon.App.Components.GitChanges.ScriptViewer));
             var component = isLeftOut ? new Nothing(componentType) : (IComponent)ActivatorUtilities.CreateInstance(services, componentType);
             Created.Add(component);
             return component;

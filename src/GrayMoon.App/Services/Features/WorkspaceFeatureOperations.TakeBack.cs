@@ -34,9 +34,10 @@ public sealed partial class WorkspaceFeatureOperations
     /// <summary>
     /// The result of a creation of chosen repositories that stopped, after it was taken back under the lock it still holds. No
     /// token: an Abort is one of the reasons. It is the same result when something had to stay, because that blocks nothing but
-    /// its own name.
+    /// its own name. <paramref name="indexWarning"/> is why no CodeGraph index was started; a Feature that stays says that too.
     /// </summary>
-    private async Task<CreateFeatureResult> TakeBackCreationAsync(WorkspaceFeatureContextId contextId, int featureId, string error)
+    private async Task<CreateFeatureResult> TakeBackCreationAsync(
+        WorkspaceFeatureContextId contextId, int featureId, string error, string? indexWarning = null)
     {
         var failure = error.TrimEnd().EndsWith('.') ? error.TrimEnd() : error.TrimEnd() + ".";
         try
@@ -48,7 +49,7 @@ public sealed partial class WorkspaceFeatureOperations
                 return new CreateFeatureResult
                 {
                     Success = true,
-                    Warning = $"The Feature is ready, but a step after its creation (its selection, CodeGraph index or context files) did not finish: {failure}",
+                    Warning = $"The Feature is ready, but a step after its creation (its selection, CodeGraph index or context files) did not finish: {failure}{(indexWarning is null ? "" : " " + indexWarning)}",
                     ContextId = contextId,
                     WorkspaceFeatureId = featureId,
                 };

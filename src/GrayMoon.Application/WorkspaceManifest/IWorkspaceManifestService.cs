@@ -10,6 +10,18 @@ using GrayMoon.Common.Manifest;
 public interface IWorkspaceManifestService
 {
     Task<WorkspaceManifest> BuildFromDatabaseAsync(int workspaceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Writes the three shared files of the target checkout as one step: the Workspace definition, then the managed
+    /// <c>.gitignore</c> section and, when the definition has <c>"codegraph": true</c>, <c>codegraph.json</c>. The definition
+    /// on disk owns the repository list; only <paramref name="edit"/> adds or removes a repository. The two dependent
+    /// files list what the new definition lists. A definition that exists and cannot be read stops the write and no file
+    /// changes; without one, all Sources are listed. Does nothing when there is no Workspace repository. Cancellation is
+    /// looked at until the definition is sent and never after that. Never throws except for that cancellation.
+    /// </summary>
+    Task<WorkspaceSharedFilesResult> WriteSharedFilesAsync(int workspaceId, WorkspaceDefinitionEdit edit, CancellationToken cancellationToken = default);
+
+    /// <summary>Writes the Workspace definition only, without adding or removing a repository (Restore).</summary>
     Task<OperationResult> WriteAuthoritativeManifestAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -62,6 +74,11 @@ public interface IWorkspaceManifestService
     /// absent, or it lists no version files; fails when the file cannot be read or parsed.
     /// </summary>
     Task<OperationResult> MergeVersionFilesFromDefinitionAsync(int workspaceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Writes the managed <c>.gitignore</c> section with the repositories that the definition of the target checkout lists,
+    /// or with the Sources when there is no definition. Fails when the definition cannot be read.
+    /// </summary>
     Task<OperationResult> WriteManagedGitIgnoreAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -148,11 +165,12 @@ public interface IWorkspaceManifestService
     Task<OperationResult> RecordAiProviderInUseAsync(int workspaceId, string providerId, string? model, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Writes <c>codegraph.json</c> (its <c>include</c> lists every source repository folder) into the Workspace
-    /// repository of <paramref name="contextId"/>, or of the special Workspace when null. Does not check the
-    /// <c>codegraph</c> setting; does nothing when the Workspace has no Workspace repository.
+    /// Writes <c>codegraph.json</c> into the Workspace repository of <paramref name="contextId"/>, or of the target
+    /// checkout when null. Its <c>include</c> lists the repositories of the definition in that checkout, or the Sources
+    /// when there is no definition. Fails when the definition cannot be read. Does not check the <c>codegraph</c>
+    /// setting; does nothing when the Workspace has no Workspace repository.
     /// </summary>
-    Task<OperationResult> WriteCodeGraphConfigAsync(int workspaceId, Features.WorkspaceFeatureContextId? contextId = null, CancellationToken cancellationToken = default);
+    Task<WorkspaceCodeGraphConfigResult> WriteCodeGraphConfigAsync(int workspaceId, Features.WorkspaceFeatureContextId? contextId = null, CancellationToken cancellationToken = default);
     Task<WorkspaceManifestDrift> DetectDriftAsync(int workspaceId, CancellationToken cancellationToken = default);
 
     /// <summary>

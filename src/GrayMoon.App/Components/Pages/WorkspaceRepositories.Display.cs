@@ -4,6 +4,7 @@ using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.Orchestration;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.WorkspaceManifest;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Services.WorkspaceManifest;
 using Microsoft.AspNetCore.Components;
@@ -44,56 +45,119 @@ public sealed partial class WorkspaceRepositories
 
     /// <summary>
     /// What the last comparison made by this page can name: the repositories the definition lists and the Workspace
-    /// does not have (with why one could not be added), then the read-only differences. Null until it ran or when
-    /// there is nothing to name.
+    /// does not have (with why one could not be added), the ones it does not have, then the read-only differences. Null
+    /// until it ran or when there is nothing to name.
     /// </summary>
     private string? _manifestDriftDetailText;
-    private bool _manifestDriftDetailsRequested;
+
+    /// <summary>The differences that comparison found; null until it ran.</summary>
+    private WorkspaceManifestDrift? _manifestDrift;
+
+    /// <summary>
+    /// The <c>ManifestDriftDetectedAt</c> the page compared for. Another value in the Workspace means that something else
+    /// compared since (a save, a pull in a terminal), so the page has to compare again. Null when it has not asked.
+    /// </summary>
+    private DateTime? _manifestDriftAskedFor;
+
+    /// <summary>Counts the comparisons of this page: an answer that a later one overtook is not shown.</summary>
+    private int _manifestDriftComparison;
+
+    /// <summary>The comparison of the load path while it runs: Dismiss and write-back end it, because its result would bring the banner back.</summary>
+    private (Task Task, CancellationTokenSource Cancel)? _manifestDriftLoad;
+
+    /// <summary>
+    /// Write-back is offered when it changes something. A pending repository stays a difference afterwards, so with only
+    /// those there is nothing to write; before the differences are known, nobody can tell.
+    /// </summary>
+    private bool ShowManifestWriteBack => _manifestDrift is { HasOnlyPendingDifferences: false };
 
     /// <summary>
     /// After a job that can change the definition or the Workspace's repositories (Sync, Pull): the banner compares
     /// again on the next render. Call on the dispatcher.
     /// </summary>
-    private void InvalidateManifestDriftDetails() => _manifestDriftDetailsRequested = false;
-
-    /// <summary>The banner's detail text: incoming repositories first, read-only differences after. Null when both are empty.</summary>
-    internal static string? JoinManifestDriftDetails(string? incomingText, string? referenceText)
-    {
-        var parts = new[] { incomingText, referenceText }.Where(part => !string.IsNullOrWhiteSpace(part)).ToList();
-        return parts.Count == 0 ? null : string.Join(" ", parts);
-    }
+    private void InvalidateManifestDriftDetails() => _manifestDriftAskedFor = null;
 
     /// <summary>
     /// The database stores only that the definition differs, not how. While the banner is shown the page compares once
-    /// more to name the read-only differences. A failure (no Worker, unreadable file) leaves the plain banner.
+    /// more to name the differences. A failure (no Worker, unreadable file) leaves the plain banner, without write-back.
     /// </summary>
     private async Task LoadManifestDriftDetailsOnceAsync()
     {
         if (!ShowManifestDriftBanner)
         {
-            _manifestDriftDetailsRequested = false;
+            _manifestDriftAskedFor = null;
+            _manifestDrift = null;
             _manifestDriftDetailText = null;
             return;
         }
 
-        if (_manifestDriftDetailsRequested || _isResolvingManifestDrift)
+        if (_manifestDriftAskedFor == workspace!.ManifestDriftDetectedAt || _isResolvingManifestDrift)
             return;
 
-        _manifestDriftDetailsRequested = true;
+        _manifestDriftAskedFor = workspace.ManifestDriftDetectedAt;
+        var workspaceId = WorkspaceId;
+        var comparison = ++_manifestDriftComparison;
+        _manifestDriftLoad?.Cancel.Cancel();
+        using var cancel = new CancellationTokenSource();
         try
         {
-            var drift = await ManifestService.DetectDriftAsync(WorkspaceId);
-            _manifestDriftDetailText = JoinManifestDriftDetails(
-                await IncomingRepositories.DescribeAsync(WorkspaceId, drift),
-                drift.DescribeReferenceDifferences());
-            if (!drift.HasDrift)
-                await ReloadWorkspaceHeaderRowAsync();
-            await InvokeAsync(StateHasChanged);
+            var load = CompareManifestAsync(workspaceId, comparison, cancel.Token);
+            _manifestDriftLoad = (load, cancel);
+            await load;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Logger.LogDebug(ex, "Reading the Workspace definition differences failed for workspace {WorkspaceId}", WorkspaceId);
+            Logger.LogDebug(ex, "Reading the Workspace definition differences failed for workspace {WorkspaceId}", workspaceId);
+            ForgetManifestDrift(workspaceId, comparison);
         }
+        finally
+        {
+            if (_manifestDriftLoad?.Cancel == cancel)
+                _manifestDriftLoad = null;
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>
+    /// Ends the comparison of the load path and waits until it is over: it stores what it finds in the database, so nothing
+    /// may clear or replace that before. Call on the dispatcher.
+    /// </summary>
+    private async Task StopManifestDriftLoadAsync()
+    {
+        if (_manifestDriftLoad is not { } load)
+            return;
+        load.Cancel.Cancel();
+        await load.Task.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        // Not answered: a banner that stays, because clearing it failed, compares again.
+        InvalidateManifestDriftDetails();
+    }
+
+    /// <summary>The page can show another Workspace, or have compared again, while a comparison is awaited.</summary>
+    private bool IsLatestManifestComparison(int workspaceId, int comparison) =>
+        !_disposed && WorkspaceId == workspaceId && _manifestDriftComparison == comparison;
+
+    /// <summary>Compares and shows what differs. The caller handles a failure and renders. Call on the dispatcher.</summary>
+    private async Task CompareManifestAsync(int workspaceId, int comparison, CancellationToken cancellationToken = default)
+    {
+        var drift = await ManifestService.DetectDriftAsync(workspaceId, cancellationToken);
+        string?[] parts =
+        [
+            await IncomingRepositories.DescribeAsync(workspaceId, drift, cancellationToken),
+            drift.DescribeUnlistedRepositories(),
+            drift.DescribeReferenceDifferences(),
+        ];
+        if (!IsLatestManifestComparison(workspaceId, comparison) || workspace is null)
+            return;
+
+        _manifestDrift = drift;
+        _manifestDriftDetailText = string.Join(" ", parts.Where(part => !string.IsNullOrWhiteSpace(part)));
+        // What the comparison stored: the banner goes when nothing differs, and the page does not take its own comparison for a new one.
+        workspace.ManifestDriftDetectedAt = _manifestDriftAskedFor = drift.DetectedAt;
     }
 
     private async Task ReloadWorkspaceHeaderRowAsync()
@@ -106,26 +170,27 @@ public sealed partial class WorkspaceRepositories
         }
     }
 
-    /// <summary>Drift banner "Write Workspace definition to disk": rewrites .gitignore and the manifest (D5, D12), then re-checks drift (D8).</summary>
+    /// <summary>Drift banner "Write Workspace definition to disk": adds the repositories it does not list, keeps the ones only it lists, then re-checks drift (D8).</summary>
     private async Task WriteWorkspaceDefinitionToDiskAsync()
     {
         if (_isResolvingManifestDrift)
             return;
 
         _isResolvingManifestDrift = true;
+        var workspaceId = WorkspaceId;
         StateHasChanged();
         try
         {
-            var error = await ManifestService.SyncDefinitionToDiskAsync(WorkspaceId);
-            if (error is not null)
+            await StopManifestDriftLoadAsync();
+            var files = await ManifestService.WriteSharedFilesAsync(workspaceId, new WorkspaceDefinitionEdit { AddAllUnlisted = true });
+            if (files.Describe() is { } error)
             {
                 ToastService.ShowError(error);
                 return;
             }
 
-            await ManifestService.DetectDriftAsync(WorkspaceId);
-            await ReloadWorkspaceHeaderRowAsync();
             ToastService.Show("Workspace definition written to disk.");
+            await CompareAfterWriteAsync(workspaceId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -139,6 +204,31 @@ public sealed partial class WorkspaceRepositories
         }
     }
 
+    /// <summary>The definition is written: a failure here says only that nobody knows what still differs.</summary>
+    private async Task CompareAfterWriteAsync(int workspaceId)
+    {
+        var comparison = ++_manifestDriftComparison;
+        try
+        {
+            await CompareManifestAsync(workspaceId, comparison);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Comparing the written Workspace definition failed for workspace {WorkspaceId}", workspaceId);
+            ToastService.ShowError($"Could not compare the written Workspace definition with this Workspace: {ex.Message}");
+            ForgetManifestDrift(workspaceId, comparison);
+        }
+    }
+
+    /// <summary>The differences are not known any more: the plain banner is left, unless a later comparison has answered.</summary>
+    private void ForgetManifestDrift(int workspaceId, int comparison)
+    {
+        if (!IsLatestManifestComparison(workspaceId, comparison))
+            return;
+        _manifestDrift = null;
+        _manifestDriftDetailText = null;
+    }
+
     /// <summary>Drift banner "Dismiss": clears <c>Workspaces.ManifestDriftDetectedAt</c> until the next detection.</summary>
     private async Task DismissManifestDriftAsync()
     {
@@ -146,12 +236,14 @@ public sealed partial class WorkspaceRepositories
             return;
 
         _isResolvingManifestDrift = true;
+        var workspaceId = WorkspaceId;
         StateHasChanged();
         try
         {
+            await StopManifestDriftLoadAsync();
             await using var db = await DbContextFactory.CreateDbContextAsync();
             await db.Workspaces
-                .Where(w => w.WorkspaceId == WorkspaceId)
+                .Where(w => w.WorkspaceId == workspaceId)
                 .ExecuteUpdateAsync(s => s.SetProperty(w => w.ManifestDriftDetectedAt, (DateTime?)null));
             await ReloadWorkspaceHeaderRowAsync();
         }

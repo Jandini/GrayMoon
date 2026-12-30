@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using GrayMoon.Abstractions.Worker;
+using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
@@ -7,6 +8,11 @@ using GrayMoon.Application.WorkspaceManifest;
 using CodeGraphConfig = GrayMoon.App.Services.WorkspaceManifest.CodeGraphConfigFile;
 
 namespace GrayMoon.App.Services.Features;
+
+/// <summary>What the start of a Feature's CodeGraph index came to.</summary>
+/// <param name="Outcome">The Worker's outcome, or one of the outcomes of <see cref="FeatureCodeGraphService"/>.</param>
+/// <param name="Message">The detail of the outcome, or null.</param>
+public sealed record CodeGraphIndexStart(string Outcome, string? Message = null);
 
 /// <summary>
 /// CodeGraph support for Features. <c>"codegraph"</c> in <c>graymoon.json</c> is the workspace-wide switch: true
@@ -18,7 +24,7 @@ namespace GrayMoon.App.Services.Features;
 /// CodeGraph is saved on and the Worker says an index is missing. Remove and Roll back always drop a Feature index
 /// before any worktree goes, because a ticked box can leave one behind while the switch is off. Turning the switch
 /// off does not delete an index. CodeGraph is optional for Feature create and repair: every failure is logged and
-/// never fails that operation. The Workspace settings path reports the Worker's outcome.
+/// never fails that operation. Only an unreadable definition is told to the person too, as a warning of the result. The Workspace settings path reports the Worker's outcome.
 /// </summary>
 public sealed class FeatureCodeGraphService(
     IWorkspaceManifestService manifestService,
@@ -33,6 +39,12 @@ public sealed class FeatureCodeGraphService(
 
     /// <summary>Outcome when the Worker could not be asked or did not answer.</summary>
     public const string Failed = "Failed";
+
+    /// <summary>
+    /// Outcome when <c>graymoon.json</c> of the Feature is there and cannot be read: nothing says which repositories the
+    /// index has, so none is started.
+    /// </summary>
+    public const string DefinitionUnreadable = "DefinitionUnreadable";
 
     public const string Started = "Started";
     public const string AlreadyRunning = "AlreadyRunning";
@@ -86,12 +98,13 @@ public sealed class FeatureCodeGraphService(
     }
 
     /// <summary>
-    /// Writes <c>codegraph.json</c> in the Workspace and Feature roots, then asks the Worker to start indexing the
-    /// Feature root. Returns the Worker's outcome (<c>Started</c>, <c>AlreadyInitialized</c>, ...),
-    /// <see cref="Disabled"/> or <see cref="Failed"/>. When <paramref name="honorDefinitionSwitch"/> is false, an
+    /// Writes <c>codegraph.json</c> in the Feature root, never in the main checkout, then asks the Worker to start indexing
+    /// the Feature root. The outcome is the Worker's (<c>Started</c>, <c>AlreadyInitialized</c>, ...),
+    /// <see cref="Disabled"/>, <see cref="Failed"/>, or <see cref="DefinitionUnreadable"/> with a message for the person
+    /// and no index. Any other failure to write the file is logged, and the index starts with the list that is there. When <paramref name="honorDefinitionSwitch"/> is false, an
     /// explicit request (the New Feature checkbox) starts the index even though the definition switch is off or absent.
     /// </summary>
-    public async Task<string> InitializeAsync(
+    public async Task<CodeGraphIndexStart> InitializeAsync(
         int workspaceId,
         WorkspaceFeatureContextId featureContextId,
         IProgress<OperationProgress>? progress = null,
@@ -99,13 +112,25 @@ public sealed class FeatureCodeGraphService(
         bool honorDefinitionSwitch = true)
     {
         if (honorDefinitionSwitch && !await manifestService.IsCodeGraphEnabledAsync(workspaceId, cancellationToken))
-            return Disabled;
+            return new CodeGraphIndexStart(Disabled);
 
         progress?.Report(new OperationProgress("Starting CodeGraph index..."));
 
         // The Feature indexes its own codegraph.json, so it must list the repositories before init runs.
-        await WriteConfigAsync(workspaceId, null, cancellationToken);
-        await WriteConfigAsync(workspaceId, featureContextId, cancellationToken);
+        var config = await manifestService.WriteCodeGraphConfigAsync(workspaceId, featureContextId, cancellationToken);
+        if (!config.Success)
+        {
+            logger.LogWarning(
+                "Could not write codegraph.json. WorkspaceId={WorkspaceId} ContextId={ContextId}: {Error}",
+                workspaceId, featureContextId.Value, config.Error);
+        }
+        if (config.DefinitionProblem is { } problem)
+        {
+            // The message corner leaves out a text that says the Worker is not connected, and this one says more than that.
+            var reason = MessageText.IsWorkerUnavailable(problem) ? "the Worker did not answer" : problem.Trim().TrimEnd('.');
+            return new CodeGraphIndexStart(
+                DefinitionUnreadable, $"The CodeGraph index was not started: graymoon.json of this Feature could not be read ({reason}).");
+        }
 
         var targetRoot = await pathResolver.GetContextRootAsync(featureContextId, cancellationToken);
 
@@ -117,7 +142,7 @@ public sealed class FeatureCodeGraphService(
         logger.LogInformation(
             "CodeGraph init for Feature root {TargetRoot}: {Outcome}. {Message}",
             targetRoot, outcome, message);
-        return outcome;
+        return new CodeGraphIndexStart(outcome, message);
     }
 
     /// <summary>
@@ -241,17 +266,6 @@ public sealed class FeatureCodeGraphService(
 
         var contextId = await contextResolver.GetOrCreateSpecialWorkspaceContextIdAsync(workspaceId, cancellationToken);
         return await WatchInitializeAsync(workspaceId, contextId, progress, cancellationToken);
-    }
-
-    private async Task WriteConfigAsync(int workspaceId, WorkspaceFeatureContextId? contextId, CancellationToken cancellationToken)
-    {
-        var result = await manifestService.WriteCodeGraphConfigAsync(workspaceId, contextId, cancellationToken);
-        if (!result.Success)
-        {
-            logger.LogWarning(
-                "Could not write codegraph.json. WorkspaceId={WorkspaceId} ContextId={ContextId}: {Error}",
-                workspaceId, contextId?.Value, result.Error);
-        }
     }
 
     private static string ReadOutcome(WorkerCommandResponse response, out string? message)

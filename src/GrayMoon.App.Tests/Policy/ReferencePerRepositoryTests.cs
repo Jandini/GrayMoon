@@ -96,6 +96,16 @@ public sealed class ReferencePerRepositoryTests
     }
 
     [Fact]
+    public void The_drift_text_names_what_the_definition_does_not_have_with_the_limit_for_names()
+    {
+        static string? Text(params string[] names) => new WorkspaceManifestDrift(true, null, ["X"], names, [], [], []).DescribeUnlistedRepositories();
+
+        Assert.Null(Text());
+        Assert.Equal("The Workspace definition does not have Web.", Text("Web"));
+        Assert.Equal("The Workspace definition does not have A, B, C, D, E and 2 more.", Text("A", "B", "C", "D", "E", "F", "G"));
+    }
+
+    [Fact]
     public void The_drift_text_names_the_repositories_and_the_default()
     {
         var none = new WorkspaceManifestDrift(true, null, ["X"], [], [], [], []);

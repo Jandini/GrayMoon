@@ -193,7 +193,7 @@ public sealed class CodeGraphWorkspaceTests
         var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
         var service = fixture.CreateService();
         var definition = new WorkspaceManifestFile().Serialize(await service.BuildFromDatabaseAsync(workspace.WorkspaceId) with { CodeGraph = true });
-        fixture.Bridge.RespondWithFile(definition);
+        fixture.Bridge.RespondWithFile(ScriptedWorkerBridge.WithOtherProfile(definition));
 
         var result = await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId);
 
@@ -263,16 +263,20 @@ public sealed class CodeGraphWorkspaceTests
     }
 
     [Theory]
-    [InlineData(true, new[] { "gitignore", "manifest", "codegraph" })]
-    [InlineData(false, new[] { "gitignore", "manifest" })]
+    [InlineData(true, new[] { "ws/graymoon.json", "ws/.gitignore", "ws/codegraph.json" })]
+    [InlineData(false, new[] { "ws/graymoon.json", "ws/.gitignore" })]
     public async Task Sync_definition_writes_codegraph_config_only_when_enabled(bool enabled, string[] expected)
     {
-        var manifest = new RecordingManifestService { CodeGraphEnabled = enabled };
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var disk = new SharedFilesDisk(fixture.Bridge);
+        disk.Files["ws/graymoon.json"] = new WorkspaceManifestFile().Serialize(new WorkspaceManifest(
+            1, new WorkspaceManifestWorkspace(new WorkspaceManifestProfile("dotnet", "none", "none")), [], [], CodeGraph: enabled));
 
-        var error = await manifest.SyncDefinitionToDiskAsync(7);
+        var error = await fixture.CreateService().SyncDefinitionToDiskAsync(workspace.WorkspaceId);
 
         Assert.Null(error);
-        Assert.Equal(expected, manifest.Calls);
+        Assert.Equal(expected, disk.Written);
     }
 
     [Fact]
@@ -281,7 +285,7 @@ public sealed class CodeGraphWorkspaceTests
         var bridge = new ScriptedWorkerBridge();
         var service = CreateFeatureService(new RecordingManifestService { CodeGraphEnabled = false }, bridge);
 
-        Assert.Equal(FeatureCodeGraphService.Disabled, await service.InitializeAsync(7, new WorkspaceFeatureContextId(2)));
+        Assert.Equal(FeatureCodeGraphService.Disabled, (await service.InitializeAsync(7, new WorkspaceFeatureContextId(2))).Outcome);
         Assert.Empty(bridge.Sent);
     }
 
@@ -292,11 +296,132 @@ public sealed class CodeGraphWorkspaceTests
         var bridge = new ScriptedWorkerBridge { Handler = (_, _) => new WorkerCommandResponse(true, new { outcome = "Started" }, null) };
         var service = CreateFeatureService(manifest, bridge);
 
-        var outcome = await service.InitializeAsync(7, new WorkspaceFeatureContextId(2), honorDefinitionSwitch: false);
+        var started = await service.InitializeAsync(7, new WorkspaceFeatureContextId(2), honorDefinitionSwitch: false);
 
-        Assert.Equal("Started", outcome);
-        Assert.Equal(["codegraph", "codegraph"], manifest.Calls);
+        Assert.Equal("Started", started.Outcome);
+        Assert.Equal([2], manifest.CodeGraphConfigContexts);
         Assert.Equal(WorkerHubMethods.InitCodeGraph, Assert.Single(bridge.Sent).Command);
+    }
+
+    [Fact]
+    public async Task Feature_init_lists_the_pending_repository_of_the_feature_and_leaves_the_main_checkout_alone()
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var (service, manifest, disk) = CreateFeatureServiceOnDisk(fixture);
+        var built = await manifest.BuildFromDatabaseAsync(workspace.WorkspaceId) with { CodeGraph = true };
+        // The main checkout has no include list yet, and its definition differs from the one of the Feature.
+        disk.Seed("ws", built);
+        disk.Files.Remove("ws/codegraph.json");
+        disk.Seed("feature-x", built with { Repositories = [.. built.Repositories, new("Impact", "https://github.com/acme/Impact.git", "https://github.com")] });
+        disk.Files.Remove("feature-x/codegraph.json");
+        var before = disk.Snapshot();
+        string[]? listedAtStart = null;
+        disk.Other = (command, _) =>
+        {
+            Assert.Equal(WorkerHubMethods.InitCodeGraph, command);
+            listedAtStart = disk.IncludedNames("feature-x");
+            return new WorkerCommandResponse(true, new { outcome = "Started" }, null);
+        };
+
+        var started = await service.InitializeAsync(workspace.WorkspaceId, FeatureFolderPathResolver.Feature);
+
+        Assert.Equal("Started", started.Outcome);
+        Assert.Equal(["Api", "Impact", "Web"], listedAtStart);
+        Assert.Equal(["feature-x/codegraph.json"], disk.Written);
+        Assert.All(before, file => Assert.Equal(file.Value, disk[file.Key]));
+        Assert.DoesNotContain("ws/codegraph.json", disk.Files.Keys);
+    }
+
+    [Theory]
+    [InlineData("{ this is not json", null)]
+    [InlineData("", null)]
+    [InlineData("{}", "access denied")]
+    [InlineData("{}", "Worker not connected.")]
+    public async Task Feature_init_starts_no_index_when_the_definition_of_the_feature_cannot_be_read(string content, string? readError)
+    {
+        await using var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var (service, manifest, disk) = CreateFeatureServiceOnDisk(fixture);
+        var built = await manifest.BuildFromDatabaseAsync(workspace.WorkspaceId) with { CodeGraph = true };
+        disk.Seed("ws", built);
+        disk.Seed("feature-x", built);
+        disk.Files["feature-x/graymoon.json"] = content;
+        disk.ReadError = key => key == "feature-x/graymoon.json" ? readError : null;
+        var before = disk.Snapshot();
+
+        var started = await service.InitializeAsync(workspace.WorkspaceId, FeatureFolderPathResolver.Feature);
+
+        Assert.Equal(FeatureCodeGraphService.DefinitionUnreadable, started.Outcome);
+        Assert.StartsWith("The CodeGraph index was not started: graymoon.json of this Feature could not be read (", started.Message, StringComparison.Ordinal);
+        // The message corner leaves out a text about a Worker that is not connected; the Worker card has that one.
+        Assert.False(GrayMoon.App.Services.Ui.MessageText.IsWorkerUnavailable(started.Message));
+        if (readError == "access denied")
+            Assert.Contains(readError, started.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Bridge.Sent, sent => sent.Command is WorkerHubMethods.InitCodeGraph or WorkerHubMethods.WriteRepositoryFile);
+        Assert.Equal(before, disk.Files);
+    }
+
+    /// <summary>Every other failure of the file stays in the log: the index is optional and can do without a new list.</summary>
+    [Fact]
+    public async Task Feature_init_still_starts_the_index_when_only_the_config_cannot_be_written()
+    {
+        var manifest = new RecordingManifestService { CodeGraphEnabled = true, CodeGraphConfigResult = new("locked") };
+        var bridge = new ScriptedWorkerBridge { Handler = (_, _) => new WorkerCommandResponse(true, new { outcome = "Started" }, null) };
+
+        var started = await CreateFeatureService(manifest, bridge).InitializeAsync(7, new WorkspaceFeatureContextId(2));
+
+        Assert.Equal("Started", started.Outcome);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Create_is_ready_with_a_warning_when_the_definition_of_the_feature_cannot_be_read(bool isDefinitionUnreadable)
+    {
+        await using var ctx = await NewCreateContextAsync(new RecordingManifestService
+        {
+            CodeGraphSwitchAbsent = true,
+            CodeGraphConfigResult = isDefinitionUnreadable ? new("Not read.", "bad json") : new("locked"),
+        });
+
+        var result = await CreateFeatureAsync(ctx, createCodeGraphIndex: null, watchCodeGraphBuild: true);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal(isDefinitionUnreadable ? "The CodeGraph index was not started: graymoon.json of this Feature could not be read (bad json)." : null, result.Warning);
+        var calls = isDefinitionUnreadable ? 0 : 1;
+        Assert.Equal(calls, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.InitCodeGraph));
+        Assert.Equal(calls, ctx.WorkerBridge.Calls.Count(c => c.Command == WorkerHubMethods.WatchCodeGraphInit));
+        await using var scope = ctx.CreateScope();
+        var feature = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>().GetRequiredAsync(result.ContextId!.Value);
+        Assert.Equal("Ready", feature.LifecycleState);
+    }
+
+    /// <summary>The Feature Status dialog shows the stored reason, and the dialog of a failed creation is closed by then.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_create_that_fails_after_the_index_step_keeps_the_warning_of_the_index(bool isDefinitionUnreadable)
+    {
+        await using var ctx = await NewCreateContextAsync(new RecordingManifestService
+        {
+            CodeGraphSwitchAbsent = true,
+            CodeGraphConfigResult = isDefinitionUnreadable ? new("Not read.", "bad json") : new(),
+        });
+        var progress = new GrayMoon.App.Services.Orchestration.SynchronousProgress(message =>
+        {
+            if (message == "Feature 'feature/indexed' is ready.")
+                throw new IOException("The page is gone");
+        });
+
+        var result = await CreateFeatureAsync(ctx, createCodeGraphIndex: null, watchCodeGraphBuild: false, progress);
+
+        var error = isDefinitionUnreadable
+            ? "The page is gone. The CodeGraph index was not started: graymoon.json of this Feature could not be read (bad json)."
+            : "The page is gone";
+        Assert.Equal((false, "NeedsRepair", error), (result.Success, result.Condition, result.Error));
+        await using var scope = ctx.CreateScope();
+        Assert.Equal(error, (await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().GetFeatureStatusAsync(result.ContextId!.Value))!.LastError);
     }
 
     [Fact]
@@ -320,16 +445,16 @@ public sealed class CodeGraphWorkspaceTests
     }
 
     [Fact]
-    public async Task Feature_init_writes_both_configs_then_indexes_the_feature_root()
+    public async Task Feature_init_writes_the_config_of_the_feature_then_indexes_the_feature_root()
     {
         var manifest = new RecordingManifestService { CodeGraphEnabled = true };
         var bridge = new ScriptedWorkerBridge { Handler = (_, _) => new WorkerCommandResponse(true, new { outcome = "Started" }, null) };
         var service = CreateFeatureService(manifest, bridge);
 
-        var outcome = await service.InitializeAsync(7, new WorkspaceFeatureContextId(2));
+        var started = await service.InitializeAsync(7, new WorkspaceFeatureContextId(2));
 
-        Assert.Equal("Started", outcome);
-        Assert.Equal(["codegraph", "codegraph"], manifest.Calls);
+        Assert.Equal("Started", started.Outcome);
+        Assert.Equal([2], manifest.CodeGraphConfigContexts);
         var sent = Assert.Single(bridge.Sent);
         Assert.Equal(WorkerHubMethods.InitCodeGraph, sent.Command);
         var args = ManifestTestFixture.ToJson(sent.Args);
@@ -439,14 +564,27 @@ public sealed class CodeGraphWorkspaceTests
         return ctx;
     }
 
-    private static async Task<CreateFeatureResult> CreateFeatureAsync(SyncStateTestContext ctx, bool? createCodeGraphIndex, bool watchCodeGraphBuild)
+    private static async Task<CreateFeatureResult> CreateFeatureAsync(
+        SyncStateTestContext ctx, bool? createCodeGraphIndex, bool watchCodeGraphBuild, IProgress<GrayMoon.Application.OperationProgress>? progress = null)
     {
         await using var scope = ctx.CreateScope();
         return await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>()
             .CreateFeatureAsync(
-                ctx.WorkspaceId, "feature/indexed", WorkspaceFeatureBaseKindApplication.CurrentWorkspace,
+                ctx.WorkspaceId, "feature/indexed", WorkspaceFeatureBaseKindApplication.CurrentWorkspace, progress,
                 createCodeGraphIndex: createCodeGraphIndex, watchCodeGraphBuild: watchCodeGraphBuild)
             .WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>The real manifest service over files in memory: folder ws is the main checkout, feature-x the Feature.</summary>
+    private static (FeatureCodeGraphService Service, WorkspaceManifestService Manifest, SharedFilesDisk Disk) CreateFeatureServiceOnDisk(ManifestTestFixture fixture)
+    {
+        var paths = new FeatureFolderPathResolver();
+        var manifest = new WorkspaceManifestService(
+            fixture.Factory, new WorkspaceManifestFile(), fixture.Bridge, paths, new FakeFeatureContextResolver(), NullLogger<WorkspaceManifestService>.Instance);
+        var service = new FeatureCodeGraphService(
+            manifest, fixture.Bridge, paths, new FakeFeatureContextResolver(), NullLogger<FeatureCodeGraphService>.Instance,
+            new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice));
+        return (service, manifest, new SharedFilesDisk(fixture.Bridge));
     }
 
     private static FeatureCodeGraphService CreateFeatureService(RecordingManifestService manifest, ScriptedWorkerBridge bridge) => new(

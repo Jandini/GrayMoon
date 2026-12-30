@@ -189,6 +189,46 @@ public sealed class DialogAnswerTests
         Assert.Equal(isStillAdmitting ? 0 : 1, closed);
     }
 
+    [Fact]
+    public async Task A_repair_with_a_warning_keeps_the_status_open_and_shows_it()
+    {
+        await using var rig = new Rig(typeof(FeatureStatusPanel));
+        rig.Features.Answers["RepairFeatureAsync"] = _ => Task.FromResult(new RepairFeatureResult(true, null, []) { Warning = "No index." });
+        rig.Features.Answers["GetFeatureStatusAsync"] = _ => Task.FromResult<FeatureStatusSnapshot?>(new("f", null, false, []));
+        var closed = 0;
+        await rig.Renderer.RenderAsync<FeatureStatusPanel>(new()
+        {
+            ["IsVisible"] = true, ["FeatureContextId"] = A, ["OnClose"] = new EventCallback(null, () => { closed++; }),
+        });
+
+        await rig.Renderer.ClickAsync("Repair");
+
+        Assert.Equal(0, closed);
+        Assert.Contains("No index.", await rig.Renderer.HtmlAsync(), StringComparison.Ordinal);
+        Assert.Empty(rig.Corner.Results);
+    }
+
+    /// <summary>The panel shows another Feature by then, so the message corner says it.</summary>
+    [Fact]
+    public async Task The_warning_of_a_repair_is_not_lost_when_the_panel_shows_another_Feature()
+    {
+        await using var rig = new Rig(typeof(FeatureStatusPanel));
+        var repaired = new TaskCompletionSource<RepairFeatureResult>();
+        rig.Features.Answers["RepairFeatureAsync"] = _ => repaired.Task;
+        rig.Features.Answers["GetFeatureStatusAsync"] = args => Task.FromResult<FeatureStatusSnapshot?>(new("f" + ((WorkspaceFeatureContextId)args[0]!).Value, null, false, []));
+        var parameters = new Dictionary<string, object?> { ["IsVisible"] = true, ["FeatureContextId"] = A };
+        await rig.Renderer.RenderAsync<FeatureStatusPanel>(parameters);
+        var repair = await rig.CallAsync("RepairAsync");
+
+        await rig.Renderer.SetParametersAsync(new(parameters) { ["FeatureContextId"] = B });
+        repaired.SetResult(new(true, null, []) { Warning = "No index." });
+        await repair;
+
+        var card = Assert.Single(rig.Corner.Results);
+        Assert.Equal((MessageSeverity.Warning, "Feature f1 repaired.", "No index."), (card.Severity, card.Title, card.Text));
+        Assert.DoesNotContain("No index.", await rig.Renderer.HtmlAsync(), StringComparison.Ordinal);
+    }
+
     private sealed class Rig : IAsyncDisposable
     {
         private readonly Type _dialog;
@@ -252,6 +292,8 @@ public sealed class DialogAnswerTests
             await Renderer.Dispatcher.InvokeAsync(() => { called = (Task)_dialog.GetMethod(method, Private)!.Invoke(Dialog, null)!; });
             return called!;
         }
+
+        public MessageCornerService Corner => _services.GetRequiredService<MessageCornerService>();
 
         public object? Field(string name) => _dialog.GetField(name, Private)!.GetValue(Dialog);
 

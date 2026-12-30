@@ -205,11 +205,16 @@ public sealed class WorkspaceRepositoryDetacher(
 public static class DetachFailureText
 {
     public const string WorkspaceNotRemoved = "The workspace was not removed.";
+    public const string NothingRemoved = "Nothing was removed.";
     public const string RepositoriesNotRemoved = "The repositories were not removed from the workspace.";
     public const string WorkspaceRepositoryNotDisabled = "The Workspace repository was not disabled.";
 
     public const string RetryRemoveWorkspace = "press Remove again";
     public const string RetrySave = "save again";
+
+    /// <summary>The steps of a removal after the Workspace definition, as the person reads them.</summary>
+    public const string HooksStep = "Git hooks";
+    public const string RowsStep = "this Workspace";
 
     /// <summary>The failure as an <see cref="OperationResult"/>: the headline in <c>Error</c>, one line per repository in <c>RepoErrors</c>.</summary>
     public static OperationResult ToFailure(DetachSummary summary, string notDone, string retry)
@@ -217,21 +222,54 @@ public static class DetachFailureText
         if (summary.Unavailable is { } unavailable)
             return OperationResult.Fail($"{notDone} {WorkerNeeded(unavailable)}");
 
-        var failed = summary.Failed;
-        var total = summary.Repositories.Count;
-        var headline =
-            $"{notDone} GrayMoon could not finish cleaning up {failed.Count} of {total} {(total == 1 ? "repository" : "repositories")}. "
-            + $"Fix the problem below and {retry}.";
-        var cleaned = total - failed.Count;
-        if (cleaned > 0)
-        {
-            headline += cleaned == 1
-                ? " The other repository is already cleaned up; it gets its hooks back on the next Sync."
-                : $" The other {cleaned} repositories are already cleaned up; they get their hooks back on the next Sync.";
-        }
-
-        return OperationResult.Fail(headline, failed.ToDictionary(r => r.RepositoryId, Describe));
+        return OperationResult.Fail(
+            $"{notDone} {NotCleaned(summary)} Fix the problem below and {retry}.{AlreadyCleaned(summary)}",
+            RepositoryErrors(summary));
     }
+
+    /// <summary>Why the detach failed, without what to do about it.</summary>
+    public static string Cause(DetachSummary summary) =>
+        summary.Unavailable is { } unavailable ? WorkerNeeded(unavailable) : NotCleaned(summary) + AlreadyCleaned(summary);
+
+    /// <summary>One line per repository that could not be cleaned.</summary>
+    public static IReadOnlyDictionary<int, string> RepositoryErrors(DetachSummary summary) =>
+        summary.Failed.ToDictionary(r => r.RepositoryId, Describe);
+
+    private static string NotCleaned(DetachSummary summary)
+    {
+        var total = summary.Repositories.Count;
+        return $"GrayMoon could not finish cleaning up {summary.Failed.Count} of {total} {(total == 1 ? "repository" : "repositories")}.";
+    }
+
+    private static string AlreadyCleaned(DetachSummary summary) =>
+        (summary.Repositories.Count - summary.Failed.Count) switch
+        {
+            <= 0 => "",
+            1 => " The other repository is already cleaned up; it gets its hooks back on the next Sync.",
+            var cleaned => $" The other {cleaned} repositories are already cleaned up; they get their hooks back on the next Sync.",
+        };
+
+    /// <summary>
+    /// A removal that stopped at <paramref name="step"/> after the Workspace definition was changed: where the
+    /// repositories are now, and the two ways out.
+    /// </summary>
+    public static string StoppedAfterDefinition(IReadOnlyList<string> names, string step, string reason)
+    {
+        var one = names.Count == 1;
+        var them = one ? "it" : "them";
+        return $"{string.Join(", ", names)} {(one ? "was" : "were")} not removed completely: the step \"{step}\" failed. {Sentence(reason)} "
+            + $"graymoon.json no longer lists {them}, but this Workspace still has {them}. Save again to complete the removal, "
+            + $"or use \"Write Workspace definition to disk\" to add {them} to graymoon.json again.";
+    }
+
+    /// <summary>A removal that stopped because the Worker never answered the write of the Workspace definition.</summary>
+    public static string DefinitionNotKnown(IReadOnlyList<string> names, string? reason) =>
+        $"{string.Join(", ", names)} {(names.Count == 1 ? "is" : "are")} still in this Workspace. "
+        + "GrayMoon does not know whether graymoon.json was changed, because the Worker did not answer. "
+        + $"{Sentence(reason ?? "")} Save again to complete the removal.".TrimStart();
+
+    private static string Sentence(string text) =>
+        text.Trim() is { Length: > 0 } trimmed ? trimmed.TrimEnd('.') + "." : "";
 
     /// <summary>What to tell the user after a successful detach; empty when there is nothing to tell.</summary>
     public static IReadOnlyList<string> SuccessNotes(DetachSummary summary)

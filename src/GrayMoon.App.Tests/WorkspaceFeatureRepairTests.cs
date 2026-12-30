@@ -121,6 +121,33 @@ public sealed class WorkspaceFeatureRepairTests
             s => s.WorkspaceFeatureContextId == featureContextId.Value));
     }
 
+    /// <summary>The Feature is usable without an index, so it is Ready and the reason is a warning.</summary>
+    [Theory]
+    [InlineData(WorkspaceFeatureLifecycleState.NeedsRepair)]
+    [InlineData(WorkspaceFeatureLifecycleState.Ready)]
+    public async Task Repair_ends_Ready_with_a_warning_when_the_definition_of_the_Feature_cannot_be_read(WorkspaceFeatureLifecycleState before)
+    {
+        var manifest = new RecordingManifestService { CodeGraphEnabled = true, CodeGraphConfigResult = new("Not read.", "bad json") };
+        await using var ctx = await SyncStateTestContext.CreateAsync(configureServices: services =>
+        {
+            services.AddScoped<FeatureCodeGraphService>();
+            services.AddScoped<GrayMoon.Application.WorkspaceManifest.IWorkspaceManifestService>(_ => manifest);
+        });
+        var featureContextId = await SeedRemovableFeatureWithTwoReposAsync(ctx);
+        await SetFeatureLifecycleAsync(ctx, featureContextId, before);
+        ctx.WorkerBridge.Respond(WorkerHubMethods.InspectWorktree, new { isRegistered = true, exists = true, isFinished = true });
+
+        await using var scope = ctx.CreateScope();
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureOperations>().RepairFeatureAsync(featureContextId);
+
+        Assert.True(result.Success, result.Error);
+        Assert.Equal("The CodeGraph index was not started: graymoon.json of this Feature could not be read (bad json).", result.Warning);
+        Assert.Equal([featureContextId.Value], manifest.CodeGraphConfigContexts);
+        Assert.DoesNotContain(ctx.WorkerBridge.Calls, c => c.Command is WorkerHubMethods.InitCodeGraph or WorkerHubMethods.WatchCodeGraphInit);
+        var feature = await scope.ServiceProvider.GetRequiredService<AppDbContext>().WorkspaceFeatures.AsNoTracking().SingleAsync(f => f.Name == FeatureName);
+        Assert.Equal((WorkspaceFeatureLifecycleState.Ready, null), (feature.LifecycleState, feature.LastError));
+    }
+
     /// <summary>A recorded Ready is no proof: its folder can have been deleted since.</summary>
     [Fact]
     public async Task Repair_creates_the_deleted_folder_of_a_Ready_repository_again()

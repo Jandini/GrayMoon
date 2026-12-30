@@ -190,8 +190,8 @@ public sealed class WorkspaceIncomingRepositories(
             if (!merged.Success)
                 warnings.Add($"The version files of the Workspace definition were not imported: {merged.Error}");
 
-            // Membership changed: the new folders must be ignored by the Workspace repository. The definition itself
-            // is not written. When everything was added it already matches; when not, a write would drop what is missing.
+            // The new folders must be ignored by the Workspace repository. The definition itself is not written: it
+            // lists them already, and the .gitignore section takes its names from it.
             var gitIgnore = await manifestService.WriteManagedGitIgnoreAsync(workspaceId, cancellationToken);
             if (!gitIgnore.Success)
                 warnings.Add($"Could not update .gitignore in the Workspace repository: {gitIgnore.Error}");
@@ -382,12 +382,7 @@ public sealed class WorkspaceIncomingRepositories(
             : string.Empty;
     }
 
-    private static string Names(IReadOnlyList<string> names)
-    {
-        var listed = string.Join(", ", names.Take(WorkspaceManifestDrift.MaxNamedRepositories));
-        var more = names.Count - WorkspaceManifestDrift.MaxNamedRepositories;
-        return more > 0 ? $"{listed} and {more} more" : listed;
-    }
+    private static string Names(IReadOnlyList<string> names) => WorkspaceManifestDrift.JoinNames(names);
 
     /// <summary>Turns the fetch's repository count into the messages the Repositories page shows. Reports in the caller's order.</summary>
     private sealed class FetchProgress(IProgress<OperationProgress>? progress) : IProgress<int>

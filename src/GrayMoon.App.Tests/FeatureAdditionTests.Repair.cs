@@ -395,6 +395,39 @@ public sealed partial class FeatureAdditionTests
         Assert.Contains("next sync", report.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true, "Repaired 1 repositories. The Feature is ready. Warning: No index.")]
+    [InlineData(false, "Nothing needed repair. Warning: No index.")]
+    public void A_repair_with_a_warning_is_a_partial_receipt_that_asks_for_nothing(bool isRepaired, string message)
+    {
+        var report = FeatureRepairTool.ToReport(
+            new RepairFeatureResult(true, null, [new FeatureRepairRepositoryResult("Core", isRepaired ? FeatureRepositoryOperationOutcome.Succeeded : FeatureRepositoryOperationOutcome.Skipped, null)]) { Warning = "No index." },
+            7, @"C:\f", isCancelled: false);
+
+        Assert.Equal((OperationOutcomeStatus.Partial, "none"), (report.Status, report.Detail!.NextAction));
+        Assert.Equal(message, report.Message.Trim());
+    }
+
+    /// <summary>The warning is told beside what else is not done, and it takes nothing from the next action.</summary>
+    [Theory]
+    [InlineData(true, false, "ask_user")]
+    [InlineData(false, true, "none")]
+    [InlineData(true, true, "ask_user")]
+    public void A_warning_stays_in_the_receipt_beside_a_failed_repository_and_owed_levels(bool isOneFailed, bool isRecomputeOwed, string nextAction)
+    {
+        List<FeatureRepairRepositoryResult> repositories = [new("Core", FeatureRepositoryOperationOutcome.Succeeded, null)];
+        if (isOneFailed)
+            repositories.Add(new("Web", FeatureRepositoryOperationOutcome.Failed, "Why.") { NextAction = FeatureAdditionNextActions.AskUser });
+
+        var report = FeatureRepairTool.ToReport(
+            new RepairFeatureResult(true, null, repositories) { Warning = "No index.", IsRecomputeOwed = isRecomputeOwed }, 7, @"C:\f", isCancelled: false);
+
+        Assert.Equal((OperationOutcomeStatus.Partial, nextAction), (report.Status, report.Detail!.NextAction));
+        Assert.Contains("Warning: No index.", report.Message, StringComparison.Ordinal);
+        Assert.Equal(isOneFailed, report.Message.Contains("1 failed.", StringComparison.Ordinal));
+        Assert.Equal(isRecomputeOwed, report.Message.Contains("next sync", StringComparison.Ordinal));
+    }
+
     /// <summary>Every text that sends an agent to Repair names the tool, because nothing else on its side is called Repair.</summary>
     [Fact]
     public async Task An_addition_that_needs_Repair_first_names_the_tool()

@@ -158,6 +158,9 @@ public sealed class WorkspaceManifestDriftTriggerTests
         public Task<WorkspaceManifest> BuildFromDatabaseAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<GrayMoon.Application.WorkspaceManifest.WorkspaceSharedFilesResult> WriteSharedFilesAsync(int workspaceId, GrayMoon.Application.WorkspaceManifest.WorkspaceDefinitionEdit edit, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<OperationResult> WriteAuthoritativeManifestAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
@@ -202,7 +205,7 @@ public sealed class WorkspaceManifestDriftTriggerTests
         public Task<GrayMoon.Application.OperationResult> RecordAiProviderInUseAsync(int workspaceId, string providerId, string? model, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<OperationResult> WriteCodeGraphConfigAsync(int workspaceId, GrayMoon.Application.Features.WorkspaceFeatureContextId? contextId = null, CancellationToken cancellationToken = default) =>
+        public Task<GrayMoon.Application.WorkspaceManifest.WorkspaceCodeGraphConfigResult> WriteCodeGraphConfigAsync(int workspaceId, GrayMoon.Application.Features.WorkspaceFeatureContextId? contextId = null, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
     }
 }

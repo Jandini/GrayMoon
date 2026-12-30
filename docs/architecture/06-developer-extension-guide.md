@@ -586,8 +586,8 @@ Adapter rules:
 ## 15C. CodeGraph rules
 
 - **`SyncDefinitionToDiskAsync` maintains `codegraph.json` only for the shared switch in `graymoon.json`, never for this computer's override** (`"codegraph"` in `graymoon.local.json`). The managed `.gitignore` section does not depend on either switch: it always lists `/.codegraph/`.
-- **An index build for a Feature does write `codegraph.json`, in the Workspace root and in the Feature root, without looking at the shared switch** (`FeatureCodeGraphService.InitializeAsync`): Create Feature when an index was asked for, whatever the switch; Repair Feature when the effective switch is on, which this computer's override can do. Whether the write in the Workspace root is wanted is open (`docs/todo/defects/codegraph-index-build-writes-config-in-main-checkout.md`).
-- **Every CodeGraph failure is logged only and never fails the Feature operation.** This is a deliberate exception to "Failures, cancellation and waiting" rule 1 in `AGENTS.md` (an outcome is always reported): the index is an optional tool, and a Feature must be created, repaired and removed the same way without it. The log entry is still required.
+- **An index build for a Feature does write `codegraph.json`, in the Feature root only, before the index starts and without looking at the shared switch** (`FeatureCodeGraphService.InitializeAsync`): Create Feature when an index was asked for, whatever the switch; Repair Feature when the effective switch is on, which this computer's override can do. The main checkout is never written: a Feature does not change it.
+- **Every CodeGraph failure is logged only and never fails the Feature operation.** This is a deliberate exception to "Failures, cancellation and waiting" rule 1 in `AGENTS.md` (an outcome is always reported): the index is an optional tool, and a Feature must be created, repaired and removed the same way without it. The log entry is still required. One failure is also told to the person: when `graymoon.json` of the Feature is there and cannot be read, nothing says which repositories belong into the index, so none is started. The Feature stays Ready, and the reason is `CreateFeatureResult.Warning` or `RepairFeatureResult.Warning` (the message corner after Create, the Feature Status dialog after Repair, a `partial` receipt of `gm_feature_create` and `gm_feature_repair`).
 - **A process id from a `.codegraph` pid file is killed only while it is still a `node` process that started before the pid file was written.** Otherwise the id was reused by another program.
 - **`HostPrerequisiteIds.CodeGraph` is never required by a Workspace profile.**
 
@@ -776,13 +776,16 @@ A Workspace has three persisted settings (`Type`, `VersioningMode`, `CiProvider`
 
 | Section | Owner | Meaning for new code |
 |---|---|---|
-| `workspace.profile`, `connectors`, `repositories`, `versionFiles` | DB | Rebuilt from the database by `BuildFromDatabaseAsync` on every authoritative write, except `versionFiles`: an existing file keeps them, and only the Versions page writes them (`WriteVersionFilesAsync`, after `CheckVersionFilesAsync`). Drift compares repositories, connectors and profile only. The Workspace name is the local folder and is never written; a leftover `workspace.name` is ignored and omitted on the next rewrite. |
-| `codegraph`, `ai`, repository `tag`/`commit` pins | File | No DB copy; `WriteAuthoritativeManifestAsync` copies them from the existing file; drift ignores them. |
+| The list of `repositories`, and the entries and connectors of pending repositories (listed here, not in this Workspace) | File | Changes only by a `WorkspaceDefinitionEdit`. A pending entry is never rebuilt; the one value a write can add is its old read only state when the default changes. |
+| `workspace.profile`, `workspace.reference`, the values of a Source (name, connector, read only state), `versionFiles` | DB | Taken from the database (`BuildFromDatabaseAsync`) on every write, except `versionFiles`: an existing file keeps them, and only the Versions page writes them (`WriteVersionFilesAsync`, after `CheckVersionFilesAsync`). Drift compares repositories, connectors, profile and read only state only. The Workspace name is the local folder and is never written; a leftover `workspace.name` is ignored and omitted on the next rewrite. |
+| `codegraph`, `ai`, repository `tag`/`commit` pins | File | No DB copy; `WorkspaceDefinitionMerge.Merge` keeps them from the existing file; drift ignores them. |
 
 Rules:
 
 - A new DB-owned section must be produced by `BuildFromDatabaseAsync`, imported on Restore / Sync, and decide whether it takes part in drift.
-- A new file-owned section must be copied forward in `WriteAuthoritativeManifestAsync`, or the next write deletes it.
+- A new file-owned section must be copied forward in `WorkspaceDefinitionMerge.Merge`, or the next write deletes it.
+- Write the three shared files together with `WriteSharedFilesAsync`. Pass `WorkspaceDefinitionEdit.None` unless a person added or removed a repository; `AddAllUnlisted` belongs to write-back and Enable only. The names in `.gitignore` and `codegraph.json` come from the definition of the same checkout, never from the database when that definition exists.
+- A definition that is there and cannot be read stops the write of all three files. Never use the database in its place.
 - Never write anything local: the Workspace name, database ids, paths, credentials, the pinned AI provider (`Workspaces.PinnedAiProviderId` is per machine).
 - Keep the schema at `version` 1 for optional additive sections; a reader rejects a newer version. Strict parse errors are user-visible, so keep new sections lenient where safe (unknown AI providers are kept and reported, not rejected).
 - GrayMoon never commits the definition; written files appear in Git Changes.

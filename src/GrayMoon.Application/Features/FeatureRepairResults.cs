@@ -55,6 +55,9 @@ public sealed record RepairFeatureResult(
     /// <summary>The dependency levels and counts of the Feature are behind. The next sync of the Feature writes them.</summary>
     public bool IsRecomputeOwed { get; init; }
 
+    /// <summary>With <see cref="Success"/>: the Feature is ready, and a step that follows its repair failed. For the person to read.</summary>
+    public string? Warning { get; init; }
+
     /// <param name="refusal">One of <see cref="FeatureAdditionRefusals"/>.</param>
     public static RepairFeatureResult Refused(string refusal, string error) => new(false, error, []) { Refusal = refusal };
 }

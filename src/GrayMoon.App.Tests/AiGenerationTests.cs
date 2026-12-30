@@ -33,7 +33,7 @@ public sealed class AiGenerationTests
         var service = fixture.CreateService();
         var ai = new WorkspaceManifestAi([new("claude", "sonnet"), new("codex"), new("future-tool", "x1")]);
         var definition = Definition(await service.BuildFromDatabaseAsync(workspace.WorkspaceId) with { Ai = ai });
-        fixture.Bridge.RespondWithFile(definition);
+        fixture.Bridge.RespondWithFile(ScriptedWorkerBridge.WithOtherProfile(definition));
 
         var result = await service.WriteAuthoritativeManifestAsync(workspace.WorkspaceId);
 

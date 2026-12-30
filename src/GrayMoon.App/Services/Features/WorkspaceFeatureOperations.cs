@@ -463,6 +463,7 @@ public sealed partial class WorkspaceFeatureOperations(
             : result;
         // Set once the version stage has taken over: it then releases the hold on the Checkout syncs, not this method.
         var versionStageStarted = false;
+        string? indexWarning = null;
         try
         {
             // The Worker keeps the Checkout sync of each new worktree back while worktrees are created and released
@@ -582,12 +583,13 @@ public sealed partial class WorkspaceFeatureOperations(
             if (selectAsWorkspaceContext)
                 await selectedContextService.SetSelectedAsync(workspaceId, contextId, cancellationToken);
             if (createCodeGraphIndex)
-                await InitializeCodeGraphAsync(workspaceId, contextId, progress, cancellationToken, honorDefinitionSwitch: false);
+                indexWarning = await InitializeCodeGraphAsync(workspaceId, contextId, progress, cancellationToken, honorDefinitionSwitch: false);
             await WriteMcpContextFilesAsync(workspaceId, cancellationToken);
             progress?.Report(new OperationProgress($"Feature '{name}' is ready."));
             return WithRepositories(new CreateFeatureResult
             {
                 Success = true,
+                Warning = indexWarning,
                 ContextId = contextId,
                 WorkspaceFeatureId = feature.WorkspaceFeatureId
             });
@@ -597,8 +599,9 @@ public sealed partial class WorkspaceFeatureOperations(
             logger.LogWarning(ex, "Feature Create failed after the Feature was saved. WorkspaceId={WorkspaceId} FeatureName={FeatureName}", workspaceId, name);
             var error = DescribeOperationFailure(ex, "Create feature");
             return isScoped
-                ? WithRepositories(await TakeBackCreationAsync(contextId, feature.WorkspaceFeatureId, error))
-                : await FailCreatedFeatureAsync(feature.WorkspaceFeatureId, contextId, error);
+                ? WithRepositories(await TakeBackCreationAsync(contextId, feature.WorkspaceFeatureId, error, indexWarning))
+                : await FailCreatedFeatureAsync(
+                    feature.WorkspaceFeatureId, contextId, indexWarning is null ? error : $"{error.Trim().TrimEnd('.')}. {indexWarning}");
         }
         finally
         {
@@ -1009,9 +1012,10 @@ public sealed partial class WorkspaceFeatureOperations(
     /// switch. Create passes <paramref name="honorDefinitionSwitch"/> false when an index was asked for (the dialog's
     /// checkbox, or the default rule for a Create nobody chose for).
     /// Optional: never throws, never fails the operation; the Feature is already Ready, so not even an Abort here may
-    /// turn it into a failure.
+    /// turn it into a failure. Returns the warning for the person when the definition of the Feature cannot be read; any
+    /// other failure is only logged.
     /// </summary>
-    private async Task InitializeCodeGraphAsync(
+    private async Task<string?> InitializeCodeGraphAsync(
         int workspaceId,
         WorkspaceFeatureContextId featureContextId,
         IProgress<OperationProgress>? progress,
@@ -1019,16 +1023,18 @@ public sealed partial class WorkspaceFeatureOperations(
         bool honorDefinitionSwitch = true)
     {
         if (codeGraph is null)
-            return;
+            return null;
 
         try
         {
-            await codeGraph.InitializeAsync(
+            var start = await codeGraph.InitializeAsync(
                 workspaceId, featureContextId, progress, cancellationToken, honorDefinitionSwitch);
+            return start.Outcome == FeatureCodeGraphService.DefinitionUnreadable ? start.Message : null;
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "CodeGraph init failed. WorkspaceId={WorkspaceId} ContextId={ContextId}", workspaceId, featureContextId.Value);
+            return null;
         }
     }
 
@@ -1529,7 +1535,7 @@ public sealed partial class WorkspaceFeatureOperations(
                     var result = RefuseRepair(current, isCreationRunning: false)
                         ?? await RepairFeatureCoreAsync(featureContextId, current, overlayProgress, linked.Token);
                     tcs.TrySetResult(result);
-                    if (result.Success && watchCodeGraphBuild)
+                    if (result is { Success: true, Warning: null } && watchCodeGraphBuild)
                         await WatchCodeGraphAsync(op, info.WorkspaceId, featureContextId, overlayProgress, linked.Token);
                 }
                 catch (Exception ex)
@@ -1560,7 +1566,8 @@ public sealed partial class WorkspaceFeatureOperations(
             await operation.WhenCompleted;
             logger.FeatureOperationFinished(
                 "Repair", info.WorkspaceId, info.WorkspaceFeatureId, featureContextId.Value, info.FeatureName, startedAt,
-                repaired.Success ? "Succeeded" : "Failed", repaired.Error);
+                repaired.Success ? repaired.Warning is null ? "Succeeded" : "SucceededWithWarning" : "Failed",
+                repaired.Error ?? repaired.Warning);
             return repaired;
         }
         catch (OperationCanceledException)
@@ -1894,9 +1901,9 @@ public sealed partial class WorkspaceFeatureOperations(
         feature.LastError = null;
         feature.UpdatedAt = DateTime.UtcNow;
         await finalizeDb.SaveChangesAsync(cancellationToken);
-        await InitializeCodeGraphAsync(info.WorkspaceId, featureContextId, progress, cancellationToken);
+        var warning = await InitializeCodeGraphAsync(info.WorkspaceId, featureContextId, progress, cancellationToken);
         await WriteMcpContextFilesAsync(info.WorkspaceId, cancellationToken);
-        return Finish(null, isReady: true);
+        return Finish(null, isReady: true) with { Warning = warning };
     }
 
     private async Task<RollbackFeatureResult?> CollectDirtyReposForRollbackAsync(

@@ -49,6 +49,7 @@
     [Inject] private IWorkspaceSelectedFeatureContextService SelectedContextService { get; set; } = default!;
     [Inject] private NavigationManager Navigation { get; set; } = default!;
     [Inject] private IToastService ToastService { get; set; } = default!;
+    [Inject] private MessageCornerService Corner { get; set; } = default!;
     [Inject] private ILogger<WorkspaceContextBar> Logger { get; set; } = default!;
 
     private WorkspaceSettingsHost? _settingsHost;
@@ -124,6 +125,9 @@
         }
 
         ToastService.Show("Feature created.");
+        // A toast goes away by itself; what the person has to act on stays until it is closed.
+        if (result.Warning is not null)
+            Corner.Post(new CornerResult($"feature-created-{created.Value}", MessageSeverity.Warning, "Feature created with a warning.", result.Warning, [], DateTime.UtcNow));
     }
 
     private Task CloseFeatureStatusAsync()

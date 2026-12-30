@@ -166,6 +166,21 @@ public sealed class ContextBarChoiceTests
         Assert.EndsWith("?context=9", bar.Address.Uri);
     }
 
+    /// <summary>The toast goes away by itself. What the person has to know stays in the corner until it is closed.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("No index.")]
+    public async Task The_warning_of_a_created_Feature_stays_in_the_message_corner(string? warning)
+    {
+        var bar = new Bar(Special);
+
+        await bar.CallAsync("OnFeatureCreatedAsync", new CreateFeatureResult { Success = true, ContextId = A, Warning = warning });
+
+        Assert.Equal([A], bar.Taken);
+        Assert.Equal("Feature created.", Assert.Single(bar.Toasts.Toasts).Message);
+        Assert.Equal(warning is null ? [] : [(MessageSeverity.Warning, warning)], bar.Corner.Results.Select(r => (r.Severity, r.Text!)));
+    }
+
     private sealed class Bar
     {
         private const BindingFlags All = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -183,6 +198,7 @@ public sealed class ContextBarChoiceTests
             Set("SelectedContextService", _store.Service);
             Set("Navigation", Address);
             Set("ToastService", Toasts);
+            Set("Corner", Corner);
             Set("Logger", NullLogger<WorkspaceContextBar>.Instance);
             Set("WorkspaceId", 1);
             Set("SelectedContextId", shown);
@@ -204,6 +220,8 @@ public sealed class ContextBarChoiceTests
         public TaskCompletionSource HoldStoreOf(WorkspaceFeatureContextId id) => _held[id] = new();
 
         public ToastService Toasts { get; } = new();
+
+        public MessageCornerService Corner { get; } = new();
 
         public Task ClickInTheMenuAsync(WorkspaceFeatureContextId id) => MenuAsync("SelectAsync", Info(id));
 
