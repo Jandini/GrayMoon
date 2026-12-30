@@ -34,10 +34,20 @@
     cursor: grabbing;
 }
 
-.branch-activity__stage:focus-visible,
 .branch-activity-outline__rows:focus-visible {
-    outline: 2px solid var(--focus-ring-outer);
-    outline-offset: -2px;
+    outline: 1px solid var(--focus-ring-outer);
+    outline-offset: -1px;
+    border-radius: 0.375rem; /* as the frame of the map */
+}
+
+/* The canvas covers an outline of the map, except for a part of a pixel at the right edge. So the frame around the map gets brighter. */
+.branch-activity__stage:focus-visible {
+    outline: none;
+}
+
+/* Over the border of .git-changes-splitter (git-changes.css): this selector is stronger, in any order. */
+.branch-activity__body:has(> .branch-activity__stage:focus-visible) {
+    border-color: var(--focus-ring-outer);
 }
 
 .branch-activity__canvas {
@@ -75,6 +85,7 @@
     border-radius: 0.25rem;
     background: var(--bg-secondary);
     cursor: pointer;
+    transition: opacity 0.2s linear;
 }
 
 .branch-activity__minimap[hidden],
@@ -103,6 +114,21 @@
     max-height: calc(100% - 8.5rem); /* the minimap, and a gap above and below both */
     gap: 0.25rem;
     cursor: default;
+    transition: opacity 0.2s linear;
+}
+
+/* The host writes the marks (activity-fade.js). Faded: not seen and not pressed, but the buttons stay in the tab order. The lone full page button has no data-activity and never fades. */
+.branch-activity__stage[data-activity-tools-faded] > .branch-activity__tools[data-activity="tools"],
+.branch-activity__stage[data-activity-preview-faded] > .branch-activity__minimap {
+    opacity: 0;
+    pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .branch-activity__minimap,
+    .branch-activity__tools {
+        transition: none;
+    }
 }
 
 .branch-activity__state {
@@ -247,15 +273,15 @@
     pointer-events: none;
 }
 
-/* Wider than the longest speed (3.5ch), so that nothing beside it moves. */
+/* As wide as the widest speed (2ch), so that the chosen speed moves nothing beside it. */
 .branch-activity-menu__value {
-    min-width: calc(5ch + 1rem + 2px); /* with the padding and the border of .btn-sm */
+    min-width: calc(2ch + 1rem + 2px); /* with the padding and the border of .btn-sm */
 }
 
-/* As wide as its entries, and never narrower than the button. Over the 10rem of Bootstrap's .dropdown-menu. */
+/* As wide as its entries, also when that is narrower than the button. Over the 10rem of Bootstrap's .dropdown-menu. */
 .branch-activity-menu__button ~ .dropdown-menu {
     width: max-content;
-    min-width: 100%;
+    min-width: 0;
 }
 
 .branch-activity-details__summary {

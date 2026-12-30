@@ -82,9 +82,9 @@ public sealed class BranchActivityViewTests
         Read<BranchActivityLastSeen>("(host.goLive(), 1) && { repositoryId: 1, sha: 'a', time: 1 }");
     }
 
-    /// <summary>It is one of the buttons of the map: the last, and in nothing but its icon and words another one than its neighbor.</summary>
+    /// <summary>It is one of the buttons of the map: the one before the last, and in nothing but its icon and words another one than its neighbor.</summary>
     [Fact]
-    public async Task The_speaker_is_the_last_button_of_the_map_and_looks_like_the_one_beside_it()
+    public async Task The_speaker_is_before_the_button_of_the_panel_which_is_the_last_and_looks_like_it()
     {
         var (fixture, _) = await StartAsync();
         await using var _f = fixture;
@@ -93,11 +93,58 @@ public sealed class BranchActivityViewTests
         {
             var tools = ToolsOf(await fixture.ReportAsync(Open with { IsSoundOn = isOn, IsInspectorOpen = isOn, SoundProblem = isOn ? "" : "Not said while it is off." }));
             var last = Regex.Matches(tools, "<button[\\s\\S]*?</button>").Select(b => b.Value).TakeLast(2).ToList();
-            Assert.Equal(["Details and outline", "Sound"], last.Select(b => Regex.Match(b, "aria-label=\"([^\"]*)\"").Groups[1].Value));
-            Assert.Contains($"title=\"Sound (M)\" aria-label=\"Sound\" aria-pressed=\"{(isOn ? "true" : "false")}\"", last[1], StringComparison.Ordinal);
-            Assert.Contains($"<i class=\"bi {(isOn ? "bi-volume-up" : "bi-volume-mute")}\" aria-hidden=\"true\"></i>", last[1], StringComparison.Ordinal);
-            Assert.Equal(last[0].Replace("title=\"Details and outline\"", "title=\"Sound (M)\"", StringComparison.Ordinal).Replace("Details and outline", "Sound", StringComparison.Ordinal).Replace("bi-layout-sidebar", isOn ? "bi-volume-up" : "bi-volume-mute", StringComparison.Ordinal), last[1]);
+            Assert.Equal(["Sound", "Details and outline"], last.Select(b => Regex.Match(b, "aria-label=\"([^\"]*)\"").Groups[1].Value));
+            Assert.Contains($"title=\"Sound (M)\" aria-label=\"Sound\" aria-pressed=\"{(isOn ? "true" : "false")}\"", last[0], StringComparison.Ordinal);
+            Assert.Contains($"<i class=\"bi {(isOn ? "bi-volume-up" : "bi-volume-mute")}\" aria-hidden=\"true\"></i>", last[0], StringComparison.Ordinal);
+            Assert.Equal(last[1].Replace("title=\"Details and outline\"", "title=\"Sound (M)\"", StringComparison.Ordinal).Replace("Details and outline", "Sound", StringComparison.Ordinal).Replace("bi-layout-sidebar", isOn ? "bi-volume-up" : "bi-volume-mute", StringComparison.Ordinal), last[0]);
         }
+    }
+
+    /// <summary>What a screen reader says of the map: the keys, and that its buttons are not always in sight.</summary>
+    [Fact]
+    public async Task The_map_is_described_with_what_space_does_and_when_its_tools_appear()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        var html = await fixture.ReportAsync(Open);
+
+        var id = Regex.Match(html, "data-activity=\"stage\"[^>]*aria-describedby=\"([^\"]+)\"").Groups[1].Value;
+        var help = Regex.Match(html, $"<span id=\"{id}\" class=\"visually-hidden\">([^<]*)</span>").Groups[1].Value;
+        Assert.Contains("Space plays or pauses, ", help, StringComparison.Ordinal);
+        Assert.Contains(" The map tools appear with the keyboard focus.", help, StringComparison.Ordinal);
+        Assert.DoesNotContain("plays or stops", help, StringComparison.Ordinal);
+    }
+
+    /// <summary>Only the tools of the map fade (<c>branch-activity.css</c>). While there is no map, the button of the full page is alone, and it stays.</summary>
+    [Fact]
+    public async Task The_full_page_button_that_is_alone_is_not_marked_as_the_tools_of_the_map()
+    {
+        var (fixture, _) = await StartAsync(more: new() { [nameof(BranchActivityView.IsExpanded)] = true });
+        await using var _f = fixture;
+
+        foreach (var phase in new[] { BranchActivityPhase.Loading, BranchActivityPhase.Failed })
+        {
+            var alone = ToolsOf(await fixture.ReportAsync(new BranchActivityReport { Phase = phase }));
+            Assert.StartsWith("<div class=\"branch-activity__tools\">", alone, StringComparison.Ordinal);
+            Assert.Equal("Show the page header", Assert.Single(Regex.Matches(alone, "<button[^>]*aria-label=\"([^\"]*)\"")).Groups[1].Value);
+        }
+
+        Assert.Matches("^<div class=\"branch-activity__tools\"[^>]* data-activity=\"tools\">", ToolsOf(await fixture.ReportAsync(Open)));
+    }
+
+    /// <summary>The script marks the stage when something over the map is faded. The page writes the same stage for every report, so no render takes a mark away or adds one.</summary>
+    [Fact]
+    public async Task No_report_changes_an_attribute_of_the_stage()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+
+        var stages = new List<string>();
+        foreach (var report in new[] { new BranchActivityReport { Phase = BranchActivityPhase.Loading }, Open with { IsFollowing = false, IsInspectorOpen = false }, Open with { IsFollowing = true, IsSoundOn = true, IsInspectorOpen = true, ShowsCommit = true, ShowsAllDependencies = true }, new BranchActivityReport { Phase = BranchActivityPhase.Gone } })
+            stages.Add(Assert.Single(Regex.Matches(await fixture.ReportAsync(report), "<div [^>]*data-activity=\"stage\"[^>]*>")).Value);
+
+        Assert.Single(stages.Distinct());
+        Assert.DoesNotContain("faded", stages[0], StringComparison.Ordinal);
     }
 
     private static string ToolsOf(string html) => Regex.Match(html, "<div class=\"branch-activity__tools\"[\\s\\S]*?</div>").Value;
@@ -576,13 +623,18 @@ public sealed class BranchActivityViewTests
         await fixture.ReportAsync(Open with { IsFollowing = true });
         fixture.Browser.Forget();
 
-        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Stop", "Next commit", "Previous commit", "First commit", "Last commit", "Replay", "Details and outline" })
+        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Next commit", "Previous commit", "First commit", "Last commit", "Replay", "Details and outline" })
             await fixture.Page.ClickLabelledAsync(label);
         await fixture.Page.ClickWhereAsync(a => (a.GetValueOrDefault("aria-label") as string)?.StartsWith("Speed ", StringComparison.Ordinal) == true);
         await fixture.Page.ClickAsync("4x");
 
-        Assert.Equal(["zoom(1)", "zoom(-1)", "fit()", "setFollowing(false)", "setShowsCommit(true)", "setAllDependencies(true)", "resetLayout()", "play()", "pause()", "next()", "previous()", "first()", "last()", "replay()", "setInspectorOpen(false)", "setSpeed(4)"],
+        Assert.Equal(["zoom(1)", "zoom(-1)", "fit()", "setFollowing(false)", "setShowsCommit(true)", "setAllDependencies(true)", "resetLayout()", "play()", "next()", "previous()", "first()", "last()", "replay()", "setInspectorOpen(false)", "setSpeed(4)"],
             fixture.Browser.Commands.Where(c => !c.StartsWith("files(", StringComparison.Ordinal)));
+
+        await fixture.ReportAsync(Open with { Playback = Open.Playback with { State = BranchActivityPlaybackState.Playing, IsPlaying = true } });
+        fixture.Browser.Forget();
+        await fixture.Page.ClickLabelledAsync("Pause");
+        Assert.Equal(["pause()"], fixture.Browser.Commands.Where(c => !c.StartsWith("files(", StringComparison.Ordinal)));
     }
 
     /// <summary>What the map shows is chosen on the map. Its title says what is on and what a press does.</summary>
@@ -594,7 +646,7 @@ public sealed class BranchActivityViewTests
         static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"This commit\"[^>]*>\\s*<i class=\"bi bi-layers-half\"[^>]*></i>").Value;
 
         var off = await fixture.ReportAsync(Open);
-        Assert.Equal(["Give the map the whole page", "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Details and outline", "Sound"],
+        Assert.Equal(["Give the map the whole page", "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Sound", "Details and outline"],
             Regex.Matches(ToolsOf(off), "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
         Assert.Contains("aria-pressed=\"false\"", Button(off), StringComparison.Ordinal);
         Assert.DoesNotContain(" active", Button(off), StringComparison.Ordinal);

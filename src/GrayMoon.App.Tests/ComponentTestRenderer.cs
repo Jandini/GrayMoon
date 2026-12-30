@@ -71,6 +71,16 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
     public Task ClickLabelledAsync(string label) =>
         DispatchAsync("onclick", (name, attributes, _) => name == "button" && attributes.GetValueOrDefault("aria-label") as string == label, new MouseEventArgs());
 
+    /// <summary>
+    /// The press on the button as the browser shows it now, for later. As in a circuit, it is taken after another render only until the browser has shown
+    /// that one: see <see cref="BrowserShows"/>.
+    /// </summary>
+    public Func<Task> KeptClickLabelled(string label)
+    {
+        var handler = FindHandler("onclick", (name, attributes, _) => name == "button" && attributes.GetValueOrDefault("aria-label") as string == label);
+        return () => Dispatcher.InvokeAsync(() => DispatchEventAsync(handler, null, new MouseEventArgs()));
+    }
+
     /// <summary>Clicks the one button whose attributes match.</summary>
     public Task ClickWhereAsync(Func<IReadOnlyDictionary<string, object?>, bool> select) =>
         DispatchAsync("onclick", (name, attributes, _) => name == "button" && select(attributes), new MouseEventArgs());
@@ -153,8 +163,11 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
     {
         if (OnDrawn is { } drawn && _root is { } root)
             drawn(System.Net.WebUtility.HtmlDecode(root.ToHtmlString()));
-        return Task.CompletedTask;
+        return BrowserShows;
     }
+
+    /// <summary>Ends when the browser has shown the renders from now on. Until then an event of what was there before still arrives.</summary>
+    public Task BrowserShows { get; set; } = Task.CompletedTask;
 
     /// <summary>Hears the page after every render, so a test sees what is there only for a moment too.</summary>
     public Action<string>? OnDrawn { get; set; }

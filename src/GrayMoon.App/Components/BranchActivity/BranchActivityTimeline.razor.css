@@ -6,8 +6,8 @@
     gap: 0.5rem;
 }
 
-/* The icons are 2px wider than those of the font: as wide as the button beside them. Over the padding of Bootstrap's .btn-sm. */
-.branch-activity-timeline__row > .btn-group:first-child > .btn {
+/* The drawn icons are 2px wider than those of the font: as wide as Replay, whose icon is one of the font. Over the padding of Bootstrap's .btn-sm. */
+.branch-activity-timeline__row > .btn-group:first-child > .btn:not(.branch-activity-timeline__replay) {
     padding-inline: 0.4375rem;
 }
 

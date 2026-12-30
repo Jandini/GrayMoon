@@ -1,15 +1,17 @@
 namespace GrayMoon.App.Tests.BranchActivity;
 
-/// <summary>Which step is shown when (<c>activity-playback.js</c>). Every time is one of the test: nothing here waits.</summary>
+/// <summary>
+/// Which step is shown when (<c>activity-playback.js</c>). Every time is one of the test: nothing here waits. Where the times of a test depend on the pace, it plays at 2x,
+/// where a commit has about 0.6 s.
+/// </summary>
 public sealed class ActivityPlaybackScriptTests
 {
     private static ActivityScripts Playing(string data, string how = "{ firstVisit: true }", string options = "{}") =>
-        PlaybackScripts.Create().Run($"var model = {data}, p = P.create({options}); P.open(p, model, {how});");
+        PlaybackScripts.Create().Run($"var model = {data}, p = P.create(Object.assign({{ speed: 2 }}, {options})); P.open(p, model, {how});");
 
     // The schedule.
 
     [Theory]
-    [InlineData(0.5)]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(4)]
@@ -35,8 +37,8 @@ public sealed class ActivityPlaybackScriptTests
                 { at: 0, files: ['M a'] }, { at: 60, files: ['M a'] }, { at: 660, files: ['M a'] }, { at: 660 + 1200, files: ['M a', 'A b'] },
                 { at: 100000000, files: ['M a', 'M b', 'D b'] }, { at: 100000001, files: gmRange(0, 3000).map(function (i) { return 'A n/' + i; }) }])], [0, 0, 1, 2, 3, 4]);
             var s = P.createSchedule(model, false);
-            function look(significance) { return 420 + 170 * Math.log2(1 + significance); }
-            var looks = [look(1), look(1) * 0.55, look(1), look(4), look(5), 2200], quiet = [600, 0, 160, 320, 900, 0], worst = 0, at = 0;
+            function look(significance) { return 840 + 340 * Math.log2(1 + significance); }
+            var looks = [look(1), look(1) * 0.55, look(1), look(4), look(5), 4400], quiet = [1200, 0, 320, 640, 1800, 0], worst = 0, at = 0;
             for (var i = 0; i < 6; i++) { at += quiet[i]; worst = Math.max(worst, Math.abs(s.start[i] - at)); at += looks[i]; worst = Math.max(worst, Math.abs(s.end[i] - at)); }
             """);
 
@@ -55,14 +57,14 @@ public sealed class ActivityPlaybackScriptTests
         Assert.Equal(1, scripts.Get<double[]>("pace(200)")[0]);
         Assert.Equal(0.5, scripts.Get<double[]>("pace(400)")[0]);
         Assert.Equal(0.3, scripts.Get<double[]>("pace(900)")[0]);
-        Assert.InRange(scripts.Get<double[]>("pace(900)")[1], 100, 500);
+        Assert.InRange(scripts.Get<double[]>("pace(900)")[1], 200, 1000);
     }
 
     [Fact]
     public void The_same_input_gives_the_same_run_and_the_frame_rate_moves_no_step()
     {
         var scripts = PlaybackScripts.Create().Run("""
-            function run(frame) { var p = P.create({}); P.open(p, gmLoaded([gmStory(gmEven(30))]), { firstVisit: true }); return gmPlay(p, 0, frame, 100000); }
+            function run(frame) { var p = P.create({ speed: 2 }); P.open(p, gmLoaded([gmStory(gmEven(30))]), { firstVisit: true }); return gmPlay(p, 0, frame, 100000); }
             var a = run(10), b = run(10), slow = run(50), worst = 0;
             a.log.forEach(function (l, i) { worst = Math.max(worst, Math.abs(l[0] - slow.log[i][0])); });
             """);
@@ -78,7 +80,50 @@ public sealed class ActivityPlaybackScriptTests
         var scripts = Playing("gmLoaded([gmStory(gmEven(50))])").Run("P.advance(p, 0); P.advance(p, 100); var late = P.advance(p, 3600000);");
 
         Assert.Equal(0, scripts.Number("late.position"));
-        Assert.Equal(350, scripts.Number("p.clock"));
+        Assert.Equal(700, scripts.Number("p.clock")); // 350 ms at 2x
+    }
+
+    /// <summary>
+    /// The start and the end of every step before the four speeds became one step slower (CTL-2). In the time of the story each is twice as late now, so 2x plays to the frame as 1x did.
+    /// First every rule of the schedule once: a flow, two pauses, the longest pause and the longest look. Then the first, second, middle and last commit of 400 that are twenty minutes
+    /// apart, at half the time.
+    /// </summary>
+    [Theory]
+    [InlineData("every", false, new[] { 600, 1190, 1190, 1514.5, 1674.5, 2264.5, 2584.5, 3399.227776, 4299.227776, 5158.671401, 5158.671401, 7358.671401 })]
+    [InlineData("every", true, new[] { 600, 1400, 1400, 2200, 2360, 3160, 3480, 4294.727776, 5194.727776, 6054.171401, 6054.171401, 8254.171401 })]
+    [InlineData("long", false, new[] { 600, 980, 1140, 1435, 91230, 91525, 182230, 182525d })]
+    [InlineData("long", true, new[] { 600, 1400, 1560, 2360, 191640, 192440, 383640, 384440d })]
+    public void Every_start_and_every_end_is_twice_what_it_was(string story, bool stepByStep, double[] before)
+    {
+        var scripts = PlaybackScripts.Create().Run($$"""
+            var every = [[gmStory([
+                { at: 0, files: ['M a'] }, { at: 60, files: ['M a'] }, { at: 660, files: ['M a'] }, { at: 1860, files: ['M a', 'A b'] },
+                { at: 100000000, files: ['M a', 'M b', 'D b'] }, { at: 100000001, files: gmRange(0, 3000).map(function (i) { return 'A n/' + i; }) }])], [0, 0, 1, 2, 3, 4]];
+            var long = [[gmStory(gmRange(0, 400).map(function (i) { return { at: i * 1200 }; }))]], shown = { every: [0, 1, 2, 3, 4, 5], long: [0, 1, 199, 399] }.{{story}};
+            var s = P.createSchedule(gmLoaded.apply(null, {{story}}), {{(stepByStep ? "true" : "false")}}), now = [];
+            shown.forEach(function (i) { now.push(s.start[i], s.end[i]); });
+            """);
+
+        Assert.All(scripts.Get<double[]>("now").Zip(before, (now, was) => (now, was)), t => Assert.Equal(2 * t.was, t.now, 5));
+        Assert.Equal(before.Length, scripts.Number("now.length"));
+    }
+
+    /// <summary>When each commit came at half the speed number before, to the millisecond, and when the last one had its time: the way to new commits, and the story of a new map.</summary>
+    [Theory]
+    [InlineData("gmEven(6)", "{ position: 3, live: true }", 1, new[] { 1180, 2360, 3540 }, 4720)]
+    [InlineData("gmEven(6)", "{ position: 3, live: true }", 2, new[] { 590, 1180, 1770 }, 2360)]
+    [InlineData("gmEven(6)", "{ position: 3, live: true }", 4, new[] { 295, 590, 885 }, 1180)]
+    [InlineData("gmEven(6)", "{ position: 3, live: true }", 8, new[] { 148, 295, 443 }, 590)]
+    [InlineData("gmEven(4)", "{ firstVisit: true }", 1, new[] { 1200, 2720, 3900, 5080 }, 6260)]
+    [InlineData("gmEven(4)", "{ firstVisit: true }", 2, new[] { 600, 1360, 1950, 2540 }, 3130)]
+    [InlineData("gmEven(4)", "{ firstVisit: true }", 4, new[] { 300, 680, 975, 1270 }, 1565)]
+    [InlineData("gmEven(4)", "{ firstVisit: true }", 8, new[] { 150, 340, 488, 635 }, 783)]
+    public void The_way_to_new_commits_and_the_first_story_have_the_pace_of_the_speed(string commits, string how, int speed, int[] times, int end)
+    {
+        var scripts = PlaybackScripts.Create().Run($"var p = P.create({{ speed: {speed} }}); P.open(p, gmLoaded([gmStory({commits})]), {how}); var run = gmPlay(p, 0, 1, 60000);");
+
+        Assert.Equal(times, scripts.Get<int[]>("run.log.map(function (l) { return l[0]; })"));
+        Assert.Equal(end, scripts.Number("run.end"));
     }
 
     // Commands.
@@ -137,7 +182,8 @@ public sealed class ActivityPlaybackScriptTests
         Assert.Equal("Playing 0", scripts.Text("(P.replay(p), gmState(p))"));
         Assert.Equal([0, 1, 2, 3, 4], scripts.Get<int[]>("gmPlay(p, 0, 16, 60000).steps"));
         Assert.False(scripts.Is("P.setSpeed(p, 1000) || P.setSpeed(p, 0) || P.setSpeed(p, NaN)"));
-        Assert.Equal(1, scripts.Number("p.speed"));
+        Assert.Equal(2, scripts.Number("p.speed"));
+        Assert.Equal(1, scripts.Number("P.create({}).speed")); // where nobody chose one
     }
 
     // Dragging.
@@ -179,7 +225,7 @@ public sealed class ActivityPlaybackScriptTests
         // The same playback with and without the drag. The camera is taken back only when it was taken away.
         var scripts = PlaybackScripts.Create().Run(Snapshot).Run($$"""
             function run(drag) {
-                var model = gmLoaded([gmStory(gmEven(20))]), p = P.create({}); {{before}}
+                var model = gmLoaded([gmStory(gmEven(20))]), p = P.create({ speed: 2 }); {{before}}
                 var was = gmAll(p), log = [];
                 if (drag) { P.beginSeek(p); drag.forEach(function (n) { P.preview(p, n); log.push(P.advance(p, 500000)); }); P.cancelSeek(p); } else p.last = null; // time stands still in a drag
                 var same = gmAll(p) === was, r = P.advance(p, 500001);
@@ -217,7 +263,7 @@ public sealed class ActivityPlaybackScriptTests
     {
         var scripts = PlaybackScripts.Create().Run($$"""
             function run(how) {
-                var p = P.create({}); P.open(p, gmLoaded([gmStory(gmEven(20))]), how); P.advance(p, 0);
+                var p = P.create({ speed: 2 }); P.open(p, gmLoaded([gmStory(gmEven(20))]), how); P.advance(p, 0);
                 if (!P.beginSeek(p) || P.beginSeek(p) || !P.preview(p, 9)) return 'no drag';
                 P.advance(p, 1); P.{{command}}(p, 4);
                 // What the scrubber still sends says that the drag is over, and changes nothing.
@@ -266,7 +312,7 @@ public sealed class ActivityPlaybackScriptTests
         // It was told up to a later step before, while it played.
         var scripts = Playing("gmLoaded([gmStory(gmEven(30))])").Run("""
             P.setSpeed(p, 8); while (p.position < 4) P.advance(p, p.t = (p.t || 0) + 16);
-            P.beginSeek(p); P.preview(p, 5); P.advance(p, 90000); P.endSeek(p); P.setSpeed(p, 1); var run = gmPlay(p, 90001, 16, 60000), next = run.focus[0];
+            P.beginSeek(p); P.preview(p, 5); P.advance(p, 90000); P.endSeek(p); P.setSpeed(p, 2); var run = gmPlay(p, 90001, 16, 60000), next = run.focus[0];
             """);
 
         Assert.Equal(5, scripts.Number("next.first"));
@@ -284,8 +330,8 @@ public sealed class ActivityPlaybackScriptTests
     // How long the camera has.
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(4)]
+    [InlineData(2)]
+    [InlineData(8)]
     public void It_says_how_long_a_focus_stays_and_not_when_the_next_commit_comes(int speed)
     {
         // Every answer is held against the moment at which the next focus, at last the overview, really came.
@@ -312,7 +358,7 @@ public sealed class ActivityPlaybackScriptTests
         var scripts = Playing("gmLoaded([gmStory(gmEven(20))])").Run("""
             for (var t = 0, r = null; !r || !r.focus || r.focus === 'overview'; t += 5) r = P.advance(p, t);
             for (var e = t + 300; t < e; t += 5) P.advance(p, t);
-            t -= 5; var slow = P.timeToNextFocus(p); P.setSpeed(p, 4); var fast = P.timeToNextFocus(p), from = t;
+            t -= 5; var slow = P.timeToNextFocus(p); P.setSpeed(p, 8); var fast = P.timeToNextFocus(p), from = t;
             do { t += 5; r = P.advance(p, t); } while (!r.focus);
             """);
 
@@ -350,7 +396,7 @@ public sealed class ActivityPlaybackScriptTests
     [InlineData("gmTwo([100, 200, 301, 401], [250])", 2, false)] // rewritten from the third commit on
     public void While_a_moment_is_reviewed_new_commits_only_raise_the_count(string next, int unseen, bool exact)
     {
-        var scripts = PlaybackScripts.Create().Run(Two).Run($"var p = P.create({{}}); P.open(p, gmTwo([100, 200, 300, 400], [250]), {{ position: 4 }}); P.advance(p, 0); var before = gmAt(p), result = P.adopt(p, {next}), r = P.advance(p, 1);");
+        var scripts = PlaybackScripts.Create().Run(Two).Run($"var p = P.create({{ speed: 2 }}); P.open(p, gmTwo([100, 200, 300, 400], [250]), {{ position: 4 }}); P.advance(p, 0); var before = gmAt(p), result = P.adopt(p, {next}), r = P.advance(p, 1);");
 
         Assert.Equal("api300", scripts.Text("before"));
         Assert.Equal(exact ? "api300" : "lib250", scripts.Text("gmAt(p)"));
@@ -365,7 +411,7 @@ public sealed class ActivityPlaybackScriptTests
     public void Live_animates_what_arrives_at_the_end_and_marks_what_arrives_before_it()
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
-            var p = P.create({}); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 16, 10000);
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 16, 10000);
             P.adopt(p, gmTwo([100, 200, 300, 400, 500])); var tail = gmPlay(p, 20000, 16, 20000), after = P.status(p);
             P.adopt(p, gmTwo([100, 200, 300, 400, 500, 600], [])); gmPlay(p, 50000, 16, 20000);
             P.adopt(p, gmTwo([100, 200, 300, 400, 500, 600], [150])); var known = P.advance(p, 80000);
@@ -385,7 +431,7 @@ public sealed class ActivityPlaybackScriptTests
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
             function gmLoading() { return gmLoaded([gmStory([{ at: 100, sha: 'x' }, { at: 300, sha: 'y' }]), { id: 2, name: 'lib', state: 'Loading' }]); }
-            var p = P.create({}); P.open(p, gmLoading(), { position: 1 }); P.advance(p, 0);
+            var p = P.create({ speed: 2 }); P.open(p, gmLoading(), { position: 1 }); P.advance(p, 0);
             P.adopt(p, gmLoaded([gmStory([{ at: 100, sha: 'x' }, { at: 300, sha: 'y' }]), gmStory([{ at: 50 }, { at: 200 }], 2, 'lib'), gmStory([{ at: 60 }], 3, 'added')]));
             """);
 
@@ -397,7 +443,7 @@ public sealed class ActivityPlaybackScriptTests
     public void Rewritten_and_removed_commits_leave_a_valid_position_and_count()
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
-            var p = P.create({}); P.open(p, gmTwo([100, 200, 300], [250]), { position: 2 });
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300], [250]), { position: 2 });
             P.adopt(p, gmTwo([100, 200, 300, 400], [250, 260])); var two = p.unseen.size;
             P.adopt(p, gmTwo([100, 200, 300, 400])); var one = p.unseen.size, at = gmAt(p); // lib is gone
             P.adopt(p, gmTwo([])); var none = gmState(p) + ' ' + p.unseen.size; P.play(p); P.next(p); P.replay(p); P.goLive(p); P.beginSeek(p); var idle = gmState(p);
@@ -416,7 +462,7 @@ public sealed class ActivityPlaybackScriptTests
     [Fact]
     public void An_amended_last_commit_is_followed_live()
     {
-        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({}); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 16, 10000); var result = P.adopt(p, gmTwo([100, 200, 301])), run = gmPlay(p, 20000, 16, 10000);");
+        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 16, 10000); var result = P.adopt(p, gmTwo([100, 200, 301])), run = gmPlay(p, 20000, 16, 10000);");
 
         Assert.False(scripts.Is("result.exact"));
         Assert.Equal([2], scripts.Get<int[]>("run.steps"));
@@ -427,7 +473,7 @@ public sealed class ActivityPlaybackScriptTests
     public void Go_live_animates_the_new_commits_at_the_end_and_a_second_time_jumps_there()
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
-            var p = P.create({}); P.open(p, gmTwo([100, 200, 300, 400]), { position: 1 }); P.advance(p, 0);
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300, 400]), { position: 1 }); P.advance(p, 0);
             P.adopt(p, gmTwo([100, 200, 300, 400, 500, 600])); P.advance(p, 1);
             P.goLive(p); var r = P.advance(p, 2), from = gmState(p), unseen = p.unseen.size;
             P.goLive(p); P.advance(p, 3); var jumped = gmState(p);
@@ -441,7 +487,7 @@ public sealed class ActivityPlaybackScriptTests
     [Fact]
     public void Pause_at_the_end_keeps_the_position_when_commits_arrive()
     {
-        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({}); P.open(p, gmTwo([100, 200]), {}); gmPlay(p, 0, 16, 10000); P.pause(p); P.adopt(p, gmTwo([100, 200, 300])); P.advance(p, 1);");
+        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200]), {}); gmPlay(p, 0, 16, 10000); P.pause(p); P.adopt(p, gmTwo([100, 200, 300])); P.advance(p, 1);");
 
         Assert.Equal("Paused 2", scripts.Text("gmState(p)"));
         Assert.Equal(1, scripts.Number("p.unseen.size"));
@@ -453,7 +499,7 @@ public sealed class ActivityPlaybackScriptTests
     public void Playing_goes_on_over_a_new_generation_without_losing_a_step()
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
-            var p = P.create({}); P.open(p, gmTwo([100, 200, 300, 400]), { firstVisit: true }); while (p.position < 2) { P.advance(p, p.t = (p.t || 0) + 16); }
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300, 400]), { firstVisit: true }); while (p.position < 2) { P.advance(p, p.t = (p.t || 0) + 16); }
             P.adopt(p, gmTwo([100, 200, 300, 400, 500], [150])); var state = gmState(p), run = gmPlay(p, p.t, 16, 60000);
             """);
 
@@ -483,7 +529,7 @@ public sealed class ActivityPlaybackScriptTests
     public void Data_that_comes_right_after_a_cancelled_drag_gives_no_old_numbers()
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
-            var p = P.create({}); P.open(p, gmTwo([100, 200, 300, 400]), { position: 3 }); P.advance(p, 0);
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300, 400]), { position: 3 }); P.advance(p, 0);
             P.beginSeek(p); P.preview(p, 1); P.advance(p, 1); P.cancelSeek(p); P.adopt(p, gmTwo([100, 200, 300, 400], [150, 250])); var back = P.advance(p, 2).focus;
             P.goLive(p); gmPlay(p, 3, 16, 60000); P.beginSeek(p); P.preview(p, 1); P.advance(p, 70000); P.cancelSeek(p); P.adopt(p, gmTwo([100, 200, 300, 400], [150, 250, 260])); var end = P.advance(p, 70001).focus;
             """);
@@ -498,7 +544,7 @@ public sealed class ActivityPlaybackScriptTests
         // Nobody asked for an answer between the new data and the drag, or in the whole drag.
         var scripts = PlaybackScripts.Create().Run(Two + """
             function run(look) {
-                var p = P.create({}); P.open(p, gmTwo([100, 200]), { position: 2 }); P.advance(p, 0); P.adopt(p, gmTwo([101, 201, 301]));
+                var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200]), { position: 2 }); P.advance(p, 0); P.adopt(p, gmTwo([101, 201, 301]));
                 P.beginSeek(p); P.preview(p, 2); if (look) P.advance(p, 1); P.cancelSeek(p); var focus = P.advance(p, 2).focus; return focus === null ? 'none' : focus === 'overview' ? focus : 'step ' + focus.first;
             }
             """);
@@ -521,7 +567,7 @@ public sealed class ActivityPlaybackScriptTests
     public void Marks_that_were_not_shown_yet_move_with_their_commits()
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
-            var p = P.create({}); P.open(p, gmTwo([100, 200, 300], [120]), {}); gmPlay(p, 0, 16, 10000);
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300], [120]), {}); gmPlay(p, 0, 16, 10000);
             P.adopt(p, gmTwo([100, 150, 200, 300], [120])); P.adopt(p, gmTwo([50, 100, 150, 200, 300], [120])); var marks = P.advance(p, 20000).pulses.map(function (s) { return p.model.stepSha[s]; }).sort();
             """);
 
@@ -532,7 +578,7 @@ public sealed class ActivityPlaybackScriptTests
     public void Newer_data_waits_for_the_end_of_a_drag()
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
-            var p = P.create({}); P.open(p, gmTwo([100, 200]), { position: 1 }); var kept = p.model, next = gmTwo([100, 200, 300]);
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200]), { position: 1 }); var kept = p.model, next = gmTwo([100, 200, 300]);
             P.beginSeek(p); var during = P.adopt(p, next), same = p.model === kept; P.endSeek(p); var after = P.adopt(p, next);
             """);
 
@@ -548,13 +594,13 @@ public sealed class ActivityPlaybackScriptTests
     public void Live_a_new_commit_does_not_wait_for_the_last_one_again(int looked, int waits)
     {
         var scripts = PlaybackScripts.Create().Run(Two).Run($$"""
-            var p = P.create({}); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 10, {{looked}});
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 10, {{looked}});
             var look = p.schedule.end[2] - p.schedule.start[2], into = p.clock - p.schedule.start[2];
             P.adopt(p, gmTwo([100, 200, 300, {{(waits == 0 ? 90000 : 400)}}])); var run = gmPlay(p, 20000, 10, 20000); // after a day the pause is not waited for either
             """);
 
         Assert.Equal([3], scripts.Get<int[]>("run.steps"));
-        Assert.InRange(scripts.Number("run.log[0][0] - 20000"), waits * 150, waits == 0 ? 0 : scripts.Number("look - into") + 10);
+        Assert.InRange(scripts.Number("run.log[0][0] - 20000"), waits * 150, waits == 0 ? 0 : scripts.Number("(look - into) / p.speed") + 10);
         Assert.Equal(1, scripts.Number("run.settled")); // and the new one has its own time
         Assert.InRange(scripts.Number("run.end - run.log[0][0]"), 300, 2000);
     }
@@ -563,7 +609,7 @@ public sealed class ActivityPlaybackScriptTests
     public void The_count_of_unseen_commits_is_for_the_browser_and_the_status_does_not_change_with_it()
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
-            var p = P.create({}); P.open(p, gmTwo([100, 200, 300]), { position: 1 }); P.advance(p, 0); var revision = p.revision;
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300]), { position: 1 }); P.advance(p, 0); var revision = p.revision;
             P.adopt(p, gmTwo([100, 200, 300, 400, 500, 600, 700, 800])); var arrived = P.advance(p, 1), adopted = p.revision - revision, counts = [], quiet = P.advance(p, 2);
             P.play(p); P.advance(p, 3); revision = p.revision;
             for (var t = 4; p.position < 7; t += 16) { var r = P.advance(p, t); if (r.show) counts.push(r.unseen); }
@@ -579,7 +625,7 @@ public sealed class ActivityPlaybackScriptTests
     [Fact]
     public void Live_the_commit_after_an_amended_one_comes_at_once()
     {
-        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({}); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 16, 10000); P.adopt(p, gmTwo([100, 200, 90000])); var r = P.advance(p, 20000);");
+        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 16, 10000); P.adopt(p, gmTwo([100, 200, 90000])); var r = P.advance(p, 20000);");
 
         Assert.Equal([2], scripts.Get<int[]>("r.steps"));
     }
@@ -595,7 +641,7 @@ public sealed class ActivityPlaybackScriptTests
     [Fact]
     public void Play_at_an_end_that_had_its_time_has_nothing_new()
     {
-        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({}); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 16, 10000); P.pause(p); P.adopt(p, gmTwo([100, 150, 200, 300])); P.advance(p, 20000); var before = p.unseen.size; P.play(p); var r = P.advance(p, 20016);");
+        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300]), {}); gmPlay(p, 0, 16, 10000); P.pause(p); P.adopt(p, gmTwo([100, 150, 200, 300])); P.advance(p, 20000); var before = p.unseen.size; P.play(p); var r = P.advance(p, 20016);");
 
         Assert.True(scripts.Is("before === 1 && r.unseen === 0 && r.show && !r.settled && gmState(p) === 'Live 4'"));
     }
@@ -604,7 +650,7 @@ public sealed class ActivityPlaybackScriptTests
     public void A_drag_that_is_cancelled_after_new_data_goes_back_to_the_same_commit()
     {
         var scripts = PlaybackScripts.Create().Run(Two + """
-            var p = P.create({}); P.open(p, gmTwo([100, 200, 300, 400]), { position: 3 }); P.advance(p, 0); P.adopt(p, gmTwo([100, 200, 300, 400], [150, 250])); P.advance(p, 1);
+            var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200, 300, 400]), { position: 3 }); P.advance(p, 0); P.adopt(p, gmTwo([100, 200, 300, 400], [150, 250])); P.advance(p, 1);
             P.beginSeek(p); P.preview(p, 1); P.advance(p, 2); P.cancelSeek(p); var focus = P.advance(p, 3).focus;
             """);
 
@@ -634,7 +680,7 @@ public sealed class ActivityPlaybackScriptTests
     public void Go_live_and_replay_work_in_every_state(string before, string live, string replayed)
     {
         var scripts = PlaybackScripts.Create().Run(Two).Run($$"""
-            function run(command) { var model = gmTwo([100, 200, 300, 400, 500]), p = P.create({}); {{before}}; P[command](p); var state = gmState(p), run = gmPlay(p, 20000, 16, 60000); return { state: state, end: gmState(p), unseen: p.unseen.size, count: p.model.stepCount }; }
+            function run(command) { var model = gmTwo([100, 200, 300, 400, 500]), p = P.create({ speed: 2 }); {{before}}; P[command](p); var state = gmState(p), run = gmPlay(p, 20000, 16, 60000); return { state: state, end: gmState(p), unseen: p.unseen.size, count: p.model.stepCount }; }
             var live = run('goLive'), replay = run('replay');
             """);
 
@@ -717,7 +763,7 @@ public sealed class ActivityPlaybackScriptTests
             """);
 
         Assert.True(scripts.Is("same && back.steps.length + on.steps.length === 0"));
-        Assert.Equal(16, scripts.Number("moved"), 6);
+        Assert.Equal(32, scripts.Number("moved"), 6); // 16 ms at 2x
         Assert.Equal(Enumerable.Range(0, 10), scripts.Get<int[]>("a.steps.concat(b.steps)"));
     }
 
@@ -769,7 +815,7 @@ public sealed class ActivityPlaybackScriptTests
         var scripts = Playing("gmLoaded([gmStory(gmEven(12))])").Run("""
             gmPlay(p, 0, 16, 3000); var at = p.position, into = p.clock - p.schedule.start[at - 1];
             P.beginSeek(p); P.preview(p, 9); P.setReducedMotion(p, true); P.cancelSeek(p); var kept = gmState(p) + ' ' + (Math.abs(p.clock - p.schedule.start[at - 1] - into) < 1e-6);
-            var q = P.create({}); P.open(q, model, { position: 3, live: true }); P.advance(q, 0); P.beginSeek(q); P.preview(q, 1); P.setReducedMotion(q, true); var during = gmState(q); P.cancelSeek(q);
+            var q = P.create({ speed: 2 }); P.open(q, model, { position: 3, live: true }); P.advance(q, 0); P.beginSeek(q); P.preview(q, 1); P.setReducedMotion(q, true); var during = gmState(q); P.cancelSeek(q);
             """);
 
         Assert.Equal(scripts.Text("'Playing ' + at + ' true'"), scripts.Text("kept"));
@@ -820,7 +866,7 @@ public sealed class ActivityPlaybackScriptTests
     {
         var scripts = PlaybackScripts.Create().Run("""
             var data = gmPieces('g', [gmStory(gmEven(3))]); data.chunks[0].steps.time = [null, null, 50]; data.chunks[0].steps.committedAt = [null, null, 50];
-            var model = gmModel(data), p = P.create({}); P.open(p, model, { firstVisit: true }); var run = gmPlay(p, 0, 16, 10000), track = P.track(model);
+            var model = gmModel(data), p = P.create({ speed: 2 }); P.open(p, model, { firstVisit: true }); var run = gmPlay(p, 0, 16, 10000), track = P.track(model);
             """);
 
         Assert.Equal([0, 1, 2], scripts.Get<int[]>("run.steps"));
@@ -833,7 +879,7 @@ public sealed class ActivityPlaybackScriptTests
     [Fact]
     public void The_status_changes_only_with_what_a_person_sees()
     {
-        var scripts = Playing("gmLoaded([gmStory(gmEven(100))])").Run("var before, first; P.advance(p, 0); first = p.revision; gmPlay(p, 16, 16, 200000); var played = p.revision - first; P.advance(p, 300000); var rest = p.revision - first - played; P.setSpeed(p, 2); P.advance(p, 300001);");
+        var scripts = Playing("gmLoaded([gmStory(gmEven(100))])").Run("var before, first; P.advance(p, 0); first = p.revision; gmPlay(p, 16, 16, 200000); var played = p.revision - first; P.advance(p, 300000); var rest = p.revision - first - played; P.setSpeed(p, 4); P.advance(p, 300001);");
 
         Assert.Equal(3, scripts.Number("played")); // left the start; came to the end; is live there after the last step had its time
         Assert.Equal(0, scripts.Number("rest"));
@@ -891,7 +937,7 @@ public sealed class ActivityPlaybackScriptTests
     {
         // A limit for the statements of one call, the same on every machine.
         var scripts = PlaybackScripts.Create(3_000_000).Run("var data = gmPieces('g', [gmStory(gmEven(5000).map(function () { return { files: 2 }; }))]);").Run("var model = gmModel(data);");
-        scripts.Run("var p = P.create({}); P.open(p, model, {}); P.track(model);");
+        scripts.Run("var p = P.create({ speed: 2 }); P.open(p, model, {}); P.track(model);");
 
         // Dragging through all of it, and a frame of playback.
         var small = PlaybackScripts.Create(60_000).Run("var model = gmLoaded([gmStory(gmEven(300))]), p = P.create({});").Run("P.open(p, model, {});");

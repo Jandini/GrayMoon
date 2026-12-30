@@ -125,7 +125,7 @@ public sealed class ActivityDimmingScriptTests
         var host = new HostScripts().Run("""
             function count(level) { var n = drawing.list.nodes, c = 0; for (var i = 0; i < n.count; i++) if (n.level[i] === level) c++; return c; }
             function dims() { return count(1) + count(2) > 0; }
-            """).Open().Run("host.goLive(); host.goLive(); host.setFollowing(true);").Go(6000);
+            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive(); host.setFollowing(true);").Go(6000);
         Assert.Equal(0, host.Number("world.frames.size"));
         return host;
     }
@@ -153,12 +153,10 @@ public sealed class ActivityDimmingScriptTests
     }
 
     /// <summary>The camera shows several commits at once when they follow each other quickly. What stands out changes with it and not with every commit.</summary>
-    [Theory]
-    [InlineData(4)]
-    [InlineData(8)]
-    public void At_a_high_speed_nothing_flickers(int speed)
+    [Fact]
+    public void At_a_high_speed_nothing_flickers()
     {
-        var host = new HostScripts("gmThree('g1', 60)").Open().Run($"host.setSpeed({speed}); host.replay();").Go(100).Run("""
+        var host = new HostScripts("gmThree('g1', 60)").Open().Run("host.setSpeed(8); host.replay();").Go(100).Run("""
             var S2 = window.grayMoonActivity.scene, set = S2.set, changes = [], lit = '';
             S2.set = function (scene, what) { set(scene, what); if (what.lit && String(what.lit) !== lit) { lit = String(what.lit); changes.push([world.now, what.lit[0], what.lit[1]]); } };
             """).Go(12_000);

@@ -14,6 +14,7 @@ internal sealed class HostScripts
     {
         Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-state.js")));
         Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-sound.js")));
+        Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-fade.js")));
         Scripts.Run(Page);
         Scripts.Run(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-host.js")));
         Scripts.Run($"server.data = {data};");
@@ -42,7 +43,7 @@ internal sealed class HostScripts
     public bool Is(string expression) => Scripts.Is(expression);
 
     private const string Page = """
-        var world = { now: 1000, timers: new Map(), frames: new Map(), next: 1, listeners: 0, observers: 0, warnings: [] };
+        var world = { now: 1000, timers: new Map(), frames: new Map(), next: 1, listeners: 0, observers: 0, warnings: [], down: new Set() }; // down: the pointers that are pressed
         var console = window.console = { warn: function (t) { world.warnings.push(String(t)); }, error: function (t, e) { world.warnings.push(t + ' ' + (e && e.message)); }, log: function () {} };
         window.performance = { now: function () { return world.now; } };
         window.devicePixelRatio = 1;
@@ -52,14 +53,21 @@ internal sealed class HostScripts
         window.requestAnimationFrame = function (act) { var id = world.next++; world.frames.set(id, act); return id; };
         window.cancelAnimationFrame = function (id) { world.frames.delete(id); };
 
+        /** An event goes as in a browser: first down to its element through those that listen with capture, then up through the others. What stops it lets the same element hear it to the end. The key of an event that names none is empty. */
         function gmTarget(more) {
             var list = [];
+            function isCapture(how) { return how === true || !!(how && how.capture); }
             return Object.assign({ fired: list,
-                addEventListener: function (t, h) { list.push([t, h]); world.listeners++; },
-                removeEventListener: function (t, h) { var i = list.findIndex(function (l) { return l[0] === t && l[1] === h; }); if (i < 0) throw new Error('not there: ' + t); list.splice(i, 1); world.listeners--; },
+                addEventListener: function (t, h, how) { list.push([t, h, isCapture(how)]); world.listeners++; },
+                removeEventListener: function (t, h, how) { var i = list.findIndex(function (l) { return l[0] === t && l[1] === h && l[2] === isCapture(how); }); if (i < 0) throw new Error('not there: ' + t); list.splice(i, 1); world.listeners--; },
                 fire: function (t, e) {
-                    var event = Object.assign({ type: t, defaultPrevented: false, isStopped: false, preventDefault: function () { event.defaultPrevented = true; }, stopPropagation: function () { event.isStopped = true; } }, e || {});
-                    for (var at = this; at && !event.isStopped; at = at.up) at.fired.slice().forEach(function (l) { if (l[0] === t) l[1](event); });
+                    var event = Object.assign({ type: t, key: '', defaultPrevented: false, isStopped: false, preventDefault: function () { event.defaultPrevented = true; }, stopPropagation: function () { event.isStopped = true; } }, e || {});
+                    if (t === 'pointerdown') world.down.add(event.pointerId); else if (t === 'pointerup' || t === 'pointercancel') world.down.delete(event.pointerId);
+                    var way = [];
+                    for (var at = this; at; at = at.up) way.push(at);
+                    function hear(at, capture) { if (!event.isStopped) at.fired.slice().forEach(function (l) { if (l[0] === t && l[2] === capture) l[1](event); }); }
+                    way.slice().reverse().forEach(function (one) { hear(one, true); });
+                    way.forEach(function (one) { hear(one, false); });
                     return event;
                 }
             }, more || {});
@@ -68,17 +76,20 @@ internal sealed class HostScripts
         function gmOver(mark, display, visibility) {
             return { mark: mark, visibility: visibility || 'visible', getClientRects: function () { return display === 'none' ? [] : [{}]; } };
         }
+        /** `looks`: the pseudo-classes that it matches, for example ':focus-visible'; null: the browser does not know such a selector. */
         function gmElement(tag) {
             var children = [];
-            return gmTarget({ tag: tag || 'div', attributes: {}, style: {}, textContent: '', isConnected: true, children: children,
+            return gmTarget({ tag: tag || 'div', attributes: {}, style: {}, textContent: '', isConnected: true, children: children, looks: [],
+                matches: function (s) { if (!this.looks) throw new Error('no such selector'); return this.looks.indexOf(s) >= 0; },
                 setAttribute: function (n, v) { this.attributes[n] = v; }, toggleAttribute: function (n, on) { if (on) this.attributes[n] = ''; else delete this.attributes[n]; },
                 replaceChildren: function () { children.length = 0; children.push.apply(children, arguments); },
-                closest: function (s) { return s.split(',').some(function (p) { return p.trim() === tag || p.trim() === '[' + tag + ']'; }) ? this : null; },
+                closest: function (s) { return s.split(',').some(function (p) { return p.trim() === tag || p.trim() === '[' + tag + ']'; }) ? this : this.up && this.up.closest ? this.up.closest(s) : null; },
                 contains: function (e) { return e !== page.body && !e.isOutside; }, getBoundingClientRect: function () { return { left: 10, top: 20 }; },
                 setPointerCapture: function () {}, scrollIntoView: function () { world.revealed = this; } });
         }
         var page = gmTarget({ hidden: false, body: gmElement('body'), documentElement: gmElement('html'), over: [], createElementNS: function (_, tag) { return gmElement(tag); },
             querySelectorAll: function (s) { return page.over.filter(function (o) { return s.split(',').some(function (p) { return p.trim() === o.mark; }); }); }, querySelector: function (s) { return this.querySelectorAll(s)[0] || null; }, getElementById: function () { return null; } });
+        page.activeElement = page.body;
         Object.assign(window, gmTarget());
         var motion = gmTarget({ matches: false });
         // A question about the ratio is answered for the ratio of that moment. `gmRatio` is another screen or another zoom of the browser.
@@ -152,16 +163,19 @@ internal sealed class HostScripts
         }
 
         var parts = {}, reports = [], calls = [], shown = [], host = null, timelineCalls = null, timelineEnds = 0;
-        var root = Object.assign(gmElement('section'), { ownerDocument: page, querySelector: function (s) { if (s === '[data-activity-outline]') return world.outline || null; var name = /"(\w+)"/.exec(s)[1]; if (parts[name]) return parts[name];
-            parts[name] = Object.assign(gmElement(), { clientWidth: world.isNotShown ? 0 : 1000, clientHeight: world.isNotShown ? 0 : 700, parentNode: gmElement() });
-            // The minimap lies in the stage, and one pixel of it is two units of the map.
+        var root = Object.assign(gmElement('section'), { ownerDocument: page, up: page, querySelector: function (s) { if (s === '[data-activity-outline]') return world.outline || null; var name = /"(\w+)"/.exec(s)[1]; if (parts[name]) return parts[name];
+            parts[name] = Object.assign(gmElement(name === 'minimap' || name === 'tools' ? 'data-activity="' + name + '"' : undefined), { clientWidth: world.isNotShown ? 0 : 1000, clientHeight: world.isNotShown ? 0 : 700, parentNode: gmElement() });
+            // The stage lies in the root, and the root in the page: what happens on the map is heard there too.
+            if (name === 'stage') parts.stage.up = root;
+            // The buttons of the map and the minimap lie in the stage, and one pixel of the minimap is two units of the map.
+            if (name === 'tools') parts.tools.up = parts.stage;
             if (name === 'minimap') Object.assign(parts.minimap, { up: parts.stage, getScreenCTM: function () { return { inverse: function () { return function (p) { return { x: 2 * p.x, y: 2 * p.y }; }; } }; } });
             return parts[name]; } });
         var isCut = false; // the calls to .NET fail
         function last() { return reports[reports.length - 1]; }
         /** `visit`: that of the page, which the map belongs to. */
         function gmMount(id, visit) {
-            parts = {}; reports = []; calls = []; shown = [];
+            parts = {}; reports = []; calls = []; shown = []; world.down.clear();
             host = window.grayMoonActivity.host.mount(root, { workspaceId: 1, contextId: id || 1, visit: visit || 'a visit', timelineElement: gmElement(),
                 calls: { invokeMethodAsync: function (name, number, value) { if (isCut) { world.cut = (world.cut || 0) + 1; return Promise.reject(new Error('no circuit')); } if (name === 'OnReport') { reports.push(gmCopy(value)); world.reportedAt = world.now; } else calls.push([name, value === undefined ? null : gmCopy(value)]); return Promise.resolve(); } },
                 timeline: { mount: function (_, handlers) { timelineCalls = handlers; return { setTrack: function (t) { shown.track = t; }, show: function (info, options) { shown.push([info.position, options.unseen]); }, cancel: function () { world.cutDrags = (world.cutDrags || 0) + 1; timelineCalls.cancel(); }, dispose: function () { timelineEnds++; } }; } } });
@@ -173,12 +187,17 @@ internal sealed class HostScripts
         }
         var gmLookup = null;
         function gmNode(repositoryId, path) { gmLookup = gmLookup && gmLookup.generation === server.data.manifest.projectionGeneration ? gmLookup : gmModel(gmCopy(server.data)); return M.nodeAt(gmLookup, repositoryId, path); }
-        function point(at, more) { return Object.assign({ pointerId: 1, button: 0, pointerType: 'mouse', clientX: at.x + 10, clientY: at.y + 20, target: parts.stage }, more || {}); }
-        function press(at, more) { parts.stage.fire('pointerdown', point(at, more)); }
+        /** An event of a pointer: `buttons` is 1 while that pointer is pressed, or what `more` says. */
+        function gmPointer(event, more) { Object.assign(event, more || {}); if (event.buttons === undefined) event.buttons = world.down.has(event.pointerId) ? 1 : 0; return event; }
+        function point(at, more) { return gmPointer({ pointerId: 1, button: 0, pointerType: 'mouse', clientX: at.x + 10, clientY: at.y + 20, target: parts.stage }, more); }
+        function press(at, more) { parts.stage.fire('pointerdown', point(at, Object.assign({ buttons: 1 }, more || {}))); }
         function move(at, more) { parts.stage.fire('pointermove', point(at, more)); }
-        function release(at, more) { parts.stage.fire('pointerup', point(at, more)); }
+        function release(at, more) { parts.stage.fire('pointerup', point(at, Object.assign({ buttons: 0 }, more || {}))); }
         function key(k, target, more) { return page.fire('keydown', Object.assign({ key: k, target: target || page.body }, more || {})); }
-        function mini(name, map, id) { parts.minimap.fire(name, { pointerId: id || 1, button: 0, pointerType: 'mouse', clientX: map.x / 2, clientY: map.y / 2, target: parts.minimap }); }
+        function mini(name, map, id, more) {
+            var buttons = name === 'pointerdown' ? { buttons: 1 } : name === 'pointerup' ? { buttons: 0 } : {};
+            parts.minimap.fire(name, gmPointer({ pointerId: id || 1, button: 0, pointerType: 'mouse', clientX: map.x / 2, clientY: map.y / 2, target: parts.minimap }, Object.assign(buttons, more || {})));
+        }
         function middle() { return { x: (500 - drawing.at.x) / drawing.at.k, y: (350 - drawing.at.y) / drawing.at.k }; }
         /** The list of the outline is in the page: 'files' or 'commits', with room for so many rows. */
         function gmList(kind, rows) {

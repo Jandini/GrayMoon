@@ -40,6 +40,42 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("display: none;", Rule(".branch-activity__author:empty"), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The host writes the mark on the stage. A press at the place of faded tools goes to the map from the first moment, and the keyboard and a screen reader still
+    /// find the buttons: they have no <c>visibility</c> and no <c>display</c> there. The button that is alone while there is no map has no <c>data-activity</c>, and nothing else has the mark.
+    /// </summary>
+    [Fact]
+    public void Faded_tools_take_no_press_and_stay_there_for_the_keyboard()
+    {
+        const string Faded = ".branch-activity__stage[data-activity-tools-faded] > .branch-activity__tools[data-activity=\"tools\"]";
+        Assert.Equal("opacity: 0; pointer-events: none;", Regex.Replace(Rule(Faded), "\\s+", " ").Trim());
+        Assert.Equal([Faded], Regex.Matches(Css, "([^{}]+)\\{").SelectMany(m => m.Groups[1].Value.Split(',')).Select(s => s.Trim()).Where(s => s.Contains("tools-faded", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void The_tools_fade_quickly_and_without_a_fade_for_whom_movement_disturbs()
+    {
+        Assert.Contains("transition: opacity 0.2s linear;", Rule(".branch-activity__tools"), StringComparison.Ordinal);
+        var still = Regex.Match(Css, "@media \\(prefers-reduced-motion: reduce\\) \\{(?<rules>(?:[^{}]*\\{[^{}]*\\})*)\\s*\\}");
+        Assert.Matches("\\.branch-activity__tools[^{}]*\\{\\s*transition: none;\\s*\\}", still.Groups["rules"].Value);
+        Assert.InRange(Css.IndexOf("transition: opacity 0.2s linear;", StringComparison.Ordinal), 0, still.Index); // as strong, so the later one wins
+    }
+
+    /// <summary>A press and the cursor at the place of a faded preview are for the map from the first moment. Nobody needs a preview that is <c>hidden</c>, whatever the mark says.</summary>
+    [Fact]
+    public void A_faded_preview_takes_no_press_and_no_cursor_and_fades_as_quickly_as_the_tools()
+    {
+        const string Preview = ".branch-activity__minimap", Faded = ".branch-activity__stage[data-activity-preview-faded] > " + Preview;
+        Assert.Equal("opacity: 0; pointer-events: none;", Regex.Replace(Rule(Faded), "\\s+", " ").Trim());
+        Assert.Equal([Faded], Regex.Matches(Css, "([^{}]+)\\{").SelectMany(m => m.Groups[1].Value.Split(',')).Select(s => s.Trim()).Where(s => s.Contains("preview-faded", StringComparison.Ordinal)));
+        Assert.Equal("display: none;", Rule(Preview + "[hidden]").Trim());
+
+        Assert.Contains("transition: opacity 0.2s linear;", Rule(Preview), StringComparison.Ordinal);
+        var still = Regex.Match(Css, "@media \\(prefers-reduced-motion: reduce\\) \\{(?<rules>(?:[^{}]*\\{[^{}]*\\})*)\\s*\\}");
+        Assert.Matches("\\.branch-activity__minimap[^{}]*\\{\\s*transition: none;\\s*\\}", still.Groups["rules"].Value);
+        Assert.InRange(Css.LastIndexOf("transition: opacity 0.2s linear;", StringComparison.Ordinal), 0, still.Index); // as strong, so the later one wins
+    }
+
     [Fact]
     public void A_hash_has_a_fixed_width_and_gets_its_color_under_the_pointer()
     {
@@ -117,6 +153,22 @@ public sealed class BranchActivityStyleConventionTests
         var buttons = Regex.Matches(Markup(), "<button[^>]*? class=\"([^\" ]+)").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal);
         Assert.Equal(["branch-activity-menu__button", "branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
     }
+
+    /// <summary>The canvas covers a line inside the map, so the frame around it changes its color. No thickness and no shadow: the map keeps its size and its corners.</summary>
+    [Fact]
+    public void The_frame_around_the_map_gets_brighter_with_the_keyboard()
+    {
+        const string Frame = ".branch-activity__body:has(> .branch-activity__stage:focus-visible)";
+        Assert.Equal("outline: none;", Rule(".branch-activity__stage:focus-visible").Trim());
+        Assert.Equal("border-color: var(--focus-ring-outer);", Rule(Frame).Trim());
+        Assert.Contains("border: 1px solid var(--border-color);", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter"), StringComparison.Ordinal); // the frame
+        Assert.Matches("<div class=\"[^\"]*\\bgit-changes-splitter branch-activity__body ", Markup()); // one element has both, and the stage is in it
+    }
+
+    [Fact]
+    public void The_list_has_a_thin_line_with_the_keyboard() =>
+        Assert.Equal(["outline: 1px solid var(--focus-ring-outer)", "outline-offset: -1px", "border-radius: 0.375rem"],
+            Rule(".branch-activity-outline__rows:focus-visible").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>The frame of the focus is outside of the scrubber, and the body of the page cuts off what is outside of it.</summary>
     [Fact]

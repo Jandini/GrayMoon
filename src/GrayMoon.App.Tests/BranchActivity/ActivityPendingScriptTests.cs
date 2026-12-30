@@ -346,7 +346,7 @@ public sealed class ActivityPendingScriptTests
             function asked() { return server.asked.filter(function (u) { return u.indexOf('/pending/') > 0; }).map(function (u) { return u.slice(u.lastIndexOf('/') + 1); }).join(); }
             function files(id) { var p = host.uncommitted(id, 0, 99); return p.state + ' ' + p.total + ': ' + p.rows.map(function (r) { return r.kind + ' ' + r.path; }).join(', '); }
             function known(id, version, count) { return { repositoryId: id, count: count, state: 'Known', version: String(version), tipSha: null }; }
-            """).Open().Run("host.goLive(); host.goLive();").Go(6000);
+            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000);
         Assert.Equal("Live", host.Text("last().playback.state"));
         return host;
     }

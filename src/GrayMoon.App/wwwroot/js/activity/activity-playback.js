@@ -16,22 +16,22 @@
 // previewed position. play, pause, next, previous, seek, replay and goLive end the drag where it is and are then carried out. setSpeed and
 // setReducedMotion do not end it. `adopt` returns null during a drag and keeps nothing: call it again after it. `open` forgets the drag.
 //
-// The schedule gives every step a time to start and a time to look at it, in milliseconds at normal speed:
-//   look at it   420 + 170 * log2(1 + significance), at most 2200. A modified file counts 1; one that was added, deleted, renamed, copied or
+// The schedule gives every step a time to start and a time to look at it, in milliseconds at 1x, the lowest speed:
+//   look at it   840 + 340 * log2(1 + significance), at most 4400. A modified file counts 1; one that was added, deleted, renamed, copied or
 //                changed its type counts 3, because it changes the structure.
 //   flow         a step of the same group as the one before it gets 0.55 of that, so that related commits run as one movement
-//   inactivity   10 minutes or more between two groups become 160 * log2(minutes / 5), at most 900; less, or an unknown time, becomes nothing
+//   inactivity   10 minutes or more between two groups become 320 * log2(minutes / 5), at most 1800; less, or an unknown time, becomes nothing
 //   pace         everything times 200 / stepCount, but not below 0.3 and not above 1: a long history runs faster
-//   lead-in      600 before the first step
-// With reduced motion steps do not flow, and none is shorter than 800 before the speed. Every step has its own start, also in a group and also when it
+//   lead-in      1200 before the first step
+// With reduced motion steps do not flow, and none is shorter than 1600 before the speed. Every step has its own start, also in a group and also when it
 // is drawn as an aggregate.
 (function () {
     'use strict';
     const activity = window.grayMoonActivity = window.grayMoonActivity || {};
 
-    const SPEEDS = [0.5, 1, 2, 4, 8];
-    const LEAD_IN = 600, BASE = 420, PER_DOUBLING = 170, MOST_LOOK = 2200, FLOW = 0.55, STEP_BY_STEP_LEAST = 800, STRUCTURAL = 3;
-    const QUIET_SECONDS = 600, PER_QUIET_DOUBLING = 160, MOST_QUIET = 900, FULL_PACE_STEPS = 200, LEAST_PACE = 0.3;
+    const SPEEDS = [1, 2, 4, 8];
+    const LEAD_IN = 1200, BASE = 840, PER_DOUBLING = 340, MOST_LOOK = 4400, FLOW = 0.55, STEP_BY_STEP_LEAST = 1600, STRUCTURAL = 3;
+    const QUIET_SECONDS = 600, PER_QUIET_DOUBLING = 320, MOST_QUIET = 1800, FULL_PACE_STEPS = 200, LEAST_PACE = 0.3;
     const MAX_TICK = 250; // a frame that comes later than this, after a hidden tab for example, does not jump ahead
     const MOST_CATCH_UP = 60; // new steps that Live shows one by one; of more only the last ones
     const SHOT_MS = 1500, SHOT_STEPS = 64; // steps the camera takes together

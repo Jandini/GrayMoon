@@ -243,7 +243,7 @@ public sealed class ActivityUncommittedScriptTests
             }
             /** The files of the list that the map draws. */
             function drawn() { return dots() === 'all' ? 0 : dots().split(' | ').length; }
-            """).Open().Run("host.goLive(); host.goLive(); host.fit();").Go(6000);
+            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive(); host.fit();").Go(6000);
         Assert.Equal(0, host.Number("world.frames.size"));
         return host;
     }

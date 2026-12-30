@@ -211,6 +211,29 @@ public sealed class ActivityStateScriptTests
         Assert.True(scripts.Is("found.problem === null"));
     }
 
+    /// <summary>What a person chose before the speeds changed (CTL-2). 0.5 is not one of them any more: the map opens at 1x, says nothing about it, and stores 1 with the next change.</summary>
+    [Theory]
+    [InlineData("0.5", 1)]
+    [InlineData("1", 1)]
+    [InlineData("2", 2)]
+    [InlineData("4", 4)]
+    [InlineData("8", 8)]
+    public void A_stored_speed_opens_with_its_number_and_half_the_speed_with_one(string stored, int speed)
+    {
+        var scripts = Scripts().Run($$"""
+            var storage = gmStorage(); T.save(gmReopen(storage), gmFull(), 1);
+            var raw = JSON.parse(storage.getItem(KEY)); raw.speed = {{stored}}; storage.setItem(KEY, JSON.stringify(raw));
+            var expected = Object.assign(gmFull(), { speed: {{speed}} }), store = gmReopen(storage), opened = gmJson(store.state), before = store.problem, plays = P.create({ speed: store.state.speed }).speed;
+            var result = T.save(store, Object.assign({}, store.state, { showAllEdges: false }), 2), next = gmReopen(storage);
+            """);
+
+        Assert.Equal(scripts.Text("gmJson(expected)"), scripts.Text("opened"));
+        Assert.Equal(speed, scripts.Number("plays"));
+        Assert.True(scripts.Is("before === null && result.saved && store.problem === null && next.problem === null && next.damaged.length === 0"));
+        Assert.Equal(speed, scripts.Number("JSON.parse(storage.getItem(KEY)).speed"));
+        Assert.Equal(scripts.Text("gmJson(Object.assign(expected, { showAllEdges: false }))"), scripts.Text("gmJson(next.state)"));
+    }
+
     [Fact]
     public void Of_a_list_only_the_damaged_entries_are_lost()
     {

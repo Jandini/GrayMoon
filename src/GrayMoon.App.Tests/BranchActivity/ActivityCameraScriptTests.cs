@@ -725,7 +725,7 @@ public sealed class ActivityCameraScriptTests
 
     /// <summary>Playback, model and camera together, as the host runs them.</summary>
     [Theory]
-    [InlineData(1)]
+    [InlineData(2)]
     [InlineData(8)]
     public void A_whole_replay_keeps_what_changes_in_view_and_comes_to_rest(int speed)
     {
@@ -817,8 +817,8 @@ public sealed class ActivityCameraScriptTests
 
     /// <summary>Thirty-two repositories, and the work goes from one to another nearly every time: the most the camera has to do.</summary>
     [Theory]
-    [InlineData(1, 22)]
-    [InlineData(2, 8)]
+    [InlineData(2, 22)]
+    [InlineData(4, 8)]
     public void A_replay_of_a_large_workspace_is_calm_and_still_goes_to_the_work(int speed, int leastMoves)
     {
         var scripts = Camera().Run($$"""
@@ -845,9 +845,9 @@ public sealed class ActivityCameraScriptTests
 
     /// <summary>Twelve repositories, and the work stays in one of them for a few commits.</summary>
     [Theory]
-    [InlineData(1, 9)]
     [InlineData(2, 9)]
-    [InlineData(4, 6)]
+    [InlineData(4, 9)]
+    [InlineData(8, 6)]
     public void A_replay_goes_to_where_the_work_is_and_shows_it_large_enough(int speed, int leastMoves)
     {
         var scripts = Camera().Run($$"""

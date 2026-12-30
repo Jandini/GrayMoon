@@ -262,7 +262,7 @@ public sealed class ActivityLiveScriptTests
             function seen(id, path) { var n = drawing.list.nodes, at = node(id, path); for (var i = n.under; i < n.count; i++) if (n.node[i] === at) return n.level[i] + (sceneNow.state.fresh.has(at) ? '*' : ''); return 'none'; }
             function goalNow() { var v = C.snapshot(camera).view; return [v.cx, v.cy, v.k].map(function (n) { return n.toFixed(3); }).join(); }
             function holds(id, path) { var v = C.snapshot(camera).view, at = L.placeOf(sceneNow.layout, node(id, path)); return Math.abs(at.x - v.cx) * v.k < 500 && Math.abs(at.y - v.cy) * v.k < 350; }
-            """).Open().Run("host.goLive(); host.goLive(); [1, 2, 3].forEach(function (id) { save(id, []); });").Go(8000);
+            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive(); [1, 2, 3].forEach(function (id) { save(id, []); });").Go(8000);
         Assert.Equal(0, host.Number("world.frames.size"));
         Assert.Equal("Live", host.Text("last().playback.state"));
         return host;

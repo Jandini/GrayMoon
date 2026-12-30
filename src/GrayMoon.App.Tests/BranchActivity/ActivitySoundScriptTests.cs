@@ -26,7 +26,7 @@ public sealed class ActivitySoundScriptTests
         function gmSound(model, o) {
             o = o || {};
             var p = P.create(o.playback || {}), notes = [], beds = [], t = 0, room = gmRoom(0.1, o.tuning), struck = [], before = '';
-            P.setSpeed(p, o.speed || 1);
+            P.setSpeed(p, o.speed || 2); // the one at which a bell rings as long as it does by itself, with time for its ornaments
             P.open(p, model, { firstVisit: true });
             var score = A.prepare(model, p.schedule, o.tuning);
             for (; t < 600000 && P.isRunning(p); t += o.frame || 16) {
@@ -132,7 +132,7 @@ public sealed class ActivitySoundScriptTests
             var model = gmFlags(gmLoaded(lists), { 9: 1, 14: 1, 22: 3, 30: 1 });
             // Six digits, so that another machine with another last bit writes the same.
             function write(name, values) { lines.push(name + ' ' + values.map(function (v) { return typeof v === 'number' ? Number(v.toPrecision(6)) : v; }).join(' ')); }
-            [1, 4].forEach(function (speed) {
+            [2, 8].forEach(function (speed) {
                 var run = gmSound(model, { speed: speed, tuning: tuning, places: [2000, 6000, 10000, 14000] }), last = '';
                 run.score.steps.forEach(function (s, i) { write('step', [s.index, s.kind, s.weight, s.warmth, s.root, s.isFirst, run.score.density[i]]); });
                 run.notes.forEach(function (n) { write(n.kind, [n.t, n.frequency, n.level, n.attack, n.decay, n.pan, n.partial, n.fifth, n.below, n.octave, n.lower, n.tone]); });
@@ -185,7 +185,7 @@ public sealed class ActivitySoundScriptTests
     [InlineData("Blade")]
     public void Many_commits_in_a_second_are_at_most_six_notes_and_stay_under_the_cap(string preset)
     {
-        // 600 commits run at the highest speed: far more than 40 a second.
+        // 600 commits run at the highest speed: about 35 a second.
         var scripts = Create().Run($$"""
             var tuning = A.tuningOf('{{preset}}'), run = gmSound(gmLoaded([gmStory(gmQuiet(600, { 400: { files: gmFiles('A', 100, 300) } }, 60))], gmRange(0, 600).map(function (s) { return Math.floor(s / 10); })), { speed: 8, tuning: tuning });
             var notes = run.notes.filter(function (n) { return ['bell', 'ornament', 'peak', 'pad'].indexOf(n.kind) >= 0; }), most = 0, commits = 0;
@@ -193,14 +193,14 @@ public sealed class ActivitySoundScriptTests
             run.steps.forEach(function (s) { commits = Math.max(commits, run.steps.filter(function (o) { return o[0] >= s[0] && o[0] < s[0] + 1000; }).length); });
             """);
 
-        Assert.InRange(scripts.Number("commits"), 40, 600);
+        Assert.InRange(scripts.Number("commits"), 30, 600);
         Assert.InRange(scripts.Number("most"), scripts.Number("T.notesPerSecond") - 2, scripts.Number("T.notesPerSecond"));
         Assert.Equal(1, scripts.Number("gmKind(run, 'peak').length"));
         Assert.InRange(scripts.Number("gmLoudest(run.notes, tuning)"), scripts.Number("tuning.cap") - 11, scripts.Number("tuning.cap") + Frame);
     }
 
     [Theory]
-    [InlineData(1)]
+    [InlineData(2)]
     [InlineData(4)]
     [InlineData(8)]
     public void In_a_dense_story_the_frame_rate_changes_neither_which_notes_sound_nor_how_loud_they_are(int speed)
@@ -260,11 +260,32 @@ public sealed class ActivitySoundScriptTests
 
         Assert.Equal(0, scripts.Number("other"));
         Assert.True(scripts.Number("known.size") > 60);
-        Assert.Equal([80, 80], scripts.Get<int[]>("counts.slice(0, 2)"));
-        Assert.True(scripts.Is("counts[4] < counts[3] && counts[3] < counts[1]"));
+        Assert.Equal([80, 80, 79, 60], scripts.Get<int[]>("counts"));
+        Assert.True(scripts.Is("counts[3] < counts[2] && counts[2] < counts[1]"));
         // Only the lowest speed lets them ring longer.
         Assert.Equal(scripts.Number("T.slowDecay"), scripts.Number("gmKind(runs[0], 'bell')[5].decay / gmKind(runs[1], 'bell')[5].decay"), 6);
         Assert.Equal(scripts.Number("gmKind(runs[1], 'bell')[0].decay"), scripts.Number("gmKind(runs[2], 'bell')[0].decay"));
+    }
+
+    /// <summary>One large commit: its bell, and with Blade its pad, has the longest time there is. 1x is the slow one, where it rings longer (CTL-2).</summary>
+    [Theory]
+    [InlineData("", 1, true)]
+    [InlineData("", 2, false)]
+    [InlineData("", 4, false)]
+    [InlineData("", 8, false)]
+    [InlineData("Blade", 1, true)]
+    [InlineData("Blade", 2, false)]
+    [InlineData("Blade", 4, false)]
+    [InlineData("Blade", 8, false)]
+    public void Only_at_the_lowest_speed_a_replay_rings_longer(string preset, int speed, bool isLonger)
+    {
+        var scripts = Create().Run($$"""
+            var tuning = A.tuningOf('{{preset}}'), run = gmSound(gmLoaded([gmStory([{ sha: gmHex(1), at: 0, files: gmFiles('A', 0, 1200) }])]), { speed: {{speed}}, tuning: tuning });
+            var kind = '{{preset}}' === 'Blade' ? 'pad' : 'bell', long = kind === 'pad' ? tuning.padLong : tuning.bellLong;
+            """);
+
+        Assert.Equal(1, scripts.Number("gmKind(run, kind).length"));
+        Assert.Equal(isLonger ? 1.3 : 1, scripts.Number("gmKind(run, kind)[0].decay / long"), 6);
     }
 
     [Fact]
@@ -298,7 +319,7 @@ public sealed class ActivitySoundScriptTests
     {
         var scripts = Create().Run("""
             function story(n) { return gmLoaded([gmStory(gmQuiet(n, { 12: { files: gmFiles('A', 1, 200) } }))]); }
-            var p = P.create({}), now = 0, score = null;
+            var p = P.create({ speed: 2 }), now = 0, score = null;
             P.open(p, story(10), {});
             var state = '';
             function answer() { var before = state, r = P.advance(p, now), s = P.status(p); state = s.state; score = A.prepare(p.model, p.schedule, T, score); return A.notesFor(score, r, s, gmRoom(0.1), r.steps.map(function () { return 8000; }), { now: now, clock: p.clock, isReplay: false, before: before }); }
@@ -382,7 +403,7 @@ public sealed class ActivitySoundScriptTests
         // The map is as wide as the screen: 0 is its left side and 12000 is half way to the right.
         Assert.Equal([-scripts.Number("T.mostPan"), 0, 0.5 * scripts.Number("T.widthFar")], scripts.Get<double[]>("pans(run)").Select(v => Math.Round(v, 6)));
         // Near, everything is narrower.
-        scripts.Run("var near = A.notesFor(A.prepare(model, run.playback.schedule), { position: 1, steps: [0], settled: false }, { state: 'Playing', isPlaying: true, speed: 1 }, gmRoom(2.5), [8000 + 320], { now: 1e6, clock: 600, isReplay: true }).notes;");
+        scripts.Run("var near = A.notesFor(A.prepare(model, run.playback.schedule), { position: 1, steps: [0], settled: false }, { state: 'Playing', isPlaying: true, speed: 2 }, gmRoom(2.5), [8000 + 320], { now: 1e6, clock: 1200, isReplay: true }).notes;");
         Assert.Equal(scripts.Number("T.widthNear"), scripts.Number("near[near.length - 1].pan"), 6);
     }
 
@@ -390,7 +411,7 @@ public sealed class ActivitySoundScriptTests
     public void There_is_a_quiet_moment_before_the_largest_commit()
     {
         var scripts = Create().Run("""
-            var run = gmSound(gmLoaded([gmStory(gmQuiet(30, { 20: { files: gmFiles('A', 100, 400) } }, 60))], gmRange(0, 30).map(function () { return 0; })), { speed: 4 }), at = run.steps.filter(function (s) { return s[1] === 20; })[0][0];
+            var run = gmSound(gmLoaded([gmStory(gmQuiet(30, { 20: { files: gmFiles('A', 100, 400) } }, 60))], gmRange(0, 30).map(function () { return 0; })), { speed: 8 }), at = run.steps.filter(function (s) { return s[1] === 20; })[0][0];
             var quiet = run.beds.filter(function (b) { return b.level < 0; }), before = run.notes.filter(function (n) { return n.t < at && n.t > at - T.quietMs + 20 && n.kind !== 'swell'; });
             """);
 
@@ -423,7 +444,7 @@ public sealed class ActivitySoundScriptTests
             function told(frame, speed) { return JSON.stringify(gmSound(model, { tuning: tuning, frame: frame, speed: speed }).notes.map(function (n) { return [n.kind, n.wave, n.frequency, n.decay, n.bend, n.sag, n.cutoffTo, Math.round(n.level * 1e6) / 1e6]; })); }
             """);
 
-        Assert.True(scripts.Is("told(16, 1) === told(16, 1) && told(16, 1) === told(50, 1) && told(16, 4) === told(100, 4)"));
+        Assert.True(scripts.Is("told(16, 2) === told(16, 2) && told(16, 2) === told(50, 2) && told(16, 8) === told(100, 8)"));
         Assert.True(scripts.Number("gmKind(run, 'pad').length") > 10);
     }
 
@@ -497,7 +518,7 @@ public sealed class ActivitySoundScriptTests
     public void In_Blade_at_most_three_pads_ring_and_none_begins_soon_after_another()
     {
         var scripts = Create().Run("""
-            var tuning = A.tuningOf('Blade'), run = gmSound(gmLoaded([gmStory(gmQuiet(200, null, 60).map(function (c, i) { return Object.assign(c, { files: gmFiles('M', 0, 100 + i) }); }))], gmRange(0, 200).map(function (s) { return Math.floor(s / 4); })), { speed: 2, tuning: tuning });
+            var tuning = A.tuningOf('Blade'), run = gmSound(gmLoaded([gmStory(gmQuiet(200, null, 60).map(function (c, i) { return Object.assign(c, { files: gmFiles('M', 0, 100 + i) }); }))], gmRange(0, 200).map(function (s) { return Math.floor(s / 4); })), { speed: 4, tuning: tuning });
             var pads = gmKind(run, 'pad'), most = 0, nearest = Infinity;
             pads.forEach(function (n, i) { most = Math.max(most, pads.filter(function (o) { return o.t <= n.t && o.t + o.attack + o.decay > n.t + 16; }).length); if (i) nearest = Math.min(nearest, n.t - pads[i - 1].t); });
             """);
@@ -516,8 +537,8 @@ public sealed class ActivitySoundScriptTests
             var tuning = A.tuningOf('Blade'), flags = {}; gmRange(0, 120).forEach(function (i) { if (i % 3) flags[i] = 1; });
             function mostOf(run) { var pads = run.notes.filter(function (n) { return n.wave === 'sawtooth' && (n.kind === 'pad' || n.kind === 'ornament'); }); return Math.max.apply(null, pads.map(function (n) { return pads.filter(function (o) { return o.t <= n.t && o.t + o.attack + o.decay > n.t + 16; }).length; })); }
             // Two merges after an integration, which is never a pad: the other one comes when the second note of the first still sounds.
-            var two = gmFlags(gmLoaded([gmStory(gmQuiet(4, null, 60).map(function (c, i) { return Object.assign(c, { files: gmFiles('M', 0, i ? 1100 : 1) }); }))], [0, 1, 2, 3]), { 1: 3, 2: 1, 3: 1 }), alone = gmSound(two, { speed: 2, tuning: Object.assign({}, tuning, { mergeWithin: 800 }) });
-            var run = gmSound(gmFlags(gmLoaded([gmStory(gmQuiet(120, null, 60).map(function (c, i) { return Object.assign(c, { files: gmFiles('M', 0, 1100) }); }))], gmRange(0, 120)), flags), { speed: 1, tuning: tuning });
+            var two = gmFlags(gmLoaded([gmStory(gmQuiet(4, null, 60).map(function (c, i) { return Object.assign(c, { files: gmFiles('M', 0, i ? 1100 : 1) }); }))], [0, 1, 2, 3]), { 1: 3, 2: 1, 3: 1 }), alone = gmSound(two, { speed: 4, tuning: Object.assign({}, tuning, { mergeWithin: 800 }) });
+            var run = gmSound(gmFlags(gmLoaded([gmStory(gmQuiet(120, null, 60).map(function (c, i) { return Object.assign(c, { files: gmFiles('M', 0, 1100) }); }))], gmRange(0, 120)), flags), { speed: 2, tuning: tuning });
             """);
 
         Assert.True(scripts.Number("run.notes.filter(function (n) { return n.kind === 'ornament' && n.wave === 'sawtooth'; }).length") > 3);
@@ -781,7 +802,7 @@ public sealed class ActivitySoundScriptTests
         }
         // The page: a playback with sound. go(ms) shows frames for so long, as the page does; a view that stands has none.
         function gmPage(model, options) {
-            var p = P.create({}), sound = A.create(Object.assign({ context: gmContext, clock: function () { return page.now; } }, options)), page = { p: p, sound: sound, now: 0, x: 0 }, layout = L.create(model, null);
+            var p = P.create({ speed: 2 }), sound = A.create(Object.assign({ context: gmContext, clock: function () { return page.now; } }, options)), page = { p: p, sound: sound, now: 0, x: 0 }, layout = L.create(model, null);
             page.camera = function () { return { view: gmSight(page.x), width: 1600, height: 900, world: page.isEmpty ? null : world }; };
             page.tick = function () { var r = P.advance(p, page.now); A.feed(sound, p, r, P.status(p), layout, page.camera(), page.now); return r; };
             page.go = function (ms) { for (var end = page.now + ms; page.now < end;) { page.now += 20; gmRun(0.02); if (P.isRunning(p)) { page.x += 100; page.tick(); A.move(sound, page.camera(), page.now); } } };

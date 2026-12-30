@@ -107,6 +107,39 @@ public sealed class ActivitySoundLiveScriptTests
         Assert.Equal(1, scripts.Number("small(save(5000, ['reverted 1/a', 'modified 1/b'])).length"));
     }
 
+    /// <summary>
+    /// The notes of a commit in Live, or of one that a person goes on to by hand, as they were at 1x before the speeds changed (CTL-2): kind, frequency, level, attack and decay.
+    /// The speed is of a replay only.
+    /// </summary>
+    [Theory]
+    [InlineData("Glass", "Live", 2, new[] { "swell 146.832 -34 750 1500", "ornament 220 -24.221 5 350", "ornament 246.942 -24.221 5 350", "bell 293.665 -15.221 5 2030.19" })]
+    [InlineData("Glass", "Live", 5, new[] { "swell 146.832 -34 750 1500", "ornament 246.942 -24.3432 5 350", "ornament 293.665 -24.3432 5 350", "bell 329.628 -15.3432 5 1973.19" })]
+    [InlineData("Glass", "Live", 6, new[] { "swell 110 -34 750 1500", "bell 246.942 -15.89 5 1717.99", "ornament 164.814 -20.89 5 1717.99" })]
+    [InlineData("Glass", "Paused", 2, new[] { "bell 293.665 -15.221 5 2030.19" })]
+    [InlineData("Glass", "Paused", 5, new[] { "bell 329.628 -15.3432 5 1973.19" })]
+    [InlineData("Glass", "Paused", 6, new[] { "bell 246.942 -15.89 5 1717.99" })]
+    [InlineData("Blade", "Live", 2, new[] { "swell 97.9989 -34 1000 2000", "pad 146.832 -23.1308 449.532 3434.58" })]
+    [InlineData("Blade", "Live", 5, new[] { "swell 97.9989 -34 1000 2000", "pad 261.626 -23.444 424.479 3277.99" })]
+    [InlineData("Blade", "Live", 6, new[] { "swell 110 -34 1000 2000", "pad 195.998 -24.8462 312.303 2576.89" })]
+    [InlineData("Blade", "Paused", 2, new[] { "pad 146.832 -23.1308 449.532 3434.58" })]
+    [InlineData("Blade", "Paused", 5, new[] { "pad 261.626 -23.444 424.479 3277.99" })]
+    [InlineData("Blade", "Paused", 6, new[] { "pad 195.998 -24.8462 312.303 2576.89" })]
+    public void In_live_and_with_a_single_step_the_speed_changes_no_note(string theme, string state, int step, string[] notes)
+    {
+        var scripts = Live(theme).Run($$"""
+            function at(speed) {
+                begin('{{theme}}');
+                return A.notesFor(score, { steps: [{{step}}], position: {{step}} + 1, changed: true, settled: false }, { state: '{{state}}', atEnd: false, speed: speed, isPlaying: {{(state == "Live" ? "true" : "false")}} }, gmRoom(0.1, tuning), [8000],
+                    { now: 1e7, clock: 0, isReplay: false, before: '{{state}}' }).notes;
+            }
+            function shape(n) { return [n.kind].concat([n.frequency, n.level, n.attack, n.decay].map(function (v) { return Number(v.toPrecision(6)); })).join(' '); }
+            var all = P.SPEEDS.map(at);
+            """);
+
+        Assert.All(scripts.Get<string[][]>("all.map(function (notes) { return notes.map(shape); })"), told => Assert.Equal(notes, told));
+        Assert.True(scripts.Is("all.every(function (notes) { return notes.every(function (n) { return Object.keys(n).every(function (k) { return typeof n[k] !== 'number' || Number.isFinite(n[k]); }); }); })"));
+    }
+
     [Theory]
     [InlineData("Glass")]
     [InlineData("Blade")]
@@ -120,7 +153,7 @@ public sealed class ActivitySoundLiveScriptTests
                 if (s === score.peak) return;
                 begin(tuning.mode === 'Blade' ? 'Blade' : 'Glass');
                 var start = score.schedule.start, alone = Object.assign({}, score, { schedule: { start: start.map(function (_, i) { return i * 60000; }) } });
-                var replay = A.notesFor(alone, { steps: [s], position: s + 1, changed: true, settled: false }, { state: 'Playing', speed: 1, isPlaying: true }, gmRoom(0.1, tuning), [8000], { now: 1e7, clock: s * 60000, isReplay: true, before: 'Playing' });
+                var replay = A.notesFor(alone, { steps: [s], position: s + 1, changed: true, settled: false }, { state: 'Playing', speed: 2, isPlaying: true }, gmRoom(0.1, tuning), [8000], { now: 1e7, clock: s * 60000, isReplay: true, before: 'Playing' });
                 begin(tuning.mode === 'Blade' ? 'Blade' : 'Glass');
                 var live = commit(1e7, s);
                 if (voices(live).length > 0 && voices(live).join() === voices(replay).join()) same++;
@@ -388,7 +421,7 @@ public sealed class ActivitySoundLiveScriptTests
         function gmFirst(generation, count) { var data = gmData(generation, ['api', 'web', 'lib'].map(function (name, i) { return { id: i + 1, name: name, commits: gmRange(0, i ? 0 : count).map(function (c) { return { sha: name + c, at: 1000 * (c + 1), files: ['M src/api.cs'] }; }) }; })); data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; }); return data; }
         """);
 
-    private static HostScripts Host() => Map().Open().Run("host.goLive();").Go(60000).Run("save(1, ['M src/api.cs']); save(2, ['M src/web.cs']); save(3, ['M src/lib.cs']);").Go(8000).Run("host.setSound(true); fedSaves = [];").Go(1000).Run("gmRun(2); fedSaves = [];");
+    private static HostScripts Host() => Map().Open().Run("host.setSpeed(2); host.goLive();").Go(60000).Run("save(1, ['M src/api.cs']); save(2, ['M src/web.cs']); save(3, ['M src/lib.cs']);").Go(8000).Run("host.setSound(true); fedSaves = [];").Go(1000).Run("gmRun(2); fedSaves = [];");
 
     [Fact]
     public void A_save_is_heard_when_its_ring_begins_also_the_one_that_waits()
@@ -444,7 +477,7 @@ public sealed class ActivitySoundLiveScriptTests
     // A branch without commits: the usual start of the work in a new Feature. The map is Live there, and so is the ear.
 
     /// <summary>`isKnown`: the person had the map open before, so that the first commit is not a story that plays from the start.</summary>
-    private static HostScripts New(bool isKnown = false) => Map().Run("server.data = gmFirst('g1', 0);").Open().Run(isKnown ? "host.dispose(); gmMount();" : "").Go(400).Run("save(1, []); save(2, []); save(3, []);").Go(400).Run("host.setSound(true);").Go(1000).Run("gmRun(2); fedSaves = [];");
+    private static HostScripts New(bool isKnown = false) => Map().Run("server.data = gmFirst('g1', 0);").Open().Run("host.setSpeed(2);" + (isKnown ? " host.dispose(); gmMount();" : "")).Go(400).Run("save(1, []); save(2, []); save(3, []);").Go(400).Run("host.setSound(true);").Go(1000).Run("gmRun(2); fedSaves = [];");
 
     [Fact]
     public void Without_commits_a_save_is_heard_as_in_live_and_afterwards_the_engine_sleeps()
@@ -481,7 +514,7 @@ public sealed class ActivitySoundLiveScriptTests
     public void The_first_commit_is_heard_once_as_a_live_commit_is_and_the_atmosphere_goes_on(bool isKnown)
     {
         // What a commit sounds like in a branch that has some.
-        var usual = Map().Run("server.data = gmFirst('g1', 1);").Open().Run("host.goLive(); save(1, []); save(2, []); save(3, []);").Go(60000).Run("host.setSound(true);").Go(1000).Run("gmRun(2); save(1, ['M src/other.cs']);").Go(3000).Run("gmRun(4); server.data = gmFirst('g2', 2); host.load();").Go(1500);
+        var usual = Map().Run("server.data = gmFirst('g1', 1);").Open().Run("host.setSpeed(2); host.goLive(); save(1, []); save(2, []); save(3, []);").Go(60000).Run("host.setSound(true);").Go(1000).Run("gmRun(2); save(1, ['M src/other.cs']);").Go(3000).Run("gmRun(4); server.data = gmFirst('g2', 2); host.load();").Go(1500);
         Assert.Equal("1 true", usual.Text("planned()"));
 
         var host = New(isKnown).Run("save(1, ['M src/other.cs']);").Go(3000).Run("gmRun(4); var since = sound.score.memory.live.since; server.data = gmFirst('g2', 1); host.load();").Go(1500);
@@ -505,7 +538,7 @@ public sealed class ActivitySoundLiveScriptTests
     [InlineData("", "page.hidden = true; page.fire('visibilitychange'); server.data = gmFirst('g2', 1); host.load(); page.hidden = false; page.fire('visibilitychange');")]
     public void Commits_that_were_not_made_just_now_are_silent_in_it(string before, string act)
     {
-        var host = Map().Run("server.data = gmFirst('g1', 0);").Run(before).Open().Run("host.setSound(true);").Go(1000).Run("gmRun(2);").Run(act).Go(9000);
+        var host = Map().Run("server.data = gmFirst('g1', 0);").Run(before).Open().Run("host.setSpeed(2); host.setSound(true);").Go(1000).Run("gmRun(2);").Run(act).Go(9000);
 
         Assert.Equal("Live 0", host.Text("last().playback.state + ' ' + bells()"));
         Assert.True(host.Is("last().stepCount > 0 && engine() === 'suspended'"), host.Text("engine()"));

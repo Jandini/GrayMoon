@@ -1,4 +1,4 @@
-@* The icons of the steps of the playback, one family: a triangle to where it goes, a bar at the ends, "Play" filled and "Stop" a square of the same size. *@
+@* The icons of the steps of the playback, one family: a triangle to where it goes, a bar at the ends, "Play" filled and "Pause" two filled bars as high as it. *@
 <svg class="branch-activity-timeline__icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true" focusable="false">
     @switch (Step)
     {
@@ -11,8 +11,8 @@
         case Steps.Play:
             <path d="M4.5 3v10l8-5z" fill="currentColor" />
             break;
-        case Steps.Stop:
-            <rect x="3.5" y="3.5" width="9" height="9" rx=".5" />
+        case Steps.Pause:
+            <rect x="4.5" y="3" width="2.5" height="10" rx=".5" fill="currentColor" /><rect x="9" y="3" width="2.5" height="10" rx=".5" fill="currentColor" />
             break;
         case Steps.Next:
             <path d="M4.5 3v10l8-5z" />
@@ -24,7 +24,7 @@
 </svg>
 
 @code {
-    public enum Steps { First, Previous, Play, Stop, Next, Last }
+    public enum Steps { First, Previous, Play, Pause, Next, Last }
 
     [Parameter, EditorRequired] public Steps Step { get; set; }
 }

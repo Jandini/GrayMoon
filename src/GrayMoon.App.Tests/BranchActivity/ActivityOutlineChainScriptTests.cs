@@ -12,7 +12,7 @@ public sealed class ActivityOutlineChainScriptTests
                 { sha: 'a3', at: 3000, files: ['A src/app/services/three.cs'] },
                 { sha: 'a4', at: 4000, files: ['A src/readme.md'] }] },
             { id: 2, name: 'web', dependsOn: [], commits: [{ sha: 'w1', at: 5000, files: gmRange(0, 150).map(function (i) { return 'A pages/all/f' + i + '/in/' + i + '.ts'; }) }] }], 1000)
-        """).Open(9000).Run($$"""
+        """).Open().Run("host.setSpeed(2);").Go(8600).Run($$"""
             host.pause(); host.setFollowing(false); gmList('files', {{rows}});
             function rowOf(name) { return host.outline(0, 200).rows.filter(function (r) { return r.name === name; })[0]; }
             function toggle(name) { var r = rowOf(name); host.toggleOutline(r.repositoryId, r.path); }
