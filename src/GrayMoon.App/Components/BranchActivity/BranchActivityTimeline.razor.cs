@@ -43,12 +43,31 @@ public sealed partial class BranchActivityTimeline
     /// <summary>Everything was played, and the next commit appears by itself.</summary>
     private bool IsUpToDate => IsLive && Status.AtEnd;
 
-    private bool IsMoving => Status.IsPlaying && !IsUpToDate;
+    /// <summary>The button "Play" is "Pause". Not in Live, which goes on by itself: the button would change with each new commit.</summary>
+    private bool IsPause => Status.State == BranchActivityPlaybackState.Playing;
+
+    private string PlayTitle =>
+        IsPause ? "Pause at this commit (Space)"
+        : IsLive ? "Live shows new commits. The Live button keeps the map at this commit."
+        : "Play from here (Space)";
+
+    /// <summary>
+    /// What "Play" or "Pause" does. It is chosen by the render, not by the press: the state can change before the browser shows it, and a press does what
+    /// the person read on the button.
+    /// </summary>
+    private Func<Task> ShownCommand => IsPause ? PauseAsync : IsLive ? IgnoreAsync : PlayAsync;
 
     /// <summary>A button that is disabled loses the focus, and one that works in a moment must not.</summary>
     private bool IsDisabled => IsEmpty && !IsWaiting;
 
     private Task RaiseAsync(EventCallback command) => IsWaiting ? Task.CompletedTask : command.InvokeAsync();
+
+    private Task PlayAsync() => RaiseAsync(OnPlay);
+
+    private Task PauseAsync() => RaiseAsync(OnPause);
+
+    /// <summary>In Live there is nothing to play. "Play" would still end the walk from file to file.</summary>
+    private static Task IgnoreAsync() => Task.CompletedTask;
 
     private Task ChooseSpeedAsync(string text) => OnSpeedChanged.InvokeAsync(Speeds.Single(speed => SpeedText(speed) == text));
 

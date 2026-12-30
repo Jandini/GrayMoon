@@ -576,13 +576,18 @@ public sealed class BranchActivityViewTests
         await fixture.ReportAsync(Open with { IsFollowing = true });
         fixture.Browser.Forget();
 
-        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Stop", "Next commit", "Previous commit", "First commit", "Last commit", "Replay", "Details and outline" })
+        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Next commit", "Previous commit", "First commit", "Last commit", "Replay", "Details and outline" })
             await fixture.Page.ClickLabelledAsync(label);
         await fixture.Page.ClickWhereAsync(a => (a.GetValueOrDefault("aria-label") as string)?.StartsWith("Speed ", StringComparison.Ordinal) == true);
         await fixture.Page.ClickAsync("4x");
 
-        Assert.Equal(["zoom(1)", "zoom(-1)", "fit()", "setFollowing(false)", "setShowsCommit(true)", "setAllDependencies(true)", "resetLayout()", "play()", "pause()", "next()", "previous()", "first()", "last()", "replay()", "setInspectorOpen(false)", "setSpeed(4)"],
+        Assert.Equal(["zoom(1)", "zoom(-1)", "fit()", "setFollowing(false)", "setShowsCommit(true)", "setAllDependencies(true)", "resetLayout()", "play()", "next()", "previous()", "first()", "last()", "replay()", "setInspectorOpen(false)", "setSpeed(4)"],
             fixture.Browser.Commands.Where(c => !c.StartsWith("files(", StringComparison.Ordinal)));
+
+        await fixture.ReportAsync(Open with { Playback = Open.Playback with { State = BranchActivityPlaybackState.Playing, IsPlaying = true } });
+        fixture.Browser.Forget();
+        await fixture.Page.ClickLabelledAsync("Pause");
+        Assert.Equal(["pause()"], fixture.Browser.Commands.Where(c => !c.StartsWith("files(", StringComparison.Ordinal)));
     }
 
     /// <summary>What the map shows is chosen on the map. Its title says what is on and what a press does.</summary>

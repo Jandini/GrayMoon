@@ -431,6 +431,65 @@ public sealed class ActivityHostScriptTests
         Assert.Equal(1, host.Number("named('OnReview').length"));
     }
 
+    /// <summary>Space with the focus on no control, and the buttons: the same two commands.</summary>
+    [Theory]
+    [InlineData("key(' ');", "key(' ');")]
+    [InlineData("host.pause();", "host.play();")]
+    public void Pause_stays_at_the_shown_commit_and_play_goes_on_from_there(string pause, string play)
+    {
+        const string Now = "last().playback.state + ' ' + shown[shown.length - 1][0]";
+        var host = Rested().Run("host.goTo(2, 'web2');").Go();
+        Assert.Equal("Paused web2", host.Text("last().playback.state + ' ' + last().moment.sha"));
+
+        host.Run("var from = shown[shown.length - 1][0], before = shown.length;" + play).Go(3000);
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+        Assert.True(host.Is("shown.slice(before).every(function (s) { return s[0] >= from && s[0] <= from + 5; }) && shown[shown.length - 1][0] > from"));
+
+        host.Run("var at = shown[shown.length - 1][0];" + pause).Go(5000);
+        Assert.Equal(host.Text("'Paused ' + at"), host.Text(Now));
+
+        // At the newest commit there is nothing to play, and it is Live.
+        host.Run("host.last();").Go();
+        Assert.Equal("Paused 18", host.Run(pause).Go().Text(Now));
+        Assert.Equal("Live 18", host.Run(play).Go().Text(Now));
+        // The Live button and Space hold the commit, also on the way to the newest one.
+        Assert.Equal("Paused 18", host.Run(pause).Go().Text(Now));
+        host.Run(play + "server.data = gmThree('g2', 12); host.load();").Go(1500);
+        Assert.Equal("Live false", host.Text("last().playback.state + ' ' + last().playback.atEnd"));
+        host.Run("at = shown[shown.length - 1][0];" + pause).Go(5000);
+        Assert.Equal(host.Text("'Paused ' + at"), host.Text(Now));
+        Assert.InRange(host.Number("at"), 18, 35);
+    }
+
+    /// <summary>The browser presses the button. In Live "Play" is grey and does nothing, so Space on it does nothing either.</summary>
+    [Fact]
+    public void Space_on_a_button_is_left_to_the_button()
+    {
+        var host = Rested().Run("var at = shown.length, space = key(' ', gmElement('button'));").Go(1000);
+        Assert.Equal("Live false", host.Text("last().playback.state + ' ' + !!space.defaultPrevented"));
+        Assert.True(host.Is("shown.length === at"));
+    }
+
+    [Fact]
+    public void Replay_begins_at_the_start_and_follows()
+    {
+        var host = Rested().Run("host.setFollowing(false);").Go().Run("shown = []; host.replay();").Go(3000);
+        Assert.Equal("Playing true 0", host.Text("last().playback.state + ' ' + last().isFollowing + ' ' + shown[0][0]"));
+        Assert.True(host.Is("shown[shown.length - 1][0] > 0"));
+    }
+
+    [Fact]
+    public void While_the_scrubber_is_dragged_in_a_replay_it_is_still_playing()
+    {
+        var host = Rested().Run("host.goTo(2, 'web2'); host.play();").Go(500).Run("reports = []; timelineCalls.begin(); timelineCalls.preview(10);").Go(2000).Run("timelineCalls.preview(12); host.setSpeed(4);").Go(2000);
+        Assert.Equal(12, host.Number("shown[shown.length - 1][0]"));
+        // The drag itself is not reported. The other speed is, and the state is with it.
+        Assert.Equal("4 Playing", host.Text("last().playback.speed + ' ' + last().playback.state"));
+
+        host.Run("timelineCalls.commit();").Go(1500);
+        Assert.Equal("Playing true", host.Text("last().playback.state + ' ' + (last().moment.position > 12)"));
+    }
+
     [Theory]
     [InlineData("[aria-modal=\"true\"]")]
     [InlineData("dialog[open]")]

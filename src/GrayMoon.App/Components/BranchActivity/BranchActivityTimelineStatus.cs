@@ -20,7 +20,7 @@ public sealed record BranchActivityTimelineStatus
 {
     public BranchActivityPlaybackState State { get; init; }
 
-    /// <summary>Goes on by itself: the button offers Pause.</summary>
+    /// <summary>Goes on by itself, playing or live: Space pauses it.</summary>
     public bool IsPlaying { get; init; }
 
     public int StepCount { get; init; }
