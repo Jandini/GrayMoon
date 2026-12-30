@@ -233,14 +233,14 @@ public sealed class BranchActivityTimelineTests
         Assert.Matches("</button>\\s*</div>\\s*<button[^>]*>\\s*<i class=\"bi bi-broadcast\"", html); // Live is the next one
         Assert.Equal(["btn btn-sm btn-outline-secondary branch-activity-menu__value 8x", "btn btn-sm btn-outline-secondary dropdown-toggle dropdown-toggle-split gm-split-toggle "],
             Regex.Matches(speed.Groups["parts"].Value, "<span class=\"(?<class>[^\"]*)\"[^>]*>(?<text>[^<]*)</span>").Select(p => p.Groups["class"].Value + " " + p.Groups["text"].Value));
-        // As wide as before the speeds changed, so that nothing beside it moves, and the menu is never narrower than the button.
+        // As wide as the widest speed, so that the chosen one moves nothing beside it, and the menu is only as wide as its entries, also when that is narrower than the button.
         var css = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "branch-activity.css"));
-        Assert.Matches("__value \\{\\s*min-width: calc\\(5ch \\+ 1rem \\+ 2px\\);[^}:]*\\}", css);
-        Assert.Matches("\\.branch-activity-menu__button ~ \\.dropdown-menu \\{\\s*width: max-content;\\s*min-width: 100%;", css);
+        Assert.Matches("__value \\{\\s*min-width: calc\\(2ch \\+ 1rem \\+ 2px\\);[^}:]*\\}", css);
+        Assert.Matches("\\.branch-activity-menu__button ~ \\.dropdown-menu \\{\\s*width: max-content;\\s*min-width: 0;", css);
     }
 
     [Fact]
-    public async Task The_speeds_open_upwards_and_the_chosen_one_has_the_mark()
+    public async Task The_speeds_open_upwards_without_a_check_mark_and_the_chosen_one_is_named()
     {
         Assert.DoesNotContain("role=\"menu\"", (await RenderAsync(Paused)).Html);
         var open = "";
@@ -256,7 +256,10 @@ public sealed class BranchActivityTimelineTests
         Assert.Matches("aria-label=\"Speed 2x\"[^>]*aria-haspopup=\"menu\"[^>]*aria-expanded=\"true\"", open);
         Assert.Matches("<ul class=\"dropdown-menu show [^\"]*gm-split-menu--up\"[^>]*role=\"menu\"[^>]*tabindex=\"-1\"", open);
         Assert.Equal(["1x false", "2x true", "4x false", "8x false"],
-            Regex.Matches(open, "role=\"menuitemradio\" aria-checked=\"(?<on>\\w+)\"[^>]*>\\s*<i[^>]*></i>(?<name>[\\w.]+)").Select(m => m.Groups["name"].Value + " " + m.Groups["on"].Value));
+            Regex.Matches(open, "role=\"menuitemradio\" aria-checked=\"(?<on>\\w+)\"[^>]*>\\s*(?<name>[\\w.]+)").Select(m => m.Groups["name"].Value + " " + m.Groups["on"].Value));
+        // The button says which one is chosen, and a screen reader hears it in the menu too.
+        Assert.DoesNotContain("<i", Regex.Match(open, "<ul[^>]*role=\"menu\"[\\s\\S]*?</ul>").Value, StringComparison.Ordinal);
+        Assert.Matches("branch-activity-menu__value\">2x</span>", open);
         Assert.Matches("gm-split-menu--up \\{[^}]*top: auto;[^}]*bottom: 100%;", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "split-button.css")));
     }
 

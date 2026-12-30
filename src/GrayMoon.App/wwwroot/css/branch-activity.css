@@ -263,15 +263,15 @@
     pointer-events: none;
 }
 
-/* As wide as before the speeds changed (5ch), so that nothing beside it moves. */
+/* As wide as the widest speed (2ch), so that the chosen speed moves nothing beside it. */
 .branch-activity-menu__value {
-    min-width: calc(5ch + 1rem + 2px); /* with the padding and the border of .btn-sm */
+    min-width: calc(2ch + 1rem + 2px); /* with the padding and the border of .btn-sm */
 }
 
-/* As wide as its entries, and never narrower than the button. Over the 10rem of Bootstrap's .dropdown-menu. */
+/* As wide as its entries, also when that is narrower than the button. Over the 10rem of Bootstrap's .dropdown-menu. */
 .branch-activity-menu__button ~ .dropdown-menu {
     width: max-content;
-    min-width: 100%;
+    min-width: 0;
 }
 
 .branch-activity-details__summary {

@@ -14,7 +14,7 @@
             {
                 <li role="none" @key="entry">
                     <button type="button" class="dropdown-item text-nowrap" role="menuitemradio" aria-checked="@AriaBool(entry == Chosen)" @onclick="() => ChooseAsync(entry)">
-                        <i class="bi bi-check-lg me-1 @(entry == Chosen ? "" : "invisible")" aria-hidden="true"></i>@entry
+                        @entry
                     </button>
                 </li>
             }
