@@ -696,6 +696,23 @@ public sealed class RemoveFeatureSafeFirstTests
     }
 
     [Fact]
+    public async Task A_removal_in_part_lists_the_repositories_git_kept_something_of()
+    {
+        await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: false);
+        s.LocalBranch["source-00"] = Scenario.BranchDeleted("tip-00", hasUpstream: true);
+        s.LocalBranch["source-01"] = Scenario.BranchKept("NotFullyMerged", "error: The branch is not fully merged.", "tip-01", hasUpstream: true);
+        var result = await s.RemoveAsync(new RemoveFeatureOptions { DeleteLocalBranches = true, DeleteRemoteBranches = true });
+        Assert.True(result.Success, result.Error);
+
+        var report = GrayMoon.App.Services.Mcp.Tools.FeatureRemoval.ToReport(result);
+
+        Assert.Equal(OperationOutcomeStatus.Partial, report.Status);
+        var kept = Assert.Single(report.Targets!);
+        Assert.Equal("source-01", kept.Target);
+        Assert.Contains("its remote branch was kept", kept.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Without_reviewed_details_a_remote_branch_goes_only_with_a_local_branch_that_was_deleted_as_merged()
     {
         await using var s = await Scenario.CreateAsync(sourceCount: 2, withRoot: false);
