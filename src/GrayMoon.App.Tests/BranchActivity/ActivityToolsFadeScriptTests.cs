@@ -278,6 +278,9 @@ public sealed class ActivityToolsFadeScriptTests
     [InlineData("press(place(), { pointerType: 'touch', target: button });", "page.fire('pointercancel', point(place(), { pointerType: 'touch', target: page.body, buttons: 0 }));")]
     [InlineData("press(place(), { pointerType: 'touch', pointerId: 3 }); press(place(), { pointerType: 'touch', pointerId: 4, target: button });", "window.fire('blur');")]
     [InlineData("moves(button);", "host.setShown(false);")]
+    [InlineData("press(place(), { target: button });", "host.setShown(false); host.setShown(true);")] // the button was lifted while the map was hidden
+    [InlineData("press(place(), { pointerType: 'touch', target: button });", "host.setShown(false); host.setShown(true);")]
+    [InlineData("press(place(), { pointerType: 'touch' });", "host.setShown(false);")]
     public void What_the_browser_loses_holds_nothing_any_more(string begin, string lost)
     {
         var host = Faded().Run("moves();" + begin).Go(20_000);

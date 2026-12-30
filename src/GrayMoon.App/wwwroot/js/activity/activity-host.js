@@ -19,6 +19,7 @@
 // Elements of the view have data-activity="...": stage, canvas, author, minimap (with map and window in it), progress and progressText. What is in them is
 // written here and never rendered by Blazor. A list with data-activity-keys handles the keys of LIST_KEYS itself. The element "tools" with the buttons of the
 // map comes and goes with the page, so it is never kept. While these buttons are faded, the stage has the mark data-activity-tools-faded; without it they are visible.
+// The minimap has the mark data-activity-preview-faded there in the same way, and "hidden" itself while nobody needs it.
 //
 // .NET hears of discrete events only. A report is the whole state and not a difference, one is under way at a time, and one that says nothing new is not
 // sent. While the playback runs, the commit in it follows at most once in REPORT_MS; the timeline shows every step without .NET.
@@ -42,7 +43,7 @@
     const NARROW_MS = 8000; // so long after the last new place the camera comes nearer again
     const FRESH_MS = 60000, FALL_STEP_MS = 5000; // so long a changed file has its ring and name in Live; then those of some seconds lose them together
     const HAND_MS = 3000, KEPT_TARGETS = 3, ROOM = 20; // see followOutline
-    const SHOW_MS = 3000; // so long the buttons of the map stay after the last use, see activity-fade.js
+    const SHOW_MS = 3000; // so long the buttons of the map and the minimap stay after the last use, see activity-fade.js
     const CALM_MS = 30000, MOST_CALM_MS = 480000, AGAIN_MS = 10000; // see judge
     const STOP_MS = 250; // see isStop
     const GONE = new Error('The generation is gone.');
@@ -52,6 +53,7 @@
     const FIELDS = 'input, select, textarea, [contenteditable]';
     const INTERACTIVE = FIELDS + ', button, a, summary';
     const TOOLS = '[data-activity="tools"]', TOOLS_FADED = 'data-activity-tools-faded';
+    const PREVIEW = '[data-activity="minimap"]', PREVIEW_FADED = 'data-activity-preview-faded';
     const SVG = 'http://www.w3.org/2000/svg';
 
     function clock() { return window.performance.now(); }
@@ -155,6 +157,11 @@
         // The buttons of the map. What uses them holds them: 'hover', 'focus', and 'press' and 'touch' of each pointer.
         const tools = activity.fade.create({ showMs: SHOW_MS, clock: clock, later: later, cancel: cancel, write: function (isShown) { stage.toggleAttribute(TOOLS_FADED, !isShown); } });
         removals.push(function () { stage.toggleAttribute(TOOLS_FADED, false); });
+        // The minimap, for whom the person moves the map by hand. It is held by 'hover', by 'drag' in it, and by 'pan' while the map is dragged. It begins faded.
+        const preview = activity.fade.create({ showMs: SHOW_MS, clock: clock, later: later, cancel: cancel, write: function (isShown) { stage.toggleAttribute(PREVIEW_FADED, !isShown); } });
+        stage.toggleAttribute(PREVIEW_FADED, true);
+        removals.push(function () { stage.toggleAttribute(PREVIEW_FADED, false); });
+        let wasFollowing = false; // what the minimap knows of it, see showMinimap
         let cursor = null; // where the cursor was last
 
         function pause() { return new Promise(function (resolve) { later(resolve, 0); }); }
@@ -1298,6 +1305,9 @@
         function restWatch() { watch.last = watch.empty = null; }
 
         function showMinimap(t) {
+            // Following goes on from many places. Whoever switches it on is done with moving the map.
+            if (camera.following && !wasFollowing) preview.conceal();
+            wasFollowing = camera.following;
             const world = camera.world, left = -t.x / t.k, top = -t.y / t.k, width = size.width / t.k, height = size.height / t.k;
             const hidden = model.repoCount === 0 || (left <= world.left && top <= world.top && left + width >= world.right && top + height >= world.bottom);
             if (hidden !== mini.hidden) {
@@ -1471,6 +1481,25 @@
             wake();
         }
 
+        /** A movement by hand for which the person wants to see where on the map it is. Only this shows the minimap. */
+        function moveMap(act) {
+            byHand(act);
+            wasFollowing = camera.following; // it can be switched on again before the next frame
+            preview.reveal();
+        }
+
+        /** The same with the fingers or the mouse on the map: until that ends, also when it rests. */
+        function dragMap(act) {
+            moveMap(act);
+            preview.hold('pan');
+        }
+
+        /** With the whole map in view nobody needs the minimap, so it goes already on the way there. */
+        function showWhole() {
+            byHand(function () { C.fit(camera, clock()); });
+            preview.conceal();
+        }
+
         function pointOf(e) { const box = stage.getBoundingClientRect(); return { x: e.clientX - box.left, y: e.clientY - box.top }; }
         function worldOf(p) { const t = C.transformOf(camera); return { x: (p.x - t.x) / t.k, y: (p.y - t.y) / t.k }; }
         function isControl(target) { return !!(target && target.closest && target.closest(INTERACTIVE)); }
@@ -1520,14 +1549,14 @@
             if (!gesture) return;
             if (gesture.kind === 'pinch') {
                 const was = gesture.was, is = gesture.was = pinchOf();
-                byHand(function () { C.panBy(camera, is.x - was.x, is.y - was.y); C.zoomAt(camera, is.x, is.y, is.distance / was.distance); });
+                dragMap(function () { C.panBy(camera, is.x - was.x, is.y - was.y); C.zoomAt(camera, is.x, is.y, is.distance / was.distance); });
                 return;
             }
             if (gesture.kind === 'press') {
                 if (Math.hypot(p.x - gesture.start.x, p.y - gesture.start.y) < CLICK_PX) return;
                 beginDrag();
             }
-            if (gesture.kind === 'pan') byHand(function () { C.panBy(camera, p.x - gesture.at.x, p.y - gesture.at.y); });
+            if (gesture.kind === 'pan') dragMap(function () { C.panBy(camera, p.x - gesture.at.x, p.y - gesture.at.y); });
             else {
                 const w = worldOf(p);
                 if (L.move(layout, gesture.node, w.x + gesture.dx, w.y + gesture.dy)) droppedPins++;
@@ -1559,6 +1588,7 @@
         function endGesture(isKept) {
             const done = gesture;
             gesture = null;
+            preview.release('pan');
             if (!done || done.kind !== 'node') return;
             if (isKept) L.makeRoom(layout, done.node);
             else { L.move(layout, done.node, done.from.x, done.from.y); if (!done.wasPinned) L.unpin(layout, done.node); }
@@ -1645,7 +1675,7 @@
             const review = isMouse && node >= 0 && isInFront(node) ? held || reviewOf(node) : null;
             if (review && review.isUncommitted) { openUncommitted(review); return; }
             if (review) { openReview(review); return; }
-            if (node >= 0) focusNode(node); else byHand(function () { C.fit(camera, clock()); });
+            if (node >= 0) focusNode(node); else showWhole();
         }
 
         function onWheel(e) {
@@ -1653,27 +1683,31 @@
             e.preventDefault();
             const p = pointOf(e), delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? size.height : 1);
             // A pinch on a touch pad comes as a wheel with Ctrl and small numbers.
-            byHand(function () { C.zoomAt(camera, p.x, p.y, Math.exp(-Math.max(-300, Math.min(300, delta)) * (e.ctrlKey ? 0.01 : 0.0015))); });
+            moveMap(function () { C.zoomAt(camera, p.x, p.y, Math.exp(-Math.max(-300, Math.min(300, delta)) * (e.ctrlKey ? 0.01 : 0.0015))); });
         }
 
-        // When the buttons of the map are visible. These listeners hear an event before the one it is for, so nothing that stops it hides it from them.
+        // When the buttons of the map and the minimap are visible. These listeners hear an event before the one it is for, so nothing that stops it hides it from them.
 
-        function isInTools(target) { return !!(target && target.closest && target.closest(TOOLS)); }
+        function isIn(target, part) { return !!(target && target.closest && target.closest(part)); }
 
         /** The cursor is on the map. The browser also says so when something else comes below a cursor at rest: only another place is a movement. */
         function onCursor(e) {
             if (e.pointerType === 'touch') return;
             const was = cursor;
             cursor = { x: e.clientX, y: e.clientY };
-            if (was && (was.x !== cursor.x || was.y !== cursor.y)) tools.reveal();
-            if (isInTools(e.target)) tools.hold('hover'); else tools.release('hover');
+            const isMoved = !!was && (was.x !== cursor.x || was.y !== cursor.y);
+            if (isMoved) tools.reveal();
+            if (isIn(e.target, TOOLS)) tools.hold('hover'); else tools.release('hover');
+            // The cursor never shows the minimap. One that is faded still hears the pointer of a drag in it, and then a movement goes on with that drag.
+            if (!isIn(e.target, PREVIEW)) preview.release('hover');
+            else if (preview.isShown() || isMoved && e.pointerId === miniPointer) preview.hold('hover');
         }
-        function onCursorGone() { tools.release('hover'); }
+        function onCursorGone() { tools.release('hover'); preview.release('hover'); }
 
         function onPress(e) {
             tools.reveal();
             if (e.pointerType === 'touch') tools.hold('touch', e.pointerId);
-            if (isInTools(e.target)) tools.hold('press', e.pointerId);
+            if (isIn(e.target, TOOLS)) tools.hold('press', e.pointerId);
         }
         /** Anywhere in the page: the pointer is lifted, or moves without a button because the browser did not say when it was lifted. */
         function onPressEnd(e) {
@@ -1681,12 +1715,13 @@
             tools.release('press', e.pointerId);
             if (e.type !== 'pointermove') tools.release('touch', e.pointerId);
         }
-        function onBlur() { tools.release('press'); tools.release('touch'); }
+        /** The browser does not say any more how a press, a touch or a drag ends. */
+        function onBlur() { tools.release('press'); tools.release('touch'); preview.release('pan'); endPreviewDrag(); }
 
         /** Only a focus that the browser shows counts: a press leaves one too. */
         function syncFocus() {
             const at = page.activeElement;
-            let isSeen = isInTools(at);
+            let isSeen = isIn(at, TOOLS);
             if (isSeen) try { isSeen = at.matches(':focus-visible'); } catch (unknown) { isSeen = true; } // an old browser does not know it
             if (isSeen) tools.hold('focus'); else tools.release('focus');
         }
@@ -1698,16 +1733,19 @@
             if (!scene || e.button !== 0 || miniPointer !== null) return;
             try { parts.minimap.setPointerCapture(e.pointerId); } catch (gone) { return; } // it was lifted already
             miniPointer = e.pointerId;
-            showAround(e);
+            dragPreview(e);
         }
         function onMinimapMove(e) {
             e.stopPropagation();
-            if (scene && e.pointerId === miniPointer) showAround(e);
+            if (scene && e.pointerId === miniPointer) dragPreview(e);
         }
+        /** Each movement holds it anew: it can have been faded meanwhile. */
+        function dragPreview(e) { preview.hold('drag'); showAround(e); }
         function onMinimapEnd(e) {
             e.stopPropagation();
-            if (e.pointerId === miniPointer) miniPointer = null;
+            if (e.pointerId === miniPointer) endPreviewDrag();
         }
+        function endPreviewDrag() { miniPointer = null; preview.release('drag'); }
         function onMinimapWheel(e) { e.preventDefault(); e.stopPropagation(); }
 
         /** The place under the pointer comes to the middle of the map. */
@@ -1715,7 +1753,7 @@
             const matrix = parts.minimap.getScreenCTM();
             if (!matrix) return;
             const at = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse()), t = C.transformOf(camera);
-            byHand(function () { C.panBy(camera, size.width / 2 - (at.x * t.k + t.x), size.height / 2 - (at.y * t.k + t.y)); });
+            moveMap(function () { C.panBy(camera, size.width / 2 - (at.x * t.k + t.x), size.height / 2 - (at.y * t.k + t.y)); });
         }
 
         /** Something of the App is open over the page and has the keys. One that is closed can still be in the page, hidden by its style. */
@@ -1761,7 +1799,7 @@
             act();
         }
 
-        function pan(x, y) { return function () { byHand(function () { C.panBy(camera, x * PAN_PX, y * PAN_PX); }); }; }
+        function pan(x, y) { return function () { moveMap(function () { C.panBy(camera, x * PAN_PX, y * PAN_PX); }); }; }
         const keys = {
             ArrowLeft: pan(1, 0), ArrowRight: pan(-1, 0), ArrowUp: pan(0, 1), ArrowDown: pan(0, -1),
             '+': function () { api.zoom(1); }, '=': function () { api.zoom(1); }, '-': function () { api.zoom(-1); }, '0': function () { api.fit(); },
@@ -2226,7 +2264,7 @@
             timeline.cancel(); // nobody hears any more how a drag ends
             endGesture(false);
             pointers.clear();
-            miniPointer = null;
+            onBlur();
             onCursorGone(); // the browser does not say so for a map that is hidden
             if (frameRequest) window.cancelAnimationFrame(frameRequest);
             frameRequest = 0;
@@ -2279,8 +2317,8 @@
             setSpeed: function (speed) { command(function () { P.setSpeed(playback, speed); }); },
             goTo: function (repositoryId, sha) { const s = scene ? stepOf(repositoryId, sha) : -1; if (s >= 0) travel(function () { P.seek(playback, s + 1); }); },
 
-            zoom: function (way) { if (scene) byHand(function () { C.zoomAt(camera, size.width / 2, size.height / 2, way > 0 ? KEY_ZOOM : 1 / KEY_ZOOM); }); },
-            fit: function () { if (scene) byHand(function () { C.fit(camera, clock()); }); },
+            zoom: function (way) { if (scene) moveMap(function () { C.zoomAt(camera, size.width / 2, size.height / 2, way > 0 ? KEY_ZOOM : 1 / KEY_ZOOM); }); },
+            fit: function () { if (scene) showWhole(); },
             setFollowing: function (on) { if (!scene) return; setHold(false); setFollowing(on); lookAtSaves(); note(); save(); wake(); },
             resetLayout: function () {
                 if (!scene) return;

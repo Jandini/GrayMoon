@@ -61,6 +61,21 @@ public sealed class BranchActivityStyleConventionTests
         Assert.InRange(Css.IndexOf("transition: opacity 0.2s linear;", StringComparison.Ordinal), 0, still.Index); // as strong, so the later one wins
     }
 
+    /// <summary>A press and the cursor at the place of a faded preview are for the map from the first moment. Nobody needs a preview that is <c>hidden</c>, whatever the mark says.</summary>
+    [Fact]
+    public void A_faded_preview_takes_no_press_and_no_cursor_and_fades_as_quickly_as_the_tools()
+    {
+        const string Preview = ".branch-activity__minimap", Faded = ".branch-activity__stage[data-activity-preview-faded] > " + Preview;
+        Assert.Equal("opacity: 0; pointer-events: none;", Regex.Replace(Rule(Faded), "\\s+", " ").Trim());
+        Assert.Equal([Faded], Regex.Matches(Css, "([^{}]+)\\{").SelectMany(m => m.Groups[1].Value.Split(',')).Select(s => s.Trim()).Where(s => s.Contains("preview-faded", StringComparison.Ordinal)));
+        Assert.Equal("display: none;", Rule(Preview + "[hidden]").Trim());
+
+        Assert.Contains("transition: opacity 0.2s linear;", Rule(Preview), StringComparison.Ordinal);
+        var still = Regex.Match(Css, "@media \\(prefers-reduced-motion: reduce\\) \\{(?<rules>(?:[^{}]*\\{[^{}]*\\})*)\\s*\\}");
+        Assert.Matches("\\.branch-activity__minimap[^{}]*\\{\\s*transition: none;\\s*\\}", still.Groups["rules"].Value);
+        Assert.InRange(Css.LastIndexOf("transition: opacity 0.2s linear;", StringComparison.Ordinal), 0, still.Index); // as strong, so the later one wins
+    }
+
     [Fact]
     public void A_hash_has_a_fixed_width_and_gets_its_color_under_the_pointer()
     {

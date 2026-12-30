@@ -75,6 +75,7 @@
     border-radius: 0.25rem;
     background: var(--bg-secondary);
     cursor: pointer;
+    transition: opacity 0.2s linear;
 }
 
 .branch-activity__minimap[hidden],
@@ -106,13 +107,15 @@
     transition: opacity 0.2s linear;
 }
 
-/* The host writes the mark (activity-fade.js). Faded: not seen and not pressed, but in the tab order. The lone full page button has no data-activity and never fades. */
-.branch-activity__stage[data-activity-tools-faded] > .branch-activity__tools[data-activity="tools"] {
+/* The host writes the marks (activity-fade.js). Faded: not seen and not pressed, but the buttons stay in the tab order. The lone full page button has no data-activity and never fades. */
+.branch-activity__stage[data-activity-tools-faded] > .branch-activity__tools[data-activity="tools"],
+.branch-activity__stage[data-activity-preview-faded] > .branch-activity__minimap {
     opacity: 0;
     pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .branch-activity__minimap,
     .branch-activity__tools {
         transition: none;
     }
