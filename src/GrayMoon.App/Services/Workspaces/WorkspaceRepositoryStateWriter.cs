@@ -4,6 +4,7 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.BranchHistory;
 using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Workspaces;
 using Microsoft.EntityFrameworkCore;
@@ -1275,6 +1276,32 @@ public sealed class WorkspaceRepositoryStateWriter(
             await ContextStateRevision.BumpAsync(dbContext, contextId.Value, cancellationToken);
         }
 
+        return changed;
+    }
+
+    /// <summary>
+    /// Stores the mark of the agent commits of <paramref name="contextId"/>, keyed by RepositoryId; null removes it. Writes
+    /// existing context state rows only, without reading them first, and never the link. Returns how many rows changed.
+    /// </summary>
+    public async Task<int> WriteAgentCommitMarksAsync(
+        WorkspaceFeatureContextId contextId,
+        IReadOnlyDictionary<int, AgentCommitMark?> markByRepositoryId,
+        CancellationToken cancellationToken = default)
+    {
+        var changed = 0;
+        foreach (var (repositoryId, mark) in markByRepositoryId)
+        {
+            var (head, count) = (mark?.HeadCommit, mark?.OutgoingCommits);
+            changed += await dbContext.WorkspaceRepositoryContextStates
+                .Where(s => s.WorkspaceFeatureContextId == contextId.Value && s.WorkspaceRepository!.RepositoryId == repositoryId
+                    && (s.AgentHeadCommit != head || s.AgentOutgoingCommits != count))
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(r => r.AgentHeadCommit, head)
+                    .SetProperty(r => r.AgentOutgoingCommits, count), cancellationToken);
+        }
+
+        if (changed > 0)
+            await ContextStateRevision.BumpAsync(dbContext, contextId.Value, cancellationToken);
         return changed;
     }
 

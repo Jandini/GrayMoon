@@ -16,5 +16,8 @@ public sealed class GitChangesCommitResult
     public string? ErrorCode { get; set; }
     public string? ErrorMessage { get; set; }
     public string? CommitSha { get; set; }
+
+    /// <summary>The one parent of the new commit; null for a first commit, a merge commit, or when it could not be read.</summary>
+    public string? ParentSha { get; set; }
     public GitChangeSnapshot? Snapshot { get; set; }
 }

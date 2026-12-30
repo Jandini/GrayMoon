@@ -160,6 +160,9 @@ Current strict steps:
                                                            NeedsRepair and the state before the removal is not stored; values only)
 42  Repositories a stopped Feature creation did not try    (WorkspaceFeatureRepositories.State Pending to NeedsRepair where the Feature is
                                                            NeedsRepair; values only)
+43  Agent commit mark                                      (WorkspaceRepositoryContextStates.AgentHeadCommit and AgentOutgoingCommits,
+                                                           section 22. The runner adds them before older steps too: step 16 inserts
+                                                           context state rows through EF)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -1256,7 +1259,8 @@ All are unique on `WorkspaceFeatureContextId + WorkspaceRepositoryId` (or `+ Fil
 ```text
 WorkspaceRepositoryContextStates       checkout projection: the link's projection columns (BranchName, CheckedOutTag,
                                        HasNewerTag, GitVersion, commit counts, SyncStatus, dependency and file-version
-                                       metrics, TotalFileLines, RepositoryType) plus HeadCommit, GitVersionPending and the EffectiveVersion* columns
+                                       metrics, TotalFileLines, RepositoryType) plus HeadCommit, GitVersionPending, the EffectiveVersion* columns
+                                       and the agent commit mark (AgentHeadCommit, AgentOutgoingCommits)
 WorkspaceRepositoryContextPullRequests
 WorkspaceRepositoryContextActions
 WorkspaceGitContextRepositoryStatuses
@@ -1276,6 +1280,30 @@ The seed of a creation (`SeedInitialFeatureProjectionsAsync`) is an idempotent u
 `WorkspaceProjects` and `WorkspaceFileLineStatuses` carry a nullable `WorkspaceFeatureContextId` column instead of a separate table. On `WorkspaceProjects` it is a foreign key `ON DELETE CASCADE` (fresh databases and, after strict step 2, upgraded ones); `WorkspaceFileLineStatuses` has no foreign key on either, so the two shapes match. Rows with a null context id belong to the special Workspace only. Remove Feature does not rely on cascades: `DeleteContextScopedProjectDataAsync` explicitly deletes the context's `ProjectDependencies`, `WorkspaceProjects` and `WorkspaceFileLineStatuses` with `ExecuteDeleteAsync`. The rows of a Feature are deleted in one transaction (`RemovedContextApprovals.DeleteFeatureAsync`, section 18), all or none. Writers of Feature-scoped `WorkspaceProjects` / `ProjectDependencies` go through `FeatureFinalizationCoordinator.AcquireProjectionAsync`.
 
 Readers have context-scoped overloads: `GetByWorkspaceIdAsync`, dependency edges, lines and graph, `GetPackagesByWorkspaceIdAsync(workspaceId, contextId)` (the context's real packages plus all generated ones), push-plan tag exclusion, and the notification `repoIdsThatNeedPush`.
+
+### Agent commit mark
+
+GrayMoon remembers the commits an agent made with `gm_changes_commit`, so the Workspace action card does not ask a person to push them. The mark is two nullable columns of the context's state row (strict step 43), and null in rows from before:
+
+```text
+AgentHeadCommit        the full SHA of the last agent commit
+AgentOutgoingCommits   how many agent commits lie directly on each other up to it
+```
+
+`AgentCommitMark.Covers` is the rule: the mark covers a repository when `AgentHeadCommit` equals the stored `HeadCommit` and the stored count of outgoing commits is known and not more than `AgentOutgoingCommits`. In the main checkouts the count is the link's, in a Feature the state row's; the commit and the mark are always the state row's. A mark for another commit has no effect, so nothing removes it.
+
+`AgentCommitMark.After` decides the mark after a commit, from the state stored before it and the parent the Worker read from the new commit (`parentSha` of `CommitGitChanges`; null for a first commit, a merge commit or a failed read). The first line that applies decides:
+
+```text
+the parent is null                                                 no mark
+the parent is the stored HeadCommit and the stored count is 0      the new commit, count 1
+the parent is AgentHeadCommit                                      the new commit, count + 1 (also when the hook of the commit before is late)
+anything else                                                      no mark
+```
+
+So no other commit is ever below the marked ones, and a commit of a person above them changes `HeadCommit`. Two limits follow. While the hook of a person's commit above an agent commit is missed, the card comes only when the repository is read again. A fetch stores the count and not the commit, so between an agent commit and its late hook the card can appear until the hook arrives.
+
+`WorkspaceRepositoryStateWriter.WriteAgentCommitMarksAsync` is the only writer: it updates existing state rows of one context without reading them, bumps `StateRevision` when a row changed, and never writes the link. A hook, a fetch and a push leave the columns alone.
 
 ### Effective versions and branch baselines
 

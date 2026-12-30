@@ -149,5 +149,8 @@ public sealed record GitCommitResult
     public string? ErrorCode { get; init; }
     public string? ErrorMessage { get; init; }
     public string? CommitSha { get; init; }
+
+    /// <summary>The one parent of the new commit; null for a first commit, a merge commit, or when it could not be read.</summary>
+    public string? ParentSha { get; init; }
     public GitChangeSnapshot? Snapshot { get; init; }
 }

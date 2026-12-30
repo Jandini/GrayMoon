@@ -82,6 +82,13 @@ internal sealed class McpTestServer : IAsyncDisposable
         builder.Services.AddScoped<WorkspaceFileVersionConfigRepository>();
         builder.Services.AddScoped<WorkspaceRepositoryCustomDependencyRepository>();
         builder.Services.AddScoped<WorkspaceProjectRepository>();
+        builder.Services.AddScoped<GrayMoon.App.Services.Queries.IWorkspaceRepositoryLinkListQueryService, GrayMoon.App.Services.Queries.WorkspaceRepositoryLinkListQueryService>();
+        builder.Services.AddScoped<RepositoryBranchWriter>();
+        // Without the pull request service, which needs the whole GitHub client: only a stored snapshot asks for it, and no tool here stores one.
+        builder.Services.AddScoped(sp => new WorkspaceRepositoryStateWriter(
+            sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<RepositoryBranchWriter>(), sp.GetRequiredService<WorkspaceProjectRepository>(), null!,
+            sp.GetRequiredService<IWorkspaceFeatureContextResolver>(), sp.GetRequiredService<IWorkspaceCapabilitiesResolver>(),
+            sp.GetRequiredService<ILogger<WorkspaceRepositoryStateWriter>>()));
         builder.Services.AddSingleton<GrayMoon.App.Services.Jobs.WorkspaceOperationRunner>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.OperationJournal>();
         builder.Services.AddSingleton<GrayMoon.App.Services.Operations.OperationHoldStore>();

@@ -78,4 +78,15 @@ public sealed class WorkspaceRepositoryContextState
     /// </summary>
     [MaxLength(64)]
     public string? EffectiveVersionEvidenceKey { get; set; }
+
+    /// <summary>
+    /// The mark of the agent commits at the top of the branch: the full SHA of the last one. Has an effect only while it
+    /// is <see cref="HeadCommit"/> (<c>AgentCommitMark.Covers</c>). Written only by
+    /// <c>WorkspaceRepositoryStateWriter.WriteAgentCommitMarksAsync</c>.
+    /// </summary>
+    [MaxLength(64)]
+    public string? AgentHeadCommit { get; set; }
+
+    /// <summary>How many agent commits lie directly on each other up to <see cref="AgentHeadCommit"/>; null without a mark.</summary>
+    public int? AgentOutgoingCommits { get; set; }
 }

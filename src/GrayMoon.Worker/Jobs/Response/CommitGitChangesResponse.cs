@@ -17,6 +17,10 @@ public sealed class CommitGitChangesResponse : ICommandOutcome
     [JsonPropertyName("commitSha")]
     public string? CommitSha { get; set; }
 
+    /// <summary>The one parent of the new commit; null for a first commit, a merge commit, or when it could not be read.</summary>
+    [JsonPropertyName("parentSha")]
+    public string? ParentSha { get; set; }
+
     [JsonPropertyName("snapshot")]
     public GitChangeSnapshot? Snapshot { get; set; }
 }

@@ -88,7 +88,10 @@ public sealed record WorkspaceRepositoryLinkListItemDto(
     string? VersionHeadCommit = null,
     /// <summary>Parent branch and commit of the recorded branch point (Feature row, or the baseline table for the special Workspace).</summary>
     string? BaselineParentBranchName = null,
-    string? BaselineCommitSha = null)
+    string? BaselineCommitSha = null,
+    /// <summary>The mark of the agent commits of the viewed context, from its state row (<see cref="Ui.AgentCommitMark"/>).</summary>
+    string? AgentHeadCommit = null,
+    int? AgentOutgoingCommits = null)
 {
     /// <summary>True when the context reuses its parent's verified, published version and HEAD is still the commit it was verified for.</summary>
     public bool IsVersionInherited

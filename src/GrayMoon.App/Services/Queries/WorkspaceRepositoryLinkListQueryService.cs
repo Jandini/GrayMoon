@@ -744,7 +744,9 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
                 EffectiveVersionReasonCode: x.state != null ? x.state.EffectiveVersionReasonCode : null,
                 VersionHeadCommit: x.state != null ? x.state.HeadCommit : null,
                 BaselineParentBranchName: x.baseline != null ? x.baseline.ParentBranchName : null,
-                BaselineCommitSha: x.baseline != null ? x.baseline.BaseCommitSha : null));
+                BaselineCommitSha: x.baseline != null ? x.baseline.BaseCommitSha : null,
+                AgentHeadCommit: x.state != null ? x.state.AgentHeadCommit : null,
+                AgentOutgoingCommits: x.state != null ? x.state.AgentOutgoingCommits : null));
         }
 
         var cid = contextId.Value.Value;
@@ -817,7 +819,9 @@ public sealed class WorkspaceRepositoryLinkListQueryService(IDbContextFactory<Ap
             EffectiveVersionReasonCode: x.state != null ? x.state.EffectiveVersionReasonCode : null,
             VersionHeadCommit: x.state != null ? x.state.HeadCommit : null,
             BaselineParentBranchName: x.featureRepo != null && x.featureRepo.PinnedTag == null && !x.featureRepo.IsReferenceSnapshot ? x.featureRepo.ParentBranchName : null,
-            BaselineCommitSha: x.featureRepo != null && x.featureRepo.PinnedTag == null && !x.featureRepo.IsReferenceSnapshot ? x.featureRepo.BaseCommitSha : null));
+            BaselineCommitSha: x.featureRepo != null && x.featureRepo.PinnedTag == null && !x.featureRepo.IsReferenceSnapshot ? x.featureRepo.BaseCommitSha : null,
+            AgentHeadCommit: x.state != null ? x.state.AgentHeadCommit : null,
+            AgentOutgoingCommits: x.state != null ? x.state.AgentOutgoingCommits : null));
     }
 
     private static WorkspaceRepositoryLinkListCursor ToCursor(WorkspaceRepositoryLinkListItemDto dto) =>
