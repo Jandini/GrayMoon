@@ -1,6 +1,6 @@
 # Test areas: run only the tests a change needs, in seconds
 
-Status: proposal, nothing is built. Written 2026-12-31, reviewed by two independent reviewers. Measured at GrayMoon `a04aa673` on one Windows machine with 12 logical cores, Debug, one run each.
+Status: now the work item `docs/engineering/work-items/test-areas/` in the Workspace repository, which wins where this note differs; nothing is built. Written 2026-12-31, reviewed by two independent reviewers. Measured at GrayMoon `a04aa673` on one Windows machine with 12 logical cores, Debug, one run each.
 
 ## 1. Problem
 
