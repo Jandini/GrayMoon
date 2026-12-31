@@ -69,7 +69,7 @@
     --activity-sky-card: #0d111a;
     --activity-star-cool: #c7d9ff;
     --activity-star-warm: #ffdebd;
-    /* The panel and the playback bar over that map: between their text and the stars. The map under the panel has less light from the renderer, not from this. */
+    /* The panel over that map in theatre mode: between its text and the stars. The map under the panel has less light from the renderer, not from this. */
     --activity-theatre-tint: rgba(5, 7, 12, 0.2);
 
     /* Layout dimensions (desktop sidebar at all widths; icon-only below 641px) */
