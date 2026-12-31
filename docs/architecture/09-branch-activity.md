@@ -299,9 +299,28 @@ M    up to 18.5 ms (limit 25)    35.3 ms           2.8-3.4%
 L    up to 18.9 ms (limit 33)    35.0 ms (lim 100) 1.5-1.6%
 ```
 
-These numbers are from before the map had stars and theatre mode. While idle no frame was drawn. An empty page takes 18.4 ms on this screen, so the times show that the map keeps up with this screen, not how fast it could be. WebView2, a 60 Hz screen and VDI were not measured.
+These numbers are from before the map had stars and theatre mode. While idle no frame was drawn. An empty page takes 18.4 ms on this screen, so the times show that the map keeps up with this screen, not how fast it could be. That run had no 60 Hz screen, and WebView2 and VDI were not measured.
 
 While following, memory stayed level in runs of up to 150 cycles. Two lists of the drawing double once when more than 8,192 circles are shown (about 0.46 MB together) and stay at that size.
+
+Measured on 2026-12-31 (GrayMoon `0d2aac0e`, WebGL 2, Edge 159, Intel UHD Graphics 620, 2560x1440 at 60 Hz, scaling 150%): `run.mjs`, paced, 1600x900 at pixel ratio 1.5 and 1920x1080 at 1, the usual look and theatre mode, 3 runs of each cell, 24 runs.
+
+```text
+map  worst p95 of a picture      longest frame     heap growth (under 5%)
+M    18.8 ms (limit 25)          45.6 ms           up to 4.7% theatre, 4.4% usual
+L    21.0 ms (limit 33)          46.2 ms (lim 100) up to 1.8%
+```
+
+No cell has a verdict: other programs used 11.5 to 20.4% of the processor during the runs (limit 10%), so all 24 runs are marked BUSY. Each run by itself was inside the limits in both looks and drew nothing at rest. The two looks differ little.
+
+`live.mjs` followed fixture M at 1600x900 and pixel ratio 1.5, 3 runs in each look:
+
+- At rest with the open panel there was no drawing, no frame callback and no new timer in all 6 runs, also with a scroll and with the cursor in the panel.
+- The limit of 25 ms was missed in both looks alike (p95 27.9 to 28.6 ms). The machine was slow, and in each theatre run the map took the stars away for a part of the time.
+- Each run drew two more single pictures after the last change, 5 s apart, the last one up to 11.8 s after it: the marks of fresh files end together at such steps ("Live and the camera"). So the idle gate was missed too.
+- 4 of the 6 runs were BUSY, so there is no verdict here either.
+
+Not measured: 1920x1080 at pixel ratio 1.5 (it does not fit this screen), `vsync`, the `free` and `pointer` cells of `live.mjs`, WebView2 and VDI.
 
 ## Known limits
 
