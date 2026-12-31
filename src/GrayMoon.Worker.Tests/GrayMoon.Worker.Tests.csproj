@@ -36,6 +36,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The tests of one class and the rows of one theory run in parallel too. -->
+    <None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- Launcher for the fake AI CLIs of AiCliRunnerTests on Linux and macOS; executable in git (mode 755). -->
     <None Update="TestAssets\fake-ai-cli.sh" CopyToOutputDirectory="PreserveNewest" />
     <!-- Output of the real CodeGraph CLI, recorded by CodeGraphLiveTests. -->

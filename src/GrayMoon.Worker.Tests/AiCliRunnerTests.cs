@@ -18,7 +18,7 @@ namespace GrayMoon.Worker.Tests;
 /// </summary>
 /// <remarks>
 /// On Linux and macOS the file that is executed is never one this process wrote (see <see cref="FakeCli"/>): Linux
-/// refuses to start a file that is still open for writing anywhere, and a child forked by a parallel test class
+/// refuses to start a file that is still open for writing anywhere, and a child forked by a parallel test
 /// holds a copy of such a handle until it reaches its own exec (issue 580).
 /// </remarks>
 public sealed class AiCliRunnerTests : IDisposable

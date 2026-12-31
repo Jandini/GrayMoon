@@ -9,6 +9,8 @@
     <OutputType>Exe</OutputType>
     <!-- xUnit1051 asks for TestContext.Current.CancellationToken at each call that takes a token. That is about 4,800 calls, in almost each test. -->
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>
+    <!-- The script tests allocate much memory in many threads at the same time. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>
@@ -39,6 +41,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The tests of one class and the rows of one theory run in parallel too. -->
+    <None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\graymoon-0.1.0.db" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\BranchActivity\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\Markdown\*.md" CopyToOutputDirectory="PreserveNewest" />

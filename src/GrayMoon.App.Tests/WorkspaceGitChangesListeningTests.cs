@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace GrayMoon.App.Tests;
@@ -221,7 +222,7 @@ public sealed class WorkspaceGitChangesListeningTests
 
     private sealed class ListeningRig : IAsyncDisposable
     {
-        private WorkspaceGitChangesWriteQueue _queue = null!;
+        private FollowedQueue _queue = null!;
         private string _path = null!;
 
         public required SyncStateTestContext Ctx { get; init; }
@@ -244,10 +245,11 @@ public sealed class WorkspaceGitChangesListeningTests
                 services.AddScoped<IGitChangesWorkerClient, GitChangesWorkerClient>();
                 services.AddSingleton<IGitChangesLineStatsRefresh, NoopGitChangesLineStatsRefresh>();
                 services.AddScoped<GitChangesSnapshotPushHandler>();
-                services.AddSingleton<WorkspaceGitChangesWriteQueue>();
+                services.AddSingleton<FollowedQueue>();
+                services.AddSingleton<WorkspaceGitChangesWriteQueue>(provider => provider.GetRequiredService<FollowedQueue>());
             });
             var rig = new ListeningRig { Ctx = ctx, Committed = committed, Look = look, Context = await ctx.GetSpecialContextIdAsync() };
-            rig._queue = ctx.Resolve<WorkspaceGitChangesWriteQueue>();
+            rig._queue = ctx.Resolve<FollowedQueue>();
             rig.Scanner = ActivatorUtilities.CreateInstance<GitChangesWorkspaceScanner>(ctx.Resolve<IServiceProvider>());
             ctx.WorkerBridge.RespondAsync("GetGitChangeStatus", async (_, _) =>
             {
@@ -300,11 +302,11 @@ public sealed class WorkspaceGitChangesListeningTests
             }).GetAwaiter().GetResult();
         }
 
-        public async Task PushAsync(string connectionId, long version)
+        /// <summary>Waits for the end of the handler, not for what it publishes: it still asks the database after that.</summary>
+        public Task PushAsync(string connectionId, long version)
         {
-            var published = Published;
             Send(connectionId, version);
-            await Wait.UntilAsync(() => Published > published);
+            return _queue.LastPush.WaitAsync(TimeSpan.FromSeconds(30));
         }
 
         public async Task StoreAsync()
@@ -326,6 +328,20 @@ public sealed class WorkspaceGitChangesListeningTests
         {
             await _queue.StopAsync(CancellationToken.None);
             await Ctx.DisposeAsync();
+        }
+    }
+
+    /// <summary>The real queue, which also keeps when the last snapshot that the hub gave it is done.</summary>
+    private sealed class FollowedQueue(IServiceScopeFactory scopeFactory, ILogger<WorkspaceGitChangesWriteQueue> logger)
+        : WorkspaceGitChangesWriteQueue(scopeFactory, logger)
+    {
+        public Task LastPush { get; private set; } = Task.CompletedTask;
+
+        public override bool Enqueue(GitChangesSnapshotNotification notification, ListeningPoint heardAt = default)
+        {
+            LastPush = EnqueueAndWaitAsync(notification, CancellationToken.None, heardAt);
+            // Failed at once: the queue is stopped.
+            return !LastPush.IsFaulted;
         }
     }
 

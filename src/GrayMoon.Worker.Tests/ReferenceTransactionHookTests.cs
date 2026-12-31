@@ -46,7 +46,7 @@ public sealed class ReferenceTransactionHookTests : IDisposable
     }
 
     /// <summary>
-    /// Picks a free port and binds the listener to it. Probing then releasing a port leaves a window in which another test class
+    /// Picks a free port and binds the listener to it. Probing then releasing a port leaves a window in which another test
     /// running in parallel (or any process) can take it, so a failed bind retries on a new port instead of failing the test.
     /// </summary>
     private static (HttpListener Listener, int Port) StartListener()
