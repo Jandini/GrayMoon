@@ -1,3 +1,4 @@
+using GrayMoon.Worker.Models;
 using GrayMoon.Worker.Services;
 
 namespace GrayMoon.Worker.Tests;
@@ -154,5 +155,51 @@ public class CsProjFileParserTests
             Path.Combine(Path.GetTempPath(), $"does-not-exist-{Guid.NewGuid():N}.csproj"), "Version=\"", "\"");
 
         Assert.Null(result);
+    }
+
+    /// <summary>A test project of xUnit 3 is a program: OutputType Exe says nothing about what the project is for.</summary>
+    [Theory]
+    [InlineData("Microsoft.NET.Test.Sdk")]
+    [InlineData("xunit.v3")]
+    [InlineData("xunit.v3.mtp-off")]
+    [InlineData("xunit.v3.mtp-v2")]
+    [InlineData("xunit.v3.core")]
+    [InlineData("xunit.v3.core.mtp-off")]
+    [InlineData("NUnit")]
+    [InlineData("MSTest.TestFramework")]
+    public async Task A_test_project_that_is_a_program_is_a_test_project(string package) =>
+        Assert.Equal(ProjectType.Test, await TypeOfAsync("<OutputType>Exe</OutputType>", package));
+
+    [Theory]
+    [InlineData("Exe", "Serilog")]
+    [InlineData("WinExe", "Serilog")]
+    [InlineData("Exe", "xunit.v3.assert")]
+    [InlineData("Exe", "xunit.v3.extensibility.core")]
+    public async Task A_program_without_a_test_framework_is_executable(string outputType, string package) =>
+        Assert.Equal(ProjectType.Executable, await TypeOfAsync($"<OutputType>{outputType}</OutputType>", package));
+
+    [Theory]
+    [InlineData("xunit")]
+    [InlineData("xunit.v3")]
+    public async Task A_test_project_without_an_output_type_is_a_test_project(string package) =>
+        Assert.Equal(ProjectType.Test, await TypeOfAsync("", package));
+
+    private static async Task<ProjectType> TypeOfAsync(string properties, string package)
+    {
+        var path = WriteTempCsproj(
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net10.0</TargetFramework>{properties}</PropertyGroup>
+              <ItemGroup><PackageReference Include="{package}" Version="1.0.0" /></ItemGroup>
+            </Project>
+            """);
+        try
+        {
+            return (await new CsProjFileParser().ParseAsync(path))!.ProjectType;
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 }

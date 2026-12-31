@@ -692,7 +692,7 @@ All three exist only in .NET Dependency Workspaces.
 
 Physical `.csproj` projects discovered from the checkout.
 
-A project is classified as Executable (`Exe`/`WinExe`), Test (test SDK references), Service (`Microsoft.NET.Sdk.Web`), then Package or Library. It is a Package when its effective `IsPackable` is true, or when `IsPackable` is unset and it has a non-empty `PackageId`; `IsPackable=false` makes it a Library even with a `PackageId`. The values are read from the project and its nearest `Directory.Build.props`/`.targets` without MSBuild evaluation (details in 03).
+A project is classified as Test (a test package reference, also when it is a program), Executable (`Exe`/`WinExe`), Service (`Microsoft.NET.Sdk.Web`), then Package or Library. It is a Package when its effective `IsPackable` is true, or when `IsPackable` is unset and it has a non-empty `PackageId`; `IsPackable=false` makes it a Library even with a `PackageId`. The values are read from the project and its nearest `Directory.Build.props`/`.targets` without MSBuild evaluation (details in 03).
 
 ### Packages
 
