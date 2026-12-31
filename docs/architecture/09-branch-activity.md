@@ -2,7 +2,7 @@
 
 Branch Activity is the map on the Git Changes page: the commits of the checked-out branches of one context, played as changes to repositories, folders and files, with the files that are not committed yet, and a read-only review of a commit. This document covers what runs in the page and the browser.
 
-Elsewhere: the stored histories are in `03-data-model-and-persistence.md` (section 13A); reading them, the reads of the page and the Worker commands are in `04-runtime-communication-and-concurrency.md` (section 9C), the status scans behind the uncommitted files in section 9 and 9A of the same document; the tree of Git Changes is in `07-git-changes-projection-and-tree.md`.
+Elsewhere: the stored histories are in `03-data-model-and-persistence.md` (section 13A); reading them, the reads of the page and the Worker commands are in `04-runtime-communication-and-concurrency.md` (section 9C), the status scans behind the uncommitted files in section 9 and 9A of the same document; the rows of the tree of Git Changes are in `07-git-changes-projection-and-tree.md`.
 
 ## Page views
 
@@ -21,6 +21,22 @@ When there are no changed files, Working Changes says "No changes" and has a but
 Histories that were never read, or were deleted because nobody used them, are read for that button without the map: while the page says "No changes", no stored history has commits and the Worker can read, `BranchActivityBridge.ReadMissingHistories` has them read in the background as for Activity. Each repository is asked for once while the context is open, also after a failure, and only when its last scan found the checkout. The question ends with the context and with the page; a read that is already in the queue is finished and stored for its own context. A failure is logged and only gives no button; Activity says it when it is opened. The page starts no renewal, but a context without any history counts as viewed then, so later events refresh its histories for `WatchedDays`, and the button follows new commits.
 
 Known limit: a history that is not Missing is not asked for again here. One that was read with no commits, and then not looked at for `WatchedDays` (14), is not refreshed by events any more, so new commits bring no button until Activity is opened in that context. The same holds for a read that failed and is no longer watched. It ends earlier only if the history is deleted as unused (`RetentionDays`, at App start): then it is Missing and read again.
+
+## The trees of the views
+
+Working Changes, the review and the Outline beside the map show the same files as a tree. Folder names are dimmer than file names; a selected folder has the normal text color. In the outline of the commits the row that the keyboard is at looks like a row under the mouse, not like the selected one. Folders and repositories have no icon; files have theirs.
+
+The Activity button, "Review" and "Back" take what is open and what is selected along to the next view:
+
+- The same folders are open and closed. Working Changes and the outline of the uncommitted files are one tree, and the review of uncommitted files shares its folders with it, unless the list holds only a part of a large set of changes. The outline of the commits and the tree of the review of a commit hand their folders to each other. While the file outline is not on screen (the list of commits, a closed panel), the review keeps its own folders, and the outline its own when the person comes back. What a search opened or closed in the outline is not handed over.
+- The same file is selected, as far as the next view has it. When no file is selected on the map, none is selected in Working Changes; a file that was committed meanwhile is not opened. A file that stays selected in Working Changes keeps its diff. When no file is selected in Working Changes, the map keeps its own selection. The Activity button in the review of a commit leaves Working Changes as the person left it.
+
+A click on the icon of a file changes the view and takes the file along:
+
+- In Working Changes and in a review it opens the map with that file selected and centered. An uncommitted file is shown at the newest moment, and no playback goes on. A file that has no place on the map is not selected there, and a message says so.
+- In the Outline beside the map it opens Working Changes with the file and its diff from the list of uncommitted files, and the review from the outline of the commits, as a double click on the file on the map does.
+
+In Working Changes, the outline of the uncommitted files and the review, a row of a file, folder or repository and a Changed or Staged section has a copy button under the pointer: a file copies its path, the others the paths of their files. It changes nothing. A repository of a review that says why it shows no files has none. The file icon and these buttons are Tab stops there; in the outline of the commits the rows are the stop, and Tab skips the icon.
 
 ## Data flow in the browser
 
@@ -104,22 +120,24 @@ They are shown only in Live: at the newest commit and not paused. Pausing, a see
 
 The panel on the left switches between Details and Outline; the outline between Files and Commits. It has a splitter and a width that is shared with the review, with Working Changes and with the tree of Documents: a drag in one of them gives all of them the width that is then shown (`data-width-of="activity"` in `git-changes-splitter.js`, stored in the browser per Workspace), so nothing jumps from one view to the next. The default width (22rem) and the least width (20rem: both switches and the button "Changes" in one line) are written once, in `.git-changes-splitter__left` (`git-changes.css`). The rows of the trees begin and end at the same place in all of them: the Outline has its inset from the panel, a tree that is itself in the side from `.graymoon-splitter__left > .git-changes-tree`. In theatre mode the map goes on below the panel, and the line of the splitter and the scrollbar of the panel show only while the panel is used: see "Theatre".
 
-While the map shows uncommitted files (`hasUncommitted` in the report), the list of files is the tree of Working Changes: the same rows, sections, letters and paging, with only the uncommitted files and without staging or undoing. The page has the rows and gives them to the view as `WorkingChanges` (`WorkingChangesOutline`, `WorkspaceGitChanges.Outline.cs`), so what is open in the tree is the same in both views.
+While the map shows uncommitted files (`hasUncommitted` in the report), the list of files is the tree of Working Changes: the same rows, sections, letters and paging, with only the uncommitted files and without staging or undoing; the copy button is there. The page has the rows and gives them to the view as `WorkingChanges` (`WorkingChangesOutline`, `WorkspaceGitChanges.Outline.cs`), so what is open in the tree is the same in both views.
 
-- A click on a file selects its mark on the map. A file that has no place there (too many new files in one folder) is selected in the tree only, and a message says so.
+- A click on a file selects its mark on the map and goes to it (below). A file that has no place there (too many new files in one folder) is selected in the tree only, and a message says so.
 - A file that is selected on the map is selected in the tree: closed folders above it are opened, and the tree scrolls to it once. Nothing else scrolls the tree, also not a save.
 - The search of the map filters the tree by path. While the list is shown, the search of the list does (`TreeFilter`).
 - The last known files of a repository with an unknown status stay in the tree; on the map they do not stand out.
 
+In both lists of files, a click on a file selects it and goes to it; so does a click on a folder or repository in the outline of the commits. A second click on the same row shows the whole map with the selection kept, and a third goes to it again. This holds for a click and for the keyboard, also while the camera follows. After a pan, a zoom, a fit, a move by the playback or a drag that gives the mark another place, the click goes to the row again. A camera that follows goes on following at the next commit or save.
+
 The list of commits is not changed by uncommitted files. At every other moment the list of files is that of the commits, described below.
 
-The outline of the commits has everything that they brought to the map, as a list, for the keyboard and a screen reader. Files and commits are one list each, without pages:
+The outline of the commits has what they brought to the map, as a list, for the keyboard and a screen reader. A repository without changes has no row; one whose history is not ready has its row and says why. A search also lists a repository in which it found files that no commit up to the shown one has changed. Files and commits are one list each, without pages:
 
 - only the rows in view and up to 40 before and after them are in the page (`BranchActivityOutline`); `virtual-scroll.js` says what is in view, and empty places above and below keep the scrollbar as long as the whole list;
 - when rows come or go above, what the person sees stays at its place;
 - a far goal is a number at the list (`data-scroll-to`), so the browser scrolls before it draws the rows of that render, and no empty list is seen.
 
-Folders that show nothing but one other folder are one row, `src/app/parts`. It ends at the first folder with a file or with more than one child, stands for its deepest folder, and is marked when any folder of it is selected. A repository always has its own row. The rows are made of what the list shows, so a search joins folders and a new commit divides them; opening a row opens all its folders, so they are open after that, and a row is open only when all its folders are. The number of files is only on a closed folder; repositories always have it. A repository whose status is not known, and which has no known uncommitted files, says "Status unknown". A screen reader hears which one a row is in its folder.
+Each folder has its own row, as in Working Changes and in the review; the circles of the map follow their own rule ("Layout"). The number of files is on repositories only, not on folders. A listed repository whose status is not known, and which has no known uncommitted files, says "Status unknown". A screen reader hears which one a row is in its folder.
 
 While the camera follows, the outline follows too:
 
@@ -131,13 +149,13 @@ A selection made elsewhere is shown in the outline at once, also when the camera
 
 With "This commit" the outline is the same list with the files of the shown commit and their folders alone (`ofCommit` in `activity-host.js`). It is about the commits that the map lights: one, or in a fast replay those that are bright together. Counts and letters are what the commit did (of several, the newest), and what is not committed is not in it. All folders are open; what the person closes there is remembered apart from "Branch to here". Another commit is another tree (`outlineCommit` in the report): it begins at its first row, followed or not, and a row stays marked for the keyboard only when that file is in it too. Newer data does not make it another commit. A search looks in these files, and a screen reader hears what it found once for a text, not with every commit. A commit without files says "This commit changed no files.". Before the first commit and in Live it is the list of "Branch to here".
 
-The button beside the switch reads "Review" and opens the review of the shown moment; it is off when there is none. It reads "Changes" and opens Working Changes when the branch has no commits, and in Live with uncommitted files (`opensChanges` in the report); then it is never off. Working Changes opens with the file that is selected, if it is uncommitted, and its diff. Of a file that is both staged and changed it is the row that was clicked in the tree, else the changed one.
+The button beside the switch reads "Review" and opens the review of the shown moment; it is off when there is none. It reads "Changes" and opens Working Changes when the branch has no commits, and in Live with uncommitted files (`opensChanges` in the report); then it is never off. Working Changes opens with the file that is selected, if it is uncommitted, and its diff. Of a file that is both staged and changed it is the row that was clicked in the tree, else the changed one. When no file is selected on the map, Working Changes opens with none; a file pressed in the outline that has no place on the map counts as selected.
 
 The panel shows the commit, the selection or an overview. A merge lists the commits that it brought in, and they can be reviewed. The panel has no symbols of a file: only the search can find symbols, by name and in the current code, when the person asks for it (`QueryCodeSymbols` in section 9C of `04-runtime-communication-and-concurrency.md`).
 
 ## The whole page for the map
 
-The first of the buttons on the map hides the page header, as on the Documents page (`grid-page--expanded` in `app.css` is shared by both). Panel, tools and timeline stay. Escape gives the header back, after what is open over the page and after a search text; `/` gives it back too, because the search box is in the header. A review has its header, and Back returns to the map as it was. In theatre mode the space with the stars is then also behind the playback bar and in the margins around the view; the marks do not go there ("Theatre"). It is kept when the person chooses another Feature, and ends when the page is left.
+The first of the buttons on the map hides the page header, as on the Documents page (`grid-page--expanded` in `app.css` is shared by both). Panel, tools and timeline stay. Escape gives the header back, after what is open over the page and after a search text; `/` gives it back too, because the search box is in the header. A review has its header, and Back returns to the map, which takes over the folders and the selected file of the review ("The trees of the views"). In theatre mode the space with the stars is then also behind the playback bar and in the margins around the view; the marks do not go there ("Theatre"). It is kept when the person chooses another Feature, and ends when the page is left.
 
 ## The fade of the buttons on the map and of the minimap
 
@@ -246,9 +264,9 @@ The selected file or folder always has its name while its mark is in the picture
 
 ## Review of a commit
 
-"Review" (Enter), or a double click on a file, opens the commit in the layout of Git Changes: a tree, a diff and the markdown preview. It is read only: it uses `IHistoricalChangesReadService` and `IUncommittedChangesReadService` only, and no member of them changes a repository (`HistoricalChangesIsolationConventionTests`).
+"Review" (Enter), a double click on a file, or the icon of a file of a commit in the Outline opens the commit in the layout of Git Changes: a tree, a diff and the markdown preview. It is read only: it uses `IHistoricalChangesReadService` and `IUncommittedChangesReadService` only, and no member of them changes a repository (`HistoricalChangesIsolationConventionTests`).
 
-It opens with the choice of the map, "This commit" or "Branch to here". A file that the shown commit did not touch opens with "Branch to here", and one that this commit changed but the branch as a whole did not (added and removed again) with "This commit". "Review" does for a selected file what the double click does; for a file with nothing to review it opens the commit. The choice made in the review is about that review only and never changes the map.
+It opens with the choice of the map, "This commit" or "Branch to here". A file that the shown commit did not touch opens with "Branch to here", and one that this commit changed but the branch as a whole did not (added and removed again) with "This commit". "Review" does for a selected file what the double click does; for a file with nothing to review it opens the commit. The choice made in the review is about that review only and never changes that choice of the map. The tree of the review takes over the open and closed folders of the Outline and gives them back ("The trees of the views"); the icon of a file there goes back to the map with that file, and its rows have the copy button.
 
 - The top line switches between "This commit" and "Branch to here", says the number of files and has "Back". The second choice is off when the commit was never the state of the Workspace.
 - Warnings say that a commit is no longer on the branch, that a shallow clone lacks the parent, that a repository cannot be read, that a history is incomplete or that merged changes are included.
@@ -279,7 +297,7 @@ Escape       cancel a drag    Alt+Down, Alt+Up   next, previous file
 
 ## What is kept where
 
-In the circuit, per Workspace and context (`WorkspaceGitChangesSelectionMemory`, at most 50 contexts, gone with a reload): the selected file of Working Changes, the text of both searches, and the review that was left (moment, comparison, file, closed folders). Coming back to the page opens that review again.
+In the circuit, per Workspace and context (`WorkspaceGitChangesSelectionMemory`, at most 50 contexts, gone with a reload): the selected file of Working Changes (or that none is selected), the text of both searches, and the review that was left (moment, comparison, file, closed folders). Coming back to the page opens that review again.
 
 In the browser, under `graymoon.activity.v1.{workspaceId}.{contextId}` with an index (`activity-state.js`): the chosen view, the moment, Live and playing, following, speed, "This commit" or "Branch to here", camera, panel choices, the folders that are open in the outline, those closed with "This commit", the selection, the layout with its pins, and the last seen commit of each repository. Of the speed the number is stored: a stored value that is not 1, 2, 4 or 8, for example 0.5, opens as 1, and the next save stores 1. A state is at most 262,144 characters, for at most 30 contexts. Expansions, pins, places and last seen commits are each at most 2000; a repository has at most 200 earlier pins and 400 kept places. A state that is too large drops, in this order: expansions; the basis of repositories, one at a time (such a repository is arranged anew at its place); pins of folders and files; pins of repositories; places; last seen commits. A state from before 2026-12-27 can also have `expanded`, the folders whose untouched files the map showed: it is not read and goes with the next save, so the version of the state is the same. A selection or a pin on such a file finds nothing and changes nothing. Two tabs are merged setting by setting. Lists of uncommitted files are not stored.
 

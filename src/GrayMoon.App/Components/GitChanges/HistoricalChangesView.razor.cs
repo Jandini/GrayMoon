@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using GrayMoon.App.Components.BranchActivity;
 using GrayMoon.App.Components.Shared;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Ui;
@@ -73,6 +74,9 @@ public sealed partial class HistoricalChangesView
     /// <summary>The branch was rewritten since; the commit stays on screen for as long as Git has it.</summary>
     [Parameter] public bool IsNoLongerOnBranch { get; set; }
     [Parameter] public EventCallback OnBackToActivity { get; set; }
+
+    /// <summary>The icon of a file: back to the map, with this file selected. The id in the row is that of the repository.</summary>
+    [Parameter] public EventCallback<GitChangesTreeRow> OnShowOnMap { get; set; }
 
     /// <summary>For uncommitted files: another text when the stored list or the last commit of the repository can be another one.</summary>
     [Parameter] public string? Newest { get; set; }
@@ -535,6 +539,24 @@ public sealed partial class HistoricalChangesView
             .Where(r => r.Kind != GitChangesTreeRowKind.Section)
             .Select(r => r with { Depth = r.Depth - 1 })
             .ToList();
+
+    /// <summary>
+    /// All folders of the tree and whether they are closed, for the outline of the map; a search hides none of them here. Of a repository whose files are
+    /// not read only the closed ones are known: they stay closed there too.
+    /// </summary>
+    internal List<BranchActivityFolder> Folders() => Moment.RangesOf(Shown)
+        .SelectMany(range =>
+        {
+            var root = RepositoryKey(range.RepositoryId);
+            var keys = AnswerOf(range.RepositoryId) is { Outcome: HistoricalOutcome.Ok } answer
+                ? answer.Files.SelectMany(f => GitChangesTreeBuilder.AncestorKeysOf(f.Path, range.RepositoryId, isStagedSection: false).Skip(1)).Distinct()
+                : _collapsed.Where(key => key == root || key.StartsWith(root + "/", StringComparison.Ordinal));
+            return keys.Select(key => new BranchActivityFolder(range.RepositoryId, key[root.Length..].TrimStart('/'), _collapsed.Contains(key)));
+        })
+        .ToList();
+
+    /// <summary>The selected file, or the one that is selected as soon as its repository is read.</summary>
+    internal HistoricalFileKey? SelectedFile => KeyOf(_selected?.File) ?? _wanted;
 
     private static string RepositoryKey(int repositoryId) => $"changed/{repositoryId}";
 

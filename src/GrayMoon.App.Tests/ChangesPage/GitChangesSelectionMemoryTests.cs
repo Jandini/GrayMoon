@@ -28,6 +28,18 @@ public sealed class GitChangesSelectionMemoryTests
     }
 
     [Fact]
+    public void A_context_that_has_no_file_on_purpose_has_that_only_until_the_next_one()
+    {
+        var memory = new WorkspaceGitChangesSelectionMemory();
+        memory.Change(7, One, v => v with { HasNoFile = true });
+        Assert.True(memory.Of(7, One).HasNoFile);
+        Assert.False(memory.Of(7, Two).HasNoFile);
+
+        memory.Set(7, One, new Selection(1, "a.cs", false));
+        Assert.False(memory.Of(7, One).HasNoFile);
+    }
+
+    [Fact]
     public void The_context_that_was_used_longest_ago_goes_first_and_nothing_of_a_removed_Workspace_stays()
     {
         var memory = new WorkspaceGitChangesSelectionMemory();

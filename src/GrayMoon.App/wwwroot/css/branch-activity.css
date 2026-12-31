@@ -65,7 +65,7 @@
 }
 
 .branch-activity-outline__rows:focus-visible {
-    outline: 1px solid var(--focus-ring-outer);
+    outline: 1px solid var(--focus-ring-area);
     outline-offset: -1px;
     border-radius: 0.375rem; /* as the frame of the map */
 }
@@ -77,7 +77,7 @@
 
 /* Over the border of .git-changes-splitter (git-changes.css): this selector is stronger, in any order. */
 .branch-activity__body:has(> .branch-activity__stage:focus-visible) {
-    border-color: var(--focus-ring-outer);
+    border-color: var(--focus-ring-area);
 }
 
 .branch-activity__canvas {
@@ -560,8 +560,9 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 }
 
 /* The rows are those of every file tree: .git-changes-tree__row in git-changes.css. Here is only what they do not have. */
-.branch-activity-outline__rows:focus-visible .branch-activity-outline__active {
-    background: var(--bg-active);
+/* The row that the keyboard is at looks like the one under the mouse, so it is not taken for the selected one, which keeps its own background. */
+.branch-activity-outline__rows:focus-visible .branch-activity-outline__active:not(.git-changes-tree__row--selected) {
+    background: var(--bg-hover);
 }
 
 /* No arrow and no icon stand before the text. */

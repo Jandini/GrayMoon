@@ -151,7 +151,10 @@ public sealed class BranchActivityStyleConventionTests
         // Everything of the view is in that element, and a new kind of button has to say what its focus looks like.
         Assert.Matches("(?s)<section class=\"branch-activity[\" ].*</section>", File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")));
         var buttons = Regex.Matches(Markup(), "<button[^>]*? class=\"([^\" ]+)").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal);
-        Assert.Equal(["branch-activity-menu__button", "branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
+        Assert.Equal(["branch-activity-menu__button", "branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "git-changes-tree__icon", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
+        // git-changes-tree__icon: only the mouse gets there, and the tree has the line of the keyboard. It is no .btn, so nothing frames it after a click: Bootstrap takes the outline of the browser away.
+        Assert.All(Regex.Matches(Markup(), "<button[^>]*? class=\"git-changes-tree__icon[^>]*"), m => Assert.Matches("tabindex=\"-1\" class=\"git-changes-tree__icon git-changes-tree__icon--action\"", m.Value));
+        Assert.Contains("button:focus:not(:focus-visible){outline:0}", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "bootstrap", "bootstrap.min.css")), StringComparison.Ordinal);
     }
 
     /// <summary>The canvas covers a line inside the map, so the frame around it changes its color. No thickness and no shadow: the map keeps its size and its corners.</summary>
@@ -160,15 +163,27 @@ public sealed class BranchActivityStyleConventionTests
     {
         const string Frame = ".branch-activity__body:has(> .branch-activity__stage:focus-visible)";
         Assert.Equal("outline: none;", Rule(".branch-activity__stage:focus-visible").Trim());
-        Assert.Equal("border-color: var(--focus-ring-outer);", Rule(Frame).Trim());
+        Assert.Equal("border-color: var(--focus-ring-area);", Rule(Frame).Trim());
         Assert.Contains("border: 1px solid var(--border-color);", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter"), StringComparison.Ordinal); // the frame
         Assert.Matches("<div class=\"[^\"]*\\bgit-changes-splitter branch-activity__body ", Markup()); // one element has both, and the stage is in it
     }
 
     [Fact]
     public void The_list_has_a_thin_line_with_the_keyboard() =>
-        Assert.Equal(["outline: 1px solid var(--focus-ring-outer)", "outline-offset: -1px", "border-radius: 0.375rem"],
+        Assert.Equal(["outline: 1px solid var(--focus-ring-area)", "outline-offset: -1px", "border-radius: 0.375rem"],
             Rule(".branch-activity-outline__rows:focus-visible").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>The row of the keyboard is not the selected one. FileTreeLookTests holds that the dim name of a folder can be read on this background.</summary>
+    [Fact]
+    public void The_row_that_the_keyboard_is_at_looks_like_the_one_under_the_mouse()
+    {
+        const string Active = ".branch-activity-outline__rows:focus-visible .branch-activity-outline__active";
+        Assert.Equal("background: var(--bg-hover);", Rule(Active + ":not(.git-changes-tree__row--selected)").Trim());
+        Assert.Single(Regex.Matches(Css, "branch-activity-outline__active")); // nothing else colors it
+        var tree = FileTreeLookTests.Css("git-changes.css");
+        Assert.Contains("background: var(--bg-hover);", FileTreeLookTests.Rule(tree, ".git-changes-tree__row:hover"), StringComparison.Ordinal);
+        Assert.Contains("background: var(--bg-active);", FileTreeLookTests.Rule(tree, ".git-changes-tree__row--selected"), StringComparison.Ordinal);
+    }
 
     /// <summary>The frame of the focus is outside of the scrubber, and the body of the page cuts off what is outside of it.</summary>
     [Fact]

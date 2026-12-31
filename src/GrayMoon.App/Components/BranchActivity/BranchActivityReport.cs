@@ -345,4 +345,7 @@ public sealed record BranchActivityReview
 
     /// <summary><c>commit</c> or <c>branch</c>: what the person chose last.</summary>
     public string Comparison { get; init; } = "commit";
+
+    /// <summary>What is closed in the outline, for the tree of the review. Null while the outline is not shown: then the review has its own.</summary>
+    public IReadOnlyList<BranchActivityFolder>? Closed { get; init; }
 }

@@ -465,6 +465,13 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
             : Script.RunAsync("visit", NodeAt(index).RepositoryId, NodeAt(index).Path);
     }
 
+    /// <summary>The icon of a file. The row does not hear the click: the map stays where it is.</summary>
+    private Task ReviewAsync(int index)
+    {
+        Mark(index);
+        return Script.RunAsync("reviewFile", NodeAt(index).RepositoryId, NodeAt(index).Path);
+    }
+
     private string RowId(int row) => $"{_id}-{row}";
 
     public void Dispose()
@@ -475,20 +482,10 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
 
     private static string? Expanded(BranchActivityOutlineRow node) => node.CanExpand ? node.IsExpanded ? "true" : "false" : null;
 
-    private static string Icon(BranchActivityNodeKind kind) => kind switch
-    {
-        BranchActivityNodeKind.Repository => "bi-git",
-        BranchActivityNodeKind.File => "bi-file-earmark",
-        _ => "bi-folder",
-    };
-
-    /// <summary>An open folder shows below it what it has. The numbers of a repository are about all of it and stay.</summary>
-    private static bool HasNumbers(BranchActivityOutlineRow node) => node is not { Kind: BranchActivityNodeKind.Folder, IsExpanded: true };
-
-    /// <summary>What a repository or a folder has at the right, where a file has its letter.</summary>
+    /// <summary>What a repository has at the right, where a file has its letter.</summary>
     private static string Detail(BranchActivityOutlineRow node) =>
-        node is { Kind: BranchActivityNodeKind.Repository, State: { } state } && state != "Ready" ? BranchActivityText.State(state)
+        node.State is { } state && state != "Ready" ? BranchActivityText.State(state)
         : node.IsUnknown ? "Status unknown"
-        : node.TouchedCount > 0 && HasNumbers(node) ? BranchActivityText.Count(node.TouchedCount, "file", "files")
+        : node.TouchedCount > 0 ? BranchActivityText.Count(node.TouchedCount, "file", "files")
         : "";
 }

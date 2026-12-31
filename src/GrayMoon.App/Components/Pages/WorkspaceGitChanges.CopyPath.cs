@@ -7,7 +7,7 @@ namespace GrayMoon.App.Components.Pages;
 
 public sealed partial class WorkspaceGitChanges
 {
-    /// <summary>Icon click on a tree row: File rows copy their own full path, Folder/Repository/Section
+    /// <summary>The copy button of a tree row: File rows copy their own full path, Folder/Repository/Section
     /// rows copy every contained file's full path as multiline text. Always computed from the full
     /// underlying <see cref="_view"/> - like the section-wide Stage/Unstage all actions - so a collapsed
     /// folder or an active text filter never changes what gets copied.</summary>

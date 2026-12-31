@@ -55,7 +55,7 @@ public sealed class ActivityHostScriptTests
     {
         var host = new HostScripts().Run("var kept = window.grayMoonActivity.renderer; window.grayMoonActivity.renderer = undefined;").Open();
         Assert.Equal("open No renderer is loaded.", host.Text("last().phase + ' ' + last().rendererError"));
-        Assert.Equal(3, host.Number("host.outline(0, 100).total"));
+        Assert.Equal(3, host.Run("host.last();").Go().Number("host.outline(0, 100).total"));
 
         host.Run("window.grayMoonActivity.renderer = kept; host.tryAgain();").Go();
         Assert.True(host.Is("last().rendererError === null && drawing.draws > 0"));
@@ -923,7 +923,7 @@ public sealed class ActivityHostScriptTests
         Assert.Equal("web4 null web4", host.Text("named('OnReview')[0].sha + ' ' + named('OnReview')[0].path + ' ' + last().moment.sha"));
         // One that a merge brought in is not a step: the map stays where it is, and waits too.
         host.Run("calls = []; host.play(); host.review(2, 'side1');").Go();
-        Assert.Equal("{\"generation\":null,\"stepIndex\":null,\"repositoryId\":2,\"sha\":\"side1\",\"path\":null,\"comparison\":\"branch\",\"isUncommitted\":false} web4 Paused", host.Text("JSON.stringify(named('OnReview')[0]) + ' ' + last().moment.sha + ' ' + last().playback.state"));
+        Assert.Equal("{\"generation\":null,\"stepIndex\":null,\"repositoryId\":2,\"sha\":\"side1\",\"path\":null,\"comparison\":\"branch\",\"isUncommitted\":false,\"closed\":null} web4 Paused", host.Text("JSON.stringify(named('OnReview')[0]) + ' ' + last().moment.sha + ' ' + last().playback.state"));
         // Before the first commit there is nothing to review.
         host.Run("calls = []; key('Home'); key('Enter');").Go();
         Assert.Equal(0, host.Number("named('OnReview').length"));
@@ -1076,7 +1076,7 @@ public sealed class ActivityHostScriptTests
     public void The_outline_opens_the_way_to_what_the_commit_changed_and_closes_it_later()
     {
         var host = Trail();
-        Assert.Equal("0 api, 1 src/core, 2 one.cs*, 2 two.cs*, 0 web", host.Text("gmRows()"));
+        Assert.Equal("0 api, 1 src, 2 core, 3 one.cs*, 3 two.cs*", host.Text("gmRows()"));
         Assert.Equal("one.cs", host.Text("gmGoal()"));
 
         host.Run("host.next();").Go(); // w1
@@ -1086,18 +1086,18 @@ public sealed class ActivityHostScriptTests
         // Three commits later nothing needed src any more; the person opened docs, and that stays.
         host.Run("host.goTo(2, 'w2');").Go().Run("host.toggleOutline(1, ''); host.toggleOutline(1, ''); host.toggleOutline(1, 'docs');").Go();
         host.Run("host.next();").Go().Run("host.next();").Go().Run("host.previous();").Go();
-        Assert.Equal("0 api, 1 docs, 2 guide.md, 1 src/core, 0 web, 1 pages, 2 end.ts*, 2 home.ts", host.Text("gmRows()"));
+        Assert.Equal("0 api, 1 docs, 2 guide.md, 1 src, 0 web, 1 pages, 2 end.ts*, 2 home.ts", host.Text("gmRows()"));
     }
 
     [Fact]
     public void What_the_person_closed_is_not_opened_again_until_following_begins_anew()
     {
         var host = Trail().Run("host.toggleOutline(1, 'src/core');").Go().Run("host.goTo(1, 'a3');").Go();
-        Assert.Equal("0 api, 1 docs, 1 src/core*, 0 web", host.Text("gmRows()"));
-        Assert.Equal("src/core", host.Text("gmGoal()"));
+        Assert.Equal("0 api, 1 docs, 1 src, 2 core*, 0 web", host.Text("gmRows()"));
+        Assert.Equal("core", host.Text("gmGoal()"));
 
         host.Run("host.setFollowing(false); host.setFollowing(true);").Go();
-        Assert.Contains("1 src/core, 2 one.cs*", host.Text("gmRows()"));
+        Assert.Contains("1 src, 2 core, 3 one.cs*", host.Text("gmRows()"));
     }
 
     [Fact]
@@ -1250,7 +1250,7 @@ public sealed class ActivityHostScriptTests
     public void Without_following_the_outline_stays_and_goes_there_when_it_begins_again()
     {
         var host = Trail().Run("host.setFollowing(false);").Go().Run("host.goTo(2, 'w1');").Go();
-        Assert.Equal("0 api, 1 src/core, 2 one.cs, 2 two.cs, 0 web*", host.Text("gmRows()"));
+        Assert.Equal("0 api, 1 src, 2 core, 3 one.cs, 3 two.cs, 0 web*", host.Text("gmRows()"));
         Assert.True(host.Is("last().outlineFollow === null"));
 
         host.Run("root.fire('wheel', { target: world.outline }); host.setFollowing(true);").Go(100);

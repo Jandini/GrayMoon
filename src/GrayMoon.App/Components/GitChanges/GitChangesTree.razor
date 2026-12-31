@@ -45,25 +45,26 @@ else
                @key="@(row.IsLoadingChildren && !row.IsRetrying ? row.Key + ":loading" : row.Key)">
 
               <span class="git-changes-tree__toggle" @onclick="() => OnToggleExpand.InvokeAsync(row)">
-                  @if (row.HasChildren)
+                  @if (row.IsLoadingChildren)
+                  {
+                      @* In place of the arrow: the name stays where it is. *@
+                      <span class="git-changes-tree__action-spinner" title="Loading..." aria-hidden="true"></span>
+                  }
+                  else if (row.HasChildren)
                   {
                       <i class="bi @(row.IsExpanded ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
                   }
               </span>
 
-              <span class="git-changes-tree__icon git-changes-tree__icon--action"
-                    title="@(row.IsLoadingChildren ? "Loading…" : row.Kind == GitChangesTreeRowKind.File ? "Copy path" : "Copy all paths")"
-                    @onclick="() => row.IsLoadingChildren ? Task.CompletedTask : OnCopyPath.InvokeAsync(row)"
-                    @onclick:stopPropagation>
-                  @if (row.IsLoadingChildren)
-                  {
-                      <span class="git-changes-tree__action-spinner" aria-hidden="true"></span>
-                  }
-                  else
-                  {
-                      <i class="bi @IconFor(row)" aria-hidden="true"></i>
-                  }
-              </span>
+              @* A folder and a repository have none: the arrow says what they are. *@
+              @if (row.Kind == GitChangesTreeRowKind.File && OnShowOnMap.HasDelegate)
+              {
+                  <button type="button" class="git-changes-tree__icon git-changes-tree__icon--action" title="@IconTitle" aria-label="@($"{IconTitle}: {row.Label}")" @onclick="() => OnShowOnMap.InvokeAsync(row)" @onclick:stopPropagation><i class="bi bi-file-earmark" aria-hidden="true"></i></button>
+              }
+              else if (row.Kind is GitChangesTreeRowKind.File or GitChangesTreeRowKind.Section)
+              {
+                  <span class="git-changes-tree__icon"><i class="bi @(row.Kind == GitChangesTreeRowKind.File ? "bi-file-earmark" : row.IsStagedSection ? "bi-pencil-square" : "bi-pencil")" aria-hidden="true"></i></span>
+              }
 
               <span class="git-changes-tree__label"
                     @onclick="e => OnLabelClick(row, e)"
@@ -112,10 +113,17 @@ else
                   </span>
               }
 
-              @if (!IsReadOnly)
+              @if (CanCopy(row) || !IsReadOnly)
               {
                   <span class="git-changes-tree__actions">
-                      @RenderActions(row)
+                      @if (CanCopy(row))
+                      {
+                          <button type="button" class="git-changes-tree__action-btn" title="@CopyTitle(row)" aria-label="@($"{CopyTitle(row)}: {row.Label}")" @onclick="() => OnCopyPath.InvokeAsync(row)"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+                      }
+                      @if (!IsReadOnly)
+                      {
+                          @RenderActions(row)
+                      }
                   </span>
               }
           </div>
@@ -183,7 +191,7 @@ else
     [Parameter, EditorRequired] public ICollection<GitChangesTreeRow> Rows { get; set; } = [];
     /// <summary>
     /// The rows are the files of commits: nothing that stages, unstages or discards is rendered, whatever callbacks are
-    /// given, and there is no multi-selection.
+    /// given, and there is no multi-selection. To copy a path changes nothing and is offered here too.
     /// </summary>
     [Parameter] public bool IsReadOnly { get; set; }
 
@@ -209,8 +217,13 @@ else
     /// <summary>Raised once when a "Loading more..." sentinel row scrolls into the rendered window (large mode).</summary>
     [Parameter] public EventCallback<GitChangesTreeRow> OnLoadMore { get; set; }
     [Parameter] public EventCallback<GitChangesFileSelectEventArgs> OnSelectFile { get; set; }
-    /// <summary>Raised when a row's icon is clicked. For File rows, copies that file's full path; for
-    /// Folder/Repository/Section rows, copies every contained file's full path as multiline text.</summary>
+    /// <summary>What a click on the icon of a file does, see <see cref="OnShowOnMap"/>.</summary>
+    [Parameter] public string IconTitle { get; set; } = "Show on the map";
+    /// <summary>Raised when the icon of a file is clicked: the other view shows that file. Without it the icon is only a picture.</summary>
+    [Parameter] public EventCallback<GitChangesTreeRow> OnShowOnMap { get; set; }
+    /// <summary>Raised by the copy button of a row. For File rows, copies that file's full path; for
+    /// Folder/Repository/Section rows, copies every contained file's full path as multiline text, also of the files that
+    /// a filter hides or that are in closed folders. Without it there is no copy button.</summary>
     [Parameter] public EventCallback<GitChangesTreeRow> OnCopyPath { get; set; }
     [Parameter] public EventCallback<GitChangesStageEventArgs> OnStage { get; set; }
     [Parameter] public EventCallback<GitChangesStageEventArgs> OnUnstage { get; set; }
@@ -253,14 +266,10 @@ else
                 ? Task.CompletedTask
                 : OnToggleExpand.InvokeAsync(row);
 
-    private static string IconFor(GitChangesTreeRow row) => row.Kind switch
-    {
-        GitChangesTreeRowKind.Section => row.IsStagedSection ? "bi-pencil-square" : "bi-pencil",
-        GitChangesTreeRowKind.Repository => "bi-git",
-        GitChangesTreeRowKind.Folder => "bi-folder",
-        GitChangesTreeRowKind.File => "bi-file-earmark",
-        _ => "bi-dash",
-    };
+    /// <summary>A repository of the review that says why it shows no files (see <see cref="GitChangesTreeRow.StateText"/>) has no path to copy.</summary>
+    private bool CanCopy(GitChangesTreeRow row) => OnCopyPath.HasDelegate && row.StateText is null;
+
+    private static string CopyTitle(GitChangesTreeRow row) => row.Kind == GitChangesTreeRowKind.File || row.IsDirectoryEntry ? "Copy path" : "Copy all paths";
 
     private static GitChangeKind StatusKind(GitChangesTreeRow row) => row.IsStagedSection ? row.IndexChange : row.WorktreeChange;
 

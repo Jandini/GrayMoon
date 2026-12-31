@@ -77,6 +77,24 @@ public sealed class FileTreeLookTests
         Assert.Contains("color: var(--text-secondary);", Rule(css, ".git-changes-tree__icon"), StringComparison.Ordinal);
     }
 
+    /// <summary>A person looks for files: the folders between them are quieter, and can still be read on the page and under the pointer. A repository stands out.</summary>
+    [Fact]
+    public void The_name_of_a_folder_is_dimmer_than_a_file_and_that_of_a_repository_brighter()
+    {
+        var css = Css("git-changes.css");
+        Assert.Contains("color: var(--text-tree-folder);", Rule(css, ".git-changes-tree__row--folder"), StringComparison.Ordinal);
+        Assert.Contains("color: var(--text-tree-repository);", Rule(css, ".git-changes-tree__row--repository"), StringComparison.Ordinal);
+
+        double folder = Luminance("--text-tree-folder"), file = Luminance("--text-primary"), repository = Luminance("--text-tree-repository");
+        Assert.True(folder < file && file < repository);
+        foreach (var background in new[] { "--bg-primary", "--bg-hover" })
+            Assert.InRange((folder + 0.05) / (Luminance(background) + 0.05), 4.5, 21); // WCAG 1.4.3
+        // A selected folder, in the Outline: its own color would have 4.2 there.
+        Assert.Contains("background: var(--bg-active);", Rule(css, ".git-changes-tree__row--selected"), StringComparison.Ordinal);
+        Assert.Contains("color: var(--text-primary);", Rule(css, ".git-changes-tree__row--folder.git-changes-tree__row--selected"), StringComparison.Ordinal);
+        Assert.InRange((file + 0.05) / (Luminance("--bg-active") + 0.05), 4.5, 21);
+    }
+
     /// <summary>The number beside a repository is quiet, also in a bold row.</summary>
     [Fact]
     public void The_number_beside_a_bold_repository_is_not_bold()
@@ -139,18 +157,41 @@ public sealed class FileTreeLookTests
         Assert.DoesNotContain("background", detail, StringComparison.Ordinal);
     }
 
-    /// <summary>In Changes a click on the icon copies the path. In the Outline and in Documents it is only a picture and must not look like a button.</summary>
+    /// <summary>A click on the icon of a file shows it in the other view. Where there is no other view, as in Documents, it is only a picture and must not look like a button.</summary>
     [Fact]
     public void Only_an_icon_with_an_action_looks_like_one()
     {
         var css = Css("git-changes.css");
         Assert.DoesNotContain("cursor", Rule(css, ".git-changes-tree__icon"), StringComparison.Ordinal);
         Assert.DoesNotContain(".git-changes-tree__icon:hover", css, StringComparison.Ordinal);
-        Assert.Contains("cursor: pointer;", Rule(css, ".git-changes-tree__icon--action"), StringComparison.Ordinal);
+        // It is a button, and looks like the picture that it is elsewhere.
+        foreach (var declaration in new[] { "cursor: pointer;", "padding: 0;", "border: none;", "background: transparent;", "font: inherit;" })
+            Assert.Contains(declaration, Rule(css, ".git-changes-tree__icon--action"), StringComparison.Ordinal);
         Assert.Contains("color: var(--text-primary);", Rule(css, ".git-changes-tree__icon--action:hover"), StringComparison.Ordinal);
+        // A click leaves no frame.
+        Assert.DoesNotMatch("git-changes-tree__icon--action:focus(?!-visible)", css);
         // Changes and Documents have it from .git-changes-tree.
         Assert.Contains("user-select: none;", Rule(css, ".git-changes-tree"), StringComparison.Ordinal);
         Assert.Contains("user-select: none;", Rule(Css("branch-activity.css"), ".branch-activity-outline__rows"), StringComparison.Ordinal);
+    }
+
+    /// <summary>The frame of the keyboard is darker than elsewhere, and still seen on every background of a row (WCAG 1.4.11). Without a rule of its own a button gets the white frame of the browser. It is inside of the button, so the row does not cut it off.</summary>
+    [Fact]
+    public void The_buttons_of_a_row_have_a_quiet_frame_with_the_keyboard()
+    {
+        Assert.Matches("outline: 1px solid var\\(--focus-ring-quiet\\);\\s*outline-offset: -1px;", Rule(Css("git-changes.css"), ":is(.git-changes-tree__icon--action, .git-changes-tree__action-btn):focus-visible"));
+        foreach (var background in new[] { "--bg-primary", "--bg-hover", "--bg-active" })
+            Assert.InRange((Luminance("--focus-ring-quiet") + 0.05) / (Luminance(background) + 0.05), 3, 5);
+        // The frame around the whole map or list is darker still, and seen on the space of the map.
+        Assert.True(Luminance("--focus-ring-area") < Luminance("--focus-ring-quiet"));
+        Assert.InRange((Luminance("--focus-ring-area") + 0.05) / (Luminance("--activity-sky-back") + 0.05), 3, 5);
+    }
+
+    private static double Luminance(string variable)
+    {
+        var color = Regex.Match(Read("wwwroot", "app.css"), $"{variable}: #([0-9a-f]{{6}});").Groups[1].Value;
+        var parts = Enumerable.Range(0, 3).Select(i => Convert.ToInt32(color.Substring(i * 2, 2), 16) / 255d).Select(c => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4)).ToList();
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
     }
 
     /// <summary>The line of the shown files is drawn inside of the row, so a round corner would bend it.</summary>
@@ -168,9 +209,20 @@ public sealed class FileTreeLookTests
     [Fact]
     public void The_buttons_of_a_row_are_24_pixels_and_no_higher_than_the_row()
     {
-        var button = Rule(Css("git-changes.css"), ".git-changes-tree__action-btn");
-        Assert.Matches("(^|\\s)width: 1.5rem;\\s*height: 1.5rem;", button);
+        var css = Css("git-changes.css");
+        Assert.Matches("(^|\\s)width: var\\(--file-tree-button-size\\);\\s*height: var\\(--file-tree-button-size\\);", Rule(css, ".git-changes-tree__action-btn"));
+        Assert.Contains("--file-tree-button-size: 1.5rem;", Rule(css, ":root"), StringComparison.Ordinal);
         Assert.InRange(FileTree.RowHeightPx, 24f, 100f);
+    }
+
+    /// <summary>The button is wider than the letter that it replaces, and both are at the end of the row: half of the difference puts one middle on the other.</summary>
+    [Fact]
+    public void The_last_button_of_a_row_is_centered_on_the_letters()
+    {
+        var css = Css("git-changes.css");
+        Assert.Contains("width: var(--file-tree-letter-width);", Rule(css, ".git-changes-tree__status"), StringComparison.Ordinal);
+        Assert.Contains("margin-right: calc((var(--file-tree-letter-width) - var(--file-tree-button-size)) / 2);", Rule(css, ".git-changes-tree__actions"), StringComparison.Ordinal);
+        Assert.Contains("--file-tree-letter-width: 1.1rem;", Rule(css, ":root"), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -191,7 +243,7 @@ public sealed class FileTreeLookTests
     }
 
     [Fact]
-    public async Task A_repository_in_Documents_has_the_Git_icon_and_a_folder_is_a_folder_open_or_closed()
+    public async Task A_repository_and_a_folder_in_Documents_have_an_arrow_and_no_icon()
     {
         await using var services = new ServiceCollection().AddLogging().AddSingleton<IComponentActivator>(new RowsWithoutWindow()).BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(services);
@@ -206,7 +258,9 @@ public sealed class FileTreeLookTests
         });
         var html = await renderer.HtmlAsync();
 
-        Assert.Equal(["bi-git", "bi-folder", "bi-folder"], Regex.Matches(html, "git-changes-tree__icon\"[^>]*><i class=\"bi ([a-z0-9-]+)\"").Select(m => m.Groups[1].Value));
+        Assert.DoesNotContain("git-changes-tree__icon", html, StringComparison.Ordinal);
+        Assert.Equal(["bi-chevron-down", "bi-chevron-down", "bi-chevron-right"], Regex.Matches(html, "<i class=\"bi ([a-z0-9-]+)\"").Select(m => m.Groups[1].Value));
+        Assert.Equal(2, Regex.Matches(html, "git-changes-tree__row--folder").Count); // dimmer, and the repository is not
         Assert.Equal(["2 files", "2 files", "1 file"], Regex.Matches(html, "git-changes-tree__detail\">([^<]+)<").Select(m => m.Groups[1].Value));
         Assert.DoesNotContain("git-changes-tree__count-badge", html, StringComparison.Ordinal);
         // Bold, as in the other trees; the number of its files is not.

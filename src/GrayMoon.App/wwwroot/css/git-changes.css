@@ -715,6 +715,12 @@ textarea.git-changes-workspace-commit__message {
     text-align: center;
 }
 
+/* The place of the letter at the end of a row, and the size of a button that takes that place. 24 px is the least size of a target (WCAG 2.5.8), in a row of 28. */
+:root {
+    --file-tree-letter-width: 1.1rem;
+    --file-tree-button-size: 1.5rem;
+}
+
 /* The row of every file tree: Changes, the review, Documents, and the Outline of Branch Activity (which is no .git-changes-tree, see
    FileTreeLookTests). The height is FileTree.RowHeightPx. The list beside the dependency graph has its own measures. */
 .git-changes-tree__row {
@@ -732,8 +738,8 @@ textarea.git-changes-workspace-commit__message {
     overflow: hidden;
 }
 
-/* Spinner replaces the folder/repo icon while children are fetched (no "Loading…" child row). */
-.git-changes-tree__icon .git-changes-tree__action-spinner {
+/* Spinner in place of the arrow while children are fetched (no "Loading..." child row). */
+.git-changes-tree__toggle .git-changes-tree__action-spinner {
     width: 0.75rem;
     height: 0.75rem;
 }
@@ -774,6 +780,15 @@ textarea.git-changes-workspace-commit__message {
 
 .git-changes-tree__row--repository {
     font-weight: 600;
+    color: var(--text-tree-repository);
+}
+
+.git-changes-tree__row--folder {
+    color: var(--text-tree-folder);
+}
+
+/* A folder can be selected in the Outline of Branch Activity: on that background its own color has too little contrast. */
+.git-changes-tree__row--folder.git-changes-tree__row--selected {
     color: var(--text-primary);
 }
 
@@ -794,13 +809,25 @@ textarea.git-changes-workspace-commit__message {
     color: var(--text-secondary);
 }
 
-/* A click on it copies the path. In the other trees it is only a picture. */
+/* A button: a click on it shows the file in the other view. It is as high as the row. Without that action the icon is only a picture. */
 .git-changes-tree__icon--action {
+    align-self: stretch;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font: inherit;
     cursor: pointer;
 }
 
 .git-changes-tree__icon--action:hover {
     color: var(--text-primary);
+}
+
+/* For the keyboard only, not after a click. Inside of the button: the icon is as high as the row, which cuts off what is outside.
+   Without this rule the browser draws a white frame. */
+:is(.git-changes-tree__icon--action, .git-changes-tree__action-btn):focus-visible {
+    outline: 1px solid var(--focus-ring-quiet);
+    outline-offset: -1px;
 }
 
 .git-changes-tree__label {
@@ -913,7 +940,7 @@ textarea.git-changes-workspace-commit__message {
     font-family: var(--bs-font-monospace, monospace);
     font-weight: 700;
     font-size: 0.72rem;
-    width: 1.1rem;
+    width: var(--file-tree-letter-width);
     text-align: center;
 }
 
@@ -926,8 +953,8 @@ textarea.git-changes-workspace-commit__message {
 
 /* The letter and the number of files are at the end of the row, as in the views without buttons. The buttons have no place of their own at rest (and are
    there for Tab), and under the pointer, with the keyboard and while one of them works they take the place of the letter or the number. After a click
-   the focus stays, and :focus-visible does not. A row without a button, an untracked folder, keeps what it shows. No transition: the buttons would fade
-   over the letter that is back. */
+   the focus stays, and :focus-visible does not. A row without a button keeps what it shows. No transition: the buttons would fade
+   over the letter that is back. The margin puts the middle of the last button on the middle of the letters. */
 .git-changes-tree__row:has(> .git-changes-tree__actions) {
     position: relative;
 }
@@ -936,6 +963,7 @@ textarea.git-changes-workspace-commit__message {
     position: absolute;
     inset-block: 0;
     right: 0.375rem;
+    margin-right: calc((var(--file-tree-letter-width) - var(--file-tree-button-size)) / 2);
     display: flex;
     align-items: center;
     opacity: 0;
@@ -953,7 +981,7 @@ textarea.git-changes-workspace-commit__message {
     display: none;
 }
 
-/* 24 px, the least size of a target (WCAG 2.5.8), in a row of 28. Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the
+/* Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the
    spinner - or between the two different icon glyphs - never changes the button's own footprint,
    which would otherwise nudge sibling actions or the row's measured height. */
 .git-changes-tree__action-btn {
@@ -962,8 +990,8 @@ textarea.git-changes-workspace-commit__message {
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    width: 1.5rem;
-    height: 1.5rem;
+    width: var(--file-tree-button-size);
+    height: var(--file-tree-button-size);
     border: none;
     background: transparent;
     color: var(--text-secondary);

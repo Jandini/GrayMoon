@@ -179,7 +179,7 @@ public sealed class ActivityDoubleClickScriptTests
     public void A_file_with_uncommitted_changes_opens_these(string path, string expected)
     {
         var host = Host(Uncommitted).Run("save('Known');").Go(6000).Run($"go(1, '{path}');").Go(5000).Run("twiceSelected();").Go(1000);
-        var one = "{\"generation\":null,\"stepIndex\":null,\"repositoryId\":1,\"sha\":\"\",\"path\":\"" + expected + "\",\"comparison\":\"commit\",\"isUncommitted\":true}";
+        var one = "{\"generation\":null,\"stepIndex\":null,\"repositoryId\":1,\"sha\":\"\",\"path\":\"" + expected + "\",\"comparison\":\"commit\",\"isUncommitted\":true,\"closed\":null}";
         if (expected == "") { Assert.Equal("1 a3 3 src/new.cs branch g", host.Text("opened()")); return; }
         Assert.Equal(one, host.Text("JSON.stringify(named('OnReview')[0])"));
         Assert.Equal("Live", host.Text("last().playback.state"));

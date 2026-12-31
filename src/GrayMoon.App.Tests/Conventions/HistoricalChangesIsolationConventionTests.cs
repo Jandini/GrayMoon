@@ -259,7 +259,7 @@ public sealed class HistoricalChangesIsolationConventionTests
         var tree = Regex.Match(view, @"<GitChangesTree\b.*?/>", RegexOptions.Singleline).Value;
         Assert.Contains("IsReadOnly=\"true\"", tree);
         Assert.Equal(
-            ["OnCopyPath", "OnRetry", "OnSelectFile", "OnToggleExpand"],
+            ["OnCopyPath", "OnRetry", "OnSelectFile", "OnShowOnMap", "OnToggleExpand"],
             Regex.Matches(tree, @"\b(On\w+)=").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal));
         // Another component can bring its own services and shortcuts: look at it before adding it here.
         Assert.Equal(

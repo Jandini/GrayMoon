@@ -177,6 +177,8 @@ public sealed partial class WorkspaceGitChanges
     {
         if (_selectedContextId is not { } contextId)
             return [];
+        if (SelectionMemory.Of(WorkspaceId, contextId).HasNoFile)
+            return [];
 
         var own = SelectionMemory.TryGet(WorkspaceId, contextId, out var remembered) ? remembered : await LoadPersistedSelectionAsync();
         return new[] { own, SelectionMemory.LastOf(WorkspaceId) }.OfType<WorkspaceGitChangesSelectionMemory.Selection>().Distinct().ToList();
