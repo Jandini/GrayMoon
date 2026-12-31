@@ -23,12 +23,14 @@ public sealed class WorkspaceGitChangesSelectionMemory
     /// <param name="FileRepositoryId">With <paramref name="FilePath"/>: the selected file, or null.</param>
     /// <param name="FileSha">The last commit that the text of an uncommitted file was of, so that it can be said later that the file was committed.</param>
     /// <param name="ClosedFolders">The keys of its closed folders; null while the person closed and opened none.</param>
+    /// <param name="HasFoldersOfMap">It opened with the folders of the outline of the map, and gives them back. Else that was not on the screen, and the review has its own.</param>
     public sealed record Review(
         HistoricalMoment Moment, HistoricalComparison Comparison, int? FileRepositoryId = null, string? FilePath = null, string? FileSha = null,
-        IReadOnlyCollection<string>? ClosedFolders = null, string Search = "");
+        IReadOnlyCollection<string>? ClosedFolders = null, string Search = "", bool HasFoldersOfMap = false);
 
     /// <param name="ListSearch">Null while the person searched nothing in this context. A text that came along from another one is not its own.</param>
-    public sealed record Visit(Selection? File = null, string? ListSearch = null, string MapSearch = "", Review? Review = null);
+    /// <param name="HasNoFile">The person left the map with no file selected. The list then opens without one, also not with that of another context.</param>
+    public sealed record Visit(Selection? File = null, string? ListSearch = null, string MapSearch = "", Review? Review = null, bool HasNoFile = false);
 
     public Visit Of(int workspaceId, WorkspaceFeatureContextId contextId) => _visits.GetValueOrDefault((workspaceId, contextId)) ?? new Visit();
 
@@ -44,7 +46,7 @@ public sealed class WorkspaceGitChangesSelectionMemory
 
     public void Set(int workspaceId, WorkspaceFeatureContextId contextId, Selection selection)
     {
-        Change(workspaceId, contextId, v => v with { File = selection });
+        Change(workspaceId, contextId, v => v with { File = selection, HasNoFile = false });
         _lastOfWorkspace[workspaceId] = selection;
     }
 

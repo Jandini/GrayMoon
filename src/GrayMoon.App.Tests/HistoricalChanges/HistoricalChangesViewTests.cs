@@ -27,7 +27,7 @@ public sealed class HistoricalChangesViewTests
     }
 
     [Fact]
-    public async Task The_files_of_the_commit_are_a_tree_without_any_action()
+    public async Task The_files_of_the_commit_are_a_tree_that_can_only_copy_paths()
     {
         await using var rig = new ViewRig(TwoFiles());
         await rig.ShowAsync(Moment()).WaitAsync(Limit);
@@ -36,7 +36,8 @@ public sealed class HistoricalChangesViewTests
         Assert.Contains("a.cs", html);
         Assert.DoesNotContain("index.html", html);
         Assert.Contains("git-changes-tree__status", html);
-        foreach (var action in new[] { "git-changes-tree__actions", "Stage", "Undo", "Discard", "multi-selected", "Changed</", "draggable", "contextmenu", "textarea" })
+        HistoricalMarkupTests.AssertOnlyCopies(html);
+        foreach (var action in new[] { "Stage", "Undo", "Discard", "multi-selected", "Changed</", "draggable", "contextmenu", "textarea" })
             Assert.DoesNotContain(action, html);
         Assert.False(rig.Tree.OnStage.HasDelegate || rig.Tree.OnUnstage.HasDelegate || rig.Tree.OnDiscard.HasDelegate || rig.Tree.OnStageSelected.HasDelegate
             || rig.Tree.OnUnstageSelected.HasDelegate || rig.Tree.OnDiscardSelected.HasDelegate || rig.Tree.OnStageAllChanged.HasDelegate
@@ -872,6 +873,60 @@ public sealed class HistoricalChangesViewTests
         await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnCopyPath.InvokeAsync(rig.Tree.Rows.First(r => r.Kind == GitChangesTreeRowKind.Folder)));
 
         Assert.Equal("src/a.cs\nsrc/b.cs", Assert.Single(rig.Js.Named("navigator.clipboard.writeText"))[0]);
+    }
+
+    /// <summary>As in Changes: a filter and a closed folder hide files, and they are files of the folder all the same.</summary>
+    [Fact]
+    public async Task Copying_a_repository_copies_also_what_the_search_and_closed_folders_hide_and_the_new_path_of_a_renamed_file()
+    {
+        var history = new FakeHistory().Changed(ApiRange, Change("src/a.cs"), Change("src/b.cs", GitChangeKind.Deleted), Change("src/new.cs", GitChangeKind.Renamed, from: "src/old.cs"));
+        await using var rig = new ViewRig(history);
+        var moment = Moment();
+        await rig.ShowAsync(moment).WaitAsync(Limit);
+        await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnToggleExpand.InvokeAsync(rig.Tree.Rows.First(r => r.Kind == GitChangesTreeRowKind.Folder)));
+        await rig.ChangeAsync(moment, filter: "a.cs").WaitAsync(Limit);
+
+        await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnCopyPath.InvokeAsync(rig.Tree.Rows.First(r => r.Kind == GitChangesTreeRowKind.Repository)));
+
+        Assert.Equal("src/a.cs\nsrc/b.cs\nsrc/new.cs", Assert.Single(rig.Js.Named("navigator.clipboard.writeText"))[0]);
+    }
+
+    // ---- what the map takes over
+
+    private static string FoldersOf(ViewRig rig) => string.Join(", ", rig.View.Folders().Select(f => $"{f.RepositoryId}:{f.Path}{(f.IsClosed ? " closed" : "")}"));
+
+    [Fact]
+    public async Task The_map_is_told_every_folder_and_which_are_closed_also_during_a_search()
+    {
+        var history = new FakeHistory().Changed(ApiRange, Change("src/deep/a.cs"), Change("src/b.cs"), Change("docs/c.md"));
+        await using var rig = new ViewRig(history);
+        var moment = Moment();
+        await rig.ShowAsync(moment).WaitAsync(Limit);
+        await rig.Renderer.Dispatcher.InvokeAsync(() => rig.Tree.OnToggleExpand.InvokeAsync(rig.Tree.Rows.Single(r => r is { Kind: GitChangesTreeRowKind.Folder, Label: "deep" })));
+        var expected = $"{ApiId}:, {ApiId}:src, {ApiId}:src/deep closed, {ApiId}:docs";
+        Assert.Equal(expected, FoldersOf(rig));
+
+        await rig.ChangeAsync(moment, filter: "c.md").WaitAsync(Limit);
+
+        Assert.Equal(expected, FoldersOf(rig));
+    }
+
+    /// <summary>The person goes back before all is read: the file that they came for is still theirs, and what is not read yet is not said to be open.</summary>
+    [Fact]
+    public async Task What_is_not_read_yet_loses_neither_its_closed_folders_nor_the_wanted_file()
+    {
+        var history = TwoFiles();
+        var held = history.Hold("repo:web");
+        await using var rig = new ViewRig(history) { InitialClosed = [$"changed/{WebId}", $"changed/{WebId}/site"] };
+        var showing = rig.ShowAsync(Moment(), HistoricalComparison.BranchToHere, new(WebId, "index.html"));
+        await rig.Renderer.HtmlWhenAsync(h => h.Contains("a.cs"));
+
+        Assert.Equal($"{ApiId}:, {ApiId}:src, {WebId}: closed, {WebId}:site closed", FoldersOf(rig));
+        Assert.Equal(new(WebId, "index.html"), rig.View.SelectedFile);
+
+        held.SetResult();
+        await showing.WaitAsync(Limit);
+        Assert.Equal(new(WebId, "index.html"), rig.View.SelectedFile);
     }
 
     [Fact]

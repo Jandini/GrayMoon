@@ -163,19 +163,32 @@ public sealed class ActivityStateScriptTests
     }
 
     [Fact]
-    public void The_stars_are_on_until_they_were_switched_off_for_the_whole_browser()
+    public void Theatre_mode_is_on_until_it_was_switched_off_for_the_whole_browser()
     {
         var scripts = Scripts().Run("""
-            var storage = gmStorage(), told = [T.hasSky(storage)];
-            told.push(T.keepSky(storage, false), T.hasSky(function () { return storage; }));
+            var storage = gmStorage(), told = [T.hasTheatre(storage)];
+            told.push(T.keepTheatre(storage, false), T.hasTheatre(function () { return storage; }));
             for (var c = 1; c <= 31; c++) T.save(T.open(storage, 1, c), gmFull(), c); // the oldest context goes, the choice stays
-            told.push(T.hasSky(storage), T.open(storage, 1, 31).problem === null);
-            told.push(T.keepSky(storage, true), T.hasSky(storage));
-            storage.setItem(T.PREFIX + 'sky', 'false'); told.push(T.hasSky(storage)); // only '0' is off
+            told.push(T.hasTheatre(storage), T.open(storage, 1, 31).problem === null);
+            told.push(T.keepTheatre(storage, true), T.hasTheatre(storage));
+            storage.setItem(T.PREFIX + 'sky', 'false'); told.push(T.hasTheatre(storage)); // only '0' is off
             """);
 
         Assert.Equal([true, true, false, false, true, true, true, true], scripts.Get<bool[]>("told"));
         Assert.DoesNotContain("sky", scripts.Text("storage.getItem(T.PREFIX + 'index')"), StringComparison.Ordinal);
+    }
+
+    // The key is that of the stars, which this mode replaced: who switched those off has the usual look, and nobody loses a choice.
+    [Theory]
+    [InlineData("'0'", false)]
+    [InlineData("'1'", true)]
+    [InlineData("null", true)]
+    public void The_choice_that_was_stored_for_the_stars_is_the_one_of_theatre_mode(string stored, bool expected)
+    {
+        var scripts = Scripts().Run($"var storage = gmStorage(), stored = {stored}; if (stored) storage.setItem('graymoon.activity.v1.sky', stored);");
+
+        Assert.Equal(expected, scripts.Is("T.hasTheatre(storage)"));
+        Assert.True(scripts.Is("T.keepTheatre(storage, false) && storage.getItem('graymoon.activity.v1.sky') === '0' && T.keepTheatre(storage, true) && storage.getItem('graymoon.activity.v1.sky') === '1'"));
     }
 
     [Theory]
@@ -184,12 +197,12 @@ public sealed class ActivityStateScriptTests
     [InlineData("function () { throw new Error('blocked'); }")]
     [InlineData("{ getItem: function () { throw new Error('blocked'); }, setItem: function () { throw new Error('blocked'); } }")]
     [InlineData("gmStorage(0)")]
-    public void Without_a_storage_the_stars_are_on_and_it_says_that_it_does_not_remember(string source)
+    public void Without_a_storage_theatre_mode_is_on_and_it_says_that_it_does_not_remember(string source)
     {
-        var scripts = Scripts().Run($"var source = {source}, kept = T.keepSky(source, false);");
+        var scripts = Scripts().Run($"var source = {source}, kept = T.keepTheatre(source, false);");
 
         Assert.False(scripts.Is("kept"));
-        Assert.True(scripts.Is("T.hasSky(source)"));
+        Assert.True(scripts.Is("T.hasTheatre(source)"));
     }
 
     [Fact]

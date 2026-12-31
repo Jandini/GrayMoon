@@ -79,11 +79,11 @@ public sealed record BranchActivityReport
     /// <summary>Why nothing is heard although it is on, or empty.</summary>
     public string SoundProblem { get; init; } = "";
 
-    /// <summary>The stars behind the map. On until the person switches them off.</summary>
-    public bool IsSkyOn { get; init; } = true;
+    /// <summary>The choice of the button Theatre: one space with stars behind the panel and the map, and on the full page also behind the playback bar and the margins. On until the person switches it off.</summary>
+    public bool IsTheatreOn { get; init; } = true;
 
-    /// <summary>Why there are no stars although they are on, or that the browser does not keep the choice. Empty when there is nothing to say.</summary>
-    public string SkyProblem { get; init; } = "";
+    /// <summary>Why there are no stars although it is on, or that the browser does not keep the choice. Empty when there is nothing to say.</summary>
+    public string TheatreProblem { get; init; } = "";
 
     /// <summary>The commit that was applied last; null before the first one.</summary>
     public BranchActivityCommit? Moment { get; init; }
@@ -345,4 +345,7 @@ public sealed record BranchActivityReview
 
     /// <summary><c>commit</c> or <c>branch</c>: what the person chose last.</summary>
     public string Comparison { get; init; } = "commit";
+
+    /// <summary>What is closed in the outline, for the tree of the review. Null while the outline is not shown: then the review has its own.</summary>
+    public IReadOnlyList<BranchActivityFolder>? Closed { get; init; }
 }

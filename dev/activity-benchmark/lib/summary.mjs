@@ -60,13 +60,34 @@ export function summarizeFrames(frames, slot) {
     };
 }
 
+/** The two looks of the map. 'usual': the map alone. 'theatre': theatre mode, with stars, a canvas that goes on below the panel, and less light there. */
+export const LOOKS = ['usual', 'theatre'], FREE_FROM = 0.22; // of the width: there the free area begins
+
+/** The looks that were asked for, separated by commas. */
+export function looksOf(asked) {
+    const looks = String(asked).split(',');
+    for (const look of looks) if (!LOOKS.includes(look)) throw new Error(`Unknown look: ${look}. It is ${LOOKS.join(' or ')}.`);
+    if (new Set(looks).size < looks.length) throw new Error('A look was asked for twice.');
+    return looks;
+}
+
+/** The name of a cell. Runs from before 2026-12-31 have no look in it. */
+export const keyOf = ([fixture, viewport, dpr, mode, look], renderer) => [fixture, viewport, dpr, mode, renderer, ...(look ? [look] : [])].join('-');
+
+/** What the renderer gets as `area` (activity-renderer.js): in theatre mode the part of the canvas beside the panel, with the marks drawn on both sides. */
+export function areaOf(look, width, height) {
+    if (look !== 'theatre') return null;
+    const x = Math.round(width * FREE_FROM);
+    return { x, y: 0, width: width - x, height, clip: { left: 0, top: 0, right: width, bottom: height }, free: x };
+}
+
 /** The time between two chances to show a frame. */
 export const slotOf = raw => raw.mode === 'paced' ? 1000 / 60 : raw.environment.refreshInterval;
 
 export const MOVING = ['pan', 'zoom', 'travel', 'playback'];
 
 export function summarizeRun(raw) {
-    const slot = slotOf(raw), result = { segments: {} };
+    const slot = slotOf(raw), result = { look: raw.look ?? null, segments: {} };
     for (const [name, step] of Object.entries(raw.steps)) {
         if (!step.frames) continue;
         result.segments[name] = summarizeFrames(step.frames, slot);
@@ -146,12 +167,16 @@ export function judge(key, runs, asked, notes = []) {
         if (r.failed) reasons.push(`run ${r.run} failed: ${r.failed}`);
         if (r.busy.length) reasons.push(`run ${r.run} was BUSY ${r.busy.join(', ')}`);
     }
+    for (const r of complete) if (r.notes?.length) reasons.push(`run ${r.run}: ${r.notes.join(', ')}`);
+    if (new Set(complete.map(r => r.raw.look)).size > 1) reasons.push('the runs have more than one look');
     if (chosen && chosen.gates.frameTime === null) reasons.push('there is no frame time gate here');
+    // Only live.mjs has this gate, and its runs from before 2026-12-31 did not measure it.
+    if (chosen && chosen.gates.rest === null) reasons.push('the rest with the open panel was not measured');
     for (const r of complete) {
-        const missed = [['frame time', r.gates.frameTime], ['heap', r.gates.heap], ['idle', r.gates.idle]].filter(([, passes]) => passes === false).map(([name]) => name);
+        const missed = [['frame time', r.gates.frameTime], ['heap', r.gates.heap], ['idle', r.gates.idle], ['rest', r.gates.rest]].filter(([, passes]) => passes === false).map(([name]) => name);
         if (missed.length) misses.push(`run ${r.run}: ${missed.join(', ')}`);
     }
-    const passes = chosen && chosen.gates.frameTime && chosen.gates.heap && chosen.gates.idle;
+    const passes = chosen && chosen.gates.frameTime && chosen.gates.heap && chosen.gates.idle && chosen.gates.rest !== false;
     return { key, runs, chosen, reasons, misses, verdict: reasons.length || !chosen ? 'not decided' : passes ? 'pass' : 'FAIL' };
 }
 
@@ -161,12 +186,15 @@ export function contextsOf(runs) {
     return `Drawn with ${[...new Set(named)].join('; ')}.`;
 }
 
+/** The look of the runs of a cell, as each run recorded it. */
+export const lookOf = runs => [...new Set(runs.filter(r => r.raw.look).map(r => r.raw.look))].join(', ') || 'not recorded';
+
 /** `cells`: results of judge. */
 export function toMarkdown(cells) {
     const pass = v => v === null ? '-' : v ? 'pass' : 'FAIL', percent = v => typeof v === 'number' ? (v * 100).toFixed(1) + '%' : '-', ms = v => Number.isFinite(v) ? v : 'never';
     const table = (heads, rows) => [heads, heads.map(() => '---'), ...rows].map(row => '| ' + row.map(c => String(c === '' ? '-' : c).replaceAll('|', '/').replaceAll('\n', ' ')).join(' | ') + ' |').join('\n');
     const missing = r => r?.summary ? percent(r.summary.moving.incomplete) : '-', worst = r => Math.max(...MOVING.map(n => r.summary.segments[n].shown.p95));
-    const verdicts = table(['Cell', 'Verdict', 'Names missing', 'Not decided because', 'Runs that miss a gate'], cells.map(c => [c.key, c.verdict, missing(c.chosen), c.reasons.join('; '), c.misses.join('; ')]));
+    const verdicts = table(['Cell', 'Verdict', 'Names missing', 'Look', 'Not decided because', 'Runs that miss a gate'], cells.map(c => [c.key, c.verdict, missing(c.chosen), lookOf(c.runs), c.reasons.join('; '), c.misses.join('; ')]));
     const all = table(['Cell', 'Run', 'Frame gate', 'Heap gate', 'Idle gate', 'Worst p95', 'Longest', 'Heap growth', 'Names missing', 'Processor before', 'Others during', 'After', 'Remarks'], cells.flatMap(c => c.runs.map(r => [
         c.key, r.run, ...(r.summary ? [pass(r.gates.frameTime), pass(r.gates.heap), pass(r.gates.idle), ms(worst(r)), r.summary.moving.shown.max, percent(r.summary.heap.growth), missing(r)] : Array(7).fill('-')),
         percent(r.raw.machineLoadBefore), percent(r.raw.otherLoad), percent(r.raw.machineLoadAfter),

@@ -43,7 +43,7 @@
                 var index = _offset + i;
                 var node = _nodes.Rows[i];
                 <div @key="(node.RepositoryId, node.Path)" id="@RowId(index)" role="treeitem" aria-level="@(node.Depth + 1)" aria-posinset="@node.Place" aria-setsize="@node.Siblings" aria-selected="@(node.IsSelected ? "true" : "false")" aria-expanded="@Expanded(node)"
-                     class="git-changes-tree__row @(node.Kind == BranchActivityNodeKind.Repository ? "git-changes-tree__row--repository" : "") @(node.IsSelected ? "git-changes-tree__row--selected" : "") @(index == _active ? "branch-activity-outline__active" : "") @(node.IsCurrent ? "git-changes-tree__row--current" : "")"
+                     class="git-changes-tree__row @(node.Kind == BranchActivityNodeKind.Repository ? "git-changes-tree__row--repository" : node.Kind == BranchActivityNodeKind.Folder ? "git-changes-tree__row--folder" : "") @(node.IsSelected ? "git-changes-tree__row--selected" : "") @(index == _active ? "branch-activity-outline__active" : "") @(node.IsCurrent ? "git-changes-tree__row--current" : "")"
                      style="@FileTree.Indent(node.Depth)" @onclick="() => ActAsync(index)">
                     <span class="git-changes-tree__toggle" @onclick="() => node.CanExpand ? ToggleAsync(index) : Task.CompletedTask" @onclick:stopPropagation="node.CanExpand">
                         @if (node.CanExpand)
@@ -51,14 +51,12 @@
                             <i class="bi @(node.IsExpanded ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
                         }
                     </span>
-                    <span class="git-changes-tree__icon"><i class="bi @Icon(node.Kind)" aria-hidden="true"></i></span>
-                    @* Folders with nothing in them but the next one are one row, and its name is a path. *@
+                    @if (node.Kind == BranchActivityNodeKind.File)
+                    {
+                        <button type="button" tabindex="-1" class="git-changes-tree__icon git-changes-tree__icon--action" title="Review this file" aria-label="@($"Review this file: {node.Name}")" @onclick="() => ReviewAsync(index)" @onclick:stopPropagation><i class="bi bi-file-earmark" aria-hidden="true"></i></button>
+                    }
                     <span class="git-changes-tree__label" title="@(node.Kind == BranchActivityNodeKind.Folder ? node.Path : node.Name)">
-                        @if (node.Kind == BranchActivityNodeKind.Folder && node.Name.Contains('/'))
-                        {
-                            <FilePath Path="@node.Name" Title="@node.Path" />
-                        }
-                        else if (node.Kind == BranchActivityNodeKind.Repository)
+                        @if (node.Kind == BranchActivityNodeKind.Repository)
                         {
                             <bdi class="git-changes-tree__repo-name">@node.Name</bdi>
                         }
@@ -67,11 +65,11 @@
                             <bdi>@node.Name</bdi>
                         }
                     </span>
-                    @if (node.Kind != BranchActivityNodeKind.File)
+                    @if (node.Kind == BranchActivityNodeKind.Repository)
                     {
                         <span class="branch-activity-outline__detail">@Detail(node)</span>
                     }
-                    else if (node.Change is not null || node.Net > 0)
+                    else if (node.Kind == BranchActivityNodeKind.File && (node.Change is not null || node.Net > 0))
                     {
                         <BranchActivityLetter Net="node.Net" Origin="node.Sign" Kind="node.Change" />
                     }

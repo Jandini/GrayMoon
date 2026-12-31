@@ -670,14 +670,14 @@ public sealed class ActivityRendererScriptTests
             function isColor(v) { return Array.isArray(v) && v.length === 4 && v.every(function (n) { return typeof n === 'number'; }); }
             function compare(a, b, name) {
                 if (JSON.stringify(a) === JSON.stringify(b)) return;
-                if (isColor(a) && isColor(b) || name === 'stars') { differ.add(name); return; }
+                if (isColor(a) && isColor(b) || name === 'stars' || name === 'shade') { differ.add(name); return; }
                 if (typeof a !== 'object' || typeof b !== 'object' || Object.keys(a).join() !== Object.keys(b).join()) { differ.add('!' + name); return; }
                 Object.keys(a).forEach(function (k) { compare(a[k], b[k], /^\d+$/.test(k) ? name : name + '.' + k); });
             }
             Object.keys(theme).forEach(function (k) { compare(theme[k], night[k], k); });
             """);
 
-        Assert.Equal(["background", "firstPlate", "letters.looks.fill", "nodes.fill", "nodes.stroke", "plate", "stars"], scripts.Get<string[]>("Array.from(differ).sort()"));
+        Assert.Equal(["background", "firstPlate", "letters.looks.fill", "nodes.fill", "nodes.stroke", "plate", "shade", "stars"], scripts.Get<string[]>("Array.from(differ).sort()"));
     }
 
     [Fact]
@@ -809,6 +809,212 @@ public sealed class ActivityRendererScriptTests
         Assert.Equal(7, scripts.Number("gl.draws.length"));
     }
 
+    // Theatre mode: the canvas is larger than the map. The space is 300 by 200 here, and the free area begins at 100.
+
+    private const string Area = "var area = { x: 100.4, y: 10, width: 199.6, height: 150, clip: { left: 3, top: 10.5, right: 298.7, bottom: 160.3 }, free: 100.4 };";
+
+    private static ActivityScripts OpenInSpace() => OpenAtNight().Run(Area);
+
+    [Fact]
+    public void The_canvas_moves_to_another_element_and_nothing_is_made_or_sent_again()
+    {
+        var scripts = Open().Run(Night + "r.draw(list, at); var canvas = stage.children[0], other = holder(), made = JSON.stringify(gl.made), sources = gl.sources.length, shapes = gl.shapes.length, letters = gl.letterUploads, before = written.length, heard = listeners; gl.uploads.length = gl.draws.length = gl.textures = 0; r.place(other); r.draw(list, at);");
+
+        Assert.True(scripts.Is("stage.children.length === 0 && other.children.length === 1 && other.children[0] === canvas"));
+        Assert.True(scripts.Is("JSON.stringify(gl.made) === made && gl.sources.length === sources && gl.shapes.length === shapes && gl.letterUploads === letters && gl.textures === 0 && written.length === before && listeners === heard && gl.released === 0 && asked === 0"));
+        Assert.Equal([1, 7], scripts.Get<int[]>("[gl.uploads.length, gl.draws.length]")); // the pulses, as in every frame
+
+        // The same element once more is no move, and it ends where it is.
+        scripts.Run("var moves = 0, append = other.appendChild; other.appendChild = function (c) { moves++; append.call(other, c); }; r.place(other);");
+        Assert.Equal(0, scripts.Number("moves"));
+        scripts.Run("r.dispose();");
+        Assert.Equal([0, 0], scripts.Get<int[]>("[other.children.length, listeners]"));
+    }
+
+    [Fact]
+    public void The_canvas_moves_while_the_card_is_away_and_a_second_map_in_the_same_element_stays()
+    {
+        var scripts = Open().Run("r.draw(list, at); var other = holder(), canvas = stage.children[0]; canvas.fire('webglcontextlost', { preventDefault: function () {} }); r.place(other); canvas.fire('webglcontextrestored', {}); gl.draws.length = 0; r.draw(list, at);");
+        Assert.True(scripts.Is("other.children[0] === canvas && gl.draws.length === 7"));
+
+        scripts.Run("var next = R.create(); next.init(stage, theme, ask); next.place(other); r.dispose();");
+        Assert.True(scripts.Is("other.children.length === 1 && other.children[0] !== canvas"));
+    }
+
+    [Fact]
+    public void Only_the_marks_are_cut_at_the_clip_and_the_clear_and_the_stars_have_the_whole_canvas()
+    {
+        var scripts = OpenInSpace().Run("r.draw(list, at, sky); gl.steps.length = 0; r.draw(list, at, sky, area);");
+
+        var steps = scripts.Get<string[]>("gl.steps").Where(s => !s.EndsWith("BLEND", StringComparison.Ordinal)).ToArray();
+        // At 1.5 each side is on a whole pixel, and y goes up from the bottom of the space: left 4.5, right 448.05, bottom (200 - 160.3) * 1.5 = 59.55, top (200 - 10.5) * 1.5 = 284.25.
+        Assert.Equal(["disable SCISSOR_TEST", "clear", "stars", "enable SCISSOR_TEST", "scissor 5,60,443,224", .. Enumerable.Repeat("marks", 7), "disable SCISSOR_TEST"], steps);
+    }
+
+    [Theory]
+    [InlineData("left: 0, top: 210, right: 300, bottom: 160", "scissor 0,60,450,0")] // scrolled out of its box
+    [InlineData("left: 200, top: 0, right: 100, bottom: 200", "scissor 300,0,0,300")]
+    public void A_clip_without_room_shows_no_mark_and_is_no_error_of_the_card(string clip, string expected)
+    {
+        // A width below zero is refused by the card, which then keeps the box of before.
+        Assert.Contains(expected, OpenInSpace().Run($"area.clip = {{ {clip} }}; r.draw(list, at, sky, area);").Get<string[]>("gl.steps"));
+    }
+
+    [Fact]
+    public void The_marks_move_with_the_free_area_by_whole_pixels_and_the_stars_have_their_middle_there()
+    {
+        var scripts = OpenInSpace().Run("at = { x: 5.3, y: 6.1, k: 2 }; r.draw(list, at, sky, area);");
+
+        // 100.4 * 1.5 is 150.6. Only the way to the free area is rounded, so a mark stays where it was between the pixels.
+        Assert.Equal([(5.3 * 1.5) + 151, (6.1 * 1.5) + 15, 3], scripts.Get<double[]>("gl.views[gl.views.length - 1]"));
+        Assert.True(scripts.Is("gl.programs.slice(0, 4).every(function (p) { return p.uniforms.uSize.join() === '450,300' && p.uniforms.uView.join() === gl.programs[0].uniforms.uView.join(); })"));
+        // From the middle of the canvas: 151 + 299 / 2 - 225 and 15 + 225 / 2 - 150.
+        Assert.Equal([75.5, -22.5], scripts.Get<double[]>("gl.points[0].uniforms.uMid"));
+        Assert.Contains("vec4((at.x + uMid.x) / uSize.x * 2.0, -(at.y + uMid.y) / uSize.y * 2.0, 0.0, 1.0)", scripts.Text("gl.programs[4].sources[0]"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Every_kind_of_mark_has_less_light_left_of_the_free_area()
+    {
+        var scripts = OpenInSpace().Run("r.draw(list, at, sky, area);");
+
+        Assert.Equal("""{"light":0.35,"inside":15,"width":48}""", scripts.Text("JSON.stringify(night.shade)"));
+        Assert.True(scripts.Is("theme.shade === null"));
+        // The light, where the soft edge begins and how wide it is, in pixels of the page.
+        Assert.True(scripts.Is("gl.programs.length === 5 && gl.programs.slice(0, 4).every(function (p) { var u = p.uniforms; return u.uShade.length === 3 && u.uShade[0] === 0.35 && Math.abs(u.uShade[1] - 85.4) < 1e-9 && u.uShade[2] === 48 && u.uDpr === 1.5 && u.uBack.every(function (c, i) { return Math.abs(c - night.background[i]) < 1e-6; }); })"));
+        Assert.False(scripts.Is("'uShade' in gl.programs[4].uniforms"));
+    }
+
+    [Theory]
+    [InlineData("r.draw(list, at, sky);")]
+    [InlineData("r.draw(list, at, sky, null);")]
+    [InlineData("r.draw(list, at, sky, area); gl.steps.length = 0; r.draw(list, at, sky, null);")] // also directly after one
+    public void Without_an_area_nothing_is_cut_moved_or_darker(string draw)
+    {
+        var scripts = OpenInSpace().Run(draw);
+
+        Assert.True(scripts.Is("!gl.steps.some(function (s) { return s === 'enable SCISSOR_TEST' || s.indexOf('scissor') === 0; })"));
+        Assert.Equal([7.5, 9, 3], scripts.Get<double[]>("gl.views[gl.views.length - 1]"));
+        Assert.Equal([0, 0], scripts.Get<double[]>("gl.points[gl.points.length - 1].uniforms.uMid"));
+        Assert.True(scripts.Is(Neutral));
+    }
+
+    /// <summary>The full light, and an edge that ends at 0, left of every pixel: a width of 0 is not defined for the card.</summary>
+    private const string Neutral = "gl.programs.slice(0, 4).every(function (p) { return p.uniforms.uShade[0] === 1 && p.uniforms.uShade[1] + p.uniforms.uShade[2] <= 0 && p.uniforms.uShade[2] > 0; })";
+
+    [Theory]
+    [InlineData("area.free = 0;")] // the panel is closed or below the map
+    [InlineData("r.setLook(theme);")]
+    public void Without_a_panel_over_the_map_there_is_a_clip_and_no_shade(string before)
+    {
+        var scripts = OpenInSpace().Run(before + " r.draw(list, at, sky, area);");
+
+        Assert.True(scripts.Is(Neutral + " && gl.steps.indexOf('enable SCISSOR_TEST') > 0"));
+    }
+
+    [Fact]
+    public void An_area_changes_nothing_in_what_draw_returns_and_sends()
+    {
+        foreach (var slow in new[] { 0, 50 })
+            Assert.True(Create().Run(Night + Area + $"slow = {slow}; var told = [null, area].map(function (a) {{ var r = R.create(), before = gl.uploads.length; r.init(stage, night, ask); r.resize(300, 200, 1.5); return [r.draw(gmList(), {{ x: 5, y: 6, k: 2 }}, sky, a), r.draw(gmList(), {{ x: 5, y: 6, k: 2 }}, sky, a), gl.uploads.length - before].join(); }});").Is("told[0] === told[1]"));
+    }
+
+    private const string Shade = "vec4 shade(vec4 c) { return vec4(mix(uBack * c.a, c.rgb, mix(uShade.x, 1.0, smoothstep(uShade.y * uDpr, (uShade.y + uShade.z) * uDpr, gl_FragCoord.x))), c.a); }";
+
+    /// <summary>With less alpha too, an opaque mark would let the marks below it through, and their light would add up.</summary>
+    [Fact]
+    public void The_shade_is_the_last_step_of_every_mark_and_keeps_its_alpha()
+    {
+        var scripts = Open();
+        var fragments = scripts.Get<string[]>("gl.programs.map(function (p) { return p.sources[1]; })");
+
+        Assert.Equal(4, fragments.Length);
+        Assert.All(fragments, f =>
+        {
+            Assert.Contains(Shade, f, StringComparison.Ordinal);
+            // One place writes the color, and nothing comes after it.
+            Assert.Matches(@"[^\w]color = shade\([^;]+\);\s*\}$", f);
+            Assert.Single(Regex.Matches(f, @"\bcolor\s*[*+\-/]?=[^=]"));
+            foreach (var uniform in new[] { "vec3 uShade", "vec3 uBack", "float uDpr" })
+                Assert.Single(Regex.Matches(f, $"uniform {uniform};")); // twice is an error of the card, which the stand-in does not see
+        });
+        Assert.DoesNotContain("shade(", scripts.Run(Night + "r.setLook(night); r.draw(list, at, sky);").Text("gl.programs[4].sources.join()"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a person reads over the map: the tint of app.css over marks with the shade of the look, put over each other as the card does it, with the eight bits of the
+    /// canvas after each. The formula is that of the shaders (see the test before).
+    /// </summary>
+    private static ActivityScripts OpenBehindPanel()
+    {
+        var css = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "app.css"));
+        var tint = Regex.Match(css, @"--activity-theatre-tint:\s*rgba\((\d+), (\d+), (\d+), ([\d.]+)\);");
+        Assert.True(tint.Success);
+        return Create().Run(Night + $"var tint = [{tint.Groups[1].Value} / 255, {tint.Groups[2].Value} / 255, {tint.Groups[3].Value} / 255, {tint.Groups[4].Value}];" + """
+            function light(c) { return [0.2126, 0.7152, 0.0722].reduce(function (sum, share, i) { return sum + share * (c[i] <= 0.04045 ? c[i] / 12.92 : Math.pow((c[i] + 0.055) / 1.055, 2.4)); }, 0); }
+            function contrast(a, b) { var x = light(a), y = light(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+            function rgb(name) { var v = parseInt(readToken(name).slice(1), 16); return [(v >> 16) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255]; }
+            function eight(c) { return c.map(function (v) { return Math.round(v * 255) / 255; }); }
+            var back = night.background.slice(0, 3), shade = night.shade.light;
+            /** Layers from the bottom to the top, each a color and an alpha. */
+            function behind(layers) {
+                var under = layers.reduce(function (under, l) {
+                    return eight(under.map(function (u, i) { var c = l[i] * l[3]; return back[i] * l[3] * (1 - shade) + c * shade + u * (1 - l[3]); }));
+                }, eight(back));
+                return under.map(function (u, i) { return tint[i] * tint[3] + u * (1 - tint[3]); });
+            }
+            /** Every color of the look: a list of four numbers. The stars are not marks. */
+            var colors = [];
+            (function find(value, name) {
+                if (Array.isArray(value) && value.length === 4 && value.every(function (n) { return typeof n === 'number'; })) { if (name !== 'marks' && name !== 'names') colors.push(value); return; }
+                if (value && typeof value === 'object') Object.keys(value).forEach(function (k) { if (k !== 'stars') find(value[k], k); });
+            })(night, '');
+            function full(c, alpha) { return c.slice(0, 3).concat(alpha); }
+            var stacks = [];
+            colors.forEach(function (c) { stacks.push([c], [full(c, 1)], [full(c, 1), full(c, 1), full(c, 1)], [full(c, 0.5), full(c, 0.5), full(c, 0.5), full(c, 0.5)]); });
+            // A name on its plate over the circle of a repository over an area, and marks of every kind over each other, opaque and half opaque.
+            var name = night.labels[0].color;
+            stacks.push([night.nodes[30].fill, night.nodes[0].fill, night.plate, name], [name, full(name, 0.5), name, full(name, 0.5), night.plate, name]);
+            var random = gmRandom(11);
+            for (var n = 0; n < 4000; n++) stacks.push(Array.from({ length: 8 }, function () { var c = colors[Math.floor(random() * colors.length)]; return full(c, [1, 0.5, random()][Math.floor(random() * 3)]); }));
+            var grounds = stacks.map(behind), empty = behind([]);
+            var texts = ['--text-primary', '--text-secondary', '--text-muted', '--success', '--warning', '--error', '--info'];
+            function worst(name) { return Math.min.apply(null, grounds.map(function (g) { return contrast(rgb(name), g); })); }
+            """);
+    }
+
+    /// <summary>
+    /// The person chose this panel after a trial and knew these values: the map below it shows more, so over its brightest names the quiet texts have less contrast than on
+    /// the solid panel, and what is there can be brighter than that panel. Only the main text keeps the 4.5 to 1 of small text. The others must not get worse than what was accepted.
+    /// </summary>
+    [Fact]
+    public void Over_the_brightest_marks_behind_the_panel_the_main_text_can_be_read_and_the_others_keep_what_was_accepted()
+    {
+        var scripts = OpenBehindPanel();
+
+        Assert.True(scripts.Is("colors.length > 50 && night.labels.every(function (l) { return colors.indexOf(l.color) >= 0; })"));
+        scripts.Run("var least = { '--text-primary': 4.5, '--text-secondary': 2.5, '--text-muted': 1.7, '--success': 5.1, '--warning': 5.7, '--error': 3.8, '--info': 4.6 };");
+        Assert.True(scripts.Is("Object.keys(least).join() === texts.join()"));
+        Assert.Equal([], scripts.Get<string[]>("texts.filter(function (t) { return !(worst(t) >= least[t]); }).map(function (t) { return t + ' ' + worst(t); })"));
+    }
+
+    [Fact]
+    public void Text_over_the_space_without_a_mark_is_at_least_as_easy_to_read_as_on_the_panel_and_on_the_playback_bar()
+    {
+        var scripts = OpenBehindPanel();
+
+        Assert.Equal([], scripts.Get<string[]>("texts.filter(function (t) { return !(contrast(rgb(t), empty) >= Math.max(contrast(rgb(t), rgb('--bg-card')), contrast(rgb(t), rgb('--bg-primary')))); })"));
+    }
+
+    [Fact]
+    public void The_tint_takes_8_percent_of_the_light_of_a_star_and_the_scripts_leave_it_to_the_page()
+    {
+        var scripts = OpenBehindPanel();
+
+        Assert.True(scripts.Is("tint[3] === 0.08 && tint.slice(0, 3).join() === back.join()")); // of the color of the space, so that nothing gets brighter
+        Assert.DoesNotContain("theatre-tint", Source, StringComparison.Ordinal);
+    }
+
     private const string Page = """
         var clock = 1000, slow = 0, listeners = 0, written = [], letters = [], capital = 70, asked = 0, timers = new Map();
         function ask() { asked++; }
@@ -817,24 +1023,28 @@ public sealed class ActivityRendererScriptTests
         function pass(ms) { clock += ms; Array.from(timers).forEach(function (t) { if (t[1].at <= clock && timers.delete(t[0])) t[1].act(); }); }
         window.performance = { now: function () { return clock; } };
         function counts() { return { program: 0, texture: 0, buffer: 0, vertexArray: 0, shader: 0 }; }
-        var gl = { offered: true, compiles: true, largest: 16384, released: 0, sources: [], uploads: [], uniforms: {}, views: [], draws: [], textures: 0, unit: 'TEXTURE0', alignment: 4, letters: null, letterUploads: 0, shapes: [], points: [], calls: [], blending: null, heights: [], copied: [], made: counts(), deleted: counts() };
+        var gl = { offered: true, compiles: true, largest: 16384, released: 0, sources: [], uploads: [], uniforms: {}, views: [], draws: [], textures: 0, unit: 'TEXTURE0', alignment: 4, letters: null, letterUploads: 0, shapes: [], points: [], calls: [], blending: null, programs: [], program: null, steps: [], heights: [], copied: [], made: counts(), deleted: counts() };
+        /** By name for all programs together, and for the program that got it. */
+        function keep(at, value) { gl.uniforms[at] = value; if (gl.program) gl.program.uniforms[at] = value; }
         // Every other name is a constant or a call that does nothing.
         var card = new Proxy({
-            createProgram: function () { gl.made.program++; return {}; }, createTexture: function () { gl.made.texture++; return { cells: [] }; }, deleteTexture: function () { gl.deleted.texture++; },
+            createProgram: function () { gl.made.program++; var program = { uniforms: {}, sources: [] }; gl.programs.push(program); return program; }, attachShader: function (program, shader) { program.sources.push(shader.text); }, useProgram: function (program) { gl.program = program; },
+            // In which order: the clear, the box for the marks, the stars and the marks.
+            enable: function (what) { gl.steps.push('enable ' + what); }, disable: function (what) { gl.steps.push('disable ' + what); }, scissor: function (x, y, width, height) { gl.steps.push('scissor ' + [x, y, width, height].join()); }, clear: function () { gl.steps.push('clear'); }, createTexture: function () { gl.made.texture++; return { cells: [] }; }, deleteTexture: function () { gl.deleted.texture++; },
             // What is written where: a texture is a list of texts with their places, and a copy takes along what is in the rectangle.
             pixelStorei: function (what, value) { if (what === 'UNPACK_ALIGNMENT') gl.alignment = value; }, activeTexture: function (unit) { gl.unit = unit; }, bindTexture: function (t, texture) { if (gl.unit === 'TEXTURE0') gl.bound = texture; }, framebufferTexture2D: function (t, at, kind, texture) { gl.from = texture; },
-            createBuffer: function () { return {}; }, createVertexArray: function () { return {}; }, createShader: function () { return {}; },
-            shaderSource: function (s, text) { gl.sources.push(text); }, getShaderParameter: function () { return gl.compiles; }, getProgramParameter: function () { return true; },
+            createBuffer: function () { gl.made.buffer++; return {}; }, createVertexArray: function () { gl.made.vertexArray++; return {}; }, createShader: function () { return {}; },
+            shaderSource: function (s, text) { s.text = text; gl.sources.push(text); }, getShaderParameter: function () { return gl.compiles; }, getProgramParameter: function () { return true; },
             getShaderInfoLog: function () { return 'log'; }, getUniformLocation: function (p, name) { return name; }, getParameter: function () { return gl.largest; },
             getExtension: function (name) { return name === 'WEBGL_lose_context' ? { loseContext: function () { gl.released++; } } : null; },
-            uniform3fv: function (at, values) { gl.uniforms[at] = Array.from(values); }, uniform4fv: function (at, values) { gl.uniforms[at] = Array.from(values); },
-            uniform2f: function (at, x, y) { gl.uniforms[at] = [x, y]; }, blendFunc: function (from, to) { gl.blending = from + ' ' + to; },
-            drawArrays: function (kind, first, count) { gl.calls.push('points'); gl.points.push({ kind: kind, first: first, count: count, blending: gl.blending, uniforms: Object.assign({}, gl.uniforms) }); },
-            uniform4f: function (at, x, y, z, w) { gl.uniforms[at] = [x, y, z, w]; }, uniform1f: function (at, x) { gl.uniforms[at] = x; },
-            uniform3f: function (at, x, y, z) { gl.uniforms[at] = [x, y, z]; if (at === 'uView') gl.views.push([x, y, z]); },
+            uniform3fv: function (at, values) { keep(at, Array.from(values)); }, uniform4fv: function (at, values) { keep(at, Array.from(values)); },
+            uniform2f: function (at, x, y) { keep(at, [x, y]); }, blendFunc: function (from, to) { gl.blending = from + ' ' + to; },
+            drawArrays: function (kind, first, count) { gl.calls.push('points'); gl.steps.push('stars'); gl.points.push({ kind: kind, first: first, count: count, blending: gl.blending, uniforms: Object.assign({}, gl.uniforms) }); },
+            uniform4f: function (at, x, y, z, w) { keep(at, [x, y, z, w]); }, uniform1f: function (at, x) { keep(at, x); },
+            uniform3f: function (at, x, y, z) { keep(at, [x, y, z]); if (at === 'uView') gl.views.push([x, y, z]); },
             bufferData: function (t, data, usage) { if (usage === 'DYNAMIC_DRAW') gl.uploads.push(Array.from(data)); else gl.shapes.push(Array.from(data)); },
             texImage2D: function (t, level, format, width, height, border, kind, type, data) { if (gl.unit === 'TEXTURE1') { gl.letterUploads++; gl.letters = { width: width, height: height, alignment: gl.alignment, data: Array.from(data) }; } else gl.heights.push(height); }, texSubImage2D: function (t, level, x, y, width, height, format, type, image) { gl.textures++; image.cells.forEach(function (c) { gl.bound.cells.push({ text: c.text, x: x + c.x, y: y }); }); },
-            copyTexSubImage2D: function (t, level, x, y, fromX, fromY, width, height) { gl.copied.push(height); gl.from.cells.forEach(function (c) { if (c.x >= fromX && c.x < fromX + width && c.y >= fromY && c.y < fromY + height) gl.bound.cells.push({ text: c.text, x: x + c.x - fromX, y: y + c.y - fromY }); }); }, drawArraysInstanced: function (t, first, corners, count) { gl.calls.push(gl.blending); gl.draws.push([corners, count]); }
+            copyTexSubImage2D: function (t, level, x, y, fromX, fromY, width, height) { gl.copied.push(height); gl.from.cells.forEach(function (c) { if (c.x >= fromX && c.x < fromX + width && c.y >= fromY && c.y < fromY + height) gl.bound.cells.push({ text: c.text, x: x + c.x - fromX, y: y + c.y - fromY }); }); }, drawArraysInstanced: function (t, first, corners, count) { gl.calls.push(gl.blending); gl.steps.push('marks'); gl.draws.push([corners, count]); }
         }, { get: function (target, name) { return name in target ? target[name] : /^[A-Z_0-9]+$/.test(String(name)) ? name : function () {}; } });
         /** A block for each letter: one pixel narrower than its size, two lower, and not where the text begins. */
         function gmInk(cells, width, height) {
@@ -851,7 +1061,9 @@ public sealed class ActivityRendererScriptTests
                 fillRect: function () {}, save: function () {}, restore: function () {}, beginPath: function () {}, rect: function () {}, clip: function () {}
             };
         }
-        var stage = { children: [], appendChild: function (c) { stage.children.push(c); } };
+        /** An element that can hold the canvas. As in a page, what is put in one is no longer in the other. */
+        function holder() { return { children: [], appendChild: function (c) { if (c.parentNode) c.remove(); this.children.push(c); c.parentNode = this; } }; }
+        var stage = holder();
         var document = {
             createElement: function () {
                 var heard = [], canvas = {
@@ -860,7 +1072,7 @@ public sealed class ActivityRendererScriptTests
                     addEventListener: function (t, h) { heard.push([t, h]); listeners++; },
                     removeEventListener: function (t, h) { var i = heard.findIndex(function (l) { return l[0] === t && l[1] === h; }); if (i < 0) throw new Error('not there: ' + t); heard.splice(i, 1); listeners--; },
                     fire: function (t, e) { heard.slice().forEach(function (l) { if (l[0] === t) l[1](e); }); },
-                    remove: function () { stage.children = stage.children.filter(function (c) { return c !== canvas; }); }
+                    remove: function () { if (canvas.parentNode) canvas.parentNode.children = canvas.parentNode.children.filter(function (c) { return c !== canvas; }); canvas.parentNode = null; }
                 };
                 return canvas;
             }

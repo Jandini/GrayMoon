@@ -9,7 +9,7 @@ import { SIZES, writeFixture } from './generate-fixtures.mjs';
 import { ownTime, processes, startBrowser } from './lib/browser.mjs';
 import { startServer } from './lib/server.mjs';
 import { gitState, loadBetween, machineLoad, machineProblem, machineState, powershell, problemOf, processorTime, screenProblem } from './lib/state.mjs';
-import { BUSY, judge, MOVING, readRun, shownFrames, toMarkdown } from './lib/summary.mjs';
+import { areaOf, BUSY, judge, keyOf, looksOf, MOVING, readRun, shownFrames, toMarkdown } from './lib/summary.mjs';
 import { trace } from './lib/trace.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -18,7 +18,7 @@ const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const WEBVIEW = 'C:/Program Files (x86)/Microsoft/EdgeWebView/Application';
 const NAME = 'webgl'; // in the key of each cell, as in the runs that compared it with others
 const PLANS = {
-    // fixture, viewport, device pixel ratio, vsync or paced
+    // fixture, viewport, device pixel ratio, vsync or paced; each one with every look of --look
     decision: ['M', 'L'].flatMap(f => [[f, '1920x1080', 1, 'paced'], [f, '1920x1080', 1.5, 'paced'], [f, '1920x1080', 1.5, 'vsync']]),
     full: ['S', 'M', 'L'].flatMap(f => ['1920x1080', '1366x768'].flatMap(v => [1, 1.5].flatMap(d => ['vsync', 'paced'].map(m => [f, v, d, m]))))
 };
@@ -31,21 +31,24 @@ for (let i = 2; i < process.argv.length; i++) {
     const next = process.argv[i + 1];
     if (next === undefined || next.startsWith('--')) options[name] = true; else { options[name] = next; i++; }
 }
-const known = ['out', 'plan', 'fixtures', 'viewports', 'dpr', 'modes', 'runs', 'playback', 'screenshots', 'summarize'];
+const known = ['out', 'plan', 'fixtures', 'viewports', 'dpr', 'modes', 'look', 'runs', 'playback', 'screenshots', 'summarize'];
 const unknown = Object.keys(options).filter(o => !known.includes(o));
 if (!options.out || options.out === true || unknown.length) {
     console.error((unknown.length ? 'Unknown option: ' + unknown.join(', ') + '\n' : '') +
-        'Usage: node run.mjs --out <folder> [--plan decision|full] [--runs 3]\n' +
-        '   or: node run.mjs --out <folder> --fixtures S,M,L --viewports 1920x1080,1366x768 --dpr 1,1.5 --modes vsync,paced [--runs 1] [--playback 60] [--screenshots with vsync only]\n' +
+        'Usage: node run.mjs --out <folder> [--plan decision|full] [--look theatre|usual|usual,theatre] [--runs 3]\n' +
+        '   or: node run.mjs --out <folder> --fixtures S,M,L --viewports 1920x1080,1366x768 --dpr 1,1.5 --modes vsync,paced [--look theatre|usual|usual,theatre] [--runs 1] [--playback 60] [--screenshots with vsync only]\n' +
         '   or: node run.mjs --out <folder> --summarize');
     process.exit(2);
 }
 const out = resolve(options.out);
 const list = (name, fallback) => String(options[name] ?? fallback).split(',');
-const cellsToRun = options.plan || !options.fixtures
+let looks;
+try { looks = looksOf(options.look ?? 'theatre'); } catch (error) { console.error(error.message); process.exit(2); }
+const planned = options.plan || !options.fixtures
     ? PLANS[options.plan ?? 'decision']
     : list('fixtures').flatMap(f => list('viewports', '1920x1080').flatMap(v => list('dpr', '1').flatMap(d => list('modes', 'paced').map(m => [f, v, Number(d), m]))));
-if (!cellsToRun) { console.error('Unknown plan: ' + options.plan); process.exit(2); }
+if (!planned) { console.error('Unknown plan: ' + options.plan); process.exit(2); }
+const cellsToRun = planned.flatMap(cell => looks.map(look => [...cell, look])); // two looks of one cell follow each other, on the same machine at nearly the same time
 if (options.screenshots && cellsToRun.some(c => c[3] === 'paced')) { console.error('--screenshots needs --modes vsync: an Edge without a frame rate limit does not answer a screenshot request while the page is still.'); process.exit(2); }
 const runs = Number(options.runs ?? 3), playback = Number(options.playback ?? 60);
 
@@ -79,13 +82,11 @@ function checkState(expected, raw, when) {
 
 function codeSize() { const b = readFileSync(RENDERER); return { bytes: b.length, gzip: gzipSync(b).length }; }
 
-const keyOf = (cell, renderer) => [...cell, renderer].join('-');
-
 /** One browser, one cell, the whole trace. The file is written also when the run failed, with the reason. */
 async function measure(cell, run, port, expected) {
-    const [fixture, viewport, dpr, mode] = cell, [width, height] = viewport.split('x').map(Number);
+    const [fixture, viewport, dpr, mode, look] = cell;
     const key = keyOf(cell, NAME);
-    const raw = { key, fixture, viewport, dpr, mode, renderer: NAME, run, playback, startedAt: new Date().toISOString(), screen: {}, steps: {}, presented: {}, cpu: {}, heap: { cycles: [] }, processMemory: {} };
+    const raw = { key, fixture, viewport, dpr, mode, look, renderer: NAME, run, playback, startedAt: new Date().toISOString(), screen: {}, steps: {}, presented: {}, cpu: {}, heap: { cycles: [] }, processMemory: {} };
     try {
         checkState(expected, raw, 'before');
         raw.machineLoadBefore = await machineLoad(2000);
@@ -99,7 +100,7 @@ async function measure(cell, run, port, expected) {
 }
 
 async function runTrace(raw, port) {
-    const { key, fixture, viewport, dpr, mode, run } = raw, [width, height] = viewport.split('x').map(Number);
+    const { key, fixture, viewport, dpr, mode, look, run } = raw, [width, height] = viewport.split('x').map(Number), area = areaOf(look, width, height);
     const edge = await startBrowser({ executable: EDGE, profile: join(out, 'profiles', `${key}-${run}-${process.pid}`), startUrl: `http://127.0.0.1:${port}/page/blank.html`, scale: dpr, uncapped: mode === 'paced', width, height });
     const { page, browser } = edge;
     const problems = raw.problems = [];
@@ -113,13 +114,15 @@ async function runTrace(raw, port) {
         await sleep(1500);
 
         const loaded = new Promise(r => { const off = page.on('Page.loadEventFired', () => { off(); r(); }); });
-        await page.send('Page.navigate', { url: `http://127.0.0.1:${port}/page/index.html?fixture=${fixture}&playback=${playback}&mode=${mode}` });
+        await page.send('Page.navigate', { url: `http://127.0.0.1:${port}/page/index.html?fixture=${fixture}&playback=${playback}&mode=${mode}&look=${look}&area=${encodeURIComponent(JSON.stringify(area))}` });
         await loaded;
         await edge.size(); // it can have been moved since the empty page
         await page.evaluate('benchProbe.resized = 0');
         raw.load = await page.evaluate('bench.load()');
         raw.environment = await page.evaluate('bench.environment()');
         checkSize(raw.environment, width, height);
+        const { canvas, stars } = raw.environment.drawn;
+        if (stars !== (look === 'theatre') || canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) throw new Error(`The page does not draw the look ${look}: ${canvas.width} x ${canvas.height} pixels ${stars ? 'with' : 'without'} stars.`);
         await checkPage(edge, 'the load', width, height);
         if (Math.abs(raw.environment.devicePixelRatio - dpr) > 0.001) throw new Error('The device pixel ratio is ' + raw.environment.devicePixelRatio + '.');
         await page.evaluate("bench.step('overview')");

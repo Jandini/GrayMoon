@@ -14,6 +14,7 @@ The browser's default scrollbar is white on Windows, which clashes with the dark
 - Never give a scrollbar a white or light thumb.
 - A container that needs a different scrollbar may set its own gray `scrollbar-color` (another track color) or `scrollbar-width: thin`.
 - Only a container that must draw its scrollbar itself (thinner than `thin`, no arrows) uses `::-webkit-scrollbar` rules, and then sets `scrollbar-color: auto` on itself so Chromium uses them, inside `@supports selector(::-webkit-scrollbar)` (the shared `.gm-thin-scrollbar` class in `wwwroot/css/ai-generation.css`; add that class rather than copying the rules). That is the only place `scrollbar-color: auto` is allowed.
+- One exception, and no pattern for another place: in theatre mode of Branch Activity the thumb of the panel and of its lists is transparent while nobody uses the panel (`wwwroot/css/branch-activity.css`).
 - The popup of a native `<select>` or `<datalist>` is drawn by the browser and takes no page CSS. Give the control `color-scheme: dark` so the popup and its scrollbar are dark (see `WorkerEnvironmentTab.razor.css`).
 
 `GrayScrollbarConventionTests` fails when the default is removed, when a stylesheet declares a light scrollbar, or when one resets `scrollbar-color` to `auto` without drawing its own scrollbar.

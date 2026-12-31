@@ -3,6 +3,8 @@
     'use strict';
     var activity = window.grayMoonActivity, probe = window.benchProbe, params = new URLSearchParams(location.search);
     var fixture = params.get('fixture'), playbackSeconds = Number(params.get('playback') || 60), paced = params.get('mode') === 'paced';
+    // The look: 'theatre' has the stars, and an area of the canvas beside a panel (summary.mjs, areaOf). The usual look has the whole canvas for the map.
+    var hasStars = params.get('look') === 'theatre', area = JSON.parse(params.get('area') || 'null');
     var SPEED = 4, STEP_MS = 500, WINDOW_MS = 1500, TRAVEL_MS = 1000, SLOT_MS = 1000 / 60;
     var stage = document.getElementById('stage');
     var view = null;      // everything a mount creates; null after dispose
@@ -19,6 +21,9 @@
     function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
     function frame() { return new Promise(function (resolve) { requestAnimationFrame(resolve); }); }
     function round(v) { return Math.round(v * 1000) / 1000; }
+
+    /** The free area: what the camera frames, as in the App. */
+    function free() { return area || { x: 0, y: 0, width: innerWidth, height: innerHeight }; }
 
     // ---- mount and dispose
 
@@ -38,10 +43,10 @@
         times.laidOut = performance.now() - started;
         var style = getComputedStyle(document.documentElement);
         var scene = activity.scene.create(model, layout);
-        scene.width = innerWidth; scene.height = innerHeight;
+        scene.width = innerWidth; scene.height = innerHeight; // the whole canvas: in theatre mode the marks go on below the panel
         var readToken = function (name) { return style.getPropertyValue(name); };
         var renderer = shipped();
-        renderer.init(stage, activity.renderer.theme(readToken, { stars: true }), function () {}); // a lost graphics card is an error of the run and not drawn again
+        renderer.init(stage, activity.renderer.theme(readToken, { stars: hasStars }), function () {}); // a lost graphics card is an error of the run and not drawn again
         renderer.resize(innerWidth, innerHeight, devicePixelRatio);
         view = { model: model, layout: layout, scene: scene, renderer: renderer, camera: null, manifest: manifest };
         view.camera = overview();
@@ -64,7 +69,11 @@
                 renderer.info = probe.contextOf(gl);
                 endWatch = probe.watchContext(canvas, gl);
             },
-            draw: function (list, transform, serial) { activity.sky.step(sky, transform, innerWidth, innerHeight, performance.now(), false); renderer.wantsMore = real.draw(list, transform, sky) === true; if (!renderer.wantsMore) renderer.painted = serial; },
+            draw: function (list, transform, serial) {
+                if (hasStars) activity.sky.step(sky, transform, free().width, free().height, performance.now(), false, innerWidth, innerHeight);
+                renderer.wantsMore = real.draw(list, transform, hasStars ? sky : null, area) === true;
+                if (!renderer.wantsMore) renderer.painted = serial;
+            },
             dispose: function () { endWatch(); real.dispose(); } // before: the renderer gives its context back by losing it
         };
         return renderer;
@@ -72,7 +81,7 @@
 
     // ---- drawing
 
-    function overview() { return activity.camera.frame(view.layout.bounds, innerWidth, innerHeight, 40, 0.001, 1.5); }
+    function overview() { return activity.camera.frame(view.layout.bounds, free().width, free().height, 40, 0.001, 1.5); }
     /** The folder with the most files of a repository in the middle: the middle of the repository itself can be an empty place. */
     function repositoryView(repository, k) {
         var best = repository, l = view.layout;
@@ -82,8 +91,9 @@
 
     function draw(now) {
         var start = performance.now();
-        var transform = activity.camera.transformOf(view.camera, innerWidth, innerHeight);
-        var rebuilt = activity.scene.update(view.scene, transform, now);
+        // The renderer gets the transform of the free area. The simple scene of this page knows one picture only, so it gets the same places counted from the corner of the canvas.
+        var at = free(), transform = activity.camera.transformOf(view.camera, at.width, at.height);
+        var rebuilt = activity.scene.update(view.scene, { k: transform.k, x: transform.x + at.x, y: transform.y + at.y }, now);
         var middle = performance.now();
         view.renderer.draw(view.scene.list, transform, ++serial);
         var end = performance.now();
@@ -170,7 +180,7 @@
     steps.pan = async function () {
         var b = view.layout.bounds, cx = (b.left + b.right) / 2, cy = (b.top + b.bottom) / 2;
         view.scene.showAllDependencies = true; view.scene.dirty = true;
-        // A figure of eight through the graph; at most a third of its size, or two screens for a large graph.
+        // A figure of eight through the graph; at most a third of its size, or two screens for a large graph. Of the whole window: it is the same way in both looks.
         var rx = Math.min((b.right - b.left) / 3, innerWidth * 2 / DETAIL), ry = Math.min((b.bottom - b.top) / 3, innerHeight * 2 / DETAIL);
         var at = function (t) { view.camera = { cx: cx + Math.sin(t * 2 * Math.PI) * rx, cy: cy + Math.sin(t * 4 * Math.PI) * ry, k: DETAIL }; };
         at(0); await settle();
@@ -202,7 +212,7 @@
         return {
             frames: await animate(5000, function (t, now) {
                 save(t, now);
-                view.camera = t < 2500 ? activity.camera.travel(from, to, t / 2200, innerWidth, innerHeight) : activity.camera.travel(to, from, (t - 2500) / 2200, innerWidth, innerHeight);
+                view.camera = t < 2500 ? activity.camera.travel(from, to, t / 2200, free().width, free().height) : activity.camera.travel(to, from, (t - 2500) / 2200, free().width, free().height);
             })
         };
     };
@@ -216,8 +226,8 @@
                 var step = view.model.steps[(first + w * stepsPerWindow + i) % count];
                 for (var n = 0; n < step.nodes.length; n += Math.max(1, Math.floor(step.nodes.length / 64))) ids.push(step.nodes[n]);
             }
-            var next = activity.camera.frame(activity.layout.boundsOf(view.layout, ids), innerWidth, innerHeight, 120, wide, 1.6);
-            var near = Math.abs(next.cx - current.cx) * current.k < innerWidth / 4 && Math.abs(next.cy - current.cy) * current.k < innerHeight / 4 && next.k > current.k * 0.8 && next.k < current.k * 1.6;
+            var next = activity.camera.frame(activity.layout.boundsOf(view.layout, ids), free().width, free().height, 120, wide, 1.6);
+            var near = Math.abs(next.cx - current.cx) * current.k < free().width / 4 && Math.abs(next.cy - current.cy) * current.k < free().height / 4 && next.k > current.k * 0.8 && next.k < current.k * 1.6;
             if (near) next = current;
             plan.push({ from: current, to: next });
             current = next;
@@ -246,7 +256,7 @@
                 scene.activeRepositories = recent.slice(-3); scene.dirty = true; scene.shown = done;
             }
             var w = plan[Math.min(plan.length - 1, Math.floor(t / WINDOW_MS))];
-            view.camera = activity.camera.travel(w.from, w.to, (t % WINDOW_MS) / TRAVEL_MS, innerWidth, innerHeight);
+            view.camera = activity.camera.travel(w.from, w.to, (t % WINDOW_MS) / TRAVEL_MS, free().width, free().height);
         });
         return { frames: frames, stepsPlayed: done, includesBigCommit: big >= 0 && first <= big && big < first + done };
     };
@@ -405,7 +415,8 @@
             return times;
         },
         environment: async function () {
-            return { userAgent: navigator.userAgent, devicePixelRatio: devicePixelRatio, width: innerWidth, height: innerHeight, screen: [screen.width, screen.height], visibility: document.visibilityState, isolated: crossOriginIsolated, refreshInterval: await refresh(), webgl: webglRenderer() };
+            var canvas = stage.querySelector('canvas');
+            return { drawn: { canvas: { width: canvas.width, height: canvas.height }, stars: hasStars, area: area }, userAgent: navigator.userAgent, devicePixelRatio: devicePixelRatio, width: innerWidth, height: innerHeight, screen: [screen.width, screen.height], visibility: document.visibilityState, isolated: crossOriginIsolated, refreshInterval: await refresh(), webgl: webglRenderer() };
         },
         step: async function (name) {
             if (!steps[name]) throw new Error('Unknown step: ' + name);

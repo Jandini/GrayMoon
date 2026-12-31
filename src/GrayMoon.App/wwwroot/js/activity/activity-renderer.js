@@ -1,8 +1,8 @@
 // Branch Activity: draws the DrawList of activity-scene.js with WebGL 2, without a library, and says how everything looks. Registered for activity-host.js:
 //   activity.renderer = { create(), theme(readToken, choice) }
-//   create()                  { init(container, theme, askForFrame), resize(width, height, dpr), setLook(theme), draw(drawList, transform, stars), dispose() }
+//   create()                  { init(container, theme, askForFrame), place(container), resize(width, height, dpr), setLook(theme), draw(drawList, transform, stars, area), dispose() }
 //   theme(readToken, choice)  the look as plain data, from the CSS variables of the page only. One entry for each name in the lists of styles of activity-scene.js.
-//                             `choice` can be left out. With { stars: true } the background is that of the night, and the look has the colors of the stars
+//                             `choice` can be left out. With { stars: true } the background is that of the night, and the look has the colors of the stars and the shade
 //
 // Every kind of mark is one instanced draw call. Its buffer is written only when the version of the DrawList changes; only the pulses are written in each
 // frame. Positions stay in world units and the shaders move them, so a pan or a zoom costs a few numbers.
@@ -13,6 +13,12 @@
 // `setLook` changes colors only: both looks have the same font, sizes and widths, so the buffers and the texts on the graphics card stay, and no name goes for a moment.
 // `stars` is the sky of activity-sky.js or null. It is drawn when the look has stars too, behind everything else, as one draw call of points: a pixel without a star
 // costs nothing. Its program is made when it is needed for the first time, so a map without stars never has it. A sky changes nothing in what `draw` returns.
+//
+// `place` moves the canvas to another element. The context and everything on the graphics card stay.
+//
+// `area` is null, or the part of the canvas that is free when the canvas is larger than the map (theatre mode): { x, y, width, height, clip: { left, top, right, bottom }, free },
+// in pixels of the page, from the top left corner of the canvas. `transform` begins at x, y, and the stars have their middle in the middle of the free area. The marks are
+// cut at `clip`; the background and the stars are everywhere. Left of `free` lies the panel: there the marks have less light, by `shade` of the look. 0 is no panel.
 //
 // The browser can take the graphics context away (driver update, sleep, too many pages) and give it back: then everything is built again. When it does
 // not come back, `draw` fails, and the host shows the error with "Try again". The map can be at rest then, so `askForFrame` asks for one `draw` in both cases.
@@ -70,6 +76,8 @@
         const areas = [[border, 0.35], [accent, 0.8], [warning, 0.5], [error, 0.7], [border, 0.6], [border, 0.2], [warning, 0.8]].map(function (a) { return look(paint(card, hasStars ? 0.32 : 0.6), paint(a[0], a[1]), 1); });
         return {
             stars: hasStars ? { cool: paint(token('--activity-star-cool'), 1), warm: paint(token('--activity-star-warm'), 1) } : null, // both ends of their colors, with white between them
+            // Under the panel. light: how much of a mark is left. The soft edge begins `inside` pixels left of the free area, where the text of the panel ends (branch-activity.css), and is `width` wide.
+            shade: hasStars ? { light: 0.35, inside: 15, width: 48 } : null,
             background: paint(back, 1), font: '"Segoe UI", system-ui, sans-serif',
             nodes: changes.map(function () { return repository; }).concat(folder, file, aggregate, live, areas, active), renamed: look(paint(info, 1), paint(info, 1), 1), conflict: look(paint(error, 1), paint(error, 1), 1),
             // from: the radius of a dot, in device pixels, from which on it has its letter. Over the pixel below that the dot becomes a ring. height: of a capital, as a part of the dot.
@@ -107,6 +115,12 @@
             return level < 1.0 ? mix(uStrengths.x, uStrengths.y, level) : level < 2.0 ? mix(uStrengths.y, uStrengths.z, level - 1.0) : mix(uStrengths.z, uStrengths.w, level - 2.0);
         }
         vec4 toBack(vec4 c, float strength) { return vec4(mix(uBack * c.a, c.rgb, strength), c.a); }`;
+    // The last step of every mark: its light goes toward the background left of the free area. uShade: how much is left, where the soft edge begins and how wide it is, in pixels of the
+    // page. The alpha stays, so a mark covers what is below it there too. With less alpha the light of marks over each other would add up, and the text of the panel could not be read.
+    const SHADE = `
+        uniform vec3 uShade; uniform vec3 uBack; uniform float uDpr;
+        vec4 shade(vec4 c) { return vec4(mix(uBack * c.a, c.rgb, mix(uShade.x, 1.0, smoothstep(uShade.y * uDpr, (uShade.y + uShade.z) * uDpr, gl_FragCoord.x))), c.a); }`;
+    const NO_SHADE = [1, -1, 1]; // the full light, with an edge left of all pixels: a width of 0 is not defined
     const CIRCLE = 'layout(location=1) in vec3 aCircle; layout(location=2) in float aAlpha; layout(location=3) in float aCode;';
     const LINE = 'layout(location=1) in vec4 aEnds; layout(location=2) in vec2 aControl; layout(location=3) in vec2 aLook; layout(location=4) in vec2 aLevels;';
 
@@ -138,13 +152,13 @@
                 vPoint = aCorner * ((vHeat > 0 ? vRadius * uHeatRadius : vRadius) + 1.5);
                 vShow = letter > 0 ? clamp(vRadius - uLetterFrom + 1.0, 0.0, 1.0) : 0.0; vSign = vShow > 0.0 ? letter : 0;
                 gl_Position = toClip(toScreen(aCircle.xy) + vPoint);
-            }`, COMMON + `
+            }`, COMMON + SHADE + `
             uniform vec4 uFill[${NODE_STYLES}]; uniform vec4 uStroke[${NODE_STYLES}]; uniform vec4 uHeat[7]; uniform vec2 uShape[${NODE_STYLES}];
-            uniform float uHeatAlpha[5]; uniform float uHeatRadius; uniform float uDpr;
+            uniform float uHeatAlpha[5]; uniform float uHeatRadius;
             uniform vec4 uLetterFill[${LETTERS.length}]; uniform vec4 uLetterStroke[${LETTERS.length}]; uniform vec4 uLetterColor[${LETTERS.length}]; uniform float uLetterWidth[${LETTERS.length}];
             uniform vec4 uLetterField; uniform sampler2D uLetters; flat in float vShow;
             in vec2 vPoint; flat in float vRadius; flat in float vAlpha; flat in int vStyle; flat in int vKind; flat in int vNew; flat in int vHeat; flat in int vSign; out vec4 color;
-            uniform vec3 uBack; flat in float vStrength; uniform vec2 uDashes;
+            flat in float vStrength; uniform vec2 uDashes;
             float cover(float d) { return clamp(0.5 - d, 0.0, 1.0); }
             void over(inout vec4 c, vec4 top, float a) { c = top * a + c * (1.0 - top.a * a); }
             // The ring of a new file in dashes: how much of it is there. The first one begins in the middle of a gap at the upper right.
@@ -162,7 +176,7 @@
                 if (vSign > 0) {
                     ${letterCode('vRadius', 'uLetterField.w', 'vSign')} over(c, uLetterColor[vSign], cover(edge - 0.1) * max(0.0, 2.0 * vShow - 1.0)); // a tenth of a pixel more than the font has, or thin strokes are faint; of the same color as the dot, so not before that is dark
                 }
-                color = vec4(mix(uBack * c.a, c.rgb, vStrength), c.a) * vAlpha;
+                color = shade(vec4(mix(uBack * c.a, c.rgb, vStrength), c.a) * vAlpha);
             }`],
         // A straight line is a curve whose control point is its middle. The corners of a head are behind those of its line, 3 further along (see `bent`).
         line: [VERTEX + LINE + STRENGTH + `
@@ -180,9 +194,9 @@
                     vHalf = 1.0; vSide = 0.0;
                     gl_Position = toClip(tip + (d * (t - 3.0) + n * aCorner.y) * uArrow[style].x * uDpr);
                 }
-            }`, COMMON + `
+            }`, COMMON + SHADE + `
             in float vSide; flat in float vHalf; flat in vec4 vColor; out vec4 color;
-            void main() { color = vColor * clamp(vHalf + 0.5 - abs(vSide), 0.0, 1.0) * min(1.0, vHalf * 2.0); }`],
+            void main() { color = shade(vColor * clamp(vHalf + 0.5 - abs(vSide), 0.0, 1.0) * min(1.0, vHalf * 2.0)); }`],
         // Only a band around the line is drawn: a ring can be larger than the canvas, and many of them at once. The corners outside have the length 2, those inside 1.
         // The straight pieces outside go around the line, so they are a little further away. The styles of the pulses follow those of the rings.
         ring: [VERTEX + CIRCLE + `
@@ -192,9 +206,9 @@
                 vRadius = aCircle.z * uView.z; vHalf = aWidth * uDpr * 0.5; vColor = uColor[style] * aAlpha;
                 vPoint = length(aCorner) > 1.5 ? aCorner * 0.5 * (vRadius + vHalf + 1.0) * ${(1 / Math.cos(Math.PI / RING_SEGMENTS)).toFixed(6)} : aCorner * max(0.0, vRadius - vHalf - 1.0);
                 gl_Position = toClip(toScreen(aCircle.xy) + vPoint);
-            }`, COMMON + `
+            }`, COMMON + SHADE + `
             in vec2 vPoint; flat in float vRadius; flat in float vHalf; flat in vec4 vColor; out vec4 color;
-            void main() { color = vColor * clamp(vHalf + 0.5 - abs(length(vPoint) - vRadius), 0.0, 1.0); }`],
+            void main() { color = shade(vColor * clamp(vHalf + 0.5 - abs(length(vPoint) - vRadius), 0.0, 1.0)); }`],
         // A label is a plate and its pieces of text, all in one buffer, on whole device pixels. The texture is white; a sign with its own colors (emoji) is tinted.
         text: [VERTEX + STRENGTH + `
             layout(location=1) in vec2 aAnchor; layout(location=2) in vec4 aBox; layout(location=3) in vec4 aUv; layout(location=4) in float aStyle; layout(location=5) in vec2 aLevels;
@@ -203,18 +217,19 @@
                 vec2 q = aCorner * 0.5 + 0.5;
                 vUv = aUv.xy + aUv.zw * q; vColor = toBack(uColor[int(aStyle + 0.5)], strengthOf(aLevels));
                 gl_Position = toClip(floor(toScreen(aAnchor) + 0.5) + aBox.xy + aBox.zw * q);
-            }`, COMMON + 'uniform sampler2D uAtlas; in vec2 vUv; flat in vec4 vColor; out vec4 color; void main() { color = vColor * texture(uAtlas, vUv); }']
+            }`, COMMON + SHADE + '\nuniform sampler2D uAtlas; in vec2 vUv; flat in vec4 vColor; out vec4 color; void main() { color = shade(vColor * texture(uAtlas, vUv)); }']
     };
 
     // A star is one round point. Its depth, 0 far to 1 near, moves it away from the middle and says how much of a pan it goes along with. At both ends it is dark, so none comes or goes suddenly.
+    // uMid: how far that middle is from the middle of the canvas.
     const STAR = [COMMON + `
         layout(location=0) in vec4 aStar; // the place in the tile, the depth, the look
-        uniform vec2 uSize; uniform float uDpr; uniform float uTile; uniform vec2 uPan; uniform float uFly; uniform float uGlow; uniform vec3 uCool; uniform vec3 uWarm;
+        uniform vec2 uSize; uniform vec2 uMid; uniform float uDpr; uniform float uTile; uniform vec2 uPan; uniform float uFly; uniform float uGlow; uniform vec3 uCool; uniform vec3 uWarm;
         out vec3 vColor;
         void main() {
             float z = fract(aStar.z + uFly), size = pow(aStar.w, 5.0), tint = fract(aStar.w * 37.0);
             vec2 at = (fract(aStar.xy + uPan) - 0.5) * uTile * exp2(z * 2.4);
-            gl_Position = vec4(at.x / uSize.x * 2.0, -at.y / uSize.y * 2.0, 0.0, 1.0);
+            gl_Position = vec4((at.x + uMid.x) / uSize.x * 2.0, -(at.y + uMid.y) / uSize.y * 2.0, 0.0, 1.0);
             gl_PointSize = (2.8 + 1.8 * size) * uDpr;
             vec3 color = tint < 0.5 ? mix(uCool, vec3(1.0), tint * 2.0) : mix(vec3(1.0), uWarm, tint * 2.0 - 1.0);
             vColor = color * (0.30 + 0.45 * size) * smoothstep(0.0, 0.25, z) * (1.0 - smoothstep(0.8, 1.0, z)) * uGlow;
@@ -228,7 +243,7 @@
     function each(list, field) { return list.map(function (item) { return item[field]; }); }
 
     function create() {
-        let canvas = null, gl = null, look = null, dpr = 1, ask = null;
+        let canvas = null, gl = null, look = null, dpr = 1, high = 0, ask = null; // high: of the canvas, in pixels of the page
         let parts = null; // { programs, marks, stars, atlas, version, isReady }: what is on the graphics card; null while there is none
         let isLost = false, waiting = 0, failure = null;
 
@@ -246,6 +261,11 @@
             parts = build(gl, look);
         }
 
+        /** A canvas is in one element only, so it leaves the one it was in. */
+        function place(container) {
+            if (canvas.parentNode !== container) container.appendChild(canvas);
+        }
+
         function resize(width, height, ratio) {
             canvas.width = Math.round(width * ratio);
             canvas.height = Math.round(height * ratio);
@@ -253,6 +273,7 @@
             canvas.style.height = height + 'px';
             if (dpr !== ratio && parts && parts.atlas) { parts.atlas.dispose(); parts.atlas = null; }
             dpr = ratio;
+            high = height;
         }
 
         function setLook(theme) {
@@ -260,10 +281,13 @@
             if (parts) paint(gl, parts.programs, look); // else a card that comes back is built with it
         }
 
-        function draw(list, transform, stars) {
+        function draw(list, transform, stars, area) {
             if (failure) throw failure;
             if (isLost) return;
             const p = parts.programs, m = parts.marks, back = look.background;
+            // On whole pixels, so that a mark looks the same when the canvas begins somewhere else.
+            const left = area ? Math.round(area.x * dpr) : 0, top = area ? Math.round(area.y * dpr) : 0;
+            const shade = area && area.free > 0 && look.shade ? [look.shade.light, area.free - look.shade.inside, look.shade.width] : NO_SHADE;
             if (!parts.atlas) { parts.atlas = createAtlas(gl, look, dpr); parts.version = null; }
             const isNew = parts.version !== list.version;
             if (isNew) upload(list);
@@ -272,17 +296,20 @@
             writeRings(m.pulses, list.pulses, FEW_STYLES, function (i) { return list.pulses.width[i]; });
             gl.viewport(0, 0, canvas.width, canvas.height);
             gl.clearColor(back[0], back[1], back[2], 1);
+            gl.disable(gl.SCISSOR_TEST); // it would cut the background too
             gl.clear(gl.COLOR_BUFFER_BIT);
-            if (stars && look.stars) drawStars(stars);
+            if (stars && look.stars) drawStars(stars, area ? [left + Math.round(area.width * dpr) / 2 - canvas.width / 2, top + Math.round(area.height * dpr) / 2 - canvas.height / 2] : [0, 0]);
+            if (area) cut(area.clip);
             gl.enable(gl.BLEND);
             gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
             [[p.node, m.under], [p.line, m.edges, m.curves], [p.node, m.nodes], [p.ring, m.rings, m.pulses], [p.text, m.text]].forEach(function (pass) {
                 const program = pass[0];
                 gl.useProgram(program.program);
-                gl.uniform3f(program.at('uView'), transform.x * dpr, transform.y * dpr, transform.k * dpr);
+                gl.uniform3f(program.at('uView'), transform.x * dpr + left, transform.y * dpr + top, transform.k * dpr);
                 gl.uniform2f(program.at('uSize'), canvas.width, canvas.height);
                 gl.uniform1f(program.at('uDpr'), dpr);
                 gl.uniform1f(program.at('uFade'), list.fade);
+                gl.uniform3f(program.at('uShade'), shade[0], shade[1], shade[2]);
                 for (let i = 1; i < pass.length; i++) {
                     if (!pass[i].count) continue;
                     gl.bindVertexArray(pass[i].array);
@@ -290,11 +317,19 @@
                 }
             });
             gl.bindVertexArray(null);
+            gl.disable(gl.SCISSOR_TEST);
             return !parts.isReady;
         }
 
+        /** Nothing is drawn outside the clip from here on. The card counts from the bottom, and refuses a size below 0: a map that is scrolled out of view has no room at all. */
+        function cut(clip) {
+            const left = Math.round(clip.left * dpr), bottom = Math.round((high - clip.bottom) * dpr);
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(left, bottom, Math.max(0, Math.round(clip.right * dpr) - left), Math.max(0, Math.round((high - clip.top) * dpr) - bottom));
+        }
+
         /** The light of a star is added to what is there. The marks after it set the blending that they need. */
-        function drawStars(sky) {
+        function drawStars(sky, middle) {
             if (!parts.stars) parts.stars = createStars(gl);
             const p = parts.stars.program, cool = look.stars.cool, warm = look.stars.warm;
             gl.enable(gl.BLEND);
@@ -302,6 +337,7 @@
             gl.useProgram(p.program);
             gl.uniform2f(p.at('uSize'), canvas.width, canvas.height);
             gl.uniform1f(p.at('uDpr'), dpr);
+            gl.uniform2f(p.at('uMid'), middle[0], middle[1]);
             gl.uniform1f(p.at('uTile'), sky.tile * dpr);
             gl.uniform2f(p.at('uPan'), sky.x, sky.y);
             gl.uniform1f(p.at('uFly'), sky.fly);
@@ -415,7 +451,7 @@
             return !texts.includes(null);
         }
 
-        return { init: init, resize: resize, setLook: setLook, draw: draw, dispose: dispose };
+        return { init: init, place: place, resize: resize, setLook: setLook, draw: draw, dispose: dispose };
     }
 
     function build(gl, look) {
@@ -464,8 +500,9 @@
         set(programs.text, { uColor: colors(each(look.labels, 'color').concat([look.plate, look.firstPlate])) });
 
         [programs.node, programs.line, programs.text].forEach(function (p) {
-            set(p, { uStrengths: ['uniform4fv', new Float32Array(p === programs.text ? look.strengths.names : look.strengths.marks)], uBack: ['uniform3fv', new Float32Array(look.background.slice(0, 3))] });
+            set(p, { uStrengths: ['uniform4fv', new Float32Array(p === programs.text ? look.strengths.names : look.strengths.marks)] });
         });
+        Object.keys(programs).forEach(function (name) { set(programs[name], { uBack: ['uniform3fv', new Float32Array(look.background.slice(0, 3))] }); });
     }
 
     /** Four numbers for each star, evenly from 0 to 1: the same ones on every machine. */

@@ -15,6 +15,36 @@
     height: 100%;
 }
 
+/* All of the map view without the page messages: the body and the playback, with the measures that they had in the section itself. Its layers are its own, so what
+   is behind it here is still before the page. */
+.branch-activity__view {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr); /* the body; the playback below it makes a row of its own, as high as it is */
+    gap: 0.5rem;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* The two places that hold the canvas in theatre mode (activity-host.js moves it): behind the body and not behind the playback, and on the full page behind all of the
+   page below the top bar. The script gives the second one its box. It has no layer, so the view comes after it and is over it. */
+.branch-activity__space {
+    position: absolute;
+    grid-area: 1 / 1 / 2 / 2; /* the row of the body: without the ends it would go down to the edge of the view, behind the playback */
+    inset: 0;
+    z-index: -1;
+    overflow: hidden;
+    border-radius: 0.375rem; /* as the frame of the map; the full page has square corners */
+    pointer-events: none;
+}
+
+.branch-activity-space {
+    position: fixed;
+    overflow: hidden;
+    pointer-events: none;
+}
+
 /* The map. */
 
 .branch-activity__stage {
@@ -35,7 +65,7 @@
 }
 
 .branch-activity-outline__rows:focus-visible {
-    outline: 1px solid var(--focus-ring-outer);
+    outline: 1px solid var(--focus-ring-area);
     outline-offset: -1px;
     border-radius: 0.375rem; /* as the frame of the map */
 }
@@ -47,7 +77,7 @@
 
 /* Over the border of .git-changes-splitter (git-changes.css): this selector is stronger, in any order. */
 .branch-activity__body:has(> .branch-activity__stage:focus-visible) {
-    border-color: var(--focus-ring-outer);
+    border-color: var(--focus-ring-area);
 }
 
 .branch-activity__canvas {
@@ -530,8 +560,9 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 }
 
 /* The rows are those of every file tree: .git-changes-tree__row in git-changes.css. Here is only what they do not have. */
-.branch-activity-outline__rows:focus-visible .branch-activity-outline__active {
-    background: var(--bg-active);
+/* The row that the keyboard is at looks like the one under the mouse, so it is not taken for the selected one, which keeps its own background. */
+.branch-activity-outline__rows:focus-visible .branch-activity-outline__active:not(.git-changes-tree__row--selected) {
+    background: var(--bg-hover);
 }
 
 /* No arrow and no icon stand before the text. */
@@ -587,4 +618,88 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     .branch-activity__tools {
         max-height: calc(100% - 5.5rem);
     }
+}
+
+/*
+   Theatre mode. The host writes the mark, after the first frame that has this look. The canvas is then behind the body, or behind all of the full page, so everything over it only
+   loses its solid background. Only paint changes: a border keeps its width, and nothing moves.
+*/
+
+.branch-activity[data-activity-theatre] .branch-activity__body {
+    background: transparent;
+}
+
+/* Not with the keyboard in the map: then the frame has its bright color (above), and a rule for the body itself would win over that. */
+.branch-activity[data-activity-theatre] .branch-activity__body:not(:has(> .branch-activity__stage:focus-visible)) {
+    border-color: transparent;
+}
+
+.branch-activity[data-activity-theatre] .branch-activity__stage {
+    background: transparent;
+}
+
+/* The tint ends softly in the last 8px before the border, where no text is. It does not repeat, or it would start again below the border. */
+.branch-activity[data-activity-theatre] .branch-activity-panel {
+    background: linear-gradient(to right, var(--activity-theatre-tint) calc(100% - 8px), transparent) no-repeat;
+    border-top-color: transparent; /* the line below the map in the narrow layout, which is no splitter */
+    transition: border-right-color 0.2s linear;
+}
+
+/* The line of the splitter and the scrollbar of the panel are there only while the panel is used: the cursor is on it or on the handle, or the host has written the mark
+   (a drag, a scroll, a touch). For the scrollbar also the focus of the keyboard counts. In use no rule is left here, so both look as usual. */
+.branch-activity[data-activity-theatre]:not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover)) .branch-activity-panel {
+    border-right-color: transparent;
+}
+
+/* A thumb has no transition of its own, but it follows a color of its container. These have no border, so the color is only for the thumb. Without the mode too: else
+   the thumb would start from the color of the text when the mode begins. */
+.branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
+    border-color: var(--border-light); /* the gray of .gm-thin-scrollbar (ai-generation.css) */
+}
+
+.branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
+    transition: border-color 0.2s linear;
+}
+
+.branch-activity[data-activity-theatre]:not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover, .branch-activity-panel :focus-visible)) .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
+    border-color: transparent;
+}
+
+/* Two borders of 3px fill the 6px of the scrollbar. */
+.branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)::-webkit-scrollbar-thumb {
+    background: transparent;
+    border: 3px solid;
+    border-color: inherit;
+}
+
+/* As .gm-thin-scrollbar has it under the cursor. */
+.branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)::-webkit-scrollbar-thumb:hover {
+    border-color: var(--text-muted);
+}
+
+/* Firefox. Not for Chromium, which leaves out the rules of the thumb when this has a value. */
+@supports not selector(::-webkit-scrollbar) {
+    .branch-activity[data-activity-theatre]:not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover, .branch-activity-panel :focus-visible)) .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
+        scrollbar-color: transparent transparent;
+    }
+}
+
+/* Below the map the panel meets it at its top. */
+@container branch-activity (max-width: 43rem) {
+    .branch-activity[data-activity-theatre] .branch-activity-panel {
+        background: linear-gradient(to top, var(--activity-theatre-tint) calc(100% - 8px), transparent) no-repeat;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .branch-activity[data-activity-theatre] .branch-activity-panel,
+    .branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
+        transition: none;
+    }
+}
+
+/* On the full page the canvas is behind the margins too, and over every message above the map view that has no layer: four places of the page can have one. */
+.git-changes-page:has(.branch-activity--expanded[data-activity-theatre]) .gm-strips {
+    position: relative;
+    z-index: 1;
 }

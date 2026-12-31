@@ -637,8 +637,10 @@ MatchedConnectorId
 The Worker classifies each `.csproj` (`CsProjFileParser`), in this order:
 
 ```text
+test package reference, also with OutputType Exe                            -> Test
+  (Microsoft.NET.Test.Sdk, xunit, xunit.v3, xunit.v3.mtp-*, xunit.v3.core, xunit.v3.core.mtp-*, NUnit, MSTest.TestFramework;
+  read from the project file only, not from Directory.Build.props)
 OutputType Exe / WinExe                                                     -> Executable
-test SDK reference (Microsoft.NET.Test.Sdk, xunit, NUnit, MSTest.TestFramework) -> Test
 Sdk="Microsoft.NET.Sdk.Web"                                                 -> Service
 otherwise package vs library (IsPackagedAsNuGet):
   effective IsPackable = false   -> Library, even with a PackageId
@@ -1076,7 +1078,7 @@ graymoon.gitChanges.tree.{workspaceId}.{contextId}        closed and decided fol
 graymoon.gitChanges.selection.{workspaceId}.{contextId}   selected file
 graymoon.git-changes.md-view                              view of a markdown file
 graymoon.activity.v1.{workspaceId}.{contextId}            Branch Activity (09-branch-activity.md), with an index in graymoon.activity.v1.index
-graymoon.activity.v1.sky                                  stars behind the map of Branch Activity, on unless it is 0
+graymoon.activity.v1.sky                                  theatre mode of Branch Activity (the button Theatre), on unless it is 0; the name is from when it was only the stars
 graymoon.activity.v1.sound, .soundTheme                   sound of Branch Activity and its theme
 ```
 

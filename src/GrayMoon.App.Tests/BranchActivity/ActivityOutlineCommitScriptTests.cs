@@ -29,12 +29,12 @@ public sealed class ActivityOutlineCommitScriptTests
         // All of it is of the commit, so nothing is marked as that, and what is not committed is no part of it.
         Assert.True(host.Is("host.outline(0, 99).rows.every(function (r) { return !r.isCurrent && !r.isUnknown; })"));
         host.Run("host.goTo(1, 'a1');").Go(1000);
-        Assert.Equal("0 api 3-, 1 docs 1-, 2 guide.md 1, 1 src/core 2-, 2 reader.cs 1, 2 writer.cs 1", host.Text("rows()"));
-        // A merge without files of its own, and before the first commit the tree of always.
+        Assert.Equal("0 api 3-, 1 docs 1-, 2 guide.md 1, 1 src 2-, 2 core 2-, 3 reader.cs 1, 3 writer.cs 1", host.Text("rows()"));
+        // A merge without files of its own, and before the first commit the tree of always, which has no changes there either.
         host.Run("host.goTo(1, 'a3');").Go(1000);
         Assert.Equal("0 true", host.Text("host.outline(0, 9).total + ' ' + (last().outlineCommit !== '')"));
         host.Run("host.first();").Go(3000);
-        Assert.Equal("2 false", host.Text("host.outline(0, 9).total + ' ' + (last().outlineCommit !== '')"));
+        Assert.Equal("0 false", host.Text("host.outline(0, 9).total + ' ' + (last().outlineCommit !== '')"));
 
         host.Run("host.goTo(1, 'a2'); host.setShowsCommit(false);").Go(1000);
         Assert.Equal(before, host.Text("gmRows()"));
@@ -69,7 +69,7 @@ public sealed class ActivityOutlineCommitScriptTests
     public void The_search_finds_in_the_files_of_the_commit()
     {
         var host = Host().Run("host.setShowsCommit(true); host.goTo(1, 'a2'); host.search('reader');").Go(1000);
-        Assert.Equal("0 api 3-, 1 src/core 1-, 2 reader.cs 2", host.Text("rows()"));
+        Assert.Equal("0 api 3-, 1 src 2-, 2 core 1-, 3 reader.cs 2", host.Text("rows()"));
         Assert.Equal("1 2", host.Text("last().search.files + ' ' + last().search.total"));
         host.Run("host.goTo(2, 'w1'); host.pause();").Go(1000);
         Assert.Equal("0 web 2-, 1 pages 2-, 2 reader.ts 1", host.Text("rows()"));

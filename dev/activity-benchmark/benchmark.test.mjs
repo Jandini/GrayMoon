@@ -10,6 +10,7 @@ import vm from 'node:vm';
 import { buildFixture, KIND, NET, SEARCH_MATCHES, SEARCH_TOKEN, SIZES } from './generate-fixtures.mjs';
 import { loadBetween, machineProblem, problemOf, screenProblem } from './lib/state.mjs';
 import { contextsOf, framesOfPage, gates, judge, medianRun, percentile, readRun, summarizeFrames, summarizeRun, toMarkdown } from './lib/summary.mjs';
+import * as numbers from './lib/summary.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtures = Object.fromEntries(Object.keys(SIZES).map(name => [name, buildFixture(name)]));
@@ -209,6 +210,35 @@ test('three undisturbed runs decide by the one in the middle, and a run that mis
     assert.equal(two.verdict, 'FAIL'); assert.equal(two.misses.length, 2);
     assert.match(toMarkdown([two, cellOf([file(1), file(2), file(3)])]), /1 of 2 cells pass/);
     assert.deepEqual(cellOf([1, 2, 3].map(n => file(n, 17, { heap: { afterLoad: 50, cycles: [100, 106] } }))).misses, [1, 2, 3].map(n => `run ${n}: heap`));
+});
+
+test('a look is a part of the key, so two looks are never one result', () => {
+    const cell = ['M', '1920x1080', 1.5, 'paced'];
+    assert.equal(numbers.keyOf([...cell, 'theatre'], 'webgl'), 'M-1920x1080-1.5-paced-webgl-theatre');
+    assert.equal(numbers.keyOf([...cell, 'usual'], 'webgl'), 'M-1920x1080-1.5-paced-webgl-usual');
+    assert.equal(numbers.keyOf(cell, 'webgl'), 'M-1920x1080-1.5-paced-webgl', 'the runs of before keep their name');
+    assert.deepEqual(numbers.looksOf('usual,theatre'), ['usual', 'theatre']);
+    assert.deepEqual(numbers.looksOf('theatre'), ['theatre']);
+    for (const wrong of ['dark', '', 'usual,dark', 'usual,usual', true]) assert.throws(() => numbers.looksOf(wrong), /look/, String(wrong));
+});
+
+test('the summary says which look a run had, and nothing about a run that did not record it', () => {
+    const lookOf = cell => { const [verdicts] = tables(toMarkdown([cell])); return verdicts[2][verdicts[0].indexOf('Look')]; };
+    for (const look of ['usual', 'theatre']) {
+        const cell = cellOf([1, 2, 3].map(n => file(n, 17, { look })));
+        assert.equal(cell.verdict, 'pass'); assert.equal(cell.chosen.summary.look, look); assert.equal(lookOf(cell), look);
+    }
+    const before = cellOf([1, 2, 3].map(n => file(n)));
+    assert.equal(before.verdict, 'pass'); assert.equal(before.chosen.summary.look, null); assert.equal(lookOf(before), 'not recorded');
+    const mixed = cellOf([file(1, 17, { look: 'usual' }), file(2, 17, { look: 'theatre' }), file(3, 17, { look: 'theatre' })]);
+    assert.equal(mixed.verdict, 'not decided'); assert.match(mixed.reasons.join(), /more than one look/);
+});
+
+test('the theatre look has a free area beside a panel, the usual look has the whole canvas', () => {
+    assert.equal(numbers.areaOf('usual', 1920, 1080), null);
+    assert.deepEqual(numbers.areaOf('theatre', 1920, 1080), { x: 422, y: 0, width: 1498, height: 1080, clip: { left: 0, top: 0, right: 1920, bottom: 1080 }, free: 422 });
+    const small = numbers.areaOf('theatre', 1366, 768);
+    assert.equal(small.x + small.width, 1366); assert.equal(small.free, 301);
 });
 
 test('fewer than three complete runs decide nothing', () => {

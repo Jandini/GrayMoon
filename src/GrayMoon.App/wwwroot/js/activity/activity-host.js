@@ -3,13 +3,20 @@
 //
 // The renderer is registered, not known here. One file sets
 //   activity.renderer = { create(), theme(readToken, choice) }
-//   create()                  a new { init(container, theme, askForFrame), resize(width, height, dpr), setLook(theme), draw(drawList, transform, stars), dispose() }
-//   theme(readToken, choice)  whatever init and setLook take; readToken('--name') is the value of a CSS variable of the page. `choice` is { stars }: whether the map has stars behind it
+//   create()                  a new { init(container, theme, askForFrame), place(container), resize(width, height, dpr), setLook(theme), draw(drawList, transform, stars, area), dispose() }
+//   theme(readToken, choice)  whatever init and setLook take; readToken('--name') is the value of a CSS variable of the page. `choice` is { stars }: whether it is the look of the
+//                             theatre mode, with stars behind the map. `shade` of that look, { inside, width }, is the soft edge beside the panel, and null in the usual look
 // `draw` returns true when something is still missing in the picture and it wants to be called again in the next frame. When it
 // has something to show or to report while the map is at rest, it calls `askForFrame()`. `stars` is the sky of activity-sky.js, or null for a picture without
 // stars. The renderer does not know why: they are switched off, or there is less detail. After the camera the stars need some frames to get darker, and only the host asks for those.
-// `container` is empty, positioned and belongs to the renderer until `dispose`. Without a registered renderer, or when one fails, the map is not drawn and
-// the report says why (`rendererError`); the outline and the details go on.
+// `container` is positioned. The renderer puts its canvas in it, `place` moves that canvas to another one, and `dispose` removes this canvas and nothing else: in the page host
+// the canvas of the next map can be there already. Without a registered renderer, or when one fails, the map is not drawn and the report says why (`rendererError`); the outline and
+// the details go on.
+//
+// The stage is always the free area: the camera, the names, the minimap and the author know no other size. In the usual look the canvas is in it, and `area` is null. In the theatre
+// mode the canvas is as large as the panel and the map together, or on the full page as all below the top bar, and `resize` gets that size. `area` says where the stage is in it, in CSS pixels
+// with y from the top: { x, y, width, height, clip: { left, top, right, bottom }, free }. The marks are drawn in `clip` only, and `free` is the left edge of the free area
+// beside the panel; 0 when no panel is beside it.
 //
 // mount(root, options) returns what BranchActivityView.razor.cs calls. `options`:
 //   workspaceId, contextId
@@ -17,10 +24,14 @@
 //   calls, number     the .NET object: OnReport(number, report), OnReview(number, moment), OnChanges(number, file), OnFocusSearch(number), OnLastSeen(number, list). The number
 //                     names this map there, because a call can still be on its way when the map has ended
 //   timeline          the module BranchActivityTimeline.razor.js, and timelineElement its element
+//   pageSpace         the element that can hold the canvas on the full page, or nothing. It is not in `root`, and the next map uses it too: the host never empties it
 // Elements of the view have data-activity="...": stage, canvas, author, minimap (with map and window in it), progress and progressText. What is in them is
 // written here and never rendered by Blazor. A list with data-activity-keys handles the keys of LIST_KEYS itself. The element "tools" with the buttons of the
 // map comes and goes with the page, so it is never kept. While these buttons are faded, the stage has the mark data-activity-tools-faded; without it they are visible.
 // The minimap has the mark data-activity-preview-faded there in the same way, and "hidden" itself while nobody needs it.
+// "space" can hold the canvas behind the panel and the map; without it there is no theatre look. "panel" and "handle" are the panel and the splitter, and only listened to.
+// `root` has the mark data-activity-theatre while the picture has the theatre look, also while the page hides the map, and data-activity-panel-used while the person scrolls or touches the panel or drags the
+// splitter. The class branch-activity--expanded of `root` says that the map has the full page.
 //
 // .NET hears of discrete events only. A report is the whole state and not a difference, one is under way at a time, and one that says nothing new is not
 // sent. While the playback runs, the commit in it follows at most once in REPORT_MS; the timeline shows every step without .NET.
@@ -47,6 +58,7 @@
     const SHOW_MS = 3000; // so long the buttons of the map and the minimap stay after the last use, see activity-fade.js
     const CALM_MS = 30000, MOST_CALM_MS = 480000, AGAIN_MS = 10000; // see judge
     const STOP_MS = 250; // see isStop
+    const USED_MS = 250; // so long after a scroll, a touch or a drag of the splitter the panel is still in use, see onPanelScroll
     const GONE = new Error('The generation is gone.');
     const LIST_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', ' '];
     // The dialogs of the App (.modal.show), its other ones (the image of a document, the error that needs a reload, the lost connection), the overlay of a job, menus.
@@ -55,6 +67,7 @@
     const INTERACTIVE = FIELDS + ', button, a, summary';
     const TOOLS = '[data-activity="tools"]', TOOLS_FADED = 'data-activity-tools-faded';
     const PREVIEW = '[data-activity="minimap"]', PREVIEW_FADED = 'data-activity-preview-faded';
+    const THEATRE = 'data-activity-theatre', PANEL_USED = 'data-activity-panel-used', EXPANDED = 'branch-activity--expanded';
     const SVG = 'http://www.w3.org/2000/svg';
 
     function clock() { return window.performance.now(); }
@@ -70,7 +83,7 @@
     /** As BranchActivityText.Count. */
 
     let machine = null; // what the maps of this visit of the page know about its speed
-    let unkeptSky = null; // whether there are stars, when the browser did not keep that choice; null when it did. Every map that opens in this page goes on with it
+    let unkeptTheatre = null; // whether the theatre mode is on, when the browser did not keep that choice; null when it did. Every map that opens in this page goes on with it
 
     /**
      * last: the time of the frame before. least, before: the shortest gap, now and when the last two seconds ended. frames, since: the gaps of these two
@@ -86,8 +99,9 @@
         const M = activity.model, L = activity.layout, S = activity.scene, C = activity.camera, P = activity.playback, State = activity.state, Sound = activity.sound, Sky = activity.sky;
         const page = root.ownerDocument, base = 'api/workspaces/' + options.workspaceId + '/contexts/' + options.contextId + '/activity/';
         const parts = {};
-        ['stage', 'canvas', 'author', 'minimap', 'map', 'window', 'progress', 'progressText'].forEach(function (name) { parts[name] = root.querySelector('[data-activity="' + name + '"]'); });
+        ['stage', 'canvas', 'space', 'panel', 'handle', 'author', 'minimap', 'map', 'window', 'progress', 'progressText'].forEach(function (name) { parts[name] = root.querySelector('[data-activity="' + name + '"]'); });
         const stage = parts.stage, motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const main = root.closest('main'), article = root.closest('article'), pageSpace = main && options.pageSpace || null; // the full page is all of `main` from the top of `article` on
         const removals = [], timers = new Set(), requests = new Map(), waiters = [];
         const store = State.open(storage, options.workspaceId, options.contextId);
 
@@ -98,7 +112,7 @@
         let shareRead = 0; // of the first histories: the most that was shown
         let loading = null, needsLoad = false, isMakingUp = false; // the next new data is what came while the page was hidden
         let isBehind = false, away = 0; // the same for the sound, but also after a read that failed, until one does not; how often the page was hidden
-        let renderer = null, rendererError = null, dpr = 0, size = null, frameRequest = 0, mustDraw = true, drawn = null, hadPulses = false, isMovedByHand = false;
+        let renderer = null, rendererError = null, size = null, frameRequest = 0, mustDraw = true, drawn = null, hadPulses = false, isMovedByHand = false;
         let ticking = false, tickAgain = false, statusRevision = -1, showsPending = false, reportedAt = -Infinity;
         let selectedAt = null, selected = -1; // what was chosen, by path; and its node, -1 while it is not in the data
         // commit: see ofCommit. shut: the folders that the person closed in that tree, where all are open.
@@ -132,6 +146,7 @@
         let hold = false, walk = null, walkedAt = null;
         let described = null; // the selection of the last report, see describeSelection
         const uncommittedFiles = new Map(), listing = new Set(); // what of the lists is shown, by repository id; the repositories whose list is on its way
+        let asked = null; // the file that the page waits for until the list of its repository is here: { id, path, answer }
         const pointers = new Map();
         let miniPointer = null, pointer = null, hovered = -1, drawnFade = 1, gesture = null, lastClick = null, unnamed = '', timeline = null, isSending = false, isNoted = false, isNoting = false, sent = '';
         const watch = machine = machine && machine.visit === options.visit ? machine : newMachine(options.visit);
@@ -143,7 +158,10 @@
         // Settings chooses the theme. This map keeps the one it begins with.
         const sound = Sound.create({ isOn: State.hasSound(storage), tuning: Sound.tuningOf(Sound.themeOf(State.soundThemeOf(storage))), changed: note });
         const sky = Sky.create();
-        let isSkyOn = unkeptSky ?? State.hasSky(storage), shownSky = false; // the choice, and the one that the renderer has the look of
+        let isTheatreOn = unkeptTheatre ?? State.hasTheatre(storage), look = null, isTheatreLook = false; // the choice, and the look that the renderer has
+        // holder: the element with the canvas. space: the size of the canvas, given: the one that the renderer has, with its pixel ratio. area: see above, null in the usual look.
+        // reach: how far the map goes on below the panel, { left }, or nothing. isMarked: the page has the theatre look.
+        let holder = null, space = null, given = null, area = null, reach, isSpaceOld = true, isExpanded = root.classList.contains(EXPANDED), isMarked = false;
         const heard = []; // what the playback answered and the sound does not know yet: { model, result, status, now, isSilent }. Empty while the sound is off
         let madeUp = null, stateBefore = ''; // the data that was made up for: what it brings in Live was not made just now. The state of the playback a tick ago
         let firstCommits = null; // the data with the first commits of a branch, made while the map was open: at the first visit they are played as a story, and are heard as what they are
@@ -165,6 +183,10 @@
         const preview = activity.fade.create({ showMs: SHOW_MS, clock: clock, later: later, cancel: cancel, write: function (isShown) { stage.toggleAttribute(PREVIEW_FADED, !isShown); } });
         stage.toggleAttribute(PREVIEW_FADED, true);
         removals.push(function () { stage.toggleAttribute(PREVIEW_FADED, false); });
+        // The panel is in use: the person scrolls or touches it, or drags the splitter, which holds it as 'drag' of the pointer. The page shows its scrollbar and the splitter then.
+        const bars = activity.fade.create({ showMs: USED_MS, clock: clock, later: later, cancel: cancel, write: function (isShown) { root.toggleAttribute(PANEL_USED, isShown); } });
+        removals.push(function () { root.toggleAttribute(PANEL_USED, false); });
+        let handedAt = -Infinity, ownScroll = null; // the last input in the panel, or scroll of the person; the list that the host scrolls itself, until that ends
         let wasFollowing = false; // what the minimap knows of it, see showMinimap
         let cursor = null; // where the cursor was last
 
@@ -215,7 +237,7 @@
                 overview: isOpen && state.inspectorOpen ? describeAll() : null,
                 search: describeSearch(),
                 isSoundOn: sound.isOn, soundProblem: Sound.problemOf(sound),
-                isSkyOn: isSkyOn, skyProblem: problemOfSky(),
+                isTheatreOn: isTheatreOn, theatreProblem: problemOfTheatre(),
                 outlineVersion: isOpen ? [model.generation, position, model.nodeCount, outline.version, keyOfCommit()].join('/') : '', outlineCommit: isOpen ? keyOfCommit() : '',
                 hasUncommitted: hasUncommitted(), opensChanges: opensChanges(),
                 canNextFile: isOpen && walked(M.canWalk, 1), canPreviousFile: isOpen && walked(M.canWalk, -1),
@@ -224,9 +246,9 @@
         }
 
         /** What the button cannot show by itself; '' when there is nothing. */
-        function problemOfSky() {
-            if (isSkyOn && watch.isReduced) return 'No stars while the map draws less detail.';
-            return unkeptSky === null ? '' : 'This browser does not keep the choice.';
+        function problemOfTheatre() {
+            if (isTheatreOn && watch.isReduced) return 'No stars while the map draws less detail.';
+            return unkeptTheatre === null ? '' : 'This browser does not keep the choice.';
         }
 
         function commitRow(step) {
@@ -473,7 +495,7 @@
             layout = places;
             scene = S.create(model, layout);
             S.set(scene, { reducedDetail: watch.isReduced, reducedMotion: motion.matches });
-            if (size) S.resize(scene, size.width, size.height);
+            if (size) S.resize(scene, size.width, size.height); // how far the marks go is measured with the first frame
             camera.following = state.followCamera;
             if (state.camera) C.restore(camera, state.camera, state.followCamera);
             state.outlineOpen.forEach(function (e) { outline.open.add(keyOf(e.repositoryId, e.path)); });
@@ -1132,6 +1154,39 @@
             note();
             wake();
             askLists();
+            answerAsked();
+        }
+
+        /** The status or a list that says whether a file of this repository is there is still to come. */
+        function isListOnItsWay(id) {
+            return !uncommitted.has(id) || listing.has(id) || State.wantedPending(uncommitted).some(function (w) { return w.repositoryId === id; });
+        }
+
+        /** The page hears of the file that it waits for, as soon as the newest list says whether it is there. */
+        function answerAsked() {
+            if (!asked || isListOnItsWay(asked.id)) return;
+            const was = asked;
+            asked = null;
+            was.answer(showFile(was.id, was.path));
+        }
+
+        /** The page does not wait for the file any more. `isOnMap`: what it hears. */
+        function endAsked(isOnMap) {
+            const was = asked;
+            asked = null;
+            if (was) was.answer(isOnMap);
+        }
+
+        /** Selects a file and goes to it: the camera stays there. Without a place on the map nothing is selected. */
+        function showFile(id, path) {
+            const node = nodeAt(id, path);
+            if (node >= 0) goToNode(node); else selectNode(-1);
+            return node >= 0;
+        }
+        function goToNode(node) {
+            selectNode(node);
+            showInOutline(node);
+            focusNode(node);
         }
 
         function noteSave(id, path, isGone) {
@@ -1154,6 +1209,7 @@
             if (watch.empty && isLeftOut(stamp)) { requestNext(); return; }
             const now = clock();
             if (P.isRunning(playback)) { tick(); if (disposed) return; } // whatever a tick calls can end the view
+            prepare(); // before the scene: it says how far the marks go
             S.set(scene, { isPlaying: P.isRunning(playback), lit: litSteps(), isAlone: isAlone(), hovered: camera.following || isLive() || isAlone() ? hovered : -1 });
             if (!isMeasured && selected >= 0) measure();
             const c = C.update(camera, now), t = c.transform;
@@ -1192,7 +1248,75 @@
                 const at = part ? part.getBoundingClientRect() : null;
                 if (at && at.width > 0 && at.height > 0) covered.push(at.left - own.left, at.top - own.top, at.right - own.left, at.bottom - own.top);
             });
+            // The part of the soft edge that is in the free area: a name has its full light beside it.
+            if (area && area.free > 0) covered.push(0, 0, look.shade.width - look.shade.inside, size.height);
             S.set(scene, { covered: covered });
+        }
+
+        /**
+         * The renderer with the look of now, its canvas where that look has it, and the boxes. `draw` does the rest in the same frame, so the picture and the page change together.
+         * A map that the page has just hidden, which the host hears a moment later, stays as it is: it has no boxes, and the full page ends with it only until it is shown again. Its
+         * new size brings the next frame then.
+         */
+        function prepare() {
+            const isTheatre = isTheatreOn && parts.space !== null, container = !isTheatre ? parts.canvas : isExpanded && pageSpace ? pageSpace : parts.space;
+            const isOther = !rendererError && (!renderer || isTheatreLook !== isTheatre || holder !== container);
+            if (!(isOther || isSpaceOld) || !(stage.clientWidth > 0)) return;
+            if (isOther) {
+                try {
+                    if (!renderer) startRenderer(isTheatre, container);
+                    if (isTheatreLook !== isTheatre) { renderer.setLook(lookOfMap(isTheatre)); isSpaceOld = true; }
+                    if (holder !== container) { renderer.place(container); holder = container; isSpaceOld = true; }
+                } catch (e) { fail(e); }
+            }
+            if (isSpaceOld) measureSpace();
+        }
+
+        /** Reads the boxes: how large the canvas is, and where the free area is in it. */
+        function measureSpace() {
+            let left = 0;
+            if (renderer && isTheatreLook) {
+                if (holder === pageSpace) fitPageSpace();
+                const own = holder.getBoundingClientRect(), free = stage.getBoundingClientRect(), body = stage.parentElement.getBoundingClientRect(), panel = parts.panel ? parts.panel.getBoundingClientRect() : null;
+                if (!(own.width > 0 && own.height > 0)) { space = null; return; } // hidden: once it is back it has a new size
+                const isBeside = panel !== null && panel.width > 0 && panel.height > 0 && panel.right <= free.left, x = free.left - own.left, y = free.top - own.top;
+                // Beside the panel the map goes on below it. Else it is where the stage is seen: the body scrolls when the panel is below the map.
+                const clip = isBeside ? body : { left: Math.max(free.left, body.left), top: Math.max(free.top, body.top), right: Math.min(free.right, body.right), bottom: Math.min(free.bottom, body.bottom) };
+                const from = { left: clip.left - own.left, top: clip.top - own.top };
+                if (isBeside) left = free.left - body.left;
+                // Whole pixels, as the stage has them, or the browser stretches the picture. Up and not down: the holder cuts what is too much, and a gap would show the page behind it.
+                space = { width: Math.ceil(own.width), height: Math.ceil(own.height) };
+                area = {
+                    x: x, y: y, width: size.width, height: size.height, free: isBeside ? x : 0,
+                    clip: { left: from.left, top: from.top, right: Math.max(from.left, clip.right - own.left), bottom: Math.max(from.top, clip.bottom - own.top) }
+                };
+            } else {
+                space = { width: size.width, height: size.height };
+                area = null;
+            }
+            isSpaceOld = false;
+            isMeasured = false;
+            reach = left > 0 ? { left: left } : undefined;
+            S.resize(scene, size.width, size.height, reach);
+        }
+
+        /** All of the page below the top bar and beside the menu of the App. Its real box can still be another one, so that one is read after it. */
+        function fitPageSpace() {
+            const box = main.getBoundingClientRect(), top = article ? article.getBoundingClientRect().top : box.top;
+            Object.assign(pageSpace.style, { left: box.left + 'px', top: top + 'px', width: box.right - box.left + 'px', height: Math.max(0, box.bottom - top) + 'px' });
+        }
+
+        /** The space, the page or what scrolls it changed, and perhaps not the stage. In the usual look the canvas knows the stage only. */
+        function onSpace() {
+            if (!isTheatreOn || !parts.space) return;
+            isSpaceOld = true;
+            wake();
+        }
+
+        function markTheatre(on) {
+            if (isMarked === on) return;
+            isMarked = on;
+            root.toggleAttribute(THEATRE, on);
         }
 
         function draw(t) {
@@ -1200,47 +1324,56 @@
             drawn = t;
             drawnFade = scene.list.fade;
             showMinimap(t);
-            if (rendererError) return;
+            if (rendererError || !renderer || !space) return; // without a size: hidden, and a new size draws
             try {
-                if (!renderer) startRenderer();
-                else if (shownSky !== isSkyOn) { renderer.setLook(lookOfMap()); shownSky = isSkyOn; }
-                if (dpr !== window.devicePixelRatio || !size.isGiven) {
-                    dpr = window.devicePixelRatio;
-                    size.isGiven = true;
-                    renderer.resize(size.width, size.height, dpr);
+                const ratio = window.devicePixelRatio;
+                // It clears the canvas, so only a new size is given, and only here. Under the hand on the splitter the space keeps its size.
+                if (!given || given.width !== space.width || given.height !== space.height || given.ratio !== ratio) {
+                    renderer.resize(space.width, space.height, ratio);
+                    given = { width: space.width, height: space.height, ratio: ratio };
                 }
-                const hasStars = isSkyOn && !watch.isReduced;
+                const hasStars = isTheatreLook && !watch.isReduced;
                 let isDimming = false;
-                if (hasStars) isDimming = Sky.step(sky, t, size.width, size.height, clock(), motion.matches); else Sky.rest(sky);
-                mustDraw = renderer.draw(scene.list, t, hasStars ? sky : null) === true || isDimming;
-            } catch (e) {
-                window.console.error('Branch Activity cannot draw the map.', e);
-                rendererError = e.message || 'Unknown error';
-                stopRenderer();
-                note();
-            }
+                if (hasStars) isDimming = Sky.step(sky, t, size.width, size.height, clock(), motion.matches, space.width, space.height); else Sky.rest(sky);
+                mustDraw = renderer.draw(scene.list, t, hasStars ? sky : null, area) === true || isDimming;
+                markTheatre(isTheatreLook);
+            } catch (e) { fail(e); }
         }
 
-        function startRenderer() {
+        function fail(e) {
+            window.console.error('Branch Activity cannot draw the map.', e);
+            rendererError = e.message || 'Unknown error';
+            stopRenderer();
+            note();
+        }
+
+        function startRenderer(isTheatre, container) {
             const kind = activity.renderer;
             if (!kind || typeof kind.create !== 'function' || typeof kind.theme !== 'function') throw new Error('No renderer is loaded.');
             renderer = kind.create();
-            renderer.init(parts.canvas, lookOfMap(), wake);
-            shownSky = isSkyOn;
+            renderer.init(container, lookOfMap(isTheatre), wake);
+            holder = container;
+            isSpaceOld = true;
         }
 
-        function lookOfMap() {
+        /** From now on this is the look. */
+        function lookOfMap(isTheatre) {
             const style = window.getComputedStyle(root);
-            return activity.renderer.theme(function (name) { return style.getPropertyValue(name).trim(); }, { stars: isSkyOn });
+            look = activity.renderer.theme(function (name) { return style.getPropertyValue(name).trim(); }, { stars: isTheatre });
+            isTheatreLook = isTheatre;
+            return look;
         }
 
         function stopRenderer() {
             const old = renderer;
-            renderer = null;
-            dpr = 0;
+            renderer = holder = given = null;
+            isSpaceOld = true;
+            markTheatre(false); // the page has its usual look without a map
             // One that failed can fail here too, and there is nothing left to do about it.
             if (old) { try { old.dispose(); } catch (e) { window.console.warn('The renderer of Branch Activity did not end cleanly: ' + e.message); } }
+            // Not the page host: the canvas of the next map can be in it.
             parts.canvas.replaceChildren();
+            if (parts.space) parts.space.replaceChildren();
         }
 
         /**
@@ -1355,6 +1488,7 @@
         // What the person does with the map.
 
         function selectNode(node) {
+            endAsked(true); // the person chose something else meanwhile, which is no news for them
             const wasHeld = hold;
             setHold(false);
             if (wasHeld && node >= 0) trail.done = momentKey(); // the outline stays at the choice, and goes on with the next commit
@@ -1379,9 +1513,26 @@
             wake();
         }
 
+        let near = null; // where the camera went last for one node: { key, bounds, view }, view: the goal of that movement
+
+        function rememberNear(node, bounds) { near = { key: keyOfNode(node), bounds: bounds, view: C.snapshot(camera).view }; }
+
+        /** The camera is at this node, or on its way there. Not after the person moved the map, the playback took it elsewhere, or the node has another place. */
+        function isNear(node) {
+            const bounds = C.boundsFor(layout, [node]), now = C.snapshot(camera).view;
+            if (!near || !near.view || !now || !bounds || near.key !== keyOfNode(node)) return false;
+            return ['left', 'top', 'right', 'bottom'].every(function (side) { return Math.abs(bounds[side] - near.bounds[side]) < 1e-6; }) &&
+                Math.abs(now.k / near.view.k - 1) < 0.001 && Math.hypot(now.cx - near.view.cx, now.cy - near.view.cy) * now.k < 1;
+        }
+
+        /** The whole map, with the selection. When the camera follows, it goes on with the next commit or save. */
+        function lookAtWhole() {
+            if (camera.following && camera.world) { C.look(camera, camera.world, clock()); wake(); note(); } else showWhole();
+        }
+
         function focusNode(node) {
             const bounds = C.boundsFor(layout, [node]);
-            if (bounds) C.focus(camera, bounds, clock());
+            if (bounds) { C.focus(camera, bounds, clock()); rememberNear(node, bounds); }
             save();
             note();
             wake();
@@ -1676,15 +1827,30 @@
         /** The review of what is not committed. The map stays live behind it. */
         function openUncommitted(review) {
             saveNow();
-            call('OnReview', { generation: null, stepIndex: null, repositoryId: review.repositoryId, sha: '', path: review.path, comparison: 'commit', isUncommitted: true });
+            call('OnReview', { generation: null, stepIndex: null, repositoryId: review.repositoryId, sha: '', path: review.path, comparison: 'commit', isUncommitted: true, closed: null });
+        }
+
+        /**
+         * The folders and repositories that are closed in the outline, for the tree of the review. Null while the person does not see that tree: then the review has
+         * its own. What a search opens and closes is no choice for the whole tree, and is left out. A movement of the playback can be to another tree, so this is asked before it.
+         */
+        function closedInOutline() {
+            const list = scene ? listOfOutline() : null, one = scene ? ofCommit() : null, closed = [];
+            if (!list || listsCommits(list)) return null;
+            for (let node = 0; node < model.nodeCount; node++) {
+                if (model.isFile[node] || !isInOutline(node)) continue;
+                const at = placeOf(node);
+                if (!isOpenInTree(one, keyOf(at.repositoryId, at.path))) closed.push(at);
+            }
+            return closed;
         }
 
         /** Asks the page to open the review of a step. The playback waits there, and what the branch did up to there is known only then. */
         function openReview(review) {
-            const s = review.step;
+            const s = review.step, closed = closedInOutline();
             command(function () { if (!review.isElsewhere && s + 1 !== playback.position) P.seek(playback, s + 1); P.pause(playback); });
             saveNow();
-            call('OnReview', { generation: model.generation, stepIndex: s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: model.stepSha[s], path: review.path, comparison: review.isElsewhere ? 'branch' : comparisonAt(s, review.node), isUncommitted: false });
+            call('OnReview', { generation: model.generation, stepIndex: s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: model.stepSha[s], path: review.path, comparison: review.isElsewhere ? 'branch' : comparisonAt(s, review.node), isUncommitted: false, closed: closed });
         }
 
         function click(p, hit, isMouse) {
@@ -1734,10 +1900,33 @@
         function onPressEnd(e) {
             if (e.type === 'pointermove' && (e.pointerType === 'touch' || e.buttons !== 0)) return;
             tools.release('press', e.pointerId);
+            bars.release('drag', e.pointerId);
             if (e.type !== 'pointermove') tools.release('touch', e.pointerId);
         }
         /** The browser does not say any more how a press, a touch or a drag ends. */
-        function onBlur() { tools.release('press'); tools.release('touch'); preview.release('pan'); endPreviewDrag(); }
+        function onBlur() { tools.release('press'); tools.release('touch'); preview.release('pan'); endPreviewDrag(); bars.release('drag'); }
+
+        // When the panel is in use. Nothing here asks for a frame.
+
+        function onPanelHand() { handedAt = clock(); }
+        function onPanelTouch() { bars.reveal(); }
+        /**
+         * One of the lists in the panel scrolled. Only the person counts: shortly after an input in the panel, or after a scroll that counted. What revealFollowed scrolls does not,
+         * also not when the person did something just before.
+         */
+        function onPanelScroll(e) {
+            if (e.target === ownScroll || clock() - handedAt > USED_MS) return;
+            handedAt = clock();
+            bars.reveal();
+        }
+        function onPanelScrollEnd(e) { if (e.target === ownScroll) ownScroll = null; }
+        /** The host scrolls this list itself now, if it can move so far: without a movement the browser says no end. */
+        function noteScroll(list, way) {
+            const to = Math.max(0, Math.min(list.scrollHeight - list.clientHeight, list.scrollTop + way));
+            if (!(Math.abs(to - list.scrollTop) >= 1)) return;
+            ownScroll = list;
+            handedAt = -Infinity;
+        }
 
         /** Only a focus that the browser shows counts: a press leaves one too. */
         function syncFocus() {
@@ -1872,7 +2061,7 @@
             const item = query.items[index];
             if (!item) return;
             query.index = index;
-            if (item.node >= 0) { selectNode(item.node); showInOutline(item.node); focusNode(item.node); return; }
+            if (item.node >= 0) { goToNode(item.node); return; }
             travel(function () { P.seek(playback, item.step + 1); });
             const list = listOfOutline();
             if (!list || !listsCommits(list)) return;
@@ -1937,53 +2126,21 @@
             if (outline.key === key) return outline.rows;
             const rows = [];
             // place, of: which one it is among the rows of the same folder, for a screen reader.
-            function add(first, depth, place, of) {
-                const node = endOfChain(first), row = { node: node, first: first, depth: depth, place: place, of: of };
-                rows.push(row);
+            function add(node, depth, place, of) {
+                rows.push({ node: node, depth: depth, place: place, of: of });
                 // Its path costs more than all the rest.
                 if (model.isFile[node] || isSurelyClosed(node)) return;
                 const key = keyOfNode(node), inside = [];
-                if (!isOpenRow(row, key)) return;
+                if (!isListed(node, key)) return;
                 for (let id = model.firstChild[node]; id >= 0; id = model.nextSibling[id]) if (isListedIn(id, node, key)) inside.push(id);
                 inside.sort(function (a, b) { return M.compareSiblings(model, a, b); }).forEach(function (id, i) { add(id, depth + 1, i + 1, inside.length); });
             }
             const found = matching(), one = ofCommit(), repositories = [];
-            for (let r = 0; r < model.repoCount; r++) if ((!found || found.nodes.has(r)) && (!one || one.above.has(r))) repositories.push(r);
+            // As in the other trees, a repository without changes has no row. One whose history is not here says so in its row. A search finds the files of later commits too, as on the map.
+            for (let r = 0; r < model.repoCount; r++) if (found ? found.nodes.has(r) && (!one || one.above.has(r)) : one ? one.above.has(r) : isTouched(r) || model.manifest.repositories[r].state !== 'Ready') repositories.push(r);
             repositories.forEach(function (r, i) { add(r, 0, i + 1, repositories.length); });
             outline.key = key;
             return outline.rows = rows;
-        }
-
-        /**
-         * Folders that would show nothing but one other folder are one row, { node, first }: node is the deepest, which the row opens and selects, and first the
-         * highest. A repository always has its own row. When another file or folder comes on the way, the row divides there; see toggleOutline for what is open then.
-         */
-        function endOfChain(node) {
-            if (node < model.repoCount || model.isFile[node]) return node;
-            for (let only = node; only >= 0;) {
-                node = only;
-                only = -1;
-                const key = keyOfNode(node);
-                for (let id = model.firstChild[node]; id >= 0; id = model.nextSibling[id]) {
-                    if (!canList(id, node, key)) continue;
-                    if (only >= 0 || model.isFile[id]) return node;
-                    only = id;
-                }
-            }
-            return node;
-        }
-        /** The keys of all folders that are one row with this one, when it is the deepest of them; else its own. */
-        function keysOfRow(node) {
-            const row = rowOf(node);
-            return row ? chainOf(row).map(keyOfNode) : [keyOfNode(node)];
-        }
-        /** The row whose deepest folder this is. */
-        function rowOf(node) { return outlineNodes().find(function (one) { return one.node === node; }); }
-        /** The folders of a row, the deepest first. */
-        function chainOf(row) {
-            const chain = [row.node];
-            while (chain[chain.length - 1] !== row.first) chain.push(model.parent[chain[chain.length - 1]]);
-            return chain;
         }
 
         function isTouched(node) { return model.net[node] !== 0 || M.touchedIn(model, node) > 0; }
@@ -2044,13 +2201,14 @@
         function isListed(node, key) {
             const found = matching();
             if (found) return !query.shut.has(key) && (query.open.has(key) || found.above.has(node));
-            if (ofCommit()) return !outline.shut.has(key);
-            return outline.open.has(key) || trail.auto.has(key);
+            return isOpenInTree(ofCommit(), key);
         }
-
-        /** One folder of the row that the person closed keeps it closed, also when the ones below that were left open. */
-        function isOpenRow(row, key) {
-            return isListed(row.node, key) && (row.node === row.first || chainOf(row).every(function (node) { return isListed(node, keyOfNode(node)); }));
+        /** The same without a search. `one`: the answer of ofCommit. */
+        function isOpenInTree(one, key) { return one ? !outline.shut.has(key) : outline.open.has(key) || trail.auto.has(key); }
+        /** The person opens or closes a folder there. */
+        function setOpenInTree(one, key, isOpen) {
+            if (one) { if (isOpen) outline.shut.delete(key); else outline.shut.add(key); return; }
+            if (isOpen) { outline.open.add(key); trail.shut.delete(key); } else { outline.open.delete(key); trail.auto.delete(key); trail.shut.add(key); }
         }
 
         /** The node has a row below an open folder: while something is searched only when it leads to a match, or the person opened a folder that was found itself. */
@@ -2175,7 +2333,7 @@
          */
         function openWay(list, nodes) {
             if (matching() || ofCommit()) {
-                const rows = new Map(outlineNodes().flatMap(function (row, i) { return chainOf(row).map(function (node) { return [node, i]; }); })), there = nodes.find(function (node) { return rows.has(node); });
+                const rows = new Map(outlineNodes().map(function (row, i) { return [row.node, i]; })), there = nodes.find(function (node) { return rows.has(node); });
                 return there === undefined ? -1 : rows.get(there);
             }
             const target = trail.number + 1, seen = new Set(), counted = new Set();
@@ -2193,7 +2351,7 @@
                 }
                 let rows = 0;
                 way.forEach(function (folder) {
-                    if (counted.has(folder.id) || folder.id >= model.repoCount && endOfChain(folder.id) !== folder.id) return; // one row with the next one
+                    if (counted.has(folder.id)) return;
                     for (let id = model.firstChild[folder.id]; id >= 0; id = model.nextSibling[id]) if (isInOutline(id)) rows++;
                 });
                 if (counted.size > 0 && rows > room) break;
@@ -2204,7 +2362,7 @@
             outline.version++;
             // The rows go down the tree, so the last one on the way is the nearest.
             const way = new Set(wayTo(nodes[0]).concat(nodes[0]));
-            return outlineNodes().reduce(function (found, row, i) { return chainOf(row).some(function (node) { return way.has(node); }) ? i : found; }, -1);
+            return outlineNodes().reduce(function (found, row, i) { return way.has(row.node) ? i : found; }, -1);
         }
 
         /** A hand is in the list: it scrolls, presses, or moves over it. A list that moves below a pointer at rest is not that, and neither is its own scrolling. */
@@ -2229,12 +2387,12 @@
         function canList(node, folder, key) { const found = matching(); return isListedIn(node, folder, key) || (!!found && (found.own.has(folder) || !found.nodes.has(folder)) && isInOutline(node)); }
 
         function outlineRow(row) {
-            const node = row.node, at = placeOf(node), key = keyOf(at.repositoryId, at.path), kind = kindOf(node), chain = chainOf(row), isOpen = isOpenRow(row, key), one = ofCommit(), open = one ? null : uncommittedAt(node);
+            const node = row.node, at = placeOf(node), key = keyOf(at.repositoryId, at.path), kind = kindOf(node), isOpen = isListed(node, key), one = ofCommit(), open = one ? null : uncommittedAt(node);
             let hasRows = false;
             for (let id = model.firstChild[node]; id >= 0 && !hasRows; id = model.nextSibling[id]) hasRows = canList(id, node, key);
             return {
-                repositoryId: at.repositoryId, path: at.path, name: chain.map(function (id) { return clean(model.name[id]); }).reverse().join('/'), kind: kind, depth: row.depth, place: row.place, siblings: row.of, net: model.net[node], sign: model.sign[node],
-                change: one && one.nodes.has(node) ? one.nodes.get(node) : null, touchedCount: one ? one.above.get(node) || 0 : M.touchedIn(model, node), canExpand: hasRows, isExpanded: isOpen, isSelected: chain.indexOf(selected) >= 0, isCurrent: !one && isShownNow(node, isOpen),
+                repositoryId: at.repositoryId, path: at.path, name: clean(model.name[node]), kind: kind, depth: row.depth, place: row.place, siblings: row.of, net: model.net[node], sign: model.sign[node],
+                change: one && one.nodes.has(node) ? one.nodes.get(node) : null, touchedCount: one ? one.above.get(node) || 0 : M.touchedIn(model, node), canExpand: hasRows, isExpanded: isOpen, isSelected: node === selected, isCurrent: !one && isShownNow(node, isOpen),
                 state: kind === 'Repository' ? model.manifest.repositories[node].state : null, isUnknown: open !== null && open.count === 0
             };
         }
@@ -2281,6 +2439,8 @@
                 return;
             }
             away++;
+            // The look stays: nothing of a hidden map is painted, and the page shows it again before the host hears of it.
+            if (!shown) ownScroll = null; // a list that is not in the page any more says no end of its scroll
             dropSaves();
             timeline.cancel(); // nobody hears any more how a drag ends
             endGesture(false);
@@ -2296,14 +2456,17 @@
             hear(); // no frame does it now, and the end of a drag is a part of it
         }
 
-        function onSize() {
+        /** `changes`: what the browser says has another size. Without it, it is the stage. */
+        function onSize(changes) {
+            if (changes && !changes.some(function (one) { return one.target === stage; })) { onSpace(); return; } // the camera does not know it
             const width = stage.clientWidth, height = stage.clientHeight;
             if (!(width > 0 && height > 0)) return; // hidden
-            size = { width: width, height: height, isGiven: false };
+            size = { width: width, height: height };
+            isSpaceOld = true;
             // The minimap lies over the right side; a narrow map has no room to leave it free.
             isMeasured = false;
             C.resize(camera, width, height, { right: width > 900 ? 190 : 0 }, clock());
-            if (scene) S.resize(scene, width, height);
+            if (scene) S.resize(scene, width, height, reach);
             wake();
         }
 
@@ -2314,7 +2477,7 @@
             load: function () { load(); },
             tryAgain: function () { if (rendererError) { rendererError = null; wake(); } if (phase === 'failed') setPhase('loading'); loadError = null; note(); load(); },
             /** False while something else is shown in place of the map. Nothing is loaded or drawn then. */
-            setShown: function (on) { if (shown === on) return; shown = on; onVisibility(); if (on) onSize(); },
+            setShown: function (on) { if (shown === on) return; shown = on; if (!on) endAsked(false); onVisibility(); if (on) onSize(); },
             dismissNotice: function () { notice = null; note(); },
 
             play: function () { travel(function () { P.play(playback); }); if (!sound.isReplay) hearStory(); },
@@ -2330,10 +2493,10 @@
                 if (on) hearStory();
                 note(); // `changed` does not say that it waits for the browser
             },
-            /** The stars. Also a choice of the browser. After a failure of the map it is only the choice: "Try again" draws. */
-            setSky: function (on) {
-                unkeptSky = State.keepSky(storage, on) ? null : on;
-                isSkyOn = on;
+            /** The theatre mode. Also a choice of the browser. After a failure of the map it is only the choice: "Try again" draws. */
+            setTheatre: function (on) {
+                unkeptTheatre = State.keepTheatre(storage, on) ? null : on;
+                isTheatreOn = on;
                 Sky.rest(sky);
                 note();
                 wake();
@@ -2367,17 +2530,31 @@
             setInspectorOpen: function (on) { state = State.capture(state, { inspectorOpen: on }); note(); save(); },
             setAllDependencies: function (on) { state = State.capture(state, { showAllEdges: on }); if (scene) S.set(scene, { showAllDependencies: on }); note(); save(); wake(); },
 
-            select: function (repositoryId, path) { const node = scene ? nodeAt(repositoryId, path) : -1; if (node >= 0) { selectNode(node); showInOutline(node); focusNode(node); } },
+            select: function (repositoryId, path) { const node = scene ? nodeAt(repositoryId, path) : -1; if (node >= 0) goToNode(node); },
+            /** A file of another view of the page. An uncommitted one is shown at the newest moment, and no story plays on. False, or a promise of it, when it has no place on the map. */
+            showFile: function (repositoryId, path, isUncommitted, isAsked) {
+                endAsked(false);
+                if (!scene) return false;
+                // The page was left with the file that is selected here: the map stays where it was.
+                if (!isAsked && selectedAt && selectedAt.repositoryId === repositoryId && selectedAt.path === path) { showInOutline(selected); return true; }
+                if (!isUncommitted) return showFile(repositoryId, path);
+                command(function () { P.goLive(playback); if (playback.position < model.stepCount) P.goLive(playback); }); // the second time it plays nothing on the way
+                if (nodeAt(repositoryId, path) >= 0 || !isListOnItsWay(repositoryId)) return showFile(repositoryId, path);
+                return new Promise(function (resolve) { asked = { id: repositoryId, path: path, answer: resolve }; });
+            },
             /** The next file (1) or the one before (-1): through the files of a commit, then through the commit beside it, and after the last one through what is not committed. */
             stepFile: function (way) { stepFile(way); },
             /** A row of the outline or of the working changes: as select, but the camera goes on following when it does. False when it has no place on the map; then nothing is selected there. */
             visit: function (repositoryId, path) {
                 const node = scene ? nodeAt(repositoryId, path) : -1;
                 if (node < 0) { if (scene) choose(-1); return false; }
+                // The second click on the same row shows where it is in the whole map, and the next one goes there again.
+                const isBack = node === selected && isNear(node);
                 choose(node);
+                if (isBack) { lookAtWhole(); return true; }
                 if (!camera.following) { focusNode(node); return true; }
                 const bounds = C.boundsFor(layout, [node]);
-                if (bounds) C.look(camera, bounds, clock());
+                if (bounds) { C.look(camera, bounds, clock()); rememberNear(node, bounds); }
                 return true;
             },
             /** Selects a file by its path below the folder of the context. False when no commit here has it. */
@@ -2385,9 +2562,7 @@
                 const r = scene ? model.manifest.repositories.findIndex(function (info) { return path.toLowerCase().startsWith(info.name.toLowerCase() + '/'); }) : -1;
                 const node = r < 0 ? -1 : nodeAt(model.manifest.repositories[r].id, path.slice(model.name[r].length + 1));
                 if (node < 0) return false;
-                selectNode(node);
-                showInOutline(node);
-                focusNode(node);
+                goToNode(node);
                 return true;
             },
             clearSelection: function () { if (scene) selectNode(-1); },
@@ -2415,30 +2590,45 @@
                 if (!list) return;
                 const at = row.getBoundingClientRect(), top = at.top - list.getBoundingClientRect().top;
                 if (top >= at.height && top + 2 * at.height <= list.clientHeight) return;
-                list.scrollBy({ top: Math.round(top - list.clientHeight / 3), behavior: motion.matches ? 'auto' : 'smooth' });
+                const way = Math.round(top - list.clientHeight / 3);
+                noteScroll(list, way);
+                list.scrollBy({ top: way, behavior: motion.matches ? 'auto' : 'smooth' });
             },
             /** The outline is in the page with its rows, or lists something else now. */
             outlineShown: function () { beginTrail(); if (scene && !camera.following) showInOutline(selected); note(); },
             outline: function (offset, count) { return scene ? part(outlineNodes(), offset, count, outlineRow) : nothing(); },
+            /** What is open and closed in the tree of the review that the person leaves, for the tree that the outline shows: [{ repositoryId, path, isClosed }]. */
+            setOutlineFolders: function (folders) {
+                if (!scene) return;
+                const one = ofCommit();
+                folders.forEach(function (f) { setOpenInTree(one, keyOf(f.repositoryId, f.path), !f.isClosed); });
+                trail.done = momentKey(); // following does not open the folders of this moment again
+                outline.version++;
+                save();
+                note();
+            },
+            /** The icon of a file in the outline: its review, as a double click on the map. Without one of its own it is that of the commit, as with the button. */
+            reviewFile: function (repositoryId, path) {
+                const node = scene ? nodeAt(repositoryId, path) : -1;
+                if (node < 0) return;
+                choose(node);
+                api.review(null, null);
+            },
+            /** The button of the page that leads to Changes. False when there is no map yet: then the page goes there itself. */
+            leaveToChanges: function () { if (!scene) return false; openChanges(); return true; },
             toggleOutline: function (repositoryId, path) {
                 const key = keyOf(repositoryId, path), node = scene ? nodeAt(repositoryId, path) : -1;
                 if (node < 0) return;
-                // All folders of the row are opened: when it divides later, what is in it is still there.
-                const keys = keysOfRow(node), row = rowOf(node), isOpen = row ? isOpenRow(row, key) : isListed(node, key);
-                if (matching()) {
-                    if (isOpen) { query.open.delete(key); query.shut.add(key); } else keys.forEach(function (one) { query.open.add(one); query.shut.delete(one); });
-                    outline.version++;
-                    note();
-                    return;
-                }
-                if (ofCommit()) {
-                    if (isOpen) outline.shut.add(key); else keys.forEach(function (one) { outline.shut.delete(one); });
-                    outline.version++;
+                const isOpen = isListed(node, key), found = matching();
+                if (found) {
+                    if (isOpen) { query.open.delete(key); query.shut.add(key); } else { query.open.add(key); query.shut.delete(key); }
+                } else {
+                    setOpenInTree(ofCommit(), key, !isOpen);
                     save();
-                    note();
-                    return;
                 }
-                if (isOpen) { outline.open.delete(key); trail.auto.delete(key); trail.shut.add(key); } else keys.forEach(function (one) { outline.open.add(one); trail.shut.delete(one); }); outline.version++; save(); note(); },
+                outline.version++;
+                note();
+            },
             /** The tab of the panel, and what the outline lists. The page has it already; it is kept for the next visit. */
             keepPanel: function (showsOutline, listsCommits) { state = Object.assign({}, state, { showsOutline: showsOutline, listsCommits: listsCommits }); save(); },
             commits: function (offset, count) { return scene ? part(outlineSteps(), offset, count, commitRow) : nothing(); },
@@ -2482,7 +2672,7 @@
                 pending.clear();
                 counts.forEach(function (c) { if (c.count !== null && c.count !== undefined) pending.set(c.repositoryId, c.count); });
                 uncommitted = State.pendingStatus(uncommitted, counts);
-                if (scene) { findUncommitted(); askLists(); note(); wake(); }
+                if (scene) { findUncommitted(); askLists(); answerAsked(); note(); wake(); }
             },
             /** The uncommitted files of a repository, or of all with 0, in a folder when one is given; and whether that is known now for the repository: Known, TooMany, NoCheckout or Unknown. */
             uncommitted: function (repositoryId, offset, count, folder) {
@@ -2496,10 +2686,11 @@
                 if (review) { if (review.isUncommitted) openUncommitted(review); else openReview(review); return; }
                 const s = !scene ? -1 : sha ? stepOf(repositoryId, sha) : (hold ? positionOfWalk() : playback.position) - 1;
                 if (s < 0 && !(scene && sha && model.repoOfId.has(repositoryId))) return;
+                const closed = closedInOutline();
                 command(function () { if (s >= 0 && s + 1 !== playback.position) P.seek(playback, s + 1); P.pause(playback); });
                 saveNow();
                 const id = s < 0 ? repositoryId : model.manifest.repositories[model.stepRepo[s]].id, isFile = !!sha && selected >= 0 && kindOf(selected) === 'File' && selectedAt.repositoryId === id;
-                call('OnReview', { generation: s < 0 ? null : model.generation, stepIndex: s < 0 ? null : s, repositoryId: id, sha: s < 0 ? sha : model.stepSha[s], path: isFile ? selectedAt.path : null, comparison: comparisonAt(s, isFile && s >= 0 ? selected : -1), isUncommitted: false });
+                call('OnReview', { generation: s < 0 ? null : model.generation, stepIndex: s < 0 ? null : s, repositoryId: id, sha: s < 0 ? sha : model.stepSha[s], path: isFile ? selectedAt.path : null, comparison: comparisonAt(s, isFile && s >= 0 ? selected : -1), isUncommitted: false, closed: closed });
             },
 
             dispose: function () {
@@ -2508,6 +2699,7 @@
                 endGesture(false);
                 saveNow();
                 disposed = true;
+                endAsked(false);
                 if (loading) loading.controller.abort();
                 loading = null;
                 requests.forEach(function (r) { r.controller.abort(); });
@@ -2544,6 +2736,16 @@
         listen(stage, 'pointerleave', onCursorGone);
         ['pointermove', 'pointerup', 'pointercancel'].forEach(function (type) { listen(page, type, onPressEnd, first); });
         listen(window, 'blur', onBlur);
+        if (parts.handle) listen(parts.handle, 'pointerdown', function (e) { bars.hold('drag', e.pointerId); }, first); // until onPressEnd or onBlur: the script of the splitter has the drag itself
+        if (parts.panel) {
+            ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach(function (type) { listen(parts.panel, type, onPanelHand, first); });
+            ['touchstart', 'touchmove'].forEach(function (type) { listen(parts.panel, type, onPanelTouch, first); });
+            // Only with capture: a scroll and its end do not go up from the list that scrolls.
+            listen(parts.panel, 'scroll', onPanelScroll, first);
+            listen(parts.panel, 'scrollend', onPanelScrollEnd, first);
+        }
+        // Their own scroll and not that of something in them: a list of the panel moves nothing of the map.
+        if (parts.space) [stage.parentElement, main].forEach(function (part) { if (part) listen(part, 'scroll', onSpace, { passive: true }); });
         ['focusin', 'focusout'].forEach(function (type) { listen(stage, type, syncFocus); });
         listen(stage, 'pointerdown', onPointerDown);
         listen(stage, 'pointermove', onPointerMove);
@@ -2577,8 +2779,15 @@
             if (now !== inSight) { inSight = now; onVisibility(); }
         });
         sizes.observe(stage);
+        if (parts.space) [parts.space, main].forEach(function (part) { if (part) sizes.observe(part); });
+        // The full page can come and go without another size of anything here.
+        const looks = new MutationObserver(function () {
+            const now = root.classList.contains(EXPANDED);
+            if (now !== isExpanded) { isExpanded = now; onSpace(); }
+        });
+        looks.observe(root, { attributes: true, attributeFilter: ['class'] });
         sights.observe(root); // and not only the map: in a low window it can be scrolled away while the timeline is used
-        removals.push(function () { sizes.disconnect(); sights.disconnect(); });
+        removals.push(function () { sizes.disconnect(); sights.disconnect(); looks.disconnect(); });
         onSize();
         Sound.setVisible(sound, isVisible());
         // After a change of the page this is a new map in the same document. What the person pressed there before still counts for the browser, and in Live perhaps nobody presses anything more.

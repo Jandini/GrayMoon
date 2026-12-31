@@ -692,7 +692,7 @@ All three exist only in .NET Dependency Workspaces.
 
 Physical `.csproj` projects discovered from the checkout.
 
-A project is classified as Executable (`Exe`/`WinExe`), Test (test SDK references), Service (`Microsoft.NET.Sdk.Web`), then Package or Library. It is a Package when its effective `IsPackable` is true, or when `IsPackable` is unset and it has a non-empty `PackageId`; `IsPackable=false` makes it a Library even with a `PackageId`. The values are read from the project and its nearest `Directory.Build.props`/`.targets` without MSBuild evaluation (details in 03).
+A project is classified as Test (a test package reference, also when it is a program), Executable (`Exe`/`WinExe`), Service (`Microsoft.NET.Sdk.Web`), then Package or Library. It is a Package when its effective `IsPackable` is true, or when `IsPackable` is unset and it has a non-empty `PackageId`; `IsPackable=false` makes it a Library even with a `PackageId`. The values are read from the project and its nearest `Directory.Build.props`/`.targets` without MSBuild evaluation (details in 03).
 
 ### Packages
 
@@ -810,7 +810,7 @@ Activity map of commits and uncommitted files
 read-only review of a commit
 ```
 
-The page opens on the **Activity map**: the commits of the checked-out branches of the shown context, played as changes to repositories, folders and files, with the files that are not committed yet marked on it. The user can follow agents at work, walk from file to file, search, and review a commit or an uncommitted file without changing anything. The Activity button switches to Working Changes, where staging and committing happen. See `09-branch-activity.md`.
+The page opens on the **Activity map**: the commits of the checked-out branches of the shown context, played as changes to repositories, folders and files, with the files that are not committed yet marked on it. The user can follow agents at work, walk from file to file, search, and review a commit or an uncommitted file without changing anything. The Activity button switches to Working Changes, where staging and committing happen. A switch between these views and a review takes the open folders and the selected file of the tree along. See `09-branch-activity.md`.
 
 There is one Commit button. It reads "Commit Staged" when any repository has staged content (commits only what is staged) and "Commit All" otherwise (stages everything, then commits) (`WorkspaceCommitModeHelper.ResolveOfferedMode`). Commit Staged is yellow with black text, Commit All is blue. The mode is captured when the button is rendered, never re-inferred at click time. The button is joined to an AI provider segment and a chevron menu; the menu's "On Commit" header holds "Generate commit message" (starts ticked, until you change it) and "Push committed" (starts unticked). Both are remembered per Workspace across a reload, F5 or Ctrl+F5, until GrayMoon restarts. Ctrl/Cmd+Enter triggers only the Commit button.
 

@@ -201,6 +201,7 @@ public sealed partial class WorkspaceGitChanges
 
         _modeContext = context;
         _outlineRow = null;
+        _fileToShow = null;
         _isRestoreOwed = false;
         _mode = _mode.SwitchContext();
         CloseQuestions();
@@ -347,14 +348,23 @@ public sealed partial class WorkspaceGitChanges
 
     // ---- the view
 
-    private void SetMode(ChangesPageMode next)
+    /// <param name="asked">The file whose icon leads to the map.</param>
+    private void SetMode(ChangesPageMode next, GitChangesTreeRow? asked = null)
     {
         var before = _mode.View;
         _hasViewChanged |= IsViewKnown && next.View != before;
-        ChangeMode(next);
         if (next.View == before)
+        {
+            ChangeMode(next);
             return;
+        }
 
+        // Asked before anything of the view that is left is gone.
+        var fileToShow = next.View == ChangesPageView.Activity ? FileForTheMap(asked) : null;
+        if (before == ChangesPageView.Historical)
+            TakeFoldersOfReview();
+        ChangeMode(next);
+        _fileToShow = fileToShow;
         _momentOpening = null;
         CloseQuestions();
         if (before == ChangesPageView.Historical)
@@ -365,6 +375,8 @@ public sealed partial class WorkspaceGitChanges
     private void ChangeMode(ChangesPageMode next)
     {
         var filter = TreeFilter;
+        if (next.View != ChangesPageView.Activity)
+            _fileToShow = null;
         _mode = next;
         if (TreeFilter != filter)
             ApplyTreeFilter();
@@ -478,10 +490,10 @@ public sealed partial class WorkspaceGitChanges
         }
     }
 
-    private Task ToggleModeAsync()
+    private Task ToggleModeAsync(GitChangesTreeRow? asked = null)
     {
         _isIntentKnown = true;
-        SetMode(_mode.Toggle());
+        SetMode(_mode.Toggle(), asked);
         return RememberIntentAsync();
     }
 
@@ -577,8 +589,8 @@ public sealed partial class WorkspaceGitChanges
             _moment = moment;
             _momentFile = review.Path is { } path ? new HistoricalFileKey(review.RepositoryId, path) : null;
             _momentFileSha = null;
-            _momentClosed = null;
-            Remember(v => v with { Review = new(moment, _comparison, _momentFile?.RepositoryId, _momentFile?.Path) });
+            _momentClosed = (review.IsUncommitted ? ClosedInList(review.RepositoryId) : review.Closed)?.Select(f => NodeKeyOf(f.RepositoryId, isStagedSection: false, f.Path)).ToList();
+            Remember(v => v with { Review = new(moment, _comparison, _momentFile?.RepositoryId, _momentFile?.Path) { ClosedFolders = _momentClosed, HasFoldersOfMap = review.Closed is not null } });
         }
         catch (Exception ex)
         {
@@ -715,11 +727,27 @@ public sealed partial class WorkspaceGitChanges
 
     private Task BackToActivityAsync() => LeaveMomentAsync(_mode.BackToActivity());
 
-    private Task ShowWorkingChangesAsync() => LeaveMomentAsync(_mode.ToWorkingChanges());
-
-    private Task LeaveMomentAsync(ChangesPageMode next)
+    /// <summary>The Activity button in a review. An uncommitted file is in the list too and is open there; for a commit the list is as the person left it.</summary>
+    private Task ShowWorkingChangesAsync()
     {
-        SetMode(next);
+        var file = _moment is { IsUncommitted: true } && !_mode.IsContextRemoved && FileOfReview is { } reviewed ? WorkingFileOf(reviewed.RepositoryId, reviewed.Path) : null;
+        return file is null ? Leave() : OpenChangesAsync(file, Leave);
+
+        Task Leave() => LeaveMomentAsync(_mode.ToWorkingChanges());
+    }
+
+    /// <summary>The component of the shown moment. The reference can still be that of the review before.</summary>
+    private HistoricalChangesView? ShownReview => _historicalView is { } view && _moment is not null && ReferenceEquals(view.Moment, _moment) ? view : null;
+
+    /// <summary>The selected file of the review, or the one that it opens with while its files are read.</summary>
+    private HistoricalFileKey? FileOfReview => ShownReview?.SelectedFile
+        ?? (RememberedReview is { FileRepositoryId: { } repositoryId, FilePath: { } path } ? new HistoricalFileKey(repositoryId, path) : null);
+
+    private WorkspaceGitChangesSelectionMemory.Review? RememberedReview => _modeContext is { } context ? SelectionMemory.Of(context.WorkspaceId, context.ContextId).Review : null;
+
+    private Task LeaveMomentAsync(ChangesPageMode next, GitChangesTreeRow? asked = null)
+    {
+        SetMode(next, asked);
         _leavingContext = null;
         var remembering = RememberIntentAsync();
         LeaveRemovedContext();

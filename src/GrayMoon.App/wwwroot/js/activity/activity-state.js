@@ -40,7 +40,8 @@
     const activity = window.grayMoonActivity = window.grayMoonActivity || {};
 
     const VERSION = 1, LAYOUT_VERSION = 1;
-    const PREFIX = 'graymoon.activity.v1.', INDEX = PREFIX + 'index', SOUND = PREFIX + 'sound', SOUND_THEME = PREFIX + 'soundTheme', SKY = PREFIX + 'sky', OWN_KEY = /^graymoon\.activity\.v1\.(\d{1,15}\.\d{1,15})$/;
+    const PREFIX = 'graymoon.activity.v1.', INDEX = PREFIX + 'index', SOUND = PREFIX + 'sound', SOUND_THEME = PREFIX + 'soundTheme', OWN_KEY = /^graymoon\.activity\.v1\.(\d{1,15}\.\d{1,15})$/;
+    const THEATRE = PREFIX + 'sky'; // the old name on purpose: theatre mode took the place of the stars and their choice. Another key would lose it, or need a second path for the old one forever
     const MOST_CHARACTERS = 256 * 1024, MOST_CONTEXTS = 30;
     const MOST = { outlineOpen: 2000, outlineShut: 2000, pins: 2000, places: 2000, lastSeen: 2000 };
     const MOST_PATH = 4096, MOST_SHA = 64, MOST_EARLIER = 200, MOST_KEPT = 400, FARTHEST = 1e9, FARTHEST_ON_MAP = 1e6; // the last four as in the modules that use them
@@ -409,16 +410,16 @@
         try { (typeof source === 'function' ? source() : source).setItem(SOUND_THEME, name); return true; } catch (e) { return false; }
     }
 
-    // Whether there are stars behind the map: also one choice for the browser.
+    // Whether the map has the look of theatre mode: also one choice for the browser.
 
-    /** True until somebody switched them off, and where it cannot be read. */
-    function hasSky(source) {
-        try { return (typeof source === 'function' ? source() : source).getItem(SKY) !== '0'; } catch (e) { return true; }
+    /** True until somebody switched it off, and where it cannot be read. */
+    function hasTheatre(source) {
+        try { return (typeof source === 'function' ? source() : source).getItem(THEATRE) !== '0'; } catch (e) { return true; }
     }
 
     /** Returns false when the next visit will not know it. */
-    function keepSky(source, isOn) {
-        try { (typeof source === 'function' ? source() : source).setItem(SKY, isOn ? '1' : '0'); return true; } catch (e) { return false; }
+    function keepTheatre(source, isOn) {
+        try { (typeof source === 'function' ? source() : source).setItem(THEATRE, isOn ? '1' : '0'); return true; } catch (e) { return false; }
     }
 
     // Between the state and the data.
@@ -671,7 +672,7 @@
 
     activity.state = {
         noPending: noPending, pendingStatus: pendingStatus, wantedPending: wantedPending, askPending: askPending, pendingFailed: pendingFailed, takePending: takePending, pendingMissed: pendingMissed, changedFiles: changedFiles, goneFiles: goneFiles, pendingState: pendingState,
-        empty: empty, open: open, save: save, hasSound: hasSound, keepSound: keepSound, soundThemeOf: soundThemeOf, keepSoundTheme: keepSoundTheme, hasSky: hasSky, keepSky: keepSky, begin: begin, unseenSteps: unseenSteps, capture: capture, resetLayout: resetLayout,
+        empty: empty, open: open, save: save, hasSound: hasSound, keepSound: keepSound, soundThemeOf: soundThemeOf, keepSoundTheme: keepSoundTheme, hasTheatre: hasTheatre, keepTheatre: keepTheatre, begin: begin, unseenSteps: unseenSteps, capture: capture, resetLayout: resetLayout,
         encode: encode, decode: decode, START: START, PREFIX: PREFIX, INDEX: INDEX, MOST: MOST, MOST_CHARACTERS: MOST_CHARACTERS, MOST_CONTEXTS: MOST_CONTEXTS
     };
 })();

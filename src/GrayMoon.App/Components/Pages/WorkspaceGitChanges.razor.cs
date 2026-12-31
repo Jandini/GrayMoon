@@ -590,6 +590,10 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
                 return false;
             }
 
+            // Another file, or none, was chosen while this one was looked for.
+            if (_selectedRow is { Kind: GitChangesTreeRowKind.File } || (_selectedContextId is { } shown && SelectionMemory.Of(WorkspaceId, shown).HasNoFile))
+                return false;
+
             _selectedRow = row;
             if (_selectedContextId is { } contextId)
                 SelectionMemory.Set(WorkspaceId, contextId, remembered); // one that came along from another context is its own from now on
