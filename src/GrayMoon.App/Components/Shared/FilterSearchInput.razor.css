@@ -14,14 +14,18 @@
     border-radius: var(--bs-border-radius, 0.375rem);
 }
 
-/* The colored copy of the text. Its border and padding repeat .form-control, so the clip box below is
-   the input's content box: the copy starts, ends and is cut off exactly where the input's own text is. */
+/* The colored copy of the text. Its border repeats .form-control, and its left padding and font size are the
+   same two values the input reads, so the clip box below is the input's content box: the copy starts, ends and
+   is cut off exactly where the input's own text is, and the caret stays at the letters. A page changes the two
+   values only with --filter-search-padding-left and --filter-search-font-size, set on its own element around
+   the box, never with a rule on one of the two layers. The defaults are those of .form-control. */
 .filter-search-backdrop {
     position: absolute;
     inset: 0;
     display: flex;
     align-items: center;
-    padding: 0 0.75rem;
+    padding: 0 0.75rem 0 var(--filter-search-padding-left, 0.75rem);
+    font-size: var(--filter-search-font-size, 1rem);
     border: 1px solid transparent;
     pointer-events: none;
     visibility: hidden;
@@ -55,6 +59,8 @@
     position: relative;
     z-index: 1;
     width: 100%;
+    padding-left: var(--filter-search-padding-left, 0.75rem);
+    font-size: var(--filter-search-font-size, 1rem);
 }
 
 .filter-search-wrap[data-filter-state="valid"] .filter-search-input:enabled {

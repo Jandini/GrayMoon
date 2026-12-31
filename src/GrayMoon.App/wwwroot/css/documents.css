@@ -359,9 +359,11 @@
 }
 
 /* The tree's own bar: a filter for the tree only, then its switches. As in Changes no line is below it, and the box has the dark fill of the
-   commit message box. */
+   commit message box. With the frame the text of the filter starts at 0.5rem. */
 .documents-tree-head {
     --bg-input: var(--bg-primary);
+    --filter-search-padding-left: calc(0.5rem - 1px);
+    --filter-search-font-size: 0.85rem;
     padding: 0.5rem;
     gap: 0.15rem;
     border-bottom: 0;
@@ -376,13 +378,6 @@
 
 .documents-tree-head .filter-search-input:not(:focus) {
     border-color: transparent !important; /* over .form-control (app.css) */
-}
-
-/* The input and its colored copy must have the same font size and the same start. With the frame the text starts at 0.5rem. */
-.documents-tree-head .filter-search-input,
-.documents-tree-head .filter-search-backdrop {
-    padding-left: calc(0.5rem - 1px);
-    font-size: 0.85rem;
 }
 
 .documents-tree-head .git-diff-expand-btn {
