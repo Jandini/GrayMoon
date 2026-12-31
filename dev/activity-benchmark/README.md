@@ -75,7 +75,7 @@ Every picture that Edge showed in this trace was compared with the ones before a
 
 ## Two looks
 
-`--look` says which look the map has: `theatre` (the default, as in the App), `usual`, or both with a comma. The look is the last part of the name of a cell and a column of `summary.md`, so two looks are never one result. With both, the two runs of a cell follow each other, on the same machine at nearly the same time. The canvas is as large as the window in both, and the trace has the same steps with the same times.
+`--look` says which look the map has: `theatre` (the default, as in the App), `usual`, or both with a comma. In `run.mjs` the look is the last part of the name of a cell and a column of `summary.md`, so two looks are never one result. With both, the two runs of a cell follow each other, on the same machine at nearly the same time. The canvas is as large as the window in both, and the trace has the same steps with the same times.
 
 - `usual`: the map alone, without stars, on the whole canvas. This is the look of the App with theatre mode off, and the reference.
 - `theatre`: stars, and a free area that begins at 22% of the width, as beside an open panel. The marks go on to the left of it with less light (`area` and `shade` of the renderer). The camera frames the free area, so the overview is a little smaller than in the usual look; `pan` goes the same way in both. The page has no panel: `live.mjs` has a real one.
