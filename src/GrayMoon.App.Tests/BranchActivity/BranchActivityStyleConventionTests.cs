@@ -340,6 +340,9 @@ public sealed class BranchActivityStyleConventionTests
         // The page messages are outside of the section, and only the full page has stars behind them.
         Assert.Equal([Messages], Rules.Where(r => Regex.IsMatch(r.Selector, "theatre|panel-used")).Except(TheatreRules).Select(r => r.Selector));
         Assert.Equal("position: relative; z-index: 1;", Only(Messages));
+        // A map that is hidden keeps its mark. So the review and Changes have their messages as usual only because the class of the full page goes with the map.
+        Assert.Contains("private bool IsMapExpanded => _isMapExpanded && IsActivityShown && !_hasActivityFailed;", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.Mode.cs")), StringComparison.Ordinal);
+        Assert.Contains("IsExpanded=\"IsMapExpanded\"", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor")), StringComparison.Ordinal);
 
         var others = Directory.EnumerateFiles(Path.Combine(ConventionSource.AppDirectory, "wwwroot"), "*.css", SearchOption.AllDirectories)
             .Concat(Directory.EnumerateFiles(Path.Combine(ConventionSource.AppDirectory, "Components"), "*.css", SearchOption.AllDirectories))

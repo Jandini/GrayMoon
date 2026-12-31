@@ -2285,19 +2285,85 @@ public sealed class ActivityHostScriptTests
         Assert.Equal((true, 2d), (host.Is("isTheatre()"), host.Number("drawing.made")));
     }
 
-    [Fact]
-    public void A_map_that_is_not_shown_has_no_theatre_mark_and_gets_it_back_with_its_next_picture()
+    /// <summary>
+    /// The page hides the map and gives the class of the full page away in one step, and shows it again the same way. The host hears of both only a few pictures later (`hides` and
+    /// `returns`, then `setShown`). Nothing of a map that is hidden has a size.
+    /// </summary>
+    private const string Hiding = """
+        var was = null;
+        function hides() {
+            was = { places: places, width: parts.stage.clientWidth, height: parts.stage.clientHeight, isFull: root.classList.contains('branch-activity--expanded') };
+            places = Object.assign({}, places, { stage: [0, 0], view: [0, 0, 0, 0], body: [0, 0, 0, 0], panel: [0, 0, 0, 0] });
+            parts.stage.clientWidth = parts.stage.clientHeight = 0;
+            if (was.isFull) gmExpand(false);
+            gmSized(parts.stage, parts.space);
+        }
+        function returns() { places = was.places; parts.stage.clientWidth = was.width; parts.stage.clientHeight = was.height; if (was.isFull) gmExpand(true); gmSized(parts.stage, parts.space); }
+        function lookNow() { return [isTheatre(), holderNow(), sizeNow(), areaNow()].join(' '); }
+        """;
+
+    /// <summary>The review and Changes are shown in place of the map. After it the page draws the map before the host can.</summary>
+    [Theory]
+    [InlineData(false, "view")]
+    [InlineData(true, "page")]
+    public void A_map_that_is_shown_again_has_its_last_look_and_picture_at_once(bool isFull, string holder)
     {
-        var host = Theatre().Run("host.setShown(false);");
-        Assert.False(host.Is("isTheatre()"));
+        var host = BesideThePanel().Run(Hiding + (isFull ? "gmExpand(true);" : "")).Go(500).Run("var look = lookNow(), moves = drawing.places, sizes = drawing.sizes.length;");
+        Assert.Equal((true, holder), (host.Is("isTheatre()"), host.Text("holderNow()")));
 
-        host.Go(500).Run("host.setShown(true);");
-        Assert.False(host.Is("isTheatre()"));
-        Assert.True(host.Go(16).Is("isTheatre()"));
+        // The map still draws until the host hears that it is hidden: nothing of it may go to another place then.
+        host.Run("hides(); host.zoom(1);").Go(48).Run("host.setShown(false);").Go(500);
+        Assert.True(host.Is("lookNow() === look && drawing.places === moves && drawing.sizes.length === sizes"), host.Text("lookNow()"));
 
-        // Another window over the browser is something else, and so is a renderer that waits for its card: it answers without a picture.
-        host.Run("page.hidden = true; page.fire('visibilitychange');").Go(500);
-        Assert.True(host.Is("isTheatre()"));
+        host.Run("returns();").Go(48);
+        Assert.True(host.Is("lookNow() === look && drawing.places === moves"), host.Text("lookNow()"));
+        host.Run("var draws = drawing.draws; host.setShown(true);").Go(48);
+        Assert.True(host.Is("lookNow() === look && drawing.places === moves && drawing.draws > draws"), host.Text("lookNow()"));
+    }
+
+    [Fact]
+    public void Another_window_over_the_browser_leaves_the_look()
+    {
+        Assert.True(Theatre().Run("page.hidden = true; page.fire('visibilitychange');").Go(500).Is("isTheatre()"));
+    }
+
+    [Fact]
+    public void What_the_map_missed_while_it_was_hidden_comes_with_one_picture()
+    {
+        // The mode was switched in the moment before. The picture is the old one, and so is the page.
+        var host = BesideThePanel().Run(Hiding + "host.setTheatre(false); hides();").Go(48).Run("host.setShown(false);").Go(500).Run("returns();");
+        Assert.True(host.Is("isTheatre() && holderNow() === 'view'"));
+        host.Run("host.setShown(true);").Go(16);
+        Assert.Equal((false, "stage", "1000,700,1", "null"), (host.Is("isTheatre()"), host.Text("holderNow()"), host.Text("sizeNow()"), host.Text("String(drawing.area)")));
+
+        // The window has another size now.
+        host = BesideThePanel().Run(Hiding + "hides(); host.setShown(false);").Go(500).Run("returns(); places.view = [9, 19, 1160, 662]; gmSized(parts.space); host.setShown(true);").Go(16);
+        Assert.Equal((true, "1160,662,1"), (host.Is("isTheatre()"), host.Text("sizeNow()")));
+    }
+
+    [Fact]
+    public void A_map_that_fails_or_ends_while_it_is_hidden_loses_the_look()
+    {
+        // The browser took the graphics and did not give them back: the renderer asks for a picture and says it there.
+        var host = Theatre().Run(Hiding + "hides(); host.setShown(false); drawing.fails = true; drawing.ask();").Go(500).Run("returns(); host.setShown(true);").Go(16);
+        Assert.Equal(("The GPU is gone.", false), (host.Text("last().rendererError"), host.Is("isTheatre()")));
+
+        host = Theatre().Run(Hiding + "hides(); host.setShown(false); host.dispose();");
+        Assert.Equal([0, 0, 0], host.Get<int[]>("[Object.keys(root.attributes).length, parts.space.children.length, drawing.made - drawing.ended]"));
+    }
+
+    /// <summary>The browser would stretch a picture whose box is not as large as its pixels. The holder cuts what is too much; too little would show the page behind it.</summary>
+    [Fact]
+    public void The_canvas_has_whole_pixels_and_covers_all_of_a_space_that_has_not()
+    {
+        var host = Theatre().Run("gmPanelBeside(); places.view = [9, 19, 1378.40625, 724.125]; gmSized(parts.stage, parts.space);").Go(1000);
+        Assert.Equal(("view", "1379,725,1"), (host.Text("holderNow()"), host.Text("sizeNow()")));
+
+        host.Run("places.main = [0.25, 0, 1500.5, 900.75]; places.article = [0.25, 56.25, 1500.5, 844.5]; gmExpand(true);").Go(100);
+        Assert.Equal(("page", "1501,845,1"), (host.Text("holderNow()"), host.Text("sizeNow()")));
+        Assert.Equal("0.25px 56.25px 1500.5px 844.5px", host.Text("[pageSpace.style.left, pageSpace.style.top, pageSpace.style.width, pageSpace.style.height].join(' ')"));
+        // The offsets are those of the boxes as they are.
+        Assert.Equal((367.75, -36.25), (host.Number("drawing.area.x"), host.Number("drawing.area.y")));
     }
 
     [Fact]

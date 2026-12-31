@@ -23,7 +23,8 @@
 //   pulses       count, x, y, r, style (PULSE_STYLES: the net states of the model and 'renamed', as the color of the dot, or 'saved'), alpha, width (of the line, in pixels). Changes in every
 //                frame, without a new version.
 // A part of the map can go on at the left of the picture, below a panel: the reach (`resize`). The list has the marks and names there too. The picture, from 0 to the width, is
-// what a person works with: pulses, the name of the selected file and `unnamed` are about it only, and its marks and names come first where there is a limit.
+// what a person works with: the name of the selected file, `unnamed`, the pulses of a save and of a commit are about it only. The rings that fade out,
+// around a file that is not live any more or in place of one that is gone, are drawn in the reach too. The marks and names of the picture come first where there is a limit.
 // Ids of nodes: a repository or a file has its number in the model; bubbles, areas and aggregates have negative ids.
 (function () {
     'use strict';

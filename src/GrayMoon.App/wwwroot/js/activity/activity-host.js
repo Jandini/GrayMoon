@@ -30,7 +30,7 @@
 // map comes and goes with the page, so it is never kept. While these buttons are faded, the stage has the mark data-activity-tools-faded; without it they are visible.
 // The minimap has the mark data-activity-preview-faded there in the same way, and "hidden" itself while nobody needs it.
 // "space" can hold the canvas behind the whole view; without it there is no theatre look. "panel" and "handle" are the panel and the splitter, and only listened to.
-// `root` has the mark data-activity-theatre while the picture has the theatre look, and data-activity-panel-used while the person scrolls or touches the panel or drags the
+// `root` has the mark data-activity-theatre while the picture has the theatre look, also while the page hides the map, and data-activity-panel-used while the person scrolls or touches the panel or drags the
 // splitter. The class branch-activity--expanded of `root` says that the map has the full page.
 //
 // .NET hears of discrete events only. A report is the whole state and not a difference, one is under way at a time, and one that says nothing new is not
@@ -1219,11 +1219,17 @@
             S.set(scene, { covered: covered });
         }
 
-        /** The renderer with the look of now, its canvas where that look has it, and the boxes. `draw` does the rest in the same frame, so the picture and the page change together. */
+        /**
+         * The renderer with the look of now, its canvas where that look has it, and the boxes. `draw` does the rest in the same frame, so the picture and the page change together.
+         * A map that the page has just hidden, which the host hears a moment later, stays as it is: it has no boxes, and the full page ends with it only until it is shown again. Its
+         * new size brings the next frame then.
+         */
         function prepare() {
-            if (!rendererError) {
+            const isTheatre = isTheatreOn && parts.space !== null, container = !isTheatre ? parts.canvas : isExpanded && pageSpace ? pageSpace : parts.space;
+            const isOther = !rendererError && (!renderer || isTheatreLook !== isTheatre || holder !== container);
+            if (!(isOther || isSpaceOld) || !(stage.clientWidth > 0)) return;
+            if (isOther) {
                 try {
-                    const isTheatre = isTheatreOn && parts.space !== null, container = !isTheatre ? parts.canvas : isExpanded && pageSpace ? pageSpace : parts.space;
                     if (!renderer) startRenderer(isTheatre, container);
                     if (isTheatreLook !== isTheatre) { renderer.setLook(lookOfMap(isTheatre)); isSpaceOld = true; }
                     if (holder !== container) { renderer.place(container); holder = container; isSpaceOld = true; }
@@ -1244,7 +1250,8 @@
                 const clip = isBeside ? body : { left: Math.max(free.left, body.left), top: Math.max(free.top, body.top), right: Math.min(free.right, body.right), bottom: Math.min(free.bottom, body.bottom) };
                 const from = { left: clip.left - own.left, top: clip.top - own.top };
                 if (isBeside) left = free.left - body.left;
-                space = { width: own.width, height: own.height };
+                // Whole pixels, as the stage has them, or the browser stretches the picture. Up and not down: the holder cuts what is too much, and a gap would show the page behind it.
+                space = { width: Math.ceil(own.width), height: Math.ceil(own.height) };
                 area = {
                     x: x, y: y, width: size.width, height: size.height, free: isBeside ? x : 0,
                     clip: { left: from.left, top: from.top, right: Math.max(from.left, clip.right - own.left), bottom: Math.max(from.top, clip.bottom - own.top) }
@@ -1283,7 +1290,7 @@
             drawn = t;
             drawnFade = scene.list.fade;
             showMinimap(t);
-            if (rendererError || !space) return; // without a size: hidden, and a new size draws
+            if (rendererError || !renderer || !space) return; // without a size: hidden, and a new size draws
             try {
                 const ratio = window.devicePixelRatio;
                 // It clears the canvas, so only a new size is given, and only here. Under the hand on the splitter the space keeps its size.
@@ -2396,7 +2403,8 @@
                 return;
             }
             away++;
-            if (!shown) { markTheatre(false); ownScroll = null; } // a list that is not in the page any more says no end of its scroll
+            // The look stays: nothing of a hidden map is painted, and the page shows it again before the host hears of it.
+            if (!shown) ownScroll = null; // a list that is not in the page any more says no end of its scroll
             dropSaves();
             timeline.cancel(); // nobody hears any more how a drag ends
             endGesture(false);
