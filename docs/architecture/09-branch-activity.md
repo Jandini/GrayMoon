@@ -319,6 +319,7 @@ No cell has a verdict: other programs used 11.5 to 20.4% of the processor during
 - The limit of 25 ms was missed in both looks alike (p95 27.9 to 28.6 ms). The machine was slow, and in each theatre run the map took the stars away for a part of the time.
 - Each run drew two more single pictures after the last change, 5 s apart, the last one up to 11.8 s after it: the marks of fresh files end together at such steps ("Live and the camera"). So the idle gate was missed too.
 - 4 of the 6 runs were BUSY, so there is no verdict here either.
+- Runs in turns with `93f7e974`, before theatre mode (3 each, `follow`, two heap cycles instead of ten, all BUSY, so no verdict): p95 27.6 to 28.5 ms before and 27.8 to 27.9 ms in the usual look, on a map area of 1242x900 (1241x899 in the new one); 28.2 to 28.8 ms before and 27.9 to 28.8 ms in theatre mode, on a canvas of 1600x900. The old map drew the two late pictures too. So theatre mode did not bring the missed limits.
 
 Not measured: 1920x1080 at pixel ratio 1.5 (it does not fit this screen), `vsync`, the `free` and `pointer` cells of `live.mjs`, WebView2 and VDI.
 
