@@ -29,6 +29,10 @@ namespace GrayMoon.Common.Manifest;
 /// of the AI clients it knows (<c>.mcp.json</c>, <c>.codex/config.toml</c>, <c>.cursor/mcp.json</c>) and lets an agent grant reach this Workspace. Owned by the file like
 /// <see cref="CodeGraph"/>: GrayMoon keeps it on rewrite and drift detection ignores it. Null (absent) means off.
 /// </param>
+/// <param name="CodeGraphExcludeBuildOutput">
+/// <c>codegraphExcludeBuildOutput</c>: whether <c>exclude</c> in <c>codegraph.json</c> holds the patterns for the <c>bin</c>
+/// and <c>obj</c> folders. Owned by the file like <see cref="CodeGraph"/>. Null (absent) leaves <c>exclude</c> as it is.
+/// </param>
 public sealed record WorkspaceManifest(
     [property: JsonPropertyName("version")] int SchemaVersion,
     WorkspaceManifestWorkspace Workspace,
@@ -47,7 +51,11 @@ public sealed record WorkspaceManifest(
     [property: JsonPropertyName("mcp")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [property: JsonConverter(typeof(McpBooleanJsonConverter))]
-    bool? Mcp = null);
+    bool? Mcp = null,
+    [property: JsonPropertyName("codegraphExcludeBuildOutput")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [property: JsonConverter(typeof(CodeGraphExcludeBuildOutputJsonConverter))]
+    bool? CodeGraphExcludeBuildOutput = null);
 
 /// <summary>
 /// The <c>ai</c> section. <c>providers</c> lists provider ids (<c>claude</c>, <c>codex</c>, <c>cursor</c>) each with an
@@ -91,6 +99,9 @@ public abstract class LenientBooleanJsonConverterBase(string propertyName) : Jso
 
 /// <summary>The lenient boolean of <c>codegraph</c>.</summary>
 public sealed class LenientBooleanJsonConverter() : LenientBooleanJsonConverterBase("codegraph");
+
+/// <summary>The lenient boolean of <c>codegraphExcludeBuildOutput</c>.</summary>
+public sealed class CodeGraphExcludeBuildOutputJsonConverter() : LenientBooleanJsonConverterBase("codegraphExcludeBuildOutput");
 
 /// <summary>The lenient boolean of <c>mcp</c>.</summary>
 public sealed class McpBooleanJsonConverter() : LenientBooleanJsonConverterBase("mcp");

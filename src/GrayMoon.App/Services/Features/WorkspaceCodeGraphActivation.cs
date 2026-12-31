@@ -2,6 +2,7 @@ using GrayMoon.App.Services.WorkspaceManifest;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.WorkspaceManifest;
+using GrayMoon.Common.Manifest;
 
 namespace GrayMoon.App.Services.Features;
 
@@ -64,6 +65,7 @@ public sealed class WorkspaceCodeGraphActivation(
     /// Writes the switch when <see cref="ShouldWrite"/> says so, syncs <c>.gitignore</c> and <c>codegraph.json</c>,
     /// then starts the Workspace index when the switch is on. Returns the message to show, or null when the save
     /// can close. A missing Workspace repository fails in the open: the flag is not pretended to be stored.
+    /// <paramref name="buildOutput"/> is the tickbox below Use CodeGraph; it is not looked at when the switch is off.
     /// </summary>
     public async Task<string?> SaveAsync(
         int workspaceId,
@@ -73,34 +75,51 @@ public sealed class WorkspaceCodeGraphActivation(
         WorkspaceFeatureContextId? contextId = null,
         CancellationToken cancellationToken = default,
         bool hasWorkspaceRepository = true,
-        bool forTeam = true)
+        bool forTeam = true,
+        CodeGraphBuildOutputChoice? buildOutput = null)
     {
         if (!ShouldWrite(storedSwitch, selected, hasWorkspaceRepository))
             return null;
 
-        if (!forTeam && hasWorkspaceRepository)
-            return await SaveLocalAsync(workspaceId, selected, overlayKey, contextId, cancellationToken);
-
         // Opened from a context: that context's definition, .gitignore, codegraph.json and index. Opened from the
         // Workspaces list (null): the special Workspace's.
         var manifest = contextId is { } target ? workspaceManifest.ForContext(target) : workspaceManifest;
+        if (!forTeam && hasWorkspaceRepository)
+            return await SaveLocalAsync(manifest, workspaceId, selected, buildOutput, overlayKey, contextId, cancellationToken);
 
-        var write = await manifest.SetCodeGraphEnabledAsync(workspaceId, selected, cancellationToken);
+        bool? excludeBuildOutput = null;
+        if (selected && buildOutput is not null)
+        {
+            var setting = await manifest.GetCodeGraphBuildOutputSettingAsync(workspaceId, cancellationToken);
+            // Without the team's value it is not known whether this save would replace it.
+            if (setting.SharedProblem is { } unreadable)
+                return unreadable;
+            if (buildOutput.ShowsAnotherValue(setting))
+                return CodeGraphBuildOutputChoice.AnotherValueStored;
+            excludeBuildOutput = buildOutput.ValueToStore(setting, forTeam: true);
+        }
+
+        var write = await manifest.SetCodeGraphEnabledAsync(workspaceId, selected, excludeBuildOutput, cancellationToken);
         if (!write.Success && write.Error == WorkspaceManifestService.DefinitionNotFoundMessage)
         {
-            var created = await manifest.SyncDefinitionToDiskAsync(workspaceId, cancellationToken);
+            var created = await manifest.SyncDefinitionToDiskAsync(workspaceId, cancellationToken, keepCodeGraphExclude: !selected);
             if (created is not null)
                 return created;
 
-            write = await manifest.SetCodeGraphEnabledAsync(workspaceId, selected, cancellationToken);
+            write = await manifest.SetCodeGraphEnabledAsync(workspaceId, selected, excludeBuildOutput, cancellationToken);
         }
 
         if (!write.Success)
             return write.Error ?? WorkspaceManifestService.CodeGraphNeedsWorkspaceRepositoryMessage;
 
+        // Before the sync, so codegraph.json gets what was saved for the team and not this computer's older choice.
+        var overrideProblem = excludeBuildOutput is null
+            ? null
+            : await RemoveBuildOutputOverrideAsync(manifest, workspaceId, cancellationToken);
+
         var synced = await manifest.SyncDefinitionToDiskAsync(workspaceId, cancellationToken);
-        if (synced is not null)
-            return synced;
+        if (synced is not null || overrideProblem is not null)
+            return string.Join(" ", new[] { synced, overrideProblem }.Where(problem => problem is not null));
 
         if (!selected)
             return null;
@@ -108,18 +127,34 @@ public sealed class WorkspaceCodeGraphActivation(
         return await StartIndexAsync(workspaceId, overlayKey, contextId, cancellationToken);
     }
 
+    private static async Task<string?> RemoveBuildOutputOverrideAsync(
+        IWorkspaceManifestService manifest, int workspaceId, CancellationToken cancellationToken)
+    {
+        var setting = await manifest.GetCodeGraphBuildOutputSettingAsync(workspaceId, cancellationToken);
+        if (setting.LocalProblem is { } unreadable)
+            return unreadable;
+        if (setting.Local is null)
+            return null;
+
+        var removed = await manifest.SetCodeGraphBuildOutputLocalAsync(workspaceId, null, cancellationToken);
+        return removed.Success ? null : removed.Error ?? WorkspaceLocalSettings.NoWorkspaceRepositoryMessage;
+    }
+
     internal const string SetupRequiredMessage =
         "CodeGraph is on for this computer, but the Workspace repository has no codegraph.json, so no index was built. Save for the team to create it.";
 
     /// <summary>
     /// This computer only: writes <c>codegraph</c> in graymoon.local.json (a choice equal to the shared value removes the
-    /// override) and never touches graymoon.json, <c>.gitignore</c> or <c>codegraph.json</c>, which are tracked. When the
-    /// result is on, the index is built only if the Workspace repository already has <c>codegraph.json</c>; otherwise
-    /// setup by the team is required and that is reported. Turning it off does not delete an index.
+    /// override) and never touches graymoon.json, <c>.gitignore</c> or <c>include</c> in <c>codegraph.json</c>, which are
+    /// tracked. The one exception is the build output setting: CodeGraph has no personal file, so the save brings the two
+    /// patterns in step with the setting in an existing <c>codegraph.json</c>. When the result is on, the index is built only if the Workspace
+    /// repository already has <c>codegraph.json</c>; otherwise setup by the team is required and that is reported. Turning it off does not delete an index.
     /// </summary>
     private async Task<string?> SaveLocalAsync(
+        IWorkspaceManifestService manifest,
         int workspaceId,
         bool selected,
+        CodeGraphBuildOutputChoice? buildOutput,
         string overlayKey,
         WorkspaceFeatureContextId? contextId,
         CancellationToken cancellationToken)
@@ -128,6 +163,17 @@ public sealed class WorkspaceCodeGraphActivation(
         // Without the team's value it is not known whether the choice is an override.
         if ((setting.LocalProblem ?? setting.SharedProblem) is { } problem)
             return problem;
+
+        // Read before the first write, so a save that stops here stores nothing.
+        WorkspaceSwitchSetting? buildOutputNow = null;
+        if (selected && buildOutput is not null)
+        {
+            buildOutputNow = await manifest.GetCodeGraphBuildOutputSettingAsync(workspaceId, cancellationToken);
+            if ((buildOutputNow.LocalProblem ?? buildOutputNow.SharedProblem) is { } unreadable)
+                return unreadable;
+            if (buildOutput.ShowsAnotherValue(buildOutputNow))
+                return CodeGraphBuildOutputChoice.AnotherValueStored;
+        }
 
         // An absent shared switch reads as an unticked box, so unticking it here is no override either.
         bool? local = selected == (setting.Shared ?? false) ? null : selected;
@@ -138,10 +184,38 @@ public sealed class WorkspaceCodeGraphActivation(
         if (!selected)
             return null;
 
+        if (buildOutput is not null && buildOutputNow is not null
+            && await SaveBuildOutputLocalAsync(manifest, workspaceId, buildOutput, buildOutputNow, cancellationToken) is { } buildOutputProblem)
+            return buildOutputProblem;
+
         if (!await codeGraph.HasWorkspaceConfigAsync(workspaceId, contextId, cancellationToken))
             return SetupRequiredMessage;
 
         return await StartIndexAsync(workspaceId, overlayKey, contextId, cancellationToken);
+    }
+
+    /// <summary>
+    /// The team value is the one of the checkout the settings were opened from. No team value is not the same as false:
+    /// false removes the patterns, no value leaves them. The patterns follow also when nobody touched the tickbox, so a save
+    /// after a failed write repairs them.
+    /// </summary>
+    private static async Task<string?> SaveBuildOutputLocalAsync(
+        IWorkspaceManifestService manifest,
+        int workspaceId,
+        CodeGraphBuildOutputChoice buildOutput,
+        WorkspaceSwitchSetting setting,
+        CancellationToken cancellationToken)
+    {
+        if (buildOutput.ValueToStore(setting, forTeam: false) is { } exclude)
+        {
+            bool? local = setting.Shared == exclude ? null : exclude;
+            var write = await manifest.SetCodeGraphBuildOutputLocalAsync(workspaceId, local, cancellationToken);
+            if (!write.Success)
+                return write.Error ?? WorkspaceLocalSettings.NoWorkspaceRepositoryMessage;
+        }
+
+        var changed = await manifest.WriteCodeGraphBuildOutputAsync(workspaceId, cancellationToken);
+        return changed.Success ? null : changed.Error ?? "codegraph.json could not be changed.";
     }
 
     /// <summary>

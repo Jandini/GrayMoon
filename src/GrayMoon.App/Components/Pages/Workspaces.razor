@@ -232,7 +232,10 @@
                ShowCodeGraph="@editorShowCodeGraph"
                IsCodeGraphChecking="@editorCodeGraphChecking"
                UseCodeGraph="@editorUseCodeGraph"
-               UseCodeGraphChanged="value => editorUseCodeGraph = value"
+               UseCodeGraphChanged="OnEditorCodeGraphChanged"
+               ExcludeBuildOutput="@editorBuildOutput.Selected"
+               ExcludeBuildOutputChanged="value => editorBuildOutput.Choose(value)"
+               ExcludeBuildOutputSource="@(editorBuildOutput.Setting is { } buildOutputSetting ? WorkspaceSettingsHost.CodeGraphSourceText(buildOutputSetting) : null)"
                IsTypeDisabled="@(editingWorkspaceId != null && editingWorkspaceHasFeatures)"
                TypeDisabledHint="@(editingWorkspaceHasFeatures ? "Rename and root changes are not possible while Features exist. Remove Features first." : null)"
                WorkspaceRepositoryId="@editorWorkspaceRepositoryId"
@@ -404,6 +407,7 @@
     private bool editorUseGitVersion = true;
     private bool editorUseGitHubActions = true;
     private bool editorUseCodeGraph;
+    private CodeGraphBuildOutputChoice editorBuildOutput = new();
     private bool editorShowCodeGraph;
     private bool editorCodeGraphChecking;
     private CancellationTokenSource? _codeGraphOfferCts;
@@ -540,6 +544,12 @@
         workspaceEntryHrefs = hrefs;
     }
 
+    private void OnEditorCodeGraphChanged(bool value)
+    {
+        editorUseCodeGraph = value;
+        editorBuildOutput.OnSwitchChanged(value);
+    }
+
     private async Task ShowCreateModalAsync()
     {
         editingWorkspaceId = null;
@@ -549,6 +559,7 @@
         editorUseGitVersion = true;
         editorUseGitHubActions = true;
         editorUseCodeGraph = false;
+        editorBuildOutput = new();
         editorShowCodeGraph = false;
         editorStoredCodeGraph = null;
         editorWorkspaceRepositoryId = null;
@@ -752,6 +763,7 @@
             }
         }
 
+        var closed = false;
         try
         {
             // Add only adds: the folder is checked again right before anything is created, so a folder that was
@@ -817,7 +829,7 @@
                 foreach (var note in saved.Warnings ?? [])
                     ToastService.Show(note);
 
-                await SyncWorkspaceDefinitionAsync(editingWorkspaceId.Value);
+                await SyncWorkspaceDefinitionAsync(editingWorkspaceId.Value, keepCodeGraphExclude: !editorUseCodeGraph);
                 await PendingActionsService.RefreshAsync(editingWorkspaceId.Value, WorkspaceRepository, WorkspaceProjectRepository);
 
                 editorRepositoryIdBeforeSave = editingWorkspaceRepositoryOriginalId;
@@ -838,18 +850,18 @@
                     codeGraphWorkspaceId,
                     editorStoredCodeGraph,
                     editorUseCodeGraph,
-                    WorkspaceJobKeys.NormalizeOverlayKey(new Uri(Navigation.Uri).AbsolutePath));
+                    WorkspaceJobKeys.NormalizeOverlayKey(new Uri(Navigation.Uri).AbsolutePath),
+                    buildOutput: editorBuildOutput);
                 if (codeGraphError is not null)
                 {
                     editorErrorMessage = codeGraphError;
-                    editorStoredCodeGraph = await ManifestService.GetCodeGraphSwitchAsync(codeGraphWorkspaceId);
-                    editorUseCodeGraph = editorStoredCodeGraph == true;
                     // The Workspace itself is stored; the list shows it while the dialog stays open on the error.
                     await LoadWorkspacesAsync();
                     return;
                 }
             }
 
+            closed = true;
             CloseEditorModal();
             await LoadWorkspacesAsync();
         }
@@ -860,7 +872,28 @@
         }
         finally
         {
+            // A save that failed after the Workspace was created: the dialog shows what is stored, not what was asked for.
+            if (isSaving && !closed && editingWorkspaceId is int storedWorkspaceId)
+                await ShowStoredCodeGraphAsync(storedWorkspaceId);
+
             isSaving = false;
+        }
+    }
+
+    private async Task ShowStoredCodeGraphAsync(int workspaceId)
+    {
+        try
+        {
+            var stored = await ManifestService.GetCodeGraphSwitchAsync(workspaceId);
+            var buildOutput = await ManifestService.GetCodeGraphBuildOutputSettingAsync(workspaceId);
+            editorStoredCodeGraph = stored;
+            editorUseCodeGraph = stored == true;
+            editorBuildOutput = new CodeGraphBuildOutputChoice(buildOutput);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not read the stored CodeGraph settings of workspace {WorkspaceId}", workspaceId);
+            editorErrorMessage = $"{editorErrorMessage} The stored CodeGraph settings could not be read: {ex.Message}".Trim();
         }
     }
 
@@ -1347,9 +1380,9 @@
     }
 
     // Source membership or the profile changed: keep the managed .gitignore section and the Workspace definition in step (D12).
-    private async Task SyncWorkspaceDefinitionAsync(int workspaceId)
+    private async Task SyncWorkspaceDefinitionAsync(int workspaceId, bool keepCodeGraphExclude = false)
     {
-        var error = await ManifestService.SyncDefinitionToDiskAsync(workspaceId);
+        var error = await ManifestService.SyncDefinitionToDiskAsync(workspaceId, keepCodeGraphExclude: keepCodeGraphExclude);
         if (error is not null)
             ToastService.ShowError(error);
     }

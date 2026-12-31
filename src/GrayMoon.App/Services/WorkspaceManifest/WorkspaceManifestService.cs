@@ -518,10 +518,10 @@ public sealed class WorkspaceManifestService(
             if (!gitIgnore.Success)
                 failed.Add(new(WorkspaceRepositoryFileAccess.GitIgnoreFilePath, gitIgnore.Error ?? "unknown error"));
 
-            // codegraph.json is shared wiring: only the shared switch maintains it, never this computer's override.
+            // codegraph.json is shared wiring: only the shared switch maintains it, never this computer's override of it.
             if (definition.CodeGraph == true)
             {
-                var codeGraph = await TryWriteCodeGraphConfigAsync(workspaceId, written.Args, written.Names, CancellationToken.None);
+                var codeGraph = await TryWriteCodeGraphConfigAsync(workspaceId, written.Args, written.Names, definition, edit.KeepCodeGraphExclude, CancellationToken.None);
                 if (!codeGraph.Success)
                     failed.Add(new(CodeGraphConfigFile.FilePath, codeGraph.Error ?? "unknown error"));
             }
@@ -660,15 +660,15 @@ public sealed class WorkspaceManifestService(
             links.FirstOrDefault(l => l.Role == WorkspaceRepositoryRole.Workspace)?.CloneUrl);
     }
 
-    /// <summary>The folder names for a dependent file that is written on its own, from the definition of its checkout.</summary>
-    private async Task<(IReadOnlyList<string> Names, string? Error, string? Problem)> ReadRepositoryNamesAsync(
+    /// <summary>The definition of the checkout and the folder names for a dependent file that is written on its own.</summary>
+    private async Task<(IReadOnlyList<string> Names, WorkspaceManifest? Definition, string? Error, string? Problem)> ReadRepositoryNamesAsync(
         int workspaceId, WorkerWorkspaceArgs args, CancellationToken cancellationToken)
     {
         var read = await ReadDefinitionAsync(args, cancellationToken);
         if (read.Error is not null)
-            return ([], read.Error, read.Problem);
+            return ([], null, read.Error, read.Problem);
         var local = await ReadDatabaseAsync(workspaceId, cancellationToken);
-        return (WorkspaceDefinitionMerge.RepositoryNames(read.Definition, local.Manifest, local.WorkspaceRepositoryUrl), null, null);
+        return (WorkspaceDefinitionMerge.RepositoryNames(read.Definition, local.Manifest, local.WorkspaceRepositoryUrl), read.Definition, null, null);
     }
 
     public Task<OperationResult> SetRepositoryTagPinsAsync(
@@ -759,7 +759,7 @@ public sealed class WorkspaceManifestService(
             if (args.WorkspaceRepositoryName is null)
                 return new OperationResult(true, NoWorkspaceRepositoryMessage);
 
-            var (names, error, _) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
+            var (names, _, error, _) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
             return error is null
                 ? await TryWriteGitIgnoreAsync(workspaceId, args, names, cancellationToken)
                 : OperationResult.Fail(error);
@@ -783,57 +783,42 @@ public sealed class WorkspaceManifestService(
         // remove the Feature worktree, and personal settings would be shared.
         TryWriteDependentFileAsync(
             workspaceId, args, WorkspaceRepositoryFileAccess.GitIgnoreFilePath, names,
-            existing => Task.FromResult(ManagedGitIgnoreSection.Apply(existing, names)), cancellationToken);
-
-    /// <summary><c>codegraph.json</c> with <paramref name="names"/>. The caller holds the gate.</summary>
-    private Task<OperationResult> TryWriteCodeGraphConfigAsync(
-        int workspaceId, WorkerWorkspaceArgs args, IReadOnlyList<string> names, CancellationToken cancellationToken) =>
-        TryWriteDependentFileAsync(
-            workspaceId, args, CodeGraphConfigFile.FilePath, names,
-            async existing => CodeGraphConfigFile.Apply(
-                existing, names,
-                await FindDotNetRepositoriesAsync(
-                    args, CodeGraphConfigFile.NamesWithoutBuildOutputDecision(existing, names), cancellationToken)),
-            cancellationToken);
+            existing => new(ManagedGitIgnoreSection.Apply(existing, names)), cancellationToken);
 
     /// <summary>
-    /// The repositories of <paramref name="names"/> that have a <c>.csproj</c> in the checkout. The disk is asked, not the
-    /// project table: only a .NET dependency workspace fills that. A repository that is not cloned, or a search that
-    /// fails, is not .NET for this write and is asked again at the next one.
+    /// <c>codegraph.json</c> with <paramref name="names"/>, and with build output excluded as this computer's setting, else
+    /// <paramref name="definition"/> (the one of the same checkout), says. <paramref name="keepExclude"/> leaves
+    /// <c>exclude</c> alone. The caller holds the gate.
     /// </summary>
-    private async Task<IReadOnlyList<string>> FindDotNetRepositoriesAsync(
-        WorkerWorkspaceArgs args, IReadOnlyList<string> names, CancellationToken cancellationToken)
+    private async Task<OperationResult> TryWriteCodeGraphConfigAsync(
+        int workspaceId, WorkerWorkspaceArgs args, IReadOnlyList<string> names, WorkspaceManifest? definition, bool keepExclude,
+        CancellationToken cancellationToken)
     {
-        var found = new List<string>();
-        foreach (var name in names)
-        {
-            var response = await workerBridge.SendCommandAsync("SearchFiles", new
-            {
-                workspaceName = args.WorkspaceFolderName,
-                repositoryName = name,
-                searchPattern = "*.csproj",
-                workspaceRoot = args.WorkspaceRoot,
-                workspaceRepositoryName = args.WorkspaceRepositoryName
-            }, cancellationToken);
-            if (!response.Success)
-            {
-                logger.LogWarning("Could not look for .NET projects in {Repository}: {Error}", name, response.Error);
-                continue;
-            }
-
-            if (response.Data is not null
-                && WorkerResponseJson.DeserializeWorkerResponse<WorkerSearchFilesResponse>(response.Data)?.Files is { Count: > 0 })
-                found.Add(name);
-        }
-
-        return found;
+        var excludeBuildOutput = keepExclude ? null : await ReadBuildOutputForConfigAsync(workspaceId, definition, cancellationToken);
+        return await TryWriteDependentFileAsync(
+            workspaceId, args, CodeGraphConfigFile.FilePath, names,
+            existing => CodeGraphConfigFile.Apply(existing, names, excludeBuildOutput),
+            cancellationToken);
     }
 
-    private sealed record WorkerSearchFilesResponse(List<System.Text.Json.JsonElement>? Files);
+    private async Task<bool?> ReadBuildOutputForConfigAsync(int workspaceId, WorkspaceManifest? definition, CancellationToken cancellationToken)
+    {
+        var local = await ReadLocalAsync(workspaceId, cancellationToken);
+        if (!local.IsTrusted)
+        {
+            // The file may hold another choice than the team's, so exclude stays as it is.
+            logger.LogWarning(
+                "exclude in codegraph.json was left as it is: {Problem} WorkspaceId={WorkspaceId}", local.Error, workspaceId);
+            return null;
+        }
+
+        return WorkspaceEffectiveSettings.CodeGraphExcludeBuildOutput(definition, local.Trusted).Value;
+    }
+
 
     /// <summary>
-    /// Reads a file that lists the repository folders and writes what <paramref name="apply"/> makes of it (null: the file
-    /// is not valid). Names come from a file that others edit: one that is not a folder name could add lines or patterns
+    /// Reads a file that lists the repository folders and writes what <paramref name="apply"/> makes of it (a problem: the
+    /// file cannot be changed). Names come from a file that others edit: one that is not a folder name could add lines or patterns
     /// of its own, so then the file is not written and the reason names the entry.
     /// </summary>
     private async Task<OperationResult> TryWriteDependentFileAsync(
@@ -841,7 +826,7 @@ public sealed class WorkspaceManifestService(
         WorkerWorkspaceArgs args,
         string filePath,
         IReadOnlyList<string> names,
-        Func<string?, Task<string?>> apply,
+        Func<string?, CodeGraphConfigEdit> apply,
         CancellationToken cancellationToken)
     {
         try
@@ -856,9 +841,9 @@ public sealed class WorkspaceManifestService(
             var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, filePath, cancellationToken);
             if (read.Error is not null)
                 return OperationResult.Fail(read.Error);
-            var content = await apply(read.Content);
+            var (content, problem) = apply(read.Content);
             if (content is null)
-                return OperationResult.Fail($"{filePath} is not a valid JSON object; fix it by hand.");
+                return OperationResult.Fail(problem ?? $"{filePath} could not be changed.");
             return await WorkspaceRepositoryFileAccess.WriteAsync(workerBridge, args, filePath, content, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -876,8 +861,57 @@ public sealed class WorkspaceManifestService(
             ? OperationResult.Fail(WorkspaceLocalSettings.NoWorkspaceRepositoryMessage)
             : await localSettings.UpdateAsync(workspaceId, m => m with { CodeGraph = enabled }, cancellationToken);
 
-    public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
-        SetFileOwnedSwitchAsync(workspaceId, m => m with { CodeGraph = enabled }, CodeGraphNeedsWorkspaceRepositoryMessage, "codegraph", cancellationToken);
+    public Task<OperationResult> SetCodeGraphEnabledAsync(
+        int workspaceId, bool enabled, bool? excludeBuildOutput = null, CancellationToken cancellationToken = default) =>
+        SetFileOwnedSwitchAsync(
+            workspaceId,
+            m => m with { CodeGraph = enabled, CodeGraphExcludeBuildOutput = excludeBuildOutput ?? m.CodeGraphExcludeBuildOutput },
+            CodeGraphNeedsWorkspaceRepositoryMessage,
+            "codegraph",
+            cancellationToken);
+
+    public async Task<OperationResult> SetCodeGraphBuildOutputLocalAsync(int workspaceId, bool? excluded, CancellationToken cancellationToken = default) =>
+        localSettings is null
+            ? OperationResult.Fail(WorkspaceLocalSettings.NoWorkspaceRepositoryMessage)
+            : await localSettings.UpdateAsync(workspaceId, m => m with { CodeGraphExcludeBuildOutput = excluded }, cancellationToken);
+
+    public async Task<OperationResult> WriteCodeGraphBuildOutputAsync(int workspaceId, CancellationToken cancellationToken = default)
+    {
+        var gate = TagPinGates.GetOrAdd(workspaceId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var setting = await GetCodeGraphBuildOutputSettingAsync(workspaceId, cancellationToken);
+            if (!setting.HasWorkspaceRepository)
+                return OperationResult.Ok();
+            if ((setting.LocalProblem ?? setting.SharedProblem) is { } unreadable)
+                return OperationResult.Fail(unreadable);
+
+            var (_, args) = await GetSpecialContextArgsAsync(workspaceId, cancellationToken);
+            var read = await WorkspaceRepositoryFileAccess.ReadAsync(workerBridge, args, CodeGraphConfigFile.FilePath, cancellationToken);
+            if (read.Error is not null)
+                return OperationResult.Fail(read.Error);
+            if (!read.Found)
+                return OperationResult.Ok();
+
+            var existing = read.Content ?? string.Empty;
+            var (content, problem) = CodeGraphConfigFile.ApplyBuildOutput(existing, setting.Effective.Value);
+            if (content is null)
+                return OperationResult.Fail(problem ?? $"{CodeGraphConfigFile.FilePath} could not be changed.");
+            return string.Equals(content, existing, StringComparison.Ordinal)
+                ? OperationResult.Ok()
+                : await WorkspaceRepositoryFileAccess.WriteAsync(workerBridge, args, CodeGraphConfigFile.FilePath, content, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Changing exclude in codegraph.json failed. WorkspaceId={WorkspaceId}", workspaceId);
+            return OperationResult.Fail(ex.Message);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
 
     public async Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         (await GetMcpSettingAsync(workspaceId, cancellationToken))?.Effective.Value;
@@ -994,7 +1028,23 @@ public sealed class WorkspaceManifestService(
     public async Task<bool?> GetSharedCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         (await ReadSharedAsync(workspaceId, cancellationToken)).Manifest?.CodeGraph;
 
-    public async Task<WorkspaceSwitchSetting> GetCodeGraphSettingAsync(int workspaceId, CancellationToken cancellationToken = default)
+    public Task<WorkspaceSwitchSetting> GetCodeGraphSettingAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        ReadCodeGraphSettingAsync(workspaceId, m => m?.CodeGraph, m => m?.CodeGraph, WorkspaceEffectiveSettings.CodeGraph, cancellationToken);
+
+    public Task<WorkspaceSwitchSetting> GetCodeGraphBuildOutputSettingAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        ReadCodeGraphSettingAsync(
+            workspaceId,
+            m => m?.CodeGraphExcludeBuildOutput,
+            m => m?.CodeGraphExcludeBuildOutput,
+            WorkspaceEffectiveSettings.CodeGraphExcludeBuildOutput,
+            cancellationToken);
+
+    private async Task<WorkspaceSwitchSetting> ReadCodeGraphSettingAsync(
+        int workspaceId,
+        Func<WorkspaceManifest?, bool?> sharedValue,
+        Func<WorkspaceLocalManifest?, bool?> localValue,
+        Func<WorkspaceManifest?, WorkspaceLocalManifest?, WorkspaceEffectiveSwitch> effective,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -1005,9 +1055,9 @@ public sealed class WorkspaceManifestService(
             var (shared, sharedProblem) = await ReadSharedAsync(workspaceId, cancellationToken);
             var local = await ReadLocalAsync(workspaceId, cancellationToken);
             return new WorkspaceSwitchSetting(
-                shared?.CodeGraph,
-                local.Trusted?.CodeGraph,
-                WorkspaceEffectiveSettings.CodeGraph(shared, local.Trusted),
+                sharedValue(shared),
+                localValue(local.Trusted),
+                effective(shared, local.Trusted),
                 local.IsTrusted ? null : local.Error)
             {
                 SharedProblem = sharedProblem,
@@ -1015,7 +1065,7 @@ public sealed class WorkspaceManifestService(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Reading the codegraph setting failed. WorkspaceId={WorkspaceId}", workspaceId);
+            logger.LogWarning(ex, "Reading a CodeGraph setting failed. WorkspaceId={WorkspaceId}", workspaceId);
             return new WorkspaceSwitchSetting(null, null, default, ex.Message) { SharedProblem = ex.Message };
         }
     }
@@ -1129,11 +1179,11 @@ public sealed class WorkspaceManifestService(
             if (args.WorkspaceRepositoryName is null)
                 return new WorkspaceCodeGraphConfigResult();
 
-            var (names, error, problem) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
+            var (names, definition, error, problem) = await ReadRepositoryNamesAsync(workspaceId, args, cancellationToken);
             if (error is not null)
                 return new WorkspaceCodeGraphConfigResult(error, problem);
 
-            var written = await TryWriteCodeGraphConfigAsync(workspaceId, args, names, cancellationToken);
+            var written = await TryWriteCodeGraphConfigAsync(workspaceId, args, names, definition, keepExclude: false, cancellationToken);
             return new WorkspaceCodeGraphConfigResult(written.Success ? null : written.Error ?? "unknown error");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1465,12 +1515,17 @@ public static class WorkspaceManifestHooks
     /// Writes the shared files (<see cref="IWorkspaceManifestService.WriteSharedFilesAsync"/>) without adding or removing a
     /// repository; a service from <c>ForContext</c> writes that checkout. Returns what failed for the caller to show as a
     /// toast, or null when every file has its content or the Workspace has no Workspace repository.
+    /// <paramref name="keepCodeGraphExclude"/>: see <see cref="WorkspaceDefinitionEdit.KeepCodeGraphExclude"/>.
     /// </summary>
     public static async Task<string?> SyncDefinitionToDiskAsync(
         this IWorkspaceManifestService manifestService,
         int workspaceId,
-        CancellationToken cancellationToken = default) =>
-        (await manifestService.WriteSharedFilesAsync(workspaceId, WorkspaceDefinitionEdit.None, cancellationToken)).Describe();
+        CancellationToken cancellationToken = default,
+        bool keepCodeGraphExclude = false) =>
+        (await manifestService.WriteSharedFilesAsync(
+            workspaceId,
+            keepCodeGraphExclude ? WorkspaceDefinitionEdit.None with { KeepCodeGraphExclude = true } : WorkspaceDefinitionEdit.None,
+            cancellationToken)).Describe();
 
     /// <summary>
     /// Fire-and-forget drift detection with its own DI scope (AGENTS.md rule 3), so it never reuses a circuit's

@@ -3,121 +3,121 @@ using System.Text.Json.Nodes;
 
 namespace GrayMoon.App.Services.WorkspaceManifest;
 
+/// <summary>The new text of <c>codegraph.json</c>, or why there is none.</summary>
+public readonly record struct CodeGraphConfigEdit(string? Content, string? Problem = null);
+
 /// <summary>
 /// Maintains <c>codegraph.json</c> in the Workspace repository. The source repositories are git-ignored there (see
 /// <see cref="ManagedGitIgnoreSection"/>) and CodeGraph skips git-ignored folders, so <c>include</c> lists each of them
-/// (<c>Name/</c>). GrayMoon owns <c>include</c>; every other property is kept as it is. Output is 2-space indented
-/// with a trailing newline; LF line endings, unless the existing file already uses CRLF, which is kept.
+/// (<c>Name/</c>). GrayMoon owns <c>include</c>. The file belongs to CodeGraph: GrayMoon keeps every other property as it
+/// is and stores nothing of its own there. Output is 2-space indented with a trailing newline; LF line endings, unless
+/// the existing file already uses CRLF, which is kept.
 /// <para>
-/// <c>include</c> also overrides the <c>.gitignore</c> of each listed repository, so build output would be indexed. For a
-/// .NET repository GrayMoon therefore adds <c>Name/**/bin/</c> and <c>Name/**/obj/</c> to <c>exclude</c>, once: the name
-/// is recorded under <c>graymoon.buildOutputExcluded</c>, and an entry removed by hand afterwards stays removed.
+/// <c>include</c> also overrides the <c>.gitignore</c> of each listed repository, so build output would be indexed. The
+/// setting <c>codegraphExcludeBuildOutput</c> of GrayMoon's own files decides about <see cref="BuildOutputPatterns"/> in
+/// <c>exclude</c>: true adds them, false removes them, no value leaves <c>exclude</c> alone.
 /// </para>
 /// </summary>
 public static class CodeGraphConfigFile
 {
     public const string FilePath = "codegraph.json";
     public const string IncludePropertyName = "include";
-
     public const string ExcludePropertyName = "exclude";
-    private const string OwnPropertyName = "graymoon";
-    private const string HandledPropertyName = "buildOutputExcluded";
-    private static readonly string[] BuildOutputFolders = ["bin", "obj"];
+
+    /// <summary>The entries of <c>exclude</c> that the setting controls: build output folders at every depth.</summary>
+    public static IReadOnlyList<string> BuildOutputPatterns { get; } = ["**/bin/", "**/obj/"];
 
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
 
     /// <summary>
-    /// The new file content, or null when <paramref name="existingContent"/> is there but is not a JSON object
-    /// (a hand-edited file is never overwritten just to fix it).
+    /// The file with <c>include</c> for these repositories and <c>exclude</c> as <paramref name="excludeBuildOutput"/> says.
+    /// A hand-edited file that cannot be changed safely gives a problem and no content; it is never overwritten just to fix it.
     /// </summary>
-    public static string? Apply(
-        string? existingContent,
-        IEnumerable<string> sourceRepositoryNames,
-        IEnumerable<string>? dotNetRepositoryNames = null)
+    public static CodeGraphConfigEdit Apply(
+        string? existingContent, IEnumerable<string> sourceRepositoryNames, bool? excludeBuildOutput = null)
     {
         ArgumentNullException.ThrowIfNull(sourceRepositoryNames);
 
+        return Edit(existingContent, excludeBuildOutput, root =>
+        {
+            var include = new JsonArray();
+            foreach (var name in Folders(sourceRepositoryNames))
+                include.Add(name + "/");
+
+            // Replace in place, whatever its casing, so the property keeps its position in a hand-edited file.
+            root[KeyOf(root, IncludePropertyName) ?? IncludePropertyName] = include;
+        });
+    }
+
+    /// <summary>
+    /// The file with only the build output entries of <c>exclude</c> changed, or the same text, byte for byte, when the
+    /// entries are already right: a save that changes nothing does not reformat a file that people edit.
+    /// </summary>
+    public static CodeGraphConfigEdit ApplyBuildOutput(string existingContent, bool? excludeBuildOutput) =>
+        excludeBuildOutput is null ? new(existingContent) : Edit(existingContent, excludeBuildOutput, change: null);
+
+    private static CodeGraphConfigEdit Edit(string? existingContent, bool? excludeBuildOutput, Action<JsonObject>? change)
+    {
         JsonObject root;
         if (string.IsNullOrWhiteSpace(existingContent))
             root = new JsonObject();
         else if (TryParseObject(existingContent) is { } parsed)
             root = parsed;
         else
-            return null;
+            return new(null, $"{FilePath} is not a valid JSON object; fix it by hand.");
 
-        var include = new JsonArray();
-        foreach (var name in Folders(sourceRepositoryNames))
-            include.Add(name + "/");
-
-        // Replace in place, whatever its casing, so the property keeps its position in a hand-edited file.
-        root[KeyOf(root, IncludePropertyName) ?? IncludePropertyName] = include;
-        ExcludeBuildOutput(root, Folders(dotNetRepositoryNames ?? []));
+        change?.Invoke(root);
+        var patternsChanged = false;
+        if (excludeBuildOutput is { } exclude && !TrySetBuildOutput(root, exclude, out patternsChanged))
+            return new(null, $"\"{ExcludePropertyName}\" in {FilePath} is not a list; fix it by hand.");
+        if (change is null && !patternsChanged)
+            return new(existingContent);
 
         var json = root.ToJsonString(WriteOptions).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
 
         // An existing file that uses CRLF keeps it, so a rewrite with the same content is byte-identical and git
         // sees no change. New files and LF files get LF.
-        return existingContent is not null && existingContent.Contains("\r\n", StringComparison.Ordinal)
+        return new(existingContent is not null && existingContent.Contains("\r\n", StringComparison.Ordinal)
             ? json.Replace("\n", "\r\n", StringComparison.Ordinal)
-            : json;
+            : json);
     }
 
-    /// <summary>The names for which build output was not excluded yet: only these need to be told apart as .NET or not.</summary>
-    public static IReadOnlyList<string> NamesWithoutBuildOutputDecision(
-        string? existingContent, IEnumerable<string> sourceRepositoryNames)
+    /// <summary>False when <c>exclude</c> is there and is not a list.</summary>
+    private static bool TrySetBuildOutput(JsonObject root, bool excluded, out bool changed)
     {
-        var root = string.IsNullOrWhiteSpace(existingContent) ? null : TryParseObject(existingContent);
-        var handled = root is null ? [] : Strings(Handled(root));
-        return Folders(sourceRepositoryNames).Where(n => !handled.Contains(n)).ToList();
-    }
+        changed = false;
+        var key = KeyOf(root, ExcludePropertyName) ?? ExcludePropertyName;
+        if (root[key] is not (null or JsonArray))
+            return false;
 
-    private static void ExcludeBuildOutput(JsonObject root, IReadOnlyList<string> dotNetNames)
-    {
-        var handled = Strings(Handled(root));
-        var pending = dotNetNames.Where(n => !handled.Contains(n)).ToList();
-        if (pending.Count == 0)
-            return;
-
-        // A property of another shape was written by hand: it is left alone, and nothing is recorded as done.
-        var excludeKey = KeyOf(root, ExcludePropertyName) ?? ExcludePropertyName;
-        if (root[excludeKey] is not (null or JsonArray) || root[OwnPropertyName] is not (null or JsonObject))
-            return;
-        if (root[OwnPropertyName]?[HandledPropertyName] is not (null or JsonArray))
-            return;
-
-        var exclude = root[excludeKey] as JsonArray;
+        var exclude = root[key] as JsonArray;
         if (exclude is null)
-            root[excludeKey] = exclude = new JsonArray();
-        var present = Strings(exclude);
-        foreach (var name in pending)
         {
-            foreach (var folder in BuildOutputFolders)
+            if (!excluded)
+                return true;
+            root[key] = exclude = new JsonArray();
+        }
+
+        foreach (var pattern in BuildOutputPatterns)
+        {
+            var entries = exclude.Where(entry => IsText(entry, pattern)).ToList();
+            foreach (var entry in entries.Skip(excluded ? 1 : 0))
+                changed |= exclude.Remove(entry);
+            if (excluded && entries.Count == 0)
             {
-                // A pattern for every folder already covers the repository.
-                if (!present.Contains($"**/{folder}/") && present.Add($"{name}/**/{folder}/"))
-                    exclude.Add($"{name}/**/{folder}/");
+                exclude.Add(pattern);
+                changed = true;
             }
         }
 
-        var own = root[OwnPropertyName] as JsonObject;
-        if (own is null)
-            root[OwnPropertyName] = own = new JsonObject();
-        var record = own[HandledPropertyName] as JsonArray;
-        if (record is null)
-            own[HandledPropertyName] = record = new JsonArray();
-        foreach (var name in pending)
-            record.Add(name);
+        // An empty list that was there before is the person's; one that this removal emptied is not kept.
+        if (!excluded && changed && exclude.Count == 0)
+            root.Remove(key);
+        return true;
     }
 
-    private static JsonArray? Handled(JsonObject root) =>
-        root[OwnPropertyName] is JsonObject own ? own[HandledPropertyName] as JsonArray : null;
-
-    private static HashSet<string> Strings(JsonArray? array) =>
-        new(
-            (array ?? []).OfType<JsonValue>()
-                .Select(v => v.TryGetValue<string>(out var text) ? text : null)
-                .OfType<string>(),
-            StringComparer.OrdinalIgnoreCase);
+    private static bool IsText(JsonNode? node, string text) =>
+        node is JsonValue value && value.TryGetValue<string>(out var found) && string.Equals(found, text, StringComparison.Ordinal);
 
     private static string? KeyOf(JsonObject root, string name) =>
         root.Select(p => p.Key).FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));

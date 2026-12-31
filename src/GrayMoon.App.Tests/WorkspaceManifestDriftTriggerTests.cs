@@ -194,7 +194,7 @@ public sealed class WorkspaceManifestDriftTriggerTests
         public Task<bool?> GetCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
+        public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, bool? excludeBuildOutput = null, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

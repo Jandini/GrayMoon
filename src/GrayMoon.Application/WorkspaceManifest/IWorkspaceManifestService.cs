@@ -97,7 +97,7 @@ public interface IWorkspaceManifestService
 
     /// <summary>
     /// The shared CodeGraph switch of <c>graymoon.json</c> only. It alone decides whether GrayMoon maintains the shared
-    /// <c>codegraph.json</c>; this computer's override never changes a tracked file. Never throws.
+    /// <c>codegraph.json</c>; this computer's override of the switch never changes a tracked file. Never throws.
     /// </summary>
     Task<bool?> GetSharedCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
         GetCodeGraphSwitchAsync(workspaceId, cancellationToken);
@@ -120,7 +120,29 @@ public interface IWorkspaceManifestService
     /// Writes <c>"codegraph": true</c> or <c>false</c> into <c>graymoon.json</c> and leaves every other property alone.
     /// Fails when the Workspace has no Workspace repository or the definition cannot be read. Does not delete an index.
     /// </summary>
-    Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default);
+    /// <param name="excludeBuildOutput">
+    /// The value of <c>codegraphExcludeBuildOutput</c>, stored in the same write; null leaves that setting as the file has it.
+    /// </param>
+    Task<OperationResult> SetCodeGraphEnabledAsync(
+        int workspaceId, bool enabled, bool? excludeBuildOutput = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The setting "Exclude build output" with its shared value, this computer's override and the effective result. No
+    /// effective value: GrayMoon leaves <c>exclude</c> in <c>codegraph.json</c> as it is. Never throws.
+    /// </summary>
+    Task<WorkspaceSwitchSetting> GetCodeGraphBuildOutputSettingAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new WorkspaceSwitchSetting(null, null, default));
+
+    /// <summary>Sets this computer's "Exclude build output" in <c>graymoon.local.json</c> (null: use the shared one). Changes no tracked file itself.</summary>
+    Task<OperationResult> SetCodeGraphBuildOutputLocalAsync(int workspaceId, bool? excluded, CancellationToken cancellationToken = default) =>
+        Task.FromResult(OperationResult.Fail("Settings for this computer are not available."));
+
+    /// <summary>
+    /// Changes only the build output patterns in the <c>codegraph.json</c> of the target checkout, as the effective setting
+    /// says. Does nothing when the file is not there. The file is tracked by Git, also when the setting is this computer's.
+    /// </summary>
+    Task<OperationResult> WriteCodeGraphBuildOutputAsync(int workspaceId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(OperationResult.Fail("The build output setting is not available."));
 
     /// <summary>
     /// The effective "Let AI agents use GrayMoon" switch (<c>"mcp"</c>): this computer's (<c>graymoon.local.json</c>),

@@ -80,22 +80,6 @@ public sealed class WorkspaceSharedFilesTests
         Assert.Equal(["Api", "Impact", "Web"], s.Disk.IncludedNames());
     }
 
-    /// <summary>The workspace is Basic, so the project table says nothing: the folders on disk decide.</summary>
-    [Fact]
-    public async Task The_config_excludes_build_output_of_repositories_with_a_csproj_only()
-    {
-        await using var s = await CreateAsync();
-        s.Disk.Seed(Main, s.Built);
-        s.Disk.DotNetFolders.Add("Api");
-
-        Assert.True((await s.Service.WriteCodeGraphConfigAsync(s.WorkspaceId)).Success);
-
-        var config = s.Disk[$"{Main}/{SharedFilesDisk.CodeGraph}"];
-        Assert.Contains("Api/**/bin/", config);
-        Assert.Contains("Api/**/obj/", config);
-        Assert.DoesNotContain("Web/**", config);
-    }
-
     // --- The list of the checkout (R8, R10, AC11, AC13, AC14) ---
 
     [Fact]
