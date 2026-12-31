@@ -94,12 +94,13 @@
     z-index: 4;
 }
 
-/* Our tooltip, not the browser title, so it can be removed before the folder menu opens. */
+/* Our tooltip, not the browser title, so it can be removed before the folder menu opens.
+   Fixed so article.content cannot cut it; workspace-repos-header-menus.js places it. */
 .workspace-feature-selector__tool-hint {
-    position: absolute;
-    top: calc(100% + 0.35rem);
-    left: 50%;
-    transform: translateX(-50%);
+    position: fixed;
+    top: -9999px;
+    left: -9999px;
+    margin-top: 0.35rem;
     z-index: 1064;
     padding: 0.15rem 0.45rem;
     border: 1px solid var(--border-color, #6c757d);
@@ -562,11 +563,12 @@ li:has(> .workspace-feature-selector__repo-item:disabled) {
     top: 0;
 }
 
-/* Recent-tool button menu. The component adds it after the pointer has rested for 1s. */
+/* Recent-tool button menu. The component adds it after the pointer has rested for 1s.
+   Fixed so article.content cannot cut it; workspace-repos-header-menus.js places it. */
 .workspace-feature-selector__tool-menu {
-    position: absolute;
-    top: calc(100% - 1px);
-    left: 0;
+    position: fixed;
+    top: -9999px;
+    left: -9999px;
 }
 
 /* Gray, auto-width scrollbars for menus that scroll (matches tree / table scrollbars).
