@@ -37,7 +37,7 @@ Wall time of `dotnet test --no-build`, without `Slow` and `Long`. Add about 5 s 
 |---|---|---|
 | Policy | 12 s (2773 tests) | - |
 | Repos | 21 s (1123) | 14 s (152) |
-| BranchActivity | 18 s (630) | - |
+| Activity | 18 s (630) | - |
 | Features | 20 s (864) | 16 s (202) |
 | Agents | 21 s (857) | 6 s (89) |
 | Sync | 16 s (717) | 28 s (253) |
@@ -74,7 +74,7 @@ Each test class is in one area folder of `src/GrayMoon.App.Tests` or `src/GrayMo
 
 | Area | Run it when you touched | App | Worker |
 |---|---|---|---|
-| BranchActivity | the Branch Activity map, its services and history store | 18 s | - |
+| Activity | the Branch Activity map, its services and history store | 18 s | - |
 | Agents | MCP tools, AI operations, agent decisions, AI text, AI CLIs | 21 s | 6 s |
 | Policy | rules for reference and archived repositories; also for each Sync or Features change | 12 s | - |
 | Database | `Data`, migrations, EF repositories, write locks | 12 s | - |
@@ -158,7 +158,7 @@ Regular expressions over the full class name, first match wins. They place all 5
 App:
 
 ```
-BranchActivity  \.Tests\.(BranchActivity|BranchHistory)\.
+Activity  \.Tests\.(BranchActivity|BranchHistory)\.
 Agents  \.Tests\.Mcp\.|\.Tests\.Operations\.(?!Merge)
 Policy  \.Tests\.Policy\.
 Conventions  \.Tests\.Conventions\.|Discipline|Architecture|\.Tests\.(OperationProgressDelivery|WorkerSendSiteGuard|RazorStringParameterLiteral)
@@ -232,6 +232,6 @@ Order: `FeatureAdditionTests`, `ChangesPageContextTests`, `RepositoriesPageConte
 - Decision: leave slow classes to CI unless the class, or the file it is named after, changed?
 - Decision: split the heaviest classes afterwards?
 - GitHub does not require the Test workflow before a merge into `main` (checked 2026-12-31). This proposal relies on CI, so the check should be required.
-- The move was not built. Namespace collisions are possible; the names `Repos`, `Infra` and `Database` avoid the ones that were found.
+- The move was not built. Namespace collisions are possible; the names `Repos`, `Infra` and `Database` avoid the ones that were found. The area `Activity` has the name of the .NET type `System.Diagnostics.Activity`; the product name Branch Activity does not change.
 - A filter that matches no test exits with 0. `RunConfiguration.TreatNoTestsAsError=true` makes it exit with 1, but not when only one of two areas is misspelled.
 - `ReferenceTransactionHookTests.Creating_a_branch_reports_with_the_repository_identity` failed once in the Worker Sync run (no hook report arrived) and passed 3 of 3 alone. The cause is not known. One App test failed once in five runs of the filter `Feature`; its name was not captured.
