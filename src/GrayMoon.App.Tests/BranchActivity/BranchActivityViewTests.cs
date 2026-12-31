@@ -168,25 +168,119 @@ public sealed class BranchActivityViewTests
         Assert.DoesNotContain("Sound theme", html, StringComparison.Ordinal);
     }
 
+    /// <summary>On until the person switches it off. The icon is that of a film: the stars are the sign of the AI controls.</summary>
     [Fact]
-    public async Task The_stars_have_a_button_that_shows_what_is_reported_and_asks_for_the_other_choice()
+    public async Task Theatre_has_a_button_that_shows_what_is_reported_and_asks_for_the_other_choice()
     {
         var (fixture, _) = await StartAsync();
         await using var _f = fixture;
-        static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"Sky\"[^>]*>[\\s\\S]*?</button>").Value;
+        static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"Theatre\"[^>]*>[\\s\\S]*?</button>").Value;
 
         var on = Button(await fixture.ReportAsync(Open));
-        Assert.Contains("title=\"Sky\" aria-label=\"Sky\" aria-pressed=\"true\"", on, StringComparison.Ordinal);
+        Assert.Contains("title=\"Theatre\" aria-label=\"Theatre\" aria-pressed=\"true\"", on, StringComparison.Ordinal);
         Assert.Contains("btn-secondary active\"", on, StringComparison.Ordinal);
-        Assert.Contains("<i class=\"bi bi-stars\" aria-hidden=\"true\"></i>", on, StringComparison.Ordinal);
-        await fixture.Page.ClickLabelledAsync("Sky");
+        Assert.Contains("<i class=\"bi bi-film\" aria-hidden=\"true\"></i>", on, StringComparison.Ordinal);
+        await fixture.Page.ClickLabelledAsync("Theatre");
 
-        var off = Button(await fixture.ReportAsync(Open with { IsSkyOn = false, SkyProblem = "Not kept." }));
-        Assert.Contains("title=\"Sky. Not kept.\" aria-label=\"Sky\" aria-pressed=\"false\"", off, StringComparison.Ordinal);
+        var off = Button(await fixture.ReportAsync(Open with { IsTheatreOn = false, TheatreProblem = "This browser does not keep the choice." }));
+        Assert.Contains("title=\"Theatre. This browser does not keep the choice.\" aria-label=\"Theatre\" aria-pressed=\"false\"", off, StringComparison.Ordinal);
         Assert.DoesNotContain("active", off, StringComparison.Ordinal);
-        await fixture.Page.ClickLabelledAsync("Sky");
+        await fixture.Page.ClickLabelledAsync("Theatre");
 
-        Assert.Equal(["setSky(false)", "setSky(true)"], fixture.Browser.Commands.Where(c => c.StartsWith("setSky", StringComparison.Ordinal)));
+        var plain = Button(await fixture.ReportAsync(Open with { TheatreProblem = "No stars while the map draws less detail." }));
+        Assert.Contains("title=\"Theatre. No stars while the map draws less detail.\" aria-label=\"Theatre\" aria-pressed=\"true\"", plain, StringComparison.Ordinal);
+
+        Assert.Equal(["setTheatre(false)", "setTheatre(true)"], fixture.Browser.Commands.Where(c => c.StartsWith("set", StringComparison.Ordinal)));
+    }
+
+    /// <summary>The element whose start tag has <paramref name="mark"/>, with all that is in it.</summary>
+    private static string ElementWith(string html, string mark)
+    {
+        var start = Assert.Single(Regex.Matches(html, $"<(?<name>\\w+)\\b[^>]*{Regex.Escape(mark)}[^>]*>"));
+        var depth = 0;
+        foreach (Match tag in Regex.Matches(html[start.Index..], $"<(?<end>/?){start.Groups["name"].Value}\\b[^>]*>"))
+        {
+            depth += tag.Groups["end"].Length > 0 ? -1 : 1;
+            if (depth == 0)
+                return html.Substring(start.Index, tag.Index + tag.Length);
+        }
+
+        throw new InvalidOperationException("It has no end: " + mark);
+    }
+
+    /// <summary>One space can be behind the panel and the map, and the one of the full page behind the playback bar too. The page messages are in neither. The body comes first in the view and the playback second: the first row is the space. The panel is beside the stage, so the map hears nothing of it.</summary>
+    [Fact]
+    public async Task The_space_is_behind_the_panel_and_the_map_and_that_of_the_full_page_behind_all_of_it()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        var html = await fixture.ReportAsync(Open with { Notice = "end" });
+
+        // Before the section and not in it: the map of the next context comes in another section.
+        Assert.Matches("^\\s*<div class=\"branch-activity-space\" data-activity=\"pageSpace\" aria-hidden=\"true\"></div>\\s*<section ", html);
+        var section = ElementWith(html, "aria-label=\"Branch Activity\"");
+        var view = ElementWith(section, "class=\"branch-activity__view\"");
+        Assert.Matches("^<section [^>]*>\\s*<div class=\"gm-strips\">[\\s\\S]*</div>\\s*$", section[..section.IndexOf(view, StringComparison.Ordinal)]);
+        Assert.Matches("^\\s*</section>$", section[(section.IndexOf(view, StringComparison.Ordinal) + view.Length)..]);
+        Assert.DoesNotContain("gm-strips", view, StringComparison.Ordinal);
+
+        var body = ElementWith(view, "id=\"activity-splitter\"");
+        Assert.Matches("^<div class=\"branch-activity__view\">\\s*<div class=\"branch-activity__space\" data-activity=\"space\" aria-hidden=\"true\"></div>\\s*$", view[..view.IndexOf(body, StringComparison.Ordinal)]);
+        Assert.Matches("^\\s*<div class=\"branch-activity-timeline\"", view[(view.IndexOf(body, StringComparison.Ordinal) + body.Length)..]);
+
+        var stage = ElementWith(body, "data-activity=\"stage\"");
+        Assert.Contains("branch-activity-panel__content", ElementWith(body, "data-activity=\"panel\""), StringComparison.Ordinal);
+        Assert.Matches("^<div class=\"graymoon-splitter__handle [^>]*></div>$", ElementWith(body, "data-activity=\"handle\""));
+        Assert.DoesNotContain("branch-activity-panel", stage, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-activity=\"handle\"", stage, StringComparison.Ordinal);
+        foreach (var inFreeArea in new[] { "canvas", "author", "minimap", "progressText", "tools" })
+            Assert.Contains($"data-activity=\"{inFreeArea}\"", stage, StringComparison.Ordinal);
+        Assert.Contains("No repositories", ElementWith(await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Empty }), "data-activity=\"stage\""), StringComparison.Ordinal);
+    }
+
+    /// <summary>The script and the stylesheet know the full page from this class. The marks of the look are written by the script alone.</summary>
+    [Fact]
+    public async Task The_full_page_is_a_class_of_the_section_and_no_render_writes_a_mark_of_the_script()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        async Task<string> SectionAsync() => Assert.Single(Regex.Matches(await fixture.Page.HtmlAsync(), "<section [^>]*aria-label=\"Branch Activity\"[^>]*>")).Value;
+
+        await fixture.ReportAsync(Open);
+        Assert.Matches("class=\"branch-activity ?\"", await SectionAsync());
+        await SetAsync(fixture, (nameof(BranchActivityView.IsExpanded), true));
+        Assert.Contains("class=\"branch-activity branch-activity--expanded\"", await SectionAsync(), StringComparison.Ordinal);
+        Assert.DoesNotMatch("data-activity-(theatre|panel-used)", await fixture.Page.HtmlAsync());
+        await SetAsync(fixture, (nameof(BranchActivityView.IsExpanded), false));
+        Assert.Matches("class=\"branch-activity ?\"", await SectionAsync());
+        Assert.DoesNotMatch("data-activity-(theatre|panel-used)", await fixture.Page.HtmlAsync());
+    }
+
+    /// <summary>A map that starts can draw in the page host before the old map ends. A new element would take the picture of the page with it.</summary>
+    [Fact]
+    public async Task The_page_host_stays_when_another_map_starts_in_another_section()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        List<(string Section, string? PageSpace)> Mounts()
+        {
+            lock (fixture.Browser.Calls)
+                return fixture.Browser.Calls.Where(c => c.Name == "grayMoonActivity.host.mount")
+                    .Select(c => (((ElementReference)c.Args[0]!).Id, (c.Args[1]!.GetType().GetProperty("pageSpace")?.GetValue(c.Args[1]) as ElementReference?)?.Id)).ToList();
+        }
+
+        Assert.False(string.IsNullOrEmpty(Assert.Single(Mounts()).PageSpace));
+
+        // Renders with and without page messages, and the full page, between the two maps.
+        await fixture.ReportAsync(Open with { Notice = "end" });
+        await SetAsync(fixture, (nameof(BranchActivityView.IsExpanded), true));
+        await fixture.ReportAsync(Open);
+        await SetAsync(fixture, ("ContextId", new WorkspaceFeatureContextId(77)));
+        await fixture.UntilAsync(() => Mounts().Count == 2);
+
+        var mounts = Mounts();
+        Assert.NotEqual(mounts[0].Section, mounts[1].Section);
+        Assert.Equal(mounts[0].PageSpace, mounts[1].PageSpace);
     }
 
     /// <summary>Without the first the keyboard stays on the button, and without the second a press outside does not close the menu (gm-ai-menu.js).</summary>
@@ -667,7 +761,7 @@ public sealed class BranchActivityViewTests
         static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"This commit\"[^>]*>\\s*<i class=\"bi bi-layers-half\"[^>]*></i>").Value;
 
         var off = await fixture.ReportAsync(Open);
-        Assert.Equal(["Give the map the whole page", "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Sky", "Sound", "Details and outline"],
+        Assert.Equal(["Give the map the whole page", "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Theatre", "Sound", "Details and outline"],
             Regex.Matches(ToolsOf(off), "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
         Assert.Contains("aria-pressed=\"false\"", Button(off), StringComparison.Ordinal);
         Assert.DoesNotContain(" active", Button(off), StringComparison.Ordinal);

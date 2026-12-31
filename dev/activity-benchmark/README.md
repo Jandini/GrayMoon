@@ -1,6 +1,6 @@
 # Branch Activity renderer benchmark
 
-Runs one scripted trace on a generated graph through the renderer of the App in a visible Edge window, and writes raw and summarized numbers. It holds the limits of the work item `branch-activity` (design section 8). It needs Node.js 24, PowerShell 7 and Edge, installs nothing and downloads nothing. The renderer is the file of the App itself, `src/GrayMoon.App/wwwroot/js/activity/activity-renderer.js` (WebGL2), with its own theme. Since 2026-12-30 it draws with the stars on, as the map does by default, and `activity-sky.js` of the App moves them; the saved runs are from before that. It was chosen on 2026-12-25 over Canvas 2D and Cytoscape, which ran through the same trace; their adapters are deleted, and their numbers are below under "The saved runs". It prepares text for some milliseconds in each frame, so a picture counts as painted when no name is missing in it any more.
+Runs one scripted trace on a generated graph through the renderer of the App in a visible Edge window, and writes raw and summarized numbers. It holds the limits of the work item `branch-activity` (design section 8). It needs Node.js 24, PowerShell 7 and Edge, installs nothing and downloads nothing. The renderer is the file of the App itself, `src/GrayMoon.App/wwwroot/js/activity/activity-renderer.js` (WebGL2), with its own theme. Since 2026-12-31 it draws in one of two looks, see "Two looks"; the saved runs are from before the stars of 2026-12-30. It was chosen on 2026-12-25 over Canvas 2D and Cytoscape, which ran through the same trace; their adapters are deleted, and their numbers are below under "The saved runs". It prepares text for some milliseconds in each frame, so a picture counts as painted when no name is missing in it any more.
 
 ## Run
 
@@ -10,7 +10,7 @@ node run.mjs --out <folder outside the repository>
 
 Just before a measuring run, on the quiet machine: `node empty-picture.mjs --window`. It shows an empty picture in a window for about half a minute (it flickers) and says whether the pace on this screen is within the gate of M and what other programs, the window manager of Windows among them, use meanwhile. When it says `NOT READY`, a measuring run would fail for a reason that is not the map's.
 
-Before a measuring run: nothing else uses the machine, it runs on mains power, the screen stays on and unlocked, and nobody uses the mouse or keyboard. Each run opens its own window; the harness ends only the browser it started. The default plan is `decision` with 3 runs: M and L at 1920x1080, paced at pixel ratio 1 and 1.5, and with vsync at 1.5; 18 runs, about 40 minutes. `--plan full` runs every fixture, viewport, pixel ratio and mode: 72 runs, a little under 3 hours.
+Before a measuring run: nothing else uses the machine, it runs on mains power, the screen stays on and unlocked, and nobody uses the mouse or keyboard. Each run opens its own window; the harness ends only the browser it started. The default plan is `decision` with 3 runs: M and L at 1920x1080, paced at pixel ratio 1 and 1.5, and with vsync at 1.5; 18 runs, about 40 minutes, in one look; twice that with `--look usual,theatre`. `--plan full` runs every fixture, viewport, pixel ratio and mode: 72 runs, a little under 3 hours.
 
 The set for the limits of design section 8: eight cells, 24 runs, about an hour, after the renderer and the harness are committed:
 
@@ -18,10 +18,16 @@ The set for the limits of design section 8: eight cells, 24 runs, about an hour,
 node run.mjs --out <folder> --fixtures M,L --viewports 1920x1080,1366x768 --dpr 1,1.5 --modes paced --runs 3
 ```
 
+The smallest set that says whether theatre mode keeps the limits of M and L, with the usual look beside it: four cells, 12 runs:
+
+```
+node run.mjs --out <folder> --fixtures M,L --viewports 1920x1080 --dpr 1.5 --modes paced --look usual,theatre --runs 3
+```
+
 A short part, for a look:
 
 ```
-node run.mjs --out <folder> --fixtures M --viewports 1366x768 --dpr 1.5 --modes vsync --runs 1 --playback 6 --screenshots
+node run.mjs --out <folder> --fixtures M --viewports 1366x768 --dpr 1.5 --modes vsync --look usual,theatre --runs 1 --playback 6 --screenshots
 ```
 
 `--screenshots` (only with `vsync`) saves pictures for a comparison by eye and changes the run; leave it out when numbers count. `--summarize` builds the summary again from `raw/`. `node --test benchmark.test.mjs` checks the fixtures, the shared modules and the summary without a browser.
@@ -66,6 +72,15 @@ Every picture that Edge showed in this trace was compared with the ones before a
 
 - `paced`: Edge starts with `--disable-frame-rate-limit --disable-gpu-vsync`, and the page draws at 60 Hz by its own clock, whatever the screen can do. A picture that needs longer than a slot loses the slot. Use it for the frame time gates on a screen below 60 Hz. The page must keep the pace: without it Edge queues frames until it stands still for seconds.
 - `vsync`: the frame rate of the screen; what a person sees there. At 30 Hz every interval is 33 ms, so the frame time gates are left out.
+
+## Two looks
+
+`--look` says which look the map has: `theatre` (the default, as in the App), `usual`, or both with a comma. In `run.mjs` the look is the last part of the name of a cell and a column of `summary.md`, so two looks are never one result. With both, the two runs of a cell follow each other, on the same machine at nearly the same time. The canvas is as large as the window in both, and the trace has the same steps with the same times.
+
+- `usual`: the map alone, without stars, on the whole canvas. This is the look of the App with theatre mode off, and the reference.
+- `theatre`: stars, and a free area that begins at 22% of the width, as beside an open panel. The marks go on to the left of it with less light (`area` and `shade` of the renderer). The camera frames the free area, so the overview is a little smaller than in the usual look; `pan` goes the same way in both. The page has no panel: `live.mjs` has a real one.
+
+A run from before 2026-12-31 has no look in its name, and `summary.md` says `not recorded`. Those of 2026-12-30 had the stars on the whole canvas, the earlier ones no stars. A run fails when the page does not draw the look that was asked for.
 
 ## What is measured
 
@@ -148,10 +163,18 @@ The page could not draw with the renderer of the App from the first commit of th
 - `follow` and `free`: fixture M, ten repositories, each with a new list of one to three files every 500 ms for 60 s, with Follow on and off. Then ten cycles in which 1,500 new files appear and go.
 - `pointer`: 15 s each with Follow on and the pointer still, Follow on and the pointer moving over the map, Follow off and the pointer moving. It has no gate and counts the full builds.
 
-Gates: 95% of the pictures within 25 ms; no drawing, no frame and nothing shown from 2 s after the last change; heap growth under 5% from the first to the tenth cycle with the same file names. The rules of the verdict are those above (3 complete runs, none of them BUSY).
+The page has the parts of the view of today: the space behind it, the open panel of 22rem with the splitter, and the map beside it. The view fills the window, so in theatre mode the canvas is as large as the window; with `--look usual` it is as large as the map area, and that is the reference. A run fails when the page has another look, canvas or panel than that. The rows of the outline are the same all the time: what .NET does for them in the App is not measured.
+
+After the heap cycles, `follow` and `free` have three parts with the map at rest, which means that for 5 s it asked for no frame and had no timer (the rings of saved files fall up to 65 s after the last change, so this can take a minute): nobody does anything (`untouched`), the wheel turns over the panel for 5 s (`panel scroll`), and the cursor moves over the panel for 5 s (`panel cursor`), each with 4.5 s of nothing after it. In all three the map may draw no picture, ask for no frame and have no new timer at the end. The browser shows pictures of the panel meanwhile; they are in the raw file (`presented`) and not judged. The run fails when the panel did not really scroll or the cursor was not on it.
+
+Then `below` times one build of the list of the map without and with the part below the panel, in a scene of its own: the marks there and the second run of the names together, at the view as it is and four times nearer. The App has no way to time the names alone. It has no gate.
+
+Gates: 95% of the pictures within 25 ms; no drawing, no frame and nothing shown from 2 s after the last change (`Idle gate`); nothing of the map in the three parts at rest (`Rest gate`); heap growth under 5% from the first to the tenth cycle with the same file names. The rules of the verdict are those above (3 complete runs, none of them BUSY).
 
 - The map draws only when something changed. So a wait begins at the picture before or at the moment when the map asked for a frame, whichever is later. A picture that was drawn and never shown counts as one that never came.
 - The heap is read after a forced collection. Files with new names have their own column, MB per 1,000 names, without a gate: a name has a number in the map until new history data arrives. The column before and after says whether the heap falls then.
+- The idle gate is not the rest gate. With Follow on, the camera still goes to what was saved up to 4 s after the last change (`BETWEEN_MOVES_MS` of `activity-host.js`), so `follow` can miss the idle gate while the map comes to rest as it should. A second reason fits the runs: the marks of fresh files end after 60 s (`FRESH_MS`), and `fallLater()` of `activity-host.js` ends them at whole steps of 5 s (`FALL_STEP_MS`), by the code up to 65 s after the last change (not measured). A step can draw more than one picture, as its end can be a fade of 600 ms (`LIVE_FADE_MS`, `relevel` of `activity-scene.js`); in the fixture it drew one. In trials `free` missed it too, in some runs and in both looks, with drawing that ended 2.3 s after the last change; its cause is not known. Read the two columns, not only the verdict.
+- In theatre mode the map takes the stars away when it is slow. A run with pictures without stars makes its cell `not decided`: it did not measure theatre mode.
 - `--software` and `--headless` are for trying the harness. Their frame times say nothing about the map.
 
 ## Files

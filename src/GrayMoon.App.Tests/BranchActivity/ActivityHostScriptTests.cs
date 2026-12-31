@@ -1562,7 +1562,7 @@ public sealed class ActivityHostScriptTests
     public void A_slow_hand_is_not_a_slow_machine_and_draws_nothing_more()
     {
         // Without stars: those are drawn until they are dark again, see the next test.
-        var host = Watched().Run("host.setSky(false); host.goLive(); host.pause();").Go(3000).Run("press({ x: 2, y: 2 }); move({ x: 22, y: 12 });").Go(400); // until nothing is dimmed any more
+        var host = Watched().Run("host.setTheatre(false); host.goLive(); host.pause();").Go(3000).Run("press({ x: 2, y: 2 }); move({ x: 22, y: 12 });").Go(400); // until nothing is dimmed any more
         host.Run("var draws = drawing.draws, moves = 0; hand(30, 60, [1], 7, function (n) { moves++; pan(n / 7); });").Go(100);
         Assert.False(host.Is("reduced"));
         Assert.Equal(0, host.Number("left"));
@@ -1775,7 +1775,7 @@ public sealed class ActivityHostScriptTests
     {
         var host = UnderStars();
 
-        Assert.True(host.Is("last().isSkyOn && last().skyProblem === '' && drawing.look === true && drawing.stars.glow === 0.6 && drawing.stars.tile === 1050"));
+        Assert.True(host.Is("last().isTheatreOn && last().theatreProblem === '' && drawing.look === true && drawing.stars.glow === 0.6 && drawing.stars.tile === 1050"));
         Assert.False(host.Is("stored.has('graymoon.activity.v1.sky')"));
     }
 
@@ -1852,7 +1852,7 @@ public sealed class ActivityHostScriptTests
     [InlineData(false)]
     public void The_map_takes_every_press_whether_there_are_stars_or_not(bool isOn)
     {
-        var host = UnderStars().Run($"host.setSky({(isOn ? "true" : "false")}); host.select(1, '');").Go(3000);
+        var host = UnderStars().Run($"host.setTheatre({(isOn ? "true" : "false")}); host.select(1, '');").Go(3000);
         Assert.True(host.Is("last().selection !== null"));
 
         host.Run("press({ x: 1, y: 1 }); release({ x: 1, y: 1 });").Go();
@@ -1864,12 +1864,12 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void The_button_changes_the_look_of_the_map_that_is_there_and_nothing_else()
     {
-        var host = UnderStars().Run("host.select(1, ''); host.setSound(true); host.zoom(1);").Go(5000).Run("var before = kept(); host.setSky(false);").Go();
+        var host = UnderStars().Run("host.select(1, ''); host.setSound(true); host.zoom(1);").Go(5000).Run("var before = kept(); host.setTheatre(false);").Go();
 
-        Assert.True(host.Is("kept() === before && !last().isSkyOn && drawing.look === false && drawing.stars === null"));
+        Assert.True(host.Is("kept() === before && !last().isTheatreOn && drawing.look === false && drawing.stars === null"));
         Assert.Equal("0", host.Text("stored.get('graymoon.activity.v1.sky')"));
-        host.Run("host.setSky(true);").Go();
-        Assert.True(host.Is("kept() === before && last().isSkyOn && drawing.look === true && drawing.stars.glow === 0.6"));
+        host.Run("host.setTheatre(true);").Go();
+        Assert.True(host.Is("kept() === before && last().isTheatreOn && drawing.look === true && drawing.stars.glow === 0.6"));
         Assert.Equal([1, 0, 2, 0], host.Get<int[]>("[drawing.made, drawing.ended, drawing.changed, world.frames.size]"));
     }
 
@@ -1880,14 +1880,14 @@ public sealed class ActivityHostScriptTests
         host.Run("for (var i = 0, was = ''; i < 200 && was !== JSON.stringify(drawing.at); i++) { was = JSON.stringify(drawing.at); gmTurn(16); }");
         Assert.True(host.Is("drawing.stars.glow > 0.7 && world.frames.size === 1"));
 
-        host.Run("host.setSky(false);").Go(48);
+        host.Run("host.setTheatre(false);").Go(48);
         Assert.True(host.Is("drawing.stars === null && world.frames.size === 0"));
     }
 
     [Fact]
     public void Before_the_first_picture_the_choice_is_the_look_the_map_begins_with()
     {
-        var host = new HostScripts().Run("gmMount(); host.setSky(false);").Go(400);
+        var host = new HostScripts().Run("gmMount(); host.setTheatre(false);").Go(400);
 
         Assert.True(host.Is("last().phase === 'open' && drawing.looks.length === 1 && drawing.look === false && drawing.changed === 0 && drawing.stars === null"));
     }
@@ -1895,9 +1895,9 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void While_the_map_failed_the_button_is_only_the_choice()
     {
-        var host = UnderStars().Run("drawing.fails = true; host.fit();").Go().Run("drawing.fails = false; var draws = drawing.draws; host.setSky(false);").Go(1000);
+        var host = UnderStars().Run("drawing.fails = true; host.fit();").Go().Run("drawing.fails = false; var draws = drawing.draws; host.setTheatre(false);").Go(1000);
 
-        Assert.Equal("The GPU is gone. 1 false", host.Text("last().rendererError + ' ' + drawing.made + ' ' + last().isSkyOn"));
+        Assert.Equal("The GPU is gone. 1 false", host.Text("last().rendererError + ' ' + drawing.made + ' ' + last().isTheatreOn"));
         Assert.True(host.Is("drawing.draws === draws && world.frames.size === 0"));
     }
 
@@ -1910,7 +1910,7 @@ public sealed class ActivityHostScriptTests
         host.Run("host.tryAgain();").Go();
         Assert.Equal("The GPU is gone. 2", host.Text("last().rendererError + ' ' + drawing.made"));
 
-        host.Run("host.setSky(false); host.tryAgain();").Go();
+        host.Run("host.setTheatre(false); host.tryAgain();").Go();
         Assert.True(host.Is("last().rendererError === null && drawing.made === 3 && drawing.look === false && drawing.stars === null"));
     }
 
@@ -1934,18 +1934,18 @@ public sealed class ActivityHostScriptTests
     public void With_less_detail_there_are_no_stars_and_the_button_says_why()
     {
         var host = AfterALoad();
-        Assert.True(host.Is("less && drawing.stars === null && drawing.look === true && last().isSkyOn"));
-        Assert.Equal(LessDetail, host.Text("last().skyProblem"));
+        Assert.True(host.Is("less && drawing.stars === null && drawing.look === true && last().isTheatreOn"));
+        Assert.Equal(LessDetail, host.Text("last().theatreProblem"));
 
         // Off is off, without a reason.
-        Assert.Equal("", host.Run("host.setSky(false); play(0.2, 60, [1]);").Text("last().skyProblem"));
+        Assert.Equal("", host.Run("host.setTheatre(false); play(0.2, 60, [1]);").Text("last().theatreProblem"));
         // What is wrong with the picture is said first, then that the browser does not keep the choice.
-        host.Run("var setItem = window.localStorage.setItem; window.localStorage.setItem = function () { throw new Error('full'); }; host.setSky(true); play(0.2, 60, [1]);");
-        Assert.Equal(LessDetail, host.Text("last().skyProblem"));
+        host.Run("var setItem = window.localStorage.setItem; window.localStorage.setItem = function () { throw new Error('full'); }; host.setTheatre(true); play(0.2, 60, [1]);");
+        Assert.Equal(LessDetail, host.Text("last().theatreProblem"));
 
         host.Run("play(90, 60, [1]);");
         Assert.True(host.Is("!less && drawing.stars !== null && drawing.look === true"));
-        Assert.Equal(NotKept, host.Text("last().skyProblem"));
+        Assert.Equal(NotKept, host.Text("last().theatreProblem"));
     }
 
     [Fact]
@@ -1962,7 +1962,7 @@ public sealed class ActivityHostScriptTests
     public void The_detail_comes_back_as_soon_as_without_stars()
     {
         // The same movements: the hand moves the map all the time.
-        static HostScripts Run(bool isOn) => Watched().Run($"host.setSky({(isOn ? "true" : "false")}); host.pause();").Go(4000)
+        static HostScripts Run(bool isOn) => Watched().Run($"host.setTheatre({(isOn ? "true" : "false")}); host.pause();").Go(4000)
             .Run("screenTime = world.now; press({ x: 12, y: 12 }); for (var n = 0; n < 6000 && changes.length < 2; n++) { if (n % 600 === 599) { release({ x: 22, y: 12 }); for (var i = 0; i < 60; i++) gmTurn(16); press({ x: 12, y: 12 }); screenTime = world.now; } move({ x: 22 + n % 40, y: 12 }); var each = n < 500 ? [1, 3, 2, 3][n % 4] : 1; screenTime = Math.max(screenTime, world.now - 20) + each * 1000 / 60; gmTurn(screenTime + 0.2 - world.now, screenTime); }");
 
         var with = Run(true);
@@ -2001,24 +2001,418 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void A_choice_that_the_browser_does_not_keep_holds_for_the_next_map_of_the_page()
     {
-        var host = UnderStars().Run("var setItem = window.localStorage.setItem; window.localStorage.setItem = function () { throw new Error('full'); }; host.setSky(false);").Go();
-        Assert.Equal(NotKept, host.Text("last().skyProblem"));
+        var host = UnderStars().Run("var setItem = window.localStorage.setItem; window.localStorage.setItem = function () { throw new Error('full'); }; host.setTheatre(false);").Go();
+        Assert.Equal(NotKept, host.Text("last().theatreProblem"));
 
         host.Run("host.dispose(); server.data.manifest.contextId = 2; gmMount(2);").Go(1000);
-        Assert.True(host.Is("!last().isSkyOn && drawing.look === false"));
-        Assert.Equal(NotKept, host.Text("last().skyProblem"));
+        Assert.True(host.Is("!last().isTheatreOn && drawing.look === false"));
+        Assert.Equal(NotKept, host.Text("last().theatreProblem"));
 
-        host.Run("window.localStorage.setItem = setItem; host.setSky(true);").Go();
-        Assert.True(host.Is("last().isSkyOn && last().skyProblem === '' && stored.get('graymoon.activity.v1.sky') === '1'"));
+        host.Run("window.localStorage.setItem = setItem; host.setTheatre(true);").Go();
+        Assert.True(host.Is("last().isTheatreOn && last().theatreProblem === '' && stored.get('graymoon.activity.v1.sky') === '1'"));
     }
 
     [Fact]
     public void Another_map_begins_with_the_stored_choice_and_one_that_is_open_keeps_its_own()
     {
         var host = UnderStars().Run("stored.set('graymoon.activity.v1.sky', '0'); host.zoom(1);").Go(2000);
-        Assert.True(host.Is("last().isSkyOn && drawing.look === true"));
+        Assert.True(host.Is("last().isTheatreOn && drawing.look === true"));
 
         host.Run("host.dispose(); server.data.manifest.contextId = 2; gmMount(2);").Go(1000);
-        Assert.True(host.Is("!last().isSkyOn && drawing.look === false && drawing.stars === null"));
+        Assert.True(host.Is("!last().isTheatreOn && drawing.look === false && drawing.stars === null"));
+    }
+
+    // The theatre mode. What the page has to say of it is in the marks of the section; `area` is what the renderer gets of the free area.
+
+    /// <summary>`resizes`: what the camera and the scene were given; the marks of the section go into `drawing.steps` too.</summary>
+    private const string TheatreHelpers = StarHelpers + """
+        var resizes = { camera: [], scene: [] }, resizeCamera = C.resize, resizeScene = S.resize, setMark = root.toggleAttribute, covered = null, setScene = S.set;
+        C.resize = function (c, width, height) { resizes.camera.push([width, height].join()); return resizeCamera.apply(this, arguments); };
+        S.resize = function (scene, width, height, reach) { resizes.scene.push([width, height, reach ? reach.left : 'none'].join()); return resizeScene.apply(this, arguments); };
+        S.set = function (scene, what) { if (what.covered) covered = what.covered.join(); return setScene.apply(this, arguments); };
+        root.toggleAttribute = function (name, on) { if (name === 'data-activity-theatre') drawing.steps.push(on ? 'mark' : 'no mark'); setMark.call(this, name, on); };
+        function areaNow() { var a = drawing.area; return a && [a.x, a.y, a.width, a.height, a.free].join() + ' ' + [a.clip.left, a.clip.top, a.clip.right, a.clip.bottom].join(); }
+        function sizeNow() { return drawing.sizes[drawing.sizes.length - 1].join(); }
+        function holderNow() { return drawing.holder === parts.canvas ? 'stage' : drawing.holder === parts.space ? 'view' : drawing.holder === pageSpace ? 'page' : 'nothing'; }
+        """;
+
+    /// <summary>The map rests in the theatre look, and no panel is open.</summary>
+    private static HostScripts Theatre() => Rested().Run(TheatreHelpers);
+
+    /// <summary>The same with the panel beside the map.</summary>
+    private static HostScripts BesideThePanel() => Theatre().Run("gmPanelBeside(); gmSized(parts.stage, parts.space);").Go(1000);
+
+    [Fact]
+    public void The_page_gets_the_theatre_look_with_the_first_picture_and_not_before()
+    {
+        var host = new HostScripts().Run(TheatreHelpers + "gmMount(); for (var i = 0; i < 60 && drawing.draws === 0; i++) { if (isTheatre()) throw new Error('too early'); }");
+        for (var i = 0; i < 60 && host.Is("drawing.draws === 0"); i++)
+        {
+            Assert.False(host.Is("isTheatre()"));
+            host.Go(16);
+        }
+
+        Assert.Equal("boxes resize draw mark", host.Text("drawing.steps.slice(0, 4).join(' ')"));
+        Assert.Equal((true, "view", 0d, 1d), (host.Is("isTheatre()"), host.Text("holderNow()"), host.Number("drawing.places"), host.Number("parts.space.children.length")));
+        Assert.True(host.Is("drawing.looks.length === 1 && drawing.look === true"));
+    }
+
+    [Fact]
+    public void Switched_off_from_the_beginning_the_map_is_as_it_always_was()
+    {
+        var host = new HostScripts().Run("stored.set('graymoon.activity.v1.sky', '0');" + TheatreHelpers).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000).Run("gmPanelBeside(); gmSized(parts.stage, parts.space);").Go(1000);
+
+        Assert.Equal(("stage", "1000,700,1", "null", false), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Text("String(drawing.area)"), host.Is("isTheatre()")));
+        Assert.True(host.Is("drawing.look === false && drawing.stars === null && drawing.places === 0 && drawing.steps.indexOf('boxes') < 0"));
+        Assert.True(host.Is("resizes.scene.every(function (r) { return r === '1000,700,none'; })"), host.Text("resizes.scene.join(' ')"));
+        // What is not the stage asks for nothing then, the class of the full page neither.
+        Assert.Equal(0, host.Number("world.frames.size"));
+        host.Run("var draws = drawing.draws, cameras = resizes.camera.length; gmSized(parts.space, main); gmExpand(true); main.fire('scroll'); parts.stage.parentElement.fire('scroll');");
+        Assert.Equal((0d, 0d, 0d), (host.Number("world.frames.size"), host.Number("drawing.draws - draws"), host.Number("resizes.camera.length - cameras")));
+    }
+
+    [Fact]
+    public void A_press_changes_the_picture_and_the_page_in_one_frame()
+    {
+        var host = BesideThePanel().Run("host.setTheatre(false); drawing.steps = [];");
+        Assert.Equal((true, "1360,702,1"), (host.Is("isTheatre()"), host.Text("sizeNow()")));
+        host.Run("gmTurn(16);");
+        Assert.Equal("look place resize draw no mark", host.Text("drawing.steps.join(' ')"));
+        Assert.Equal(("stage", "1000,700,1", "null", false), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Text("String(drawing.area)"), host.Is("isTheatre()")));
+
+        host.Go(1000).Run("host.setTheatre(true); drawing.steps = [];");
+        Assert.False(host.Is("isTheatre()"));
+        host.Run("gmTurn(16);");
+        Assert.Equal("look place boxes resize draw mark", host.Text("drawing.steps.join(' ')"));
+        Assert.Equal(("view", "1360,702,1", true), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Is("isTheatre()")));
+        Assert.Equal((1d, 0d), (host.Number("drawing.made"), host.Number("drawing.ended")));
+    }
+
+    [Fact]
+    public void A_press_moves_no_camera_and_keeps_everything_that_the_person_chose()
+    {
+        var host = BesideThePanel().Run("host.pause(); host.select(1, 'src/api.cs'); host.setSound(true); host.search('api'); host.zoom(1);").Go(5000)
+            .Run("var before = kept(), cameras = resizes.camera.length; host.setTheatre(false);").Go(1000);
+        Assert.True(host.Is("kept() === before && resizes.camera.length === cameras"));
+
+        host.Run("host.setTheatre(true);").Go(1000);
+        Assert.True(host.Is("kept() === before && resizes.camera.length === cameras"));
+    }
+
+    [Fact]
+    public void Beside_the_panel_the_map_goes_on_below_it_and_the_camera_knows_the_free_area_only()
+    {
+        var host = BesideThePanel();
+
+        Assert.Equal("359,1,1000,700,359 0,0,1360,702", host.Text("areaNow()"));
+        Assert.Equal("1000,700", host.Text("resizes.camera[resizes.camera.length - 1]"));
+        Assert.Equal("1000,700,359", host.Text("resizes.scene[resizes.scene.length - 1]"));
+
+        // The middle of the free area stays in the middle.
+        host.Run("var was = middle(); host.zoom(1);").Go(3000);
+        Assert.True(host.Is("Math.hypot(middle().x - was.x, middle().y - was.y) < 0.01"));
+        host.Run("var m = middle(), to = { x: m.x + 60, y: m.y + 20 }; mini('pointerdown', to); mini('pointerup', to);").Go(3000);
+        Assert.True(host.Is("Math.hypot(middle().x - to.x, middle().y - to.y) < 0.01"));
+    }
+
+    [Fact]
+    public void New_data_keeps_how_far_the_map_goes_on_below_the_panel()
+    {
+        // Without the reach the scene has marks to 180 px left of the stage.
+        var host = BesideThePanel().Run("""
+            function mostLeft() { var n = drawing.list.nodes, least = 0; for (var i = 0; i < n.count; i++) least = Math.min(least, n.x[i] * drawing.at.k + drawing.at.x); return least; }
+            host.zoom(1); host.zoom(1);
+            """).Go(2000).Run("for (var i = 0; i < 5; i++) key('ArrowRight');").Go(2000);
+        Assert.True(host.Number("mostLeft()") < -200, host.Text("String(mostLeft())"));
+
+        host.Run("var version = drawing.list.version; server.data = gmThree('g2', 8); host.load();").Go(3000);
+        Assert.True(host.Is("last().stepCount === 24 && drawing.list.version > version"));
+        Assert.True(host.Number("mostLeft()") < -200, host.Text("String(mostLeft())"));
+    }
+
+    [Fact]
+    public void Without_a_panel_beside_it_the_map_is_drawn_in_the_stage_only()
+    {
+        var host = Theatre().Run("host.zoom(1);").Go();
+        Assert.Equal("0,0,1000,700,0 0,0,1000,700", host.Text("areaNow()"));
+
+        // Open and closed again.
+        host.Run("gmPanelBeside(); gmSized(parts.stage, parts.space);").Go(500).Run("places.panel = [0, 0, 0, 0]; gmStageAt(10, 20, 1358, 700); gmSized(parts.stage);").Go(500);
+        Assert.Equal("1,1,1358,700,0 1,1,1359,701", host.Text("areaNow()"));
+        Assert.Equal("1358,700,none", host.Text("resizes.scene[resizes.scene.length - 1]"));
+    }
+
+    /// <summary>The body scrolls then, and the canvas does not: only what the body shows of the stage gets the map.</summary>
+    [Theory]
+    [InlineData(0, "0,0,600,300,0 0,0,600,300")]
+    [InlineData(120, "0,-120,600,300,0 0,0,600,180")]
+    [InlineData(400, "0,-400,600,300,0 0,0,600,0")]
+    public void Above_the_panel_the_map_stays_in_what_is_seen_of_the_stage(int gone, string area)
+    {
+        var host = Theatre().Run("gmPanelBelow(0); gmSized(parts.stage, parts.space);").Go(3000).Run($"var cameras = resizes.camera.length; gmPanelBelow({gone}); parts.stage.parentElement.fire('scroll');").Go(100);
+
+        Assert.Equal(area, host.Text("areaNow()"));
+        Assert.Equal(("600,300,none", 0d), (host.Text("resizes.scene[resizes.scene.length - 1]"), host.Number("resizes.camera.length - cameras")));
+        Assert.Equal(0, host.Number("world.frames.size"));
+    }
+
+    /// <summary>A new size clears the canvas, and beside the panel that keeps its size: only the free area is another one.</summary>
+    [Fact]
+    public void Under_the_hand_on_the_splitter_the_space_keeps_its_size()
+    {
+        var host = BesideThePanel().Run("""
+            var draws = drawing.draws, sizes = drawing.sizes.length, cameras = resizes.camera.length, wrong = 0;
+            for (var i = 1; i <= 20; i++) {
+                places.panel = [10, 20, 352 + 10 * i, 700];
+                gmStageAt(368 + 10 * i, 20, 1000 - 10 * i, 700);
+                gmSized(parts.stage);
+                gmTurn(16);
+                if (drawing.draws - draws !== i || resizes.camera.length - cameras !== i || drawing.area.free !== 359 + 10 * i || drawing.area.width !== 1000 - 10 * i) wrong++;
+            }
+            """);
+
+        Assert.Equal([0, 0, 1], host.Get<int[]>("[wrong, drawing.sizes.length - sizes, drawing.made]"));
+        Assert.Equal("800,700,559", host.Text("resizes.scene[resizes.scene.length - 1]"));
+    }
+
+    [Fact]
+    public void One_change_of_the_window_is_one_new_size_for_the_camera()
+    {
+        var host = BesideThePanel().Run("var cameras = resizes.camera.length; gmStageAt(368, 20, 1200, 700); places.body = [9, 19, 1560, 702]; gmSized(parts.stage, parts.space, main);").Go(100);
+        Assert.Equal((1d, "1560,702,1"), (host.Number("resizes.camera.length - cameras"), host.Text("sizeNow()")));
+
+        // In a low window the stage keeps its least height, and only the body gets lower.
+        host.Run("places.body = [9, 19, 1560, 640]; gmSized(parts.space);").Go(100);
+        Assert.Equal((1d, "1560,640,1"), (host.Number("resizes.camera.length - cameras"), host.Text("sizeNow()")));
+    }
+
+    [Fact]
+    public void On_the_full_page_the_space_is_all_below_the_top_bar_and_beside_the_menu()
+    {
+        // The browser says that the class is another one; no box has another size.
+        var host = BesideThePanel().Run("places.main = [180, 0, 1400, 900]; places.article = [180, 56, 1400, 844]; gmExpand(true); drawing.steps = [];").Go(16);
+
+        Assert.Equal(("page", "180px 56px 1400px 844px"), (host.Text("holderNow()"), host.Text("[pageSpace.style.left, pageSpace.style.top, pageSpace.style.width, pageSpace.style.height].join(' ')")));
+        Assert.Equal("place resize draw", host.Text("drawing.steps.join(' ')"));
+        Assert.Equal(("1400,844,1", "188,-36,1000,700,188 -171,-37,1189,665"), (host.Text("sizeNow()"), host.Text("areaNow()")));
+        // The margin beside the body is no part of the map.
+        Assert.Equal("1000,700,359", host.Text("resizes.scene[resizes.scene.length - 1]"));
+        Assert.True(host.Is("isTheatre()"));
+
+        host.Run("host.setTheatre(false);").Go(100);
+        Assert.Equal(("stage", 0d), (host.Text("holderNow()"), host.Number("pageSpace.children.length")));
+        host.Run("host.setTheatre(true);").Go(100);
+        Assert.Equal("page", host.Text("holderNow()"));
+        host.Run("gmExpand(false);").Go(100);
+        Assert.Equal(("view", "1360,702,1", 0d), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Number("pageSpace.children.length")));
+        Assert.Equal((1d, 0d), (host.Number("drawing.made"), host.Number("world.frames.size")));
+    }
+
+    [Fact]
+    public void The_offsets_are_those_of_the_real_box_of_the_page_host()
+    {
+        var host = BesideThePanel().Run("places.lost = [7, -4]; gmExpand(true);").Go(100);
+
+        Assert.Equal("0px 56px", host.Text("[pageSpace.style.left, pageSpace.style.top].join(' ')"));
+        Assert.Equal("361,-32,1000,700,361 2,-33,1362,669", host.Text("areaNow()"));
+    }
+
+    [Theory]
+    [InlineData("gmSized(main);")]
+    [InlineData("main.fire('scroll');")]
+    public void The_full_page_follows_the_menu_of_the_App_and_the_scroll_of_the_page(string tell)
+    {
+        var host = BesideThePanel().Run("gmExpand(true);").Go(100).Run("places.main = [60, 0, 1500, 900]; places.article = [60, 40, 1500, 860];" + tell).Go(100);
+
+        Assert.Equal(("60px 40px", "1500,860,1"), (host.Text("[pageSpace.style.left, pageSpace.style.top].join(' ')"), host.Text("sizeNow()")));
+        Assert.Equal(0, host.Number("world.frames.size"));
+    }
+
+    [Fact]
+    public void The_full_page_can_be_the_first_picture()
+    {
+        var host = new HostScripts().Run(TheatreHelpers + "gmExpand(true);").Open();
+        Assert.Equal(("page", true, 0d), (host.Text("holderNow()"), host.Is("isTheatre()"), host.Number("drawing.places")));
+    }
+
+    [Theory]
+    [InlineData("root.up = page;")]
+    [InlineData("missing = ['pageSpace'];")]
+    public void Without_a_page_host_or_without_the_page_around_it_the_view_has_the_space(string without)
+    {
+        var host = new HostScripts().Run(TheatreHelpers + without + "gmExpand(true);").Open();
+
+        Assert.Equal(("view", true, 0d), (host.Text("holderNow()"), host.Is("isTheatre()"), host.Number("Object.keys(pageSpace.style).length")));
+        Assert.Empty(host.Get<string[]>("world.warnings"));
+    }
+
+    [Fact]
+    public void A_page_without_the_new_elements_has_the_usual_look()
+    {
+        var host = new HostScripts().Run(TheatreHelpers + "missing = ['space', 'pageSpace', 'panel', 'handle']; root.up = page;").Open().Go(3000).Run("host.setTheatre(false);").Go().Run("host.setTheatre(true); gmExpand(true); window.fire('blur');").Go();
+
+        Assert.True(host.Is("last().phase === 'open' && last().isTheatreOn && last().rendererError === null"));
+        Assert.Equal(("stage", false, "null", false), (host.Text("holderNow()"), host.Is("isTheatre()"), host.Text("String(drawing.area)"), host.Is("drawing.look")));
+        Assert.Empty(host.Get<string[]>("world.warnings"));
+        host.Run("host.dispose();");
+        Assert.Equal([0, 0], host.Get<int[]>("[world.listeners, world.observers]"));
+    }
+
+    /// <summary>Blazor makes a new section for a new map, and the page host stays. The next one can draw before the one before it has ended.</summary>
+    [Fact]
+    public void The_next_map_keeps_its_canvas_in_the_page_host_when_the_one_before_ends()
+    {
+        var host = new HostScripts().Run(TheatreHelpers + "gmExpand(true);").Open().Run("var first = host, canvas = pageSpace.children[0]; gmMount(1, 'another visit');").Go(1000);
+        Assert.Equal((2d, true), (host.Number("pageSpace.children.length"), host.Is("pageSpace.children[0] === canvas")));
+
+        host.Run("canvas = pageSpace.children[1]; var style = JSON.stringify(pageSpace.style); first.dispose();").Go(200);
+        Assert.Equal((1d, true), (host.Number("pageSpace.children.length"), host.Is("pageSpace.children[0] === canvas && JSON.stringify(pageSpace.style) === style")));
+    }
+
+    [Theory]
+    [InlineData("drawing.fails = true; host.fit();", "The GPU is gone.")]
+    [InlineData("drawing.placeFails = true; gmExpand(true);", "It cannot be moved.")]
+    public void A_map_that_fails_gives_the_page_its_usual_look_until_it_draws_again(string fail, string error)
+    {
+        var host = Theatre();
+        Assert.True(host.Is("isTheatre()"));
+
+        host.Run(fail).Go(100);
+        Assert.Equal((error, false), (host.Text("last().rendererError"), host.Is("isTheatre()")));
+        Assert.Equal([0, 0, 0], host.Get<int[]>("[parts.canvas.children.length, parts.space.children.length, pageSpace.children.length]"));
+
+        host.Run("drawing.fails = drawing.placeFails = false; host.tryAgain();").Go(100);
+        Assert.Equal((true, 2d), (host.Is("isTheatre()"), host.Number("drawing.made")));
+    }
+
+    /// <summary>
+    /// The page hides the map and gives the class of the full page away in one step, and shows it again the same way. The host hears of both only a few pictures later (`hides` and
+    /// `returns`, then `setShown`). Nothing of a map that is hidden has a size.
+    /// </summary>
+    private const string Hiding = """
+        var was = null;
+        function hides() {
+            was = { places: places, width: parts.stage.clientWidth, height: parts.stage.clientHeight, isFull: root.classList.contains('branch-activity--expanded') };
+            places = Object.assign({}, places, { stage: [0, 0], body: [0, 0, 0, 0], panel: [0, 0, 0, 0] });
+            parts.stage.clientWidth = parts.stage.clientHeight = 0;
+            if (was.isFull) gmExpand(false);
+            gmSized(parts.stage, parts.space);
+        }
+        function returns() { places = was.places; parts.stage.clientWidth = was.width; parts.stage.clientHeight = was.height; if (was.isFull) gmExpand(true); gmSized(parts.stage, parts.space); }
+        function lookNow() { return [isTheatre(), holderNow(), sizeNow(), areaNow()].join(' '); }
+        """;
+
+    /// <summary>The review and Changes are shown in place of the map. After it the page draws the map before the host can.</summary>
+    [Theory]
+    [InlineData(false, "view")]
+    [InlineData(true, "page")]
+    public void A_map_that_is_shown_again_has_its_last_look_and_picture_at_once(bool isFull, string holder)
+    {
+        var host = BesideThePanel().Run(Hiding + (isFull ? "gmExpand(true);" : "")).Go(500).Run("var look = lookNow(), moves = drawing.places, sizes = drawing.sizes.length;");
+        Assert.Equal((true, holder), (host.Is("isTheatre()"), host.Text("holderNow()")));
+
+        // The map still draws until the host hears that it is hidden: nothing of it may go to another place then.
+        host.Run("hides(); host.zoom(1);").Go(48).Run("host.setShown(false);").Go(500);
+        Assert.True(host.Is("lookNow() === look && drawing.places === moves && drawing.sizes.length === sizes"), host.Text("lookNow()"));
+
+        host.Run("returns();").Go(48);
+        Assert.True(host.Is("lookNow() === look && drawing.places === moves"), host.Text("lookNow()"));
+        host.Run("var draws = drawing.draws; host.setShown(true);").Go(48);
+        Assert.True(host.Is("lookNow() === look && drawing.places === moves && drawing.draws > draws"), host.Text("lookNow()"));
+    }
+
+    [Fact]
+    public void Another_window_over_the_browser_leaves_the_look()
+    {
+        Assert.True(Theatre().Run("page.hidden = true; page.fire('visibilitychange');").Go(500).Is("isTheatre()"));
+    }
+
+    [Fact]
+    public void What_the_map_missed_while_it_was_hidden_comes_with_one_picture()
+    {
+        // The mode was switched in the moment before. The picture is the old one, and so is the page.
+        var host = BesideThePanel().Run(Hiding + "host.setTheatre(false); hides();").Go(48).Run("host.setShown(false);").Go(500).Run("returns();");
+        Assert.True(host.Is("isTheatre() && holderNow() === 'view'"));
+        host.Run("host.setShown(true);").Go(16);
+        Assert.Equal((false, "stage", "1000,700,1", "null"), (host.Is("isTheatre()"), host.Text("holderNow()"), host.Text("sizeNow()"), host.Text("String(drawing.area)")));
+
+        // The window has another size now.
+        host = BesideThePanel().Run(Hiding + "hides(); host.setShown(false);").Go(500).Run("returns(); places.body = [9, 19, 1160, 662]; gmSized(parts.space); host.setShown(true);").Go(16);
+        Assert.Equal((true, "1160,662,1"), (host.Is("isTheatre()"), host.Text("sizeNow()")));
+    }
+
+    [Fact]
+    public void A_map_that_fails_or_ends_while_it_is_hidden_loses_the_look()
+    {
+        // The browser took the graphics and did not give them back: the renderer asks for a picture and says it there.
+        var host = Theatre().Run(Hiding + "hides(); host.setShown(false); drawing.fails = true; drawing.ask();").Go(500).Run("returns(); host.setShown(true);").Go(16);
+        Assert.Equal(("The GPU is gone.", false), (host.Text("last().rendererError"), host.Is("isTheatre()")));
+
+        host = Theatre().Run(Hiding + "hides(); host.setShown(false); host.dispose();");
+        Assert.Equal([0, 0, 0], host.Get<int[]>("[Object.keys(root.attributes).length, parts.space.children.length, drawing.made - drawing.ended]"));
+    }
+
+    /// <summary>The browser would stretch a picture whose box is not as large as its pixels. The holder cuts what is too much; too little would show the page behind it.</summary>
+    [Fact]
+    public void The_canvas_has_whole_pixels_and_covers_all_of_a_space_that_has_not()
+    {
+        var host = Theatre().Run("gmPanelBeside(); places.body = [9, 19, 1378.40625, 724.125]; gmSized(parts.stage, parts.space);").Go(1000);
+        Assert.Equal(("view", "1379,725,1"), (host.Text("holderNow()"), host.Text("sizeNow()")));
+
+        host.Run("places.main = [0.25, 0, 1500.5, 900.75]; places.article = [0.25, 56.25, 1500.5, 844.5]; gmExpand(true);").Go(100);
+        Assert.Equal(("page", "1501,845,1"), (host.Text("holderNow()"), host.Text("sizeNow()")));
+        Assert.Equal("0.25px 56.25px 1500.5px 844.5px", host.Text("[pageSpace.style.left, pageSpace.style.top, pageSpace.style.width, pageSpace.style.height].join(' ')"));
+        // The offsets are those of the boxes as they are.
+        Assert.Equal((367.75, -36.25), (host.Number("drawing.area.x"), host.Number("drawing.area.y")));
+    }
+
+    [Fact]
+    public void The_end_of_the_map_takes_the_marks_away()
+    {
+        var host = Theatre().Run("parts.panel.fire('touchstart', { target: parts.panel });");
+        Assert.True(host.Is("isTheatre() && isUsed()"));
+        host.Run("host.dispose();");
+        Assert.Equal([0, 0, 0, 0], host.Get<int[]>("[Object.keys(root.attributes).length, world.timers.size, world.listeners, world.observers]"));
+    }
+
+    [Fact]
+    public void With_less_detail_only_the_stars_go()
+    {
+        var host = AfterALoad().Run(TheatreHelpers + "gmPanelBeside(); gmSized(parts.stage, parts.space); play(0.2, 60, [1]);");
+
+        Assert.True(host.Is("less && isTheatre() && drawing.stars === null && drawing.look === true"));
+        Assert.Equal("359,1,1000,700,359 0,0,1360,702", host.Text("areaNow()"));
+    }
+
+    [Fact]
+    public void With_reduced_motion_the_stars_of_the_whole_space_stand_still()
+    {
+        var host = new HostScripts().Run("motion.matches = true;" + TheatreHelpers).Open().Go(3000).Run("gmPanelBeside(); gmSized(parts.stage, parts.space);").Go(500)
+            .Run("var before = placeOfStars(); host.zoom(1); host.zoom(1);").Go(500);
+        Assert.True(host.Is("isTheatre() && placeOfStars() === before && drawing.stars.glow === 0.6"));
+    }
+
+    [Fact]
+    public void The_stars_have_the_size_of_the_space_and_the_middle_of_the_free_area()
+    {
+        var host = BesideThePanel().Run("var asked = null, step = window.grayMoonActivity.sky.step; window.grayMoonActivity.sky.step = function (sky, t, width, height, now, isStill, spaceWidth, spaceHeight) { asked = [width, height, spaceWidth, spaceHeight].join(); return step.apply(this, arguments); }; host.zoom(1);").Go(500);
+
+        Assert.Equal("1000,700,1360,702", host.Text("asked"));
+        Assert.Equal(1360 * 1.05, host.Number("drawing.stars.tile"), 6);
+    }
+
+    /// <summary>The light of the map gets less from 15 px below the panel on, in 48 px: 33 of them are in the free area.</summary>
+    [Fact]
+    public void The_name_of_what_is_selected_goes_around_the_soft_edge_beside_the_panel()
+    {
+        var host = BesideThePanel().Run("host.select(1, 'src/api.cs');").Go(3000);
+        Assert.Equal("0,0,33,700", host.Text("covered"));
+
+        host.Run("host.setTheatre(false);").Go(500);
+        Assert.Equal("", host.Text("covered"));
+        host.Run("host.setTheatre(true);").Go(500);
+        Assert.Equal("0,0,33,700", host.Text("covered"));
+        host.Run("places.panel = [0, 0, 0, 0]; gmStageAt(10, 20, 1358, 700); gmSized(parts.stage);").Go(500);
+        Assert.Equal("", host.Text("covered"));
     }
 }

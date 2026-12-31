@@ -355,12 +355,12 @@ public sealed class ActivityToolsFadeScriptTests
     // STR-4.9.
 
     [Fact]
-    public void The_button_of_the_stars_neither_shows_the_tools_nor_hides_them()
+    public void The_button_of_the_theatre_mode_neither_shows_the_tools_nor_hides_them()
     {
-        var host = Faded().Run("host.setSky(false);").Go(500);
+        var host = Faded().Run("host.setTheatre(false);").Go(500);
         Assert.True(host.Is("isFaded()"));
 
-        host.Run("moves(); host.setSky(true);");
+        host.Run("moves(); host.setTheatre(true);");
         FadesFromNow(host);
     }
 }

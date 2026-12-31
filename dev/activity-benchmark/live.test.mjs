@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BASE, HEAP_FILES, liveFixture } from './lib/live-fixture.mjs';
 import { gatesOf, summarizeLive, waits } from './lib/live-summary.mjs';
+import * as live from './lib/live-summary.mjs';
 
 const at = (path, base = 'http://x' + BASE) => new URL(base + path), M = liveFixture('M'), own = M.manifest.projectionGeneration;
 const list = (id, state) => M.answer(at(`pending/${id}?version=7&state=${state}`));
@@ -68,8 +69,65 @@ test('the gates: 25 ms, nothing at rest, and the heap with the same names', () =
         presented: { live: Array.from({ length: 50 }, (_, i) => i * length + 5), idle: presented }, heap: { cycles, newNames: [10e6, 14e6], nodes: [1000, 21000, 900], anew: 9e6 }
     });
     const good = summarizeLive(raw(16, [10, 10.4]));
-    assert.deepEqual(gatesOf(good), { frameTime: true, idle: true, heap: true });
+    assert.deepEqual(gatesOf(good), { frameTime: true, idle: true, heap: true, rest: null });
     assert.equal(good.heap.perThousandNames, 0.2);
     assert.equal(good.heap.afterNewData, 9);
-    assert.deepEqual(gatesOf(summarizeLive(raw(30, [10, 10.6], [3]))), { frameTime: false, idle: false, heap: false });
+    assert.deepEqual(gatesOf(summarizeLive(raw(30, [10, 10.6], [3]))), { frameTime: false, idle: false, heap: false, rest: null });
+});
+
+const still = { seconds: 9, frames: frames([]), lists: 0, moves: 0, reduced: 0, longTasks: [], draws: 0, callbacks: 0, timers: 0 };
+/** The raw file of a good run. The page around the map shows pictures while a person scrolls in the panel: those are not the map's. */
+const rawOf = (more = {}, steps = {}) => ({
+    cell: 'follow', look: 'theatre', machineLoadBefore: 0.02, otherLoad: 0.02, machineLoadAfter: 0.02,
+    steps: { live: { ...still, frames: frames(Array.from({ length: 50 }, (_, i) => [Math.max(0, (i - 1) * 16 + 2), i * 16 + 1])) }, idle: still, untouched: still, 'panel scroll': still, 'panel cursor': still, ...steps },
+    presented: { live: Array.from({ length: 50 }, (_, i) => i * 16 + 5), idle: [], untouched: [], 'panel scroll': [3, 20, 40], 'panel cursor': [5] }, heap: { cycles: [10, 10.1], newNames: [10e6, 14e6], nodes: [1000, 21000, 900], anew: 9e6 }, ...more
+});
+const KEY = 'M-1920x1080-1.5-paced-theatre-follow', summaryOf = raws => live.liveMarkdown(raws.map((raw, i) => live.readLive(`${KEY}-r${i + 1}.json`, JSON.stringify(raw))), raws.length, []);
+
+test('at rest, also with a scroll and the cursor in the panel, nothing of the map is drawn and the panel leaves no timer', () => {
+    const gate = steps => gatesOf(summarizeLive(rawOf({}, steps))).rest;
+    assert.equal(gate({}), true, 'the pictures of the page are not judged');
+    for (const name of ['untouched', 'panel scroll', 'panel cursor']) for (const one of ['draws', 'callbacks', 'timers']) assert.equal(gate({ [name]: { ...still, [one]: 1 } }), false, `${name}: ${one}`);
+    assert.deepEqual(Object.keys(summarizeLive(rawOf()).parts), ['live'], 'they are at rest and have no frame time');
+});
+
+test('a run without the rest in the panel decides nothing, and one that misses it fails', () => {
+    assert.match(summaryOf([rawOf(), rawOf(), rawOf()]), new RegExp(`\\| ${KEY} \\| pass \\|`));
+    const { 'panel scroll': _, ...without } = rawOf().steps, before = { ...rawOf(), steps: without };
+    assert.equal(gatesOf(summarizeLive(before)).rest, null);
+    assert.match(summaryOf([before, before, before]), /not decided \| .*the rest with the open panel was not measured/);
+    const drawn = rawOf({}, { 'panel scroll': { ...still, draws: 2 } });
+    assert.match(summaryOf([drawn, drawn, drawn]), new RegExp(`\\| ${KEY} \\| FAIL \\|.*run 1: rest`));
+});
+
+test('a run in theatre mode that lost its stars decides nothing: the map had less detail', () => {
+    const poor = rawOf({}, { live: { ...rawOf().steps.live, withoutStars: 3 } });
+    assert.match(summaryOf([poor, poor, poor]), /not decided \| .*3 pictures without stars/);
+    assert.doesNotMatch(summaryOf([{ ...poor, look: 'usual' }, { ...poor, look: 'usual' }, { ...poor, look: 'usual' }]), /without stars/);
+});
+
+test('the look is a part of the key, and the page has to have the look that was asked for', () => {
+    assert.equal(live.liveKey('M', '1920x1080', 1.5, 'paced', 'theatre', 'follow'), KEY);
+    assert.notEqual(live.liveKey('M', '1920x1080', 1.5, 'paced', 'usual', 'follow'), KEY);
+    const problem = (look, more) => live.pictureProblem(look, { isMarked: look === 'theatre', canvas: look === 'theatre' ? { width: 1920, height: 1080 } : { width: 1560, height: 1078 }, stage: { width: 1560, height: 1078 }, panel: { width: 352 }, ...more }, 1920, 1080);
+    assert.equal(problem('theatre'), null); assert.equal(problem('usual'), null);
+    assert.match(problem('theatre', { isMarked: false }), /look/); assert.match(problem('usual', { isMarked: true }), /look/);
+    assert.match(problem('theatre', { canvas: { width: 1560, height: 1078 } }), /canvas/); assert.match(problem('usual', { canvas: { width: 1920, height: 1080 } }), /canvas/);
+    assert.match(problem('theatre', { panel: { width: 0 } }), /panel/);
+});
+
+test('a scroll that moved nothing and a cursor that was not on the panel are no measurement', () => {
+    const good = { scrolled: 1200, used: 9, moved: 200, isUsed: false };
+    assert.equal(live.restProblem('panel scroll', good), null); assert.equal(live.restProblem('panel cursor', { ...good, scrolled: 0, used: 0 }), null);
+    assert.match(live.restProblem('panel scroll', { ...good, scrolled: 0 }), /did not scroll/);
+    assert.match(live.restProblem('panel scroll', { ...good, used: 0 }), /in use/);
+    assert.match(live.restProblem('panel cursor', { ...good, moved: 0 }), /cursor/);
+    for (const name of ['panel scroll', 'panel cursor']) assert.match(live.restProblem(name, { ...good, isUsed: true }), /still/);
+});
+
+test('every row of the table has all columns, also that of a failed run and one from before the looks', () => {
+    const { look, ...before } = rawOf(), text = summaryOf([rawOf(), { ...before, steps: { live: before.steps.live, idle: still } }, { cell: 'follow', failed: 'no page' }]);
+    const tables = text.split('\n\n').filter(t => t.startsWith('| ')).map(t => t.split('\n').map(row => row.slice(2, -2).split(' | ')));
+    assert.equal(tables[1].length, 5);
+    for (const table of tables) assert.ok(table.every(row => row.length === table[0].length));
 });
