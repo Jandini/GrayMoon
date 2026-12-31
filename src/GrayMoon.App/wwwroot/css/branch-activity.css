@@ -560,13 +560,9 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 }
 
 /* The rows are those of every file tree: .git-changes-tree__row in git-changes.css. Here is only what they do not have. */
-.branch-activity-outline__rows:focus-visible .branch-activity-outline__active {
-    background: var(--bg-active);
-}
-
-/* The dim color of a folder has too little contrast on that. */
-.branch-activity-outline__rows:focus-visible .branch-activity-outline__active.git-changes-tree__row--folder {
-    color: var(--text-primary);
+/* The row that the keyboard is at looks like the one under the mouse, so it is not taken for the selected one, which keeps its own background. */
+.branch-activity-outline__rows:focus-visible .branch-activity-outline__active:not(.git-changes-tree__row--selected) {
+    background: var(--bg-hover);
 }
 
 /* No arrow and no icon stand before the text. */

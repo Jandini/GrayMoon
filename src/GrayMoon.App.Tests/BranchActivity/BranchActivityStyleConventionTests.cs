@@ -173,16 +173,16 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Equal(["outline: 1px solid var(--focus-ring-area)", "outline-offset: -1px", "border-radius: 0.375rem"],
             Rule(".branch-activity-outline__rows:focus-visible").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
 
-    /// <summary>--text-tree-folder on --bg-active is below 4.5. The rule is stronger than that of the folder, and nothing gives the name in the row a color of its own.</summary>
+    /// <summary>The row of the keyboard is not the selected one. FileTreeLookTests holds that the dim name of a folder can be read on this background.</summary>
     [Fact]
-    public void A_folder_that_the_keyboard_is_at_can_be_read()
+    public void The_row_that_the_keyboard_is_at_looks_like_the_one_under_the_mouse()
     {
         const string Active = ".branch-activity-outline__rows:focus-visible .branch-activity-outline__active";
-        Assert.Contains("background: var(--bg-active);", Rule(Active), StringComparison.Ordinal);
-        Assert.Equal("color: var(--text-primary);", Rule(Active + ".git-changes-tree__row--folder").Trim());
+        Assert.Equal("background: var(--bg-hover);", Rule(Active + ":not(.git-changes-tree__row--selected)").Trim());
+        Assert.Single(Regex.Matches(Css, "branch-activity-outline__active")); // nothing else colors it
         var tree = FileTreeLookTests.Css("git-changes.css");
-        Assert.Contains("color: var(--text-tree-folder);", FileTreeLookTests.Rule(tree, ".git-changes-tree__row--folder"), StringComparison.Ordinal);
-        Assert.DoesNotMatch("(^|[\\s;])color:", FileTreeLookTests.Rule(tree, ".git-changes-tree__label"));
+        Assert.Contains("background: var(--bg-hover);", FileTreeLookTests.Rule(tree, ".git-changes-tree__row:hover"), StringComparison.Ordinal);
+        Assert.Contains("background: var(--bg-active);", FileTreeLookTests.Rule(tree, ".git-changes-tree__row--selected"), StringComparison.Ordinal);
     }
 
     /// <summary>The frame of the focus is outside of the scrubber, and the body of the page cuts off what is outside of it.</summary>

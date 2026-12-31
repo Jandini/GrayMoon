@@ -24,7 +24,7 @@ Known limit: a history that is not Missing is not asked for again here. One that
 
 ## The trees of the views
 
-Working Changes, the review and the Outline beside the map show the same files as a tree. Folder names are dimmer than file names; a selected folder, or one that the keyboard is at in the outline of the commits, has the normal text color. Folders and repositories have no icon; files have theirs.
+Working Changes, the review and the Outline beside the map show the same files as a tree. Folder names are dimmer than file names; a selected folder has the normal text color. In the outline of the commits the row that the keyboard is at looks like a row under the mouse, not like the selected one. Folders and repositories have no icon; files have theirs.
 
 The Activity button, "Review" and "Back" take what is open and what is selected along to the next view:
 
