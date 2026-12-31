@@ -240,18 +240,13 @@ public sealed partial class CsProjFileParser(ILogger<CsProjFileParser>? logger =
         string? packageId,
         bool? isPackable)
     {
+        // Before the output type: a test project can be a program, as each one of xUnit 3 is.
+        if (packageRefs.Any(pr => IsTestFramework(pr.Name)))
+            return ProjectType.Test;
+
         if (string.Equals(outputType, "Exe", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(outputType, "WinExe", StringComparison.OrdinalIgnoreCase))
             return ProjectType.Executable;
-
-        var hasTestSdk = packageRefs.Any(pr =>
-            string.Equals(pr.Name, "Microsoft.NET.Test.Sdk", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(pr.Name, "xunit", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(pr.Name, "NUnit", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(pr.Name, "MSTest.TestFramework", StringComparison.OrdinalIgnoreCase));
-
-        if (hasTestSdk)
-            return ProjectType.Test;
 
         if (!string.IsNullOrWhiteSpace(sdk) && sdk.StartsWith("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase))
             return ProjectType.Service;
@@ -259,6 +254,20 @@ public sealed partial class CsProjFileParser(ILogger<CsProjFileParser>? logger =
         var isPackage = IsPackagedAsNuGet(packageId, isPackable);
         return isPackage ? ProjectType.Package : ProjectType.Library;
     }
+
+    /// <summary>
+    /// A package that only a test project has. xUnit 3 has one package for each test platform (xunit.v3.mtp-off, xunit.v3.mtp-v2),
+    /// and the same for its core; its other parts, such as xunit.v3.assert, are also for libraries that help tests.
+    /// </summary>
+    private static bool IsTestFramework(string package) =>
+        string.Equals(package, "Microsoft.NET.Test.Sdk", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(package, "xunit", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(package, "xunit.v3", StringComparison.OrdinalIgnoreCase) ||
+        package.StartsWith("xunit.v3.mtp-", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(package, "xunit.v3.core", StringComparison.OrdinalIgnoreCase) ||
+        package.StartsWith("xunit.v3.core.mtp-", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(package, "NUnit", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(package, "MSTest.TestFramework", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Explicit IsPackable false is a library. Otherwise true, or an unset value with a PackageId, is a package.</summary>
     private static bool IsPackagedAsNuGet(string? packageId, bool? isPackable)

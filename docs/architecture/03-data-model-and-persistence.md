@@ -637,8 +637,10 @@ MatchedConnectorId
 The Worker classifies each `.csproj` (`CsProjFileParser`), in this order:
 
 ```text
+test package reference, also with OutputType Exe                            -> Test
+  (Microsoft.NET.Test.Sdk, xunit, xunit.v3, xunit.v3.mtp-*, xunit.v3.core, xunit.v3.core.mtp-*, NUnit, MSTest.TestFramework;
+  read from the project file only, not from Directory.Build.props)
 OutputType Exe / WinExe                                                     -> Executable
-test SDK reference (Microsoft.NET.Test.Sdk, xunit, NUnit, MSTest.TestFramework) -> Test
 Sdk="Microsoft.NET.Sdk.Web"                                                 -> Service
 otherwise package vs library (IsPackagedAsNuGet):
   effective IsPackable = false   -> Library, even with a PackageId
