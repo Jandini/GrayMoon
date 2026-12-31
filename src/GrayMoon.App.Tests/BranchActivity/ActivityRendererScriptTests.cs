@@ -878,10 +878,10 @@ public sealed class ActivityRendererScriptTests
     {
         var scripts = OpenInSpace().Run("r.draw(list, at, sky, area);");
 
-        Assert.Equal("""{"light":0.16,"inside":15,"width":48}""", scripts.Text("JSON.stringify(night.shade)"));
+        Assert.Equal("""{"light":0.35,"inside":15,"width":48}""", scripts.Text("JSON.stringify(night.shade)"));
         Assert.True(scripts.Is("theme.shade === null"));
         // The light, where the soft edge begins and how wide it is, in pixels of the page.
-        Assert.True(scripts.Is("gl.programs.length === 5 && gl.programs.slice(0, 4).every(function (p) { var u = p.uniforms; return u.uShade.length === 3 && u.uShade[0] === 0.16 && Math.abs(u.uShade[1] - 85.4) < 1e-9 && u.uShade[2] === 48 && u.uDpr === 1.5 && u.uBack.every(function (c, i) { return Math.abs(c - night.background[i]) < 1e-6; }); })"));
+        Assert.True(scripts.Is("gl.programs.length === 5 && gl.programs.slice(0, 4).every(function (p) { var u = p.uniforms; return u.uShade.length === 3 && u.uShade[0] === 0.35 && Math.abs(u.uShade[1] - 85.4) < 1e-9 && u.uShade[2] === 48 && u.uDpr === 1.5 && u.uBack.every(function (c, i) { return Math.abs(c - night.background[i]) < 1e-6; }); })"));
         Assert.False(scripts.Is("'uShade' in gl.programs[4].uniforms"));
     }
 
@@ -983,17 +983,19 @@ public sealed class ActivityRendererScriptTests
             """);
     }
 
+    /// <summary>
+    /// The person chose this panel after a trial and knew these values: the map below it shows more, so over its brightest names the quiet texts have less contrast than on
+    /// the solid panel, and what is there can be brighter than that panel. Only the main text keeps the 4.5 to 1 of small text. The others must not get worse than what was accepted.
+    /// </summary>
     [Fact]
-    public void Text_over_the_brightest_marks_behind_the_panel_can_be_read()
+    public void Over_the_brightest_marks_behind_the_panel_the_main_text_can_be_read_and_the_others_keep_what_was_accepted()
     {
         var scripts = OpenBehindPanel();
 
         Assert.True(scripts.Is("colors.length > 50 && night.labels.every(function (l) { return colors.indexOf(l.color) >= 0; })"));
-        Assert.True(scripts.Is("worst('--text-primary') >= 4.5"), scripts.Text("'' + worst('--text-primary')"));
-        // Any other color has 3 to 1, or what it has on the panel of today when that is less.
-        Assert.Equal([], scripts.Get<string[]>("texts.filter(function (t) { return !(worst(t) >= Math.min(3, contrast(rgb(t), rgb('--bg-card')))); }).map(function (t) { return t + ' ' + worst(t); })"));
-        // Nothing of the map there is brighter than the panel of today, however many marks lie over each other.
-        Assert.True(scripts.Is("grounds.every(function (g) { return light(g) <= light(rgb('--bg-card')); })"));
+        scripts.Run("var least = { '--text-primary': 4.5, '--text-secondary': 2.5, '--text-muted': 1.7, '--success': 5.1, '--warning': 5.7, '--error': 3.8, '--info': 4.6 };");
+        Assert.True(scripts.Is("Object.keys(least).join() === texts.join()"));
+        Assert.Equal([], scripts.Get<string[]>("texts.filter(function (t) { return !(worst(t) >= least[t]); }).map(function (t) { return t + ' ' + worst(t); })"));
     }
 
     [Fact]
@@ -1005,11 +1007,11 @@ public sealed class ActivityRendererScriptTests
     }
 
     [Fact]
-    public void The_tint_takes_a_fifth_of_the_light_of_a_star_and_the_scripts_leave_it_to_the_page()
+    public void The_tint_takes_8_percent_of_the_light_of_a_star_and_the_scripts_leave_it_to_the_page()
     {
         var scripts = OpenBehindPanel();
 
-        Assert.True(scripts.Is("tint[3] > 0 && tint[3] <= 0.2 && tint.slice(0, 3).join() === back.join()")); // of the color of the space, so that nothing gets brighter
+        Assert.True(scripts.Is("tint[3] === 0.08 && tint.slice(0, 3).join() === back.join()")); // of the color of the space, so that nothing gets brighter
         Assert.DoesNotContain("theatre-tint", Source, StringComparison.Ordinal);
     }
 

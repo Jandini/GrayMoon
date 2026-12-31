@@ -77,7 +77,7 @@
         return {
             stars: hasStars ? { cool: paint(token('--activity-star-cool'), 1), warm: paint(token('--activity-star-warm'), 1) } : null, // both ends of their colors, with white between them
             // Under the panel. light: how much of a mark is left. The soft edge begins `inside` pixels left of the free area, where the text of the panel ends (branch-activity.css), and is `width` wide.
-            shade: hasStars ? { light: 0.16, inside: 15, width: 48 } : null,
+            shade: hasStars ? { light: 0.35, inside: 15, width: 48 } : null,
             background: paint(back, 1), font: '"Segoe UI", system-ui, sans-serif',
             nodes: changes.map(function () { return repository; }).concat(folder, file, aggregate, live, areas, active), renamed: look(paint(info, 1), paint(info, 1), 1), conflict: look(paint(error, 1), paint(error, 1), 1),
             // from: the radius of a dot, in device pixels, from which on it has its letter. Over the pixel below that the dot becomes a ring. height: of a capital, as a part of the dot.

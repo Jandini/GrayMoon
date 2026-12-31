@@ -304,7 +304,7 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Equal(["--activity-sky-back #05070c", "--activity-sky-card #0d111a", "--activity-star-cool #c7d9ff", "--activity-star-warm #ffdebd"],
             Regex.Matches(app, "(--activity-[a-z-]+):\\s*(#[0-9a-f]{6});").Select(m => $"{m.Groups[1].Value} {m.Groups[2].Value}"));
         Assert.DoesNotContain("var(--activity-", app, StringComparison.Ordinal);
-        Assert.Contains("--activity-theatre-tint: rgba(5, 7, 12, 0.2);", app, StringComparison.Ordinal);
+        Assert.Contains("--activity-theatre-tint: rgba(5, 7, 12, 0.08);", app, StringComparison.Ordinal);
 
         var users = Rules.Where(r => r.Body.Contains("--activity-", StringComparison.Ordinal)).ToList();
         Assert.Equal([Theatre + " .branch-activity-panel"], users.Select(r => r.Selector).Distinct());
@@ -355,7 +355,7 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void The_theatre_mode_changes_only_what_is_painted()
     {
-        string[] paint = ["background", "background-color", "border-color", "border-top-color", "border-right-color", "border-radius", "transition", "scrollbar-color"];
+        string[] paint = ["background", "background-color", "border-color", "border-top-color", "border-right-color", "transition", "scrollbar-color"];
         foreach (var rule in TheatreRules)
         {
             // The thumb lies in the scrollbar, which has its own width: its border fills it and moves nothing.
@@ -386,7 +386,7 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void In_the_theatre_the_space_is_behind_the_body_and_the_panel_has_only_the_tint()
     {
-        Assert.Equal("background: transparent; border-radius: 0;", Only(Theatre + " .branch-activity__body"));
+        Assert.Equal("background: transparent;", Only(Theatre + " .branch-activity__body"));
         Assert.Equal("background: transparent;", Only(Theatre + " .branch-activity__stage"));
 
         const string Panel = Theatre + " .branch-activity-panel", Narrow = "@container branch-activity (max-width: 43rem)";
@@ -461,7 +461,23 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("position: relative; isolation: isolate;", Line(Rule(".branch-activity__view")), StringComparison.Ordinal);
         Assert.DoesNotContain("container", Rule(".branch-activity__view"), StringComparison.Ordinal); // the narrow layout is measured in the section
 
-        Assert.Equal("position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;", Only(".branch-activity__space"));
+        Assert.Equal("position: absolute; inset: 0; z-index: -1; overflow: hidden; border-radius: 0.375rem; pointer-events: none;", Only(".branch-activity__space"));
         Assert.Equal("position: fixed; overflow: hidden; pointer-events: none;", Only(".branch-activity-space"));
+    }
+
+    /// <summary>
+    /// On the usual page the space ends in the corners of the frame of the usual look, and the frame of the keyboard focus, which is that of the body, fits into them.
+    /// The full page has its own host for the canvas, which goes from edge to edge.
+    /// </summary>
+    [Fact]
+    public void The_space_has_the_round_corners_of_the_frame_and_that_of_the_full_page_has_none()
+    {
+        static string Radius(string rule) => Regex.Match(rule, "border-radius: (?<radius>[^;]+);").Groups["radius"].Value;
+        var frame = Radius(Regex.Match(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "git-changes.css")), "\\n\\.git-changes-splitter \\{[^}]*\\}").Value);
+
+        Assert.NotEqual("", frame);
+        Assert.Equal(frame, Radius(Only(".branch-activity__space")));
+        Assert.Equal("", Radius(Only(".branch-activity-space")));
+        Assert.DoesNotContain(Rules, r => Regex.IsMatch(r.Selector, "branch-activity__body$|branch-activity__body:[^>]*$") && r.Body.Contains("radius", StringComparison.Ordinal));
     }
 }

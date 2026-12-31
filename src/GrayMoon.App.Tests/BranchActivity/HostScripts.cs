@@ -154,7 +154,7 @@ internal sealed class HostScripts
         // holder: the element that has the canvas now, places: how often it was moved. steps: what was done to it, one after the other.
         var drawing = { area: undefined, holder: null, places: 0, steps: [], made: 0, ended: 0, draws: 0, list: null, sizes: [], at: null, tokens: '', unready: 0, look: null, looks: [], changed: 0, stars: null, starsFail: false };
         window.grayMoonActivity.renderer = {
-            theme: function (read, choice) { drawing.tokens = read('--bg-primary'); drawing.looks.push(choice.stars); return { stars: choice.stars, shade: choice.stars ? { light: 0.16, inside: 15, width: 48 } : null }; },
+            theme: function (read, choice) { drawing.tokens = read('--bg-primary'); drawing.looks.push(choice.stars); return { stars: choice.stars, shade: choice.stars ? { light: 0.35, inside: 15, width: 48 } : null }; },
             create: function () {
                 var own = gmElement('canvas');
                 function putIn(container) { container.appendChild(own); drawing.holder = container; }
