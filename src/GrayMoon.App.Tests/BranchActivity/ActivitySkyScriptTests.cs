@@ -78,7 +78,7 @@ public sealed class ActivitySkyScriptTests
         Assert.True(scripts.Run("at.x += 5; more = go(16);").Is("more && stars.x > 0.9"));
     }
 
-    // In theatre mode the stars are also behind the panel and the playback bar: the space is larger than the map area.
+    // In theatre mode the stars are also behind the panel, and on the full page behind the playback bar and the margins: the space is larger than the map area.
 
     [Fact]
     public void The_tile_is_that_of_the_whole_space_and_the_middle_that_of_the_map_area()

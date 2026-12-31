@@ -20,17 +20,18 @@
 .branch-activity__view {
     position: relative;
     isolation: isolate;
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr); /* the body; the playback below it makes a row of its own, as high as it is */
     gap: 0.5rem;
     flex: 1 1 auto;
     min-height: 0;
 }
 
-/* The two places that hold the canvas in theatre mode (activity-host.js moves it): behind the view, and on the full page behind all of the page below the top bar. The
-   script gives the second one its box. It has no layer, so the view comes after it and is over it. */
+/* The two places that hold the canvas in theatre mode (activity-host.js moves it): behind the body and not behind the playback, and on the full page behind all of the
+   page below the top bar. The script gives the second one its box. It has no layer, so the view comes after it and is over it. */
 .branch-activity__space {
     position: absolute;
+    grid-area: 1 / 1 / 2 / 2; /* the row of the body: without the ends it would go down to the edge of the view, behind the playback */
     inset: 0;
     z-index: -1;
     overflow: hidden;
@@ -619,8 +620,8 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 }
 
 /*
-   Theatre mode. The host writes the mark, after the first frame that has this look. The canvas is then behind the view, so everything over it only loses its solid
-   background. Only paint changes: a border keeps its width, and nothing moves.
+   Theatre mode. The host writes the mark, after the first frame that has this look. The canvas is then behind the body, or behind all of the full page, so everything over it only
+   loses its solid background. Only paint changes: a border keeps its width, and nothing moves.
 */
 
 .branch-activity[data-activity-theatre] .branch-activity__body {

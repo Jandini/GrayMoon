@@ -79,7 +79,7 @@ public sealed record BranchActivityReport
     /// <summary>Why nothing is heard although it is on, or empty.</summary>
     public string SoundProblem { get; init; } = "";
 
-    /// <summary>The choice of the button Theatre: one space with stars behind the panel, the map and the playback bar. On until the person switches it off.</summary>
+    /// <summary>The choice of the button Theatre: one space with stars behind the panel and the map, and on the full page also behind the playback bar and the margins. On until the person switches it off.</summary>
     public bool IsTheatreOn { get; init; } = true;
 
     /// <summary>Why there are no stars although it is on, or that the browser does not keep the choice. Empty when there is nothing to say.</summary>

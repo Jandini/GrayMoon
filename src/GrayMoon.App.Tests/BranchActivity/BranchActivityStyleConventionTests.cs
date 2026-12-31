@@ -450,19 +450,38 @@ public sealed class BranchActivityStyleConventionTests
     }
 
     /// <summary>
-    /// The body and the playback have one more element around them than before, with the measures of the view, so nothing moves. Its layers are its own: the canvas is behind them and
+    /// The body and the playback have one more element around them than before, with the measures of the view, so nothing moves. Its layers are its own: the canvas is behind the body and
     /// not behind the page. The host of the full page has no layer, and gets its box from the script. A press goes through both.
     /// </summary>
     [Fact]
-    public void The_canvas_has_a_place_behind_the_view_and_one_behind_the_full_page()
+    public void The_canvas_has_a_place_behind_the_body_and_one_behind_the_full_page()
     {
-        foreach (var part in new[] { "display: flex;", "flex-direction: column;", "gap: 0.5rem;", "flex: 1 1 auto;", "min-height: 0;" })
+        foreach (var part in new[] { "gap: 0.5rem;", "flex: 1 1 auto;", "min-height: 0;" })
             Assert.All(new[] { ".branch-activity", ".branch-activity__view" }, name => Assert.Contains(part, Rule(name), StringComparison.Ordinal));
+        Assert.Contains("display: flex; flex-direction: column;", Line(Rule(".branch-activity")), StringComparison.Ordinal);
         Assert.Contains("position: relative; isolation: isolate;", Line(Rule(".branch-activity__view")), StringComparison.Ordinal);
         Assert.DoesNotContain("container", Rule(".branch-activity__view"), StringComparison.Ordinal); // the narrow layout is measured in the section
 
-        Assert.Equal("position: absolute; inset: 0; z-index: -1; overflow: hidden; border-radius: 0.375rem; pointer-events: none;", Only(".branch-activity__space"));
+        Assert.Equal("position: absolute; grid-area: 1 / 1 / 2 / 2; inset: 0; z-index: -1; overflow: hidden; border-radius: 0.375rem; pointer-events: none;", Only(".branch-activity__space"));
         Assert.Equal("position: fixed; overflow: hidden; pointer-events: none;", Only(".branch-activity-space"));
+    }
+
+    /// <summary>
+    /// On the usual page the controls, the timeline and its text have the background of the page: the space is as high as the body. Its element is positioned in the row of the body, and
+    /// both ends of that row are named: without the end it would go down to the edge of the view, behind the playback. The playback gets the next row by itself. A row for it in the
+    /// template would keep its gap in a view without a playback (dev/activity-benchmark/page/live.html).
+    /// </summary>
+    [Fact]
+    public void The_space_ends_with_the_body_and_is_not_behind_the_playback()
+    {
+        Assert.Contains("position: relative; isolation: isolate; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); gap: 0.5rem;", Only(".branch-activity__view"), StringComparison.Ordinal);
+        Assert.StartsWith("position: absolute; grid-area: 1 / 1 / 2 / 2; inset: 0;", Only(".branch-activity__space"), StringComparison.Ordinal);
+
+        // In no other rule, and nothing else in the view has a place of its own.
+        Assert.Equal([".branch-activity__space", ".branch-activity__view"], Rules.Where(r => Regex.IsMatch(r.Selector, "branch-activity__(space|view)(?![\\w-])")).Select(r => r.Selector).Order(StringComparer.Ordinal));
+        var playback = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityTimeline.razor.css"));
+        Assert.DoesNotMatch("\\.branch-activity-timeline\\s*[,{]", Css + playback);
+        Assert.DoesNotContain(Rules, r => Regex.IsMatch(r.Selector, "branch-activity__body(:[^>]*)?$") && Regex.IsMatch(r.Body, "(^|; )(position|order|margin[\\w-]*|grid-(area|row|column)[\\w-]*):"));
     }
 
     /// <summary>

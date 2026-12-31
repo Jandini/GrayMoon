@@ -183,11 +183,11 @@ internal sealed class HostScripts
         }
 
         var parts = {}, reports = [], calls = [], shown = [], host = null, timelineCalls = null, timelineEnds = 0;
-        // Where things are on the screen: left, top, width and height. Without a place of its own the view and the body are where the stage is, and the panel is closed.
+        // Where things are on the screen: left, top, width and height. Without a place of its own the body is where the stage is, and the panel is closed. The space of the usual page is that of the body.
         // `lost` moves the page host away from where its style says. `missing`: the parts that this page does not have.
-        var places = { stage: [10, 20], view: null, body: null, panel: [0, 0, 0, 0], main: [0, 0, 1200, 900], article: [0, 56, 1200, 844], lost: [0, 0] }, missing = [], article = gmElement('article'), main = gmElement('main'), pageSpace = gmElement();
+        var places = { stage: [10, 20], body: null, panel: [0, 0, 0, 0], main: [0, 0, 1200, 900], article: [0, 56, 1200, 844], lost: [0, 0] }, missing = [], article = gmElement('article'), main = gmElement('main'), pageSpace = gmElement();
         function gmBox(left, top, width, height) { return { left: left, top: top, width: width, height: height, right: left + width, bottom: top + height }; }
-        function gmPlace(name) { var stage = parts.stage, at = places[name] || places.stage.concat(stage.clientWidth, stage.clientHeight); if (name === 'view') drawing.steps.push('boxes'); return gmBox.apply(null, at); }
+        function gmPlace(name) { var stage = parts.stage, at = places[name === 'space' ? 'body' : name] || places.stage.concat(stage.clientWidth, stage.clientHeight); if (name === 'space') drawing.steps.push('boxes'); return gmBox.apply(null, at); }
         function gmPlaced(name) { return { getBoundingClientRect: function () { return gmPlace(name); } }; }
         Object.assign(main, gmPlaced('main'), { up: page });
         Object.assign(article, gmPlaced('article'), { up: main });
@@ -196,9 +196,9 @@ internal sealed class HostScripts
         function gmStageAt(left, top, width, height) { places.stage = [left, top]; parts.stage.clientWidth = width; parts.stage.clientHeight = height; }
         function gmSized() { world.sizes.act(Array.from(arguments).map(function (one) { return { target: one }; })); }
         /** The panel beside the map, 22rem wide with its border, and the splitter of 6 px. */
-        function gmPanelBeside() { places.view = [9, 19, 1360, 762]; places.body = [9, 19, 1360, 702]; places.panel = [10, 20, 352, 700]; gmStageAt(368, 20, 1000, 700); }
+        function gmPanelBeside() { places.body = [9, 19, 1360, 702]; places.panel = [10, 20, 352, 700]; gmStageAt(368, 20, 1000, 700); }
         /** The panel below the map, in a body that scrolls: the map is `gone` px above its upper edge. */
-        function gmPanelBelow(gone) { places.view = [10, 20, 600, 560]; places.body = [10, 20, 600, 500]; places.panel = [10, 320 - gone, 600, 400]; gmStageAt(10, 20 - gone, 600, 300); }
+        function gmPanelBelow(gone) { places.body = [10, 20, 600, 500]; places.panel = [10, 320 - gone, 600, 400]; gmStageAt(10, 20 - gone, 600, 300); }
         /** The whole page belongs to the map, or not: the class of the section, which the browser tells the host of. */
         function gmExpand(on) { root.classList.toggle('branch-activity--expanded', on); if (world.looks) world.looks.act([]); }
         function isTheatre() { return 'data-activity-theatre' in root.attributes; }
@@ -208,7 +208,7 @@ internal sealed class HostScripts
             parts[name] = Object.assign(gmElement(name === 'minimap' || name === 'tools' ? 'data-activity="' + name + '"' : undefined), { clientWidth: world.isNotShown ? 0 : 1000, clientHeight: world.isNotShown ? 0 : 700, parentNode: gmElement() });
             // The stage lies in the root, and the root in the page: what happens on the map is heard there too.
             if (name === 'stage') Object.assign(parts.stage, { up: root, parentElement: Object.assign(gmElement(), gmPlaced('body'), { up: root }), getBoundingClientRect: function () { return gmBox(places.stage[0], places.stage[1], this.clientWidth, this.clientHeight); } });
-            if (name === 'space') Object.assign(parts.space, gmPlaced('view'), { up: root });
+            if (name === 'space') Object.assign(parts.space, gmPlaced('space'), { up: root });
             if (name === 'panel') Object.assign(parts.panel, gmPlaced('panel'), { up: root });
             if (name === 'handle') parts.handle.up = root;
             // The buttons of the map and the minimap lie in the stage, and one pixel of the minimap is two units of the map.

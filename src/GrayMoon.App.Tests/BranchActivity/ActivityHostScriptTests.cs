@@ -2075,7 +2075,7 @@ public sealed class ActivityHostScriptTests
     public void A_press_changes_the_picture_and_the_page_in_one_frame()
     {
         var host = BesideThePanel().Run("host.setTheatre(false); drawing.steps = [];");
-        Assert.Equal((true, "1360,762,1"), (host.Is("isTheatre()"), host.Text("sizeNow()")));
+        Assert.Equal((true, "1360,702,1"), (host.Is("isTheatre()"), host.Text("sizeNow()")));
         host.Run("gmTurn(16);");
         Assert.Equal("look place resize draw no mark", host.Text("drawing.steps.join(' ')"));
         Assert.Equal(("stage", "1000,700,1", "null", false), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Text("String(drawing.area)"), host.Is("isTheatre()")));
@@ -2084,7 +2084,7 @@ public sealed class ActivityHostScriptTests
         Assert.False(host.Is("isTheatre()"));
         host.Run("gmTurn(16);");
         Assert.Equal("look place boxes resize draw mark", host.Text("drawing.steps.join(' ')"));
-        Assert.Equal(("view", "1360,762,1", true), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Is("isTheatre()")));
+        Assert.Equal(("view", "1360,702,1", true), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Is("isTheatre()")));
         Assert.Equal((1d, 0d), (host.Number("drawing.made"), host.Number("drawing.ended")));
     }
 
@@ -2178,12 +2178,12 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void One_change_of_the_window_is_one_new_size_for_the_camera()
     {
-        var host = BesideThePanel().Run("var cameras = resizes.camera.length; gmStageAt(368, 20, 1200, 700); places.view = [9, 19, 1560, 762]; places.body = [9, 19, 1560, 702]; gmSized(parts.stage, parts.space, main);").Go(100);
-        Assert.Equal((1d, "1560,762,1"), (host.Number("resizes.camera.length - cameras"), host.Text("sizeNow()")));
+        var host = BesideThePanel().Run("var cameras = resizes.camera.length; gmStageAt(368, 20, 1200, 700); places.body = [9, 19, 1560, 702]; gmSized(parts.stage, parts.space, main);").Go(100);
+        Assert.Equal((1d, "1560,702,1"), (host.Number("resizes.camera.length - cameras"), host.Text("sizeNow()")));
 
-        // Only the row below the map is higher now, for example.
-        host.Run("places.view = [9, 19, 1560, 790]; gmSized(parts.space);").Go(100);
-        Assert.Equal((1d, "1560,790,1"), (host.Number("resizes.camera.length - cameras"), host.Text("sizeNow()")));
+        // In a low window the stage keeps its least height, and only the body gets lower.
+        host.Run("places.body = [9, 19, 1560, 640]; gmSized(parts.space);").Go(100);
+        Assert.Equal((1d, "1560,640,1"), (host.Number("resizes.camera.length - cameras"), host.Text("sizeNow()")));
     }
 
     [Fact]
@@ -2204,7 +2204,7 @@ public sealed class ActivityHostScriptTests
         host.Run("host.setTheatre(true);").Go(100);
         Assert.Equal("page", host.Text("holderNow()"));
         host.Run("gmExpand(false);").Go(100);
-        Assert.Equal(("view", "1360,762,1", 0d), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Number("pageSpace.children.length")));
+        Assert.Equal(("view", "1360,702,1", 0d), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Number("pageSpace.children.length")));
         Assert.Equal((1d, 0d), (host.Number("drawing.made"), host.Number("world.frames.size")));
     }
 
@@ -2293,7 +2293,7 @@ public sealed class ActivityHostScriptTests
         var was = null;
         function hides() {
             was = { places: places, width: parts.stage.clientWidth, height: parts.stage.clientHeight, isFull: root.classList.contains('branch-activity--expanded') };
-            places = Object.assign({}, places, { stage: [0, 0], view: [0, 0, 0, 0], body: [0, 0, 0, 0], panel: [0, 0, 0, 0] });
+            places = Object.assign({}, places, { stage: [0, 0], body: [0, 0, 0, 0], panel: [0, 0, 0, 0] });
             parts.stage.clientWidth = parts.stage.clientHeight = 0;
             if (was.isFull) gmExpand(false);
             gmSized(parts.stage, parts.space);
@@ -2337,7 +2337,7 @@ public sealed class ActivityHostScriptTests
         Assert.Equal((false, "stage", "1000,700,1", "null"), (host.Is("isTheatre()"), host.Text("holderNow()"), host.Text("sizeNow()"), host.Text("String(drawing.area)")));
 
         // The window has another size now.
-        host = BesideThePanel().Run(Hiding + "hides(); host.setShown(false);").Go(500).Run("returns(); places.view = [9, 19, 1160, 662]; gmSized(parts.space); host.setShown(true);").Go(16);
+        host = BesideThePanel().Run(Hiding + "hides(); host.setShown(false);").Go(500).Run("returns(); places.body = [9, 19, 1160, 662]; gmSized(parts.space); host.setShown(true);").Go(16);
         Assert.Equal((true, "1160,662,1"), (host.Is("isTheatre()"), host.Text("sizeNow()")));
     }
 
@@ -2356,7 +2356,7 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void The_canvas_has_whole_pixels_and_covers_all_of_a_space_that_has_not()
     {
-        var host = Theatre().Run("gmPanelBeside(); places.view = [9, 19, 1378.40625, 724.125]; gmSized(parts.stage, parts.space);").Go(1000);
+        var host = Theatre().Run("gmPanelBeside(); places.body = [9, 19, 1378.40625, 724.125]; gmSized(parts.stage, parts.space);").Go(1000);
         Assert.Equal(("view", "1379,725,1"), (host.Text("holderNow()"), host.Text("sizeNow()")));
 
         host.Run("places.main = [0.25, 0, 1500.5, 900.75]; places.article = [0.25, 56.25, 1500.5, 844.5]; gmExpand(true);").Go(100);
@@ -2397,7 +2397,7 @@ public sealed class ActivityHostScriptTests
     {
         var host = BesideThePanel().Run("var asked = null, step = window.grayMoonActivity.sky.step; window.grayMoonActivity.sky.step = function (sky, t, width, height, now, isStill, spaceWidth, spaceHeight) { asked = [width, height, spaceWidth, spaceHeight].join(); return step.apply(this, arguments); }; host.zoom(1);").Go(500);
 
-        Assert.Equal("1000,700,1360,762", host.Text("asked"));
+        Assert.Equal("1000,700,1360,702", host.Text("asked"));
         Assert.Equal(1360 * 1.05, host.Number("drawing.stars.tile"), 6);
     }
 

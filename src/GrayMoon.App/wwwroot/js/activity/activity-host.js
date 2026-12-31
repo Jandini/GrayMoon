@@ -14,7 +14,7 @@
 // the details go on.
 //
 // The stage is always the free area: the camera, the names, the minimap and the author know no other size. In the usual look the canvas is in it, and `area` is null. In the theatre
-// mode the canvas is as large as the whole view, or on the full page as all below the top bar, and `resize` gets that size. `area` says where the stage is in it, in CSS pixels
+// mode the canvas is as large as the panel and the map together, or on the full page as all below the top bar, and `resize` gets that size. `area` says where the stage is in it, in CSS pixels
 // with y from the top: { x, y, width, height, clip: { left, top, right, bottom }, free }. The marks are drawn in `clip` only, and `free` is the left edge of the free area
 // beside the panel; 0 when no panel is beside it.
 //
@@ -29,7 +29,7 @@
 // written here and never rendered by Blazor. A list with data-activity-keys handles the keys of LIST_KEYS itself. The element "tools" with the buttons of the
 // map comes and goes with the page, so it is never kept. While these buttons are faded, the stage has the mark data-activity-tools-faded; without it they are visible.
 // The minimap has the mark data-activity-preview-faded there in the same way, and "hidden" itself while nobody needs it.
-// "space" can hold the canvas behind the whole view; without it there is no theatre look. "panel" and "handle" are the panel and the splitter, and only listened to.
+// "space" can hold the canvas behind the panel and the map; without it there is no theatre look. "panel" and "handle" are the panel and the splitter, and only listened to.
 // `root` has the mark data-activity-theatre while the picture has the theatre look, also while the page hides the map, and data-activity-panel-used while the person scrolls or touches the panel or drags the
 // splitter. The class branch-activity--expanded of `root` says that the map has the full page.
 //
@@ -1272,7 +1272,7 @@
             Object.assign(pageSpace.style, { left: box.left + 'px', top: top + 'px', width: box.right - box.left + 'px', height: Math.max(0, box.bottom - top) + 'px' });
         }
 
-        /** The view, the page or what scrolls it changed, and perhaps not the stage. In the usual look the canvas knows the stage only. */
+        /** The space, the page or what scrolls it changed, and perhaps not the stage. In the usual look the canvas knows the stage only. */
         function onSpace() {
             if (!isTheatreOn || !parts.space) return;
             isSpaceOld = true;

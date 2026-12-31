@@ -208,9 +208,9 @@ public sealed class BranchActivityViewTests
         throw new InvalidOperationException("It has no end: " + mark);
     }
 
-    /// <summary>One space can be behind the panel, the map and the playback bar, and the page messages are not in it. The panel is beside the stage, so the map hears nothing of it.</summary>
+    /// <summary>One space can be behind the panel and the map, and the one of the full page behind the playback bar too. The page messages are in neither. The body comes first in the view and the playback second: the first row is the space. The panel is beside the stage, so the map hears nothing of it.</summary>
     [Fact]
-    public async Task The_space_is_behind_the_panel_the_map_and_the_playback_bar()
+    public async Task The_space_is_behind_the_panel_and_the_map_and_that_of_the_full_page_behind_all_of_it()
     {
         var (fixture, _) = await StartAsync();
         await using var _f = fixture;
