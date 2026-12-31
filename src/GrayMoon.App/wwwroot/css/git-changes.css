@@ -823,9 +823,10 @@ textarea.git-changes-workspace-commit__message {
     color: var(--text-primary);
 }
 
-/* For the keyboard only, not after a click. Inside of the button: it is as high as the row, which cuts off what is outside. */
-.git-changes-tree__icon--action:focus-visible {
-    outline: 1px solid var(--focus-ring-outer);
+/* For the keyboard only, not after a click. Inside of the button: the icon is as high as the row, which cuts off what is outside.
+   Without this rule the browser draws a white frame. */
+:is(.git-changes-tree__icon--action, .git-changes-tree__action-btn):focus-visible {
+    outline: 1px solid var(--focus-ring-quiet);
     outline-offset: -1px;
 }
 

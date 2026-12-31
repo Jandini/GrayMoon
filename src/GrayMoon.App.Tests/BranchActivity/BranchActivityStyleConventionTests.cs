@@ -163,14 +163,14 @@ public sealed class BranchActivityStyleConventionTests
     {
         const string Frame = ".branch-activity__body:has(> .branch-activity__stage:focus-visible)";
         Assert.Equal("outline: none;", Rule(".branch-activity__stage:focus-visible").Trim());
-        Assert.Equal("border-color: var(--focus-ring-outer);", Rule(Frame).Trim());
+        Assert.Equal("border-color: var(--focus-ring-area);", Rule(Frame).Trim());
         Assert.Contains("border: 1px solid var(--border-color);", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter"), StringComparison.Ordinal); // the frame
         Assert.Matches("<div class=\"[^\"]*\\bgit-changes-splitter branch-activity__body ", Markup()); // one element has both, and the stage is in it
     }
 
     [Fact]
     public void The_list_has_a_thin_line_with_the_keyboard() =>
-        Assert.Equal(["outline: 1px solid var(--focus-ring-outer)", "outline-offset: -1px", "border-radius: 0.375rem"],
+        Assert.Equal(["outline: 1px solid var(--focus-ring-area)", "outline-offset: -1px", "border-radius: 0.375rem"],
             Rule(".branch-activity-outline__rows:focus-visible").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>--text-tree-folder on --bg-active is below 4.5. The rule is stronger than that of the folder, and nothing gives the name in the row a color of its own.</summary>

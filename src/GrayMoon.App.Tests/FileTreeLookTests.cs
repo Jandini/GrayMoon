@@ -93,13 +93,6 @@ public sealed class FileTreeLookTests
         Assert.Contains("background: var(--bg-active);", Rule(css, ".git-changes-tree__row--selected"), StringComparison.Ordinal);
         Assert.Contains("color: var(--text-primary);", Rule(css, ".git-changes-tree__row--folder.git-changes-tree__row--selected"), StringComparison.Ordinal);
         Assert.InRange((file + 0.05) / (Luminance("--bg-active") + 0.05), 4.5, 21);
-
-        static double Luminance(string variable)
-        {
-            var color = Regex.Match(Read("wwwroot", "app.css"), $"{variable}: #([0-9a-f]{{6}});").Groups[1].Value;
-            var parts = Enumerable.Range(0, 3).Select(i => Convert.ToInt32(color.Substring(i * 2, 2), 16) / 255d).Select(c => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4)).ToList();
-            return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
-        }
     }
 
     /// <summary>The number beside a repository is quiet, also in a bold row.</summary>
@@ -175,12 +168,30 @@ public sealed class FileTreeLookTests
         foreach (var declaration in new[] { "cursor: pointer;", "padding: 0;", "border: none;", "background: transparent;", "font: inherit;" })
             Assert.Contains(declaration, Rule(css, ".git-changes-tree__icon--action"), StringComparison.Ordinal);
         Assert.Contains("color: var(--text-primary);", Rule(css, ".git-changes-tree__icon--action:hover"), StringComparison.Ordinal);
-        // The keyboard sees where it is, a click leaves no frame, and the row does not cut the frame off.
-        Assert.Matches("outline: 1px solid var\\(--focus-ring-outer\\);\\s*outline-offset: -1px;", Rule(css, ".git-changes-tree__icon--action:focus-visible"));
+        // A click leaves no frame.
         Assert.DoesNotMatch("git-changes-tree__icon--action:focus(?!-visible)", css);
         // Changes and Documents have it from .git-changes-tree.
         Assert.Contains("user-select: none;", Rule(css, ".git-changes-tree"), StringComparison.Ordinal);
         Assert.Contains("user-select: none;", Rule(Css("branch-activity.css"), ".branch-activity-outline__rows"), StringComparison.Ordinal);
+    }
+
+    /// <summary>The frame of the keyboard is darker than elsewhere, and still seen on every background of a row (WCAG 1.4.11). Without a rule of its own a button gets the white frame of the browser. It is inside of the button, so the row does not cut it off.</summary>
+    [Fact]
+    public void The_buttons_of_a_row_have_a_quiet_frame_with_the_keyboard()
+    {
+        Assert.Matches("outline: 1px solid var\\(--focus-ring-quiet\\);\\s*outline-offset: -1px;", Rule(Css("git-changes.css"), ":is(.git-changes-tree__icon--action, .git-changes-tree__action-btn):focus-visible"));
+        foreach (var background in new[] { "--bg-primary", "--bg-hover", "--bg-active" })
+            Assert.InRange((Luminance("--focus-ring-quiet") + 0.05) / (Luminance(background) + 0.05), 3, 5);
+        // The frame around the whole map or list is darker still, and seen on the space of the map.
+        Assert.True(Luminance("--focus-ring-area") < Luminance("--focus-ring-quiet"));
+        Assert.InRange((Luminance("--focus-ring-area") + 0.05) / (Luminance("--activity-sky-back") + 0.05), 3, 5);
+    }
+
+    private static double Luminance(string variable)
+    {
+        var color = Regex.Match(Read("wwwroot", "app.css"), $"{variable}: #([0-9a-f]{{6}});").Groups[1].Value;
+        var parts = Enumerable.Range(0, 3).Select(i => Convert.ToInt32(color.Substring(i * 2, 2), 16) / 255d).Select(c => c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4)).ToList();
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
     }
 
     /// <summary>The line of the shown files is drawn inside of the row, so a round corner would bend it.</summary>
