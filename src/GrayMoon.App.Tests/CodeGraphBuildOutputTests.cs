@@ -1,15 +1,29 @@
+using System.Reflection;
 using System.Text.Json.Nodes;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Components.Modals;
+using GrayMoon.App.Components.Pages;
+using GrayMoon.App.Components.Shared;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
+using GrayMoon.App.Repositories;
 using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.GitChanges;
+using GrayMoon.App.Services.Queries;
+using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Services.WorkspaceManifest;
+using GrayMoon.App.Services.Workspaces;
+using GrayMoon.App.Tests.ChangesPage;
+using GrayMoon.App.Tests.RepositoriesPageContext;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.WorkspaceManifest;
+using GrayMoon.Application.Workspaces;
 using GrayMoon.Common.Manifest;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 
 namespace GrayMoon.App.Tests;
@@ -200,27 +214,61 @@ public sealed class CodeGraphBuildOutputTests
         Assert.Null(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
     }
 
+    [Fact]
+    public async Task A_team_save_without_a_click_makes_this_computers_value_the_teams()
+    {
+        await using var s = await CreateAsync(shared: true, local: false);
+
+        Assert.Null(await s.SaveAsync(forTeam: true, exclude: null));
+
+        Assert.False(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+        Assert.Null(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Without_a_choice_or_with_the_switch_off_the_setting_and_exclude_stay(bool switchOn)
+    public async Task With_the_switch_off_the_setting_and_exclude_stay(bool forTeam)
     {
         await using var s = await CreateAsync(shared: true, local: false);
         s.Disk.Files[MainConfig] = """{ "exclude": ["docs/", "**/bin/"] }""";
 
-        Assert.Null(await s.SaveAsync(forTeam: false, exclude: switchOn ? null : true, selected: switchOn));
+        Assert.Null(await s.SaveAsync(forTeam, exclude: true, selected: false));
 
         Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
         Assert.False(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
         Assert.Equal(["docs/", "**/bin/"], Excluded(s.Disk[MainConfig]));
+    }
 
-        if (!switchOn)
-        {
-            Assert.Null(await s.SaveAsync(forTeam: true, exclude: true, selected: false));
-            Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
-            Assert.False(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
-            Assert.Equal(["docs/", "**/bin/"], Excluded(s.Disk[MainConfig]));
-        }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task With_nothing_stored_and_no_click_nothing_is_stored(bool forTeam)
+    {
+        await using var s = await CreateAsync(shared: null);
+        s.Disk.Files[MainConfig] = """{ "exclude": ["docs/", "**/bin/"] }""";
+
+        Assert.Null(await s.SaveAsync(forTeam, exclude: null));
+
+        Assert.Null((await s.Service.GetCodeGraphBuildOutputSettingAsync(s.WorkspaceId)).Effective.Value);
+        Assert.Equal(["docs/", "**/bin/"], Excluded(s.Disk[MainConfig]));
+    }
+
+    /// <summary>The dialog did not see the value: the file could not be read then, or its repository was attached by this save.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_automatic_tick_never_replaces_a_stored_value(bool forTeam)
+    {
+        await using var s = await CreateAsync(shared: false);
+        var choice = new CodeGraphBuildOutputChoice();
+        choice.OnSwitchChanged(true);
+
+        Assert.Null(await s.SaveAsync(forTeam, choice));
+
+        Assert.False(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+        Assert.Null(s.Local.Manifest?.CodeGraphExcludeBuildOutput);
+        Assert.Empty(Excluded(s.Disk[MainConfig]));
     }
 
     // --- Saving for this computer ---
@@ -274,6 +322,17 @@ public sealed class CodeGraphBuildOutputTests
         Assert.True(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
     }
 
+    [Fact]
+    public async Task A_local_save_without_a_click_leaves_this_computers_value()
+    {
+        await using var s = await CreateAsync(shared: false, local: true);
+        s.Disk.Seed(Feature, s.Built with { CodeGraphExcludeBuildOutput = true });
+
+        Assert.Null(await s.SaveAsync(forTeam: false, exclude: null, context: FeatureFolderPathResolver.Feature));
+
+        Assert.True(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -285,8 +344,9 @@ public sealed class CodeGraphBuildOutputTests
         Assert.Contains("The disk is full.", await s.SaveAsync(forTeam, exclude: true));
         Assert.True((await s.Service.GetCodeGraphBuildOutputSettingAsync(s.WorkspaceId)).Effective.Value);
 
+        // The dialog shows what is stored now, and nobody touches the tickbox again.
         s.Disk.WriteError = null;
-        Assert.Null(await s.SaveAsync(forTeam, exclude: true));
+        Assert.Null(await s.SaveAsync(forTeam, exclude: null));
         Assert.Equal(Patterns, Excluded(s.Disk[MainConfig]));
     }
 
@@ -308,15 +368,21 @@ public sealed class CodeGraphBuildOutputTests
 
     // --- The tickbox ---
 
+    private static readonly WorkspaceSwitchSetting Nothing = new(null, null, new(null, WorkspaceSettingSource.Shared));
+
+    private static WorkspaceSwitchSetting Stored(bool value) => new(value, null, new(value, WorkspaceSettingSource.Shared));
+
     [Fact]
     public void Turning_on_Use_CodeGraph_ticks_it_once_when_nothing_is_stored()
     {
-        var choice = new CodeGraphBuildOutputChoice();
+        var choice = new CodeGraphBuildOutputChoice(Nothing);
         Assert.False(choice.Selected);
-        Assert.Null(choice.ToSave);
+        Assert.Null(choice.ValueToStore(Nothing, forTeam: true));
+        Assert.Null(choice.NoteFor(forTeam: false));
 
         choice.OnSwitchChanged(true);
-        Assert.True(choice.ToSave);
+        Assert.True(choice.Selected);
+        Assert.True(choice.ValueToStore(Nothing, forTeam: false));
         Assert.Equal(CodeGraphBuildOutputChoice.TrackedFileNote, choice.NoteFor(forTeam: false));
         Assert.Null(choice.NoteFor(forTeam: true));
 
@@ -324,21 +390,37 @@ public sealed class CodeGraphBuildOutputTests
         choice.OnSwitchChanged(false);
         choice.OnSwitchChanged(true);
         Assert.False(choice.Selected);
-        Assert.False(choice.ToSave);
+        Assert.False(choice.ValueToStore(Nothing, forTeam: false));
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void A_stored_value_is_shown_and_not_changed_by_Use_CodeGraph(bool value)
+    public void A_stored_value_is_shown_and_only_a_click_changes_it(bool value)
     {
-        var choice = new CodeGraphBuildOutputChoice(new WorkspaceSwitchSetting(value, null, new(value, WorkspaceSettingSource.Shared)));
+        var choice = new CodeGraphBuildOutputChoice(Stored(value));
 
         choice.OnSwitchChanged(true);
 
         Assert.Equal(value, choice.Selected);
-        Assert.Equal(value, choice.ToSave);
-        Assert.Null(choice.NoteFor(forTeam: false));
+        Assert.Null(choice.ValueToStore(Stored(value), forTeam: false));
+        Assert.Equal(CodeGraphBuildOutputChoice.TrackedFileNote, choice.NoteFor(forTeam: false));
+
+        choice.Choose(!value);
+        Assert.Equal(!value, choice.ValueToStore(Stored(value), forTeam: false));
+        Assert.Equal(!value, choice.ValueToStore(Stored(value), forTeam: true));
+    }
+
+    [Fact]
+    public void A_setting_that_cannot_be_read_is_not_ticked_for_the_person()
+    {
+        var choice = new CodeGraphBuildOutputChoice(Nothing with { SharedProblem = "Worker not connected." });
+
+        choice.OnSwitchChanged(true);
+
+        Assert.False(choice.Selected);
+        Assert.Null(choice.ValueToStore(Stored(false), forTeam: false));
+        Assert.False(choice.ValueToStore(Stored(false), forTeam: true));
     }
 
     [Theory]
@@ -379,6 +461,91 @@ public sealed class CodeGraphBuildOutputTests
         {
             await renderer.DisposeAsync();
         }
+    }
+
+    // --- The dialogs ---
+
+    [Fact]
+    public async Task The_dialog_stores_what_the_person_ticked()
+    {
+        await using var s = await CreateAsync(shared: null);
+        await using var dialog = await Dialog.OpenAsync(s);
+
+        await dialog.Renderer.CheckAsync("workspaceCodeGraphExcludeBuildOutput", true);
+        await dialog.Renderer.CheckAsync("workspaceCodeGraphForTeam", true);
+        await dialog.Renderer.ClickAsync("Save");
+
+        Assert.False(dialog.IsOpen, dialog.Error);
+        Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+        Assert.Equal(Patterns, Excluded(s.Disk[MainConfig]));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Saving_the_dialog_with_Use_CodeGraph_off_leaves_exclude(bool forTeam)
+    {
+        await using var s = await CreateAsync(shared: true);
+        s.Disk.Files[MainConfig] = """{ "exclude": ["docs/"] }""";
+        await using var dialog = await Dialog.OpenAsync(s);
+
+        await dialog.Renderer.CheckAsync("workspaceUseCodeGraph", false);
+        await dialog.Renderer.CheckAsync("workspaceCodeGraphForTeam", forTeam);
+        await dialog.Renderer.ClickAsync("Save");
+
+        Assert.False(dialog.IsOpen, dialog.Error);
+        Assert.Equal(["docs/"], Excluded(s.Disk[MainConfig]));
+        Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+    }
+
+    [Theory]
+    [InlineData("save")]
+    [InlineData("throw")]
+    [InlineData("sync")]
+    public async Task After_a_failed_save_the_dialog_shows_what_is_stored(string failure)
+    {
+        await using var s = await CreateAsync(shared: false);
+        await using var dialog = await Dialog.OpenAsync(s);
+        await dialog.Renderer.CheckAsync("workspaceCodeGraphExcludeBuildOutput", true);
+        await dialog.Renderer.CheckAsync("workspaceUseCodeGraph", false);
+        dialog.Fail(failure);
+
+        await dialog.Renderer.ClickAsync("Save");
+
+        Assert.True(dialog.IsOpen);
+        Assert.Contains("It failed.", dialog.Error);
+        var html = await dialog.Renderer.HtmlAsync();
+        Assert.Contains("checked", Input(html, "workspaceUseCodeGraph"));
+        Assert.DoesNotContain("checked", Input(html, "workspaceCodeGraphExcludeBuildOutput"));
+    }
+
+    /// <summary>The Add dialog stays open after a step that follows the creation failed; Save then saves that Workspace.</summary>
+    [Fact]
+    public async Task The_Add_dialog_follows_the_same_rules_when_it_saves_again()
+    {
+        await using var s = await CreateAsync(shared: true);
+        s.Disk.Files[MainConfig] = """{ "exclude": ["docs/"] }""";
+        await using var dialog = await Dialog.OpenAsync(s, inWorkspacesPage: true);
+        dialog.Fail("save");
+
+        await dialog.SaveOnPageAsync(useCodeGraph: false);
+
+        Assert.Contains("It failed.", dialog.PageField<string>("editorErrorMessage"));
+        Assert.True(dialog.PageField<bool>("editorUseCodeGraph"));
+        Assert.True(dialog.PageField<CodeGraphBuildOutputChoice>("editorBuildOutput").Selected);
+
+        dialog.Fail(null);
+        await dialog.SaveOnPageAsync(useCodeGraph: false);
+
+        Assert.False(dialog.PageField<bool>("showEditorModal"));
+        Assert.Equal(["docs/"], Excluded(s.Disk[MainConfig]));
+    }
+
+    private static string Input(string html, string id)
+    {
+        var at = html.IndexOf($"id=\"{id}\"", StringComparison.Ordinal);
+        Assert.True(at >= 0, html);
+        return html[html.LastIndexOf('<', at)..(html.IndexOf('>', at) + 1)];
     }
 
     private static string[] Excluded(string content) =>
@@ -429,11 +596,175 @@ public sealed class CodeGraphBuildOutputTests
         LocalSettingsDisk Local,
         WorkspaceManifest Built) : IAsyncDisposable
     {
-        public Task<string?> SaveAsync(bool forTeam, bool? exclude, bool selected = true, WorkspaceFeatureContextId? context = null) =>
-            Activation.SaveAsync(
-                WorkspaceId, storedSwitch: true, selected, "/workspaces", context, forTeam: forTeam, excludeBuildOutput: exclude);
+        /// <summary>A save of a dialog that was opened now. <paramref name="exclude"/> is the person's click; null is none.</summary>
+        public async Task<string?> SaveAsync(bool forTeam, bool? exclude, bool selected = true, WorkspaceFeatureContextId? context = null)
+        {
+            var manifest = context is { } target ? ((IWorkspaceManifestService)Service).ForContext(target) : Service;
+            var choice = new CodeGraphBuildOutputChoice(await manifest.GetCodeGraphBuildOutputSettingAsync(WorkspaceId));
+            if (exclude is { } value)
+                choice.Choose(value);
+            return await SaveAsync(forTeam, choice, selected, context);
+        }
+
+        public Task<string?> SaveAsync(
+            bool forTeam, CodeGraphBuildOutputChoice choice, bool selected = true, WorkspaceFeatureContextId? context = null) =>
+            Activation.SaveAsync(WorkspaceId, storedSwitch: true, selected, "/workspaces", context, forTeam: forTeam, buildOutput: choice);
 
         public ValueTask DisposeAsync() => Fixture.DisposeAsync();
+    }
+
+    /// <summary>
+    /// The real Edit dialog, or the Workspaces page with its Add dialog, over the files of a <see cref="Setup"/>. Only the
+    /// step that saves the Workspace itself is scripted.
+    /// </summary>
+    private sealed class Dialog : IAsyncDisposable, IComponentActivator
+    {
+        private readonly Setup _setup;
+        private readonly ServiceProvider _provider;
+        private readonly Recorder<IWorkspaceRepositoryOperations> _operations = Recorder<IWorkspaceRepositoryOperations>.Create();
+        private readonly List<IComponent> _created = [];
+
+        public ComponentTestRenderer Renderer { get; }
+
+        private Dialog(Setup setup)
+        {
+            _setup = setup;
+            Fail(null);
+            var features = Recorder<IWorkspaceFeatureOperations>.Create();
+            features.Answers["ListFeaturesAsync"] = _ => Task.FromResult<IReadOnlyList<WorkspaceFeatureContextInfo>>([]);
+            var reads = Recorder<IWorkspaceRepositoryLinkListQueryService>.Create();
+            reads.Answers["GetAllSnapshotsAsync"] = _ => Task.FromResult<IReadOnlyList<WorkspaceRepositoryLinkListItemDto>>([]);
+            var selected = Recorder<IWorkspaceSelectedFeatureContextService>.Create();
+            var fixture = setup.Fixture;
+            fixture.Bridge.Handler = WithHostInfo(fixture.Bridge.Handler);
+            var workspaceService = new WorkspaceService(
+                fixture.Bridge, NullLogger<WorkspaceService>.Instance,
+                new AppSettingRepository(new AppDbContext(fixture.Options)), Options.Create(new WorkspaceOptions()));
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IComponentActivator>(this);
+            services.AddSingleton(TimeProvider.System);
+            services.AddSingleton<IJSRuntime>(new SilentScript());
+            services.AddSingleton<NavigationManager>(new RepositoriesPageFixture.Navigation());
+            services.AddSingleton<IToastService, ToastService>();
+            services.AddSingleton<IWorkerBridge>(fixture.Bridge);
+            services.AddSingleton(new WorkerConnectionTracker(appSemVer: null));
+            services.AddSingleton<WorkerNoticeService>();
+            services.AddSingleton<WorkspaceContextNavigationService>();
+            services.AddSingleton<IWorkspaceFeatureContextResolver>(new FakeFeatureContextResolver());
+            services.AddSingleton(reads.Service);
+            services.AddSingleton<WorkspacePendingActionsService>();
+            services.AddTransient(_ => new AppDbContext(fixture.Options));
+            services.AddSingleton<ConnectorRepository>();
+            services.AddSingleton<WorkspaceProjectRepository>();
+            services.AddSingleton<WorkspaceFileVersionConfigRepository>();
+            services.AddSingleton<WorkspaceRepositoryCustomDependencyRepository>();
+            services.AddSingleton(Recorder<GrayMoon.Application.Repositories.Policy.IWorkspaceRepositoryOperationPolicy>.Create().Service);
+            services.AddSingleton(selected.Service);
+            services.AddSingleton(fixture.Factory);
+            services.AddSingleton<IWorkspaceManifestService>(setup.Service);
+            services.AddSingleton(setup.Activation);
+            services.AddSingleton(new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice));
+            services.AddSingleton(_operations.Service);
+            services.AddSingleton(features.Service);
+            services.AddSingleton(workspaceService);
+            services.AddSingleton(new WorkspaceRepository(
+                new AppDbContext(fixture.Options), fixture.Factory, workspaceService,
+                new WorkspaceGitChangesNotifier(NullLogger<WorkspaceGitChangesNotifier>.Instance), NullLogger<WorkspaceRepository>.Instance));
+            foreach (var component in typeof(WorkspaceSettingsHost).Assembly.GetTypes().Where(t => t.IsAssignableTo(typeof(IComponent))))
+                RepositoriesPageFixture.AddWhatIsMissing(services, component);
+            _provider = services.BuildServiceProvider();
+            Renderer = new ComponentTestRenderer(_provider);
+        }
+
+        public static async Task<Dialog> OpenAsync(Setup setup, bool inWorkspacesPage = false)
+        {
+            var dialog = new Dialog(setup);
+            if (inWorkspacesPage)
+            {
+                await dialog.Renderer.RenderAsync<Workspaces>();
+                return dialog;
+            }
+
+            await dialog.Renderer.RenderAsync<WorkspaceSettingsHost>();
+            await dialog.Renderer.Dispatcher.InvokeAsync(() => dialog.Host.OpenAsync(setup.WorkspaceId));
+            await dialog.Renderer.HtmlWhenAsync(html =>
+                html.Contains("workspaceUseCodeGraph", StringComparison.Ordinal) && !Input(html, "workspaceUseCodeGraph").Contains("disabled", StringComparison.Ordinal));
+            return dialog;
+        }
+
+        public IComponent CreateInstance(Type componentType)
+        {
+            // The overlay of a running job needs services of its own and shows nothing here.
+            var component = componentType == typeof(LoadingOverlay) ? new LeftOut() : (IComponent)System.Activator.CreateInstance(componentType)!;
+            _created.Add(component);
+            return component;
+        }
+
+        private WorkspaceSettingsHost Host => _created.OfType<WorkspaceSettingsHost>().Single();
+
+        private WorkspaceModal Modal => _created.OfType<WorkspaceModal>().Single();
+
+        public bool IsOpen => Modal.IsVisible;
+
+        public string? Error => Modal.ErrorMessage;
+
+        /// <summary>What goes wrong in the next save: nothing, or the step with this name.</summary>
+        public void Fail(string? step)
+        {
+            _operations.Answers["SaveWorkspaceAsync"] = _ => step switch
+            {
+                "save" => Task.FromResult(GrayMoon.Application.OperationResult.Fail("It failed.")),
+                "throw" => throw new InvalidOperationException("It failed."),
+                _ => Task.FromResult(GrayMoon.Application.OperationResult.Ok()),
+            };
+            _setup.Disk.WriteError = step == "sync" ? _ => "It failed." : null;
+            if (step == "sync")
+                _setup.Disk.Files[$"{Main}/{SharedFilesDisk.GitIgnore}"] = "";
+        }
+
+        /// <summary>Saves the Workspace that the Add dialog created before.</summary>
+        public Task SaveOnPageAsync(bool useCodeGraph) => Renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var stored = await _setup.Service.GetCodeGraphBuildOutputSettingAsync(_setup.WorkspaceId);
+            Set("editingWorkspaceId", _setup.WorkspaceId);
+            Set("workspaceName", "ws");
+            Set("showEditorModal", true);
+            Set("editorShowCodeGraph", true);
+            Set("editorStoredCodeGraph", true);
+            Set("editorUseCodeGraph", useCodeGraph);
+            Set("editorBuildOutput", new CodeGraphBuildOutputChoice(stored));
+            await (Task)typeof(Workspaces).GetMethod("SaveWorkspaceAsync", Private)!.Invoke(Page, null)!;
+        });
+
+        public T PageField<T>(string name) => (T)typeof(Workspaces).GetField(name, Private)!.GetValue(Page)!;
+
+        private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+
+        private Workspaces Page => _created.OfType<Workspaces>().Single();
+
+        private void Set(string name, object? value) => typeof(Workspaces).GetField(name, Private)!.SetValue(Page, value);
+
+        private static Func<string, object, WorkerCommandResponse> WithHostInfo(Func<string, object, WorkerCommandResponse> inner) =>
+            (command, args) => command == WorkerHubMethods.GetHostInfo
+                ? new WorkerCommandResponse(true, new { codeGraphVersion = "1.6.2" }, null)
+                : inner(command, args);
+
+        public async ValueTask DisposeAsync()
+        {
+            await Renderer.DisposeAsync();
+            await _provider.DisposeAsync();
+        }
+    }
+
+    private sealed class LeftOut : IComponent
+    {
+        public void Attach(RenderHandle renderHandle)
+        {
+        }
+
+        public Task SetParametersAsync(ParameterView parameters) => Task.CompletedTask;
     }
 
     private sealed class SilentScript : IJSRuntime

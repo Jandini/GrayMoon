@@ -367,7 +367,7 @@
                 return;
             }
 
-            var syncError = await ManifestFor(_contextId).SyncDefinitionToDiskAsync(workspaceId);
+            var syncError = await ManifestFor(_contextId).SyncDefinitionToDiskAsync(workspaceId, keepCodeGraphExclude: !_useCodeGraph);
             if (syncError is not null)
             {
                 _error = syncError;
@@ -388,15 +388,10 @@
                     // The repository change above has run: null means the Workspace repository was just removed.
                     hasWorkspaceRepository: _originalRepositoryId is not null,
                     forTeam: _codeGraphForTeam,
-                    excludeBuildOutput: _buildOutput.ToSave);
+                    buildOutput: _buildOutput);
                 if (codeGraphError is not null)
                 {
                     _error = codeGraphError;
-                    var storedSetting = await ManifestFor(_contextId).GetCodeGraphSettingAsync(workspaceId);
-                    _storedCodeGraph = storedSetting.Effective.Value;
-                    _codeGraphSource = CodeGraphSourceText(storedSetting);
-                    _useCodeGraph = _storedCodeGraph == true;
-                    _buildOutput = new CodeGraphBuildOutputChoice(await ManifestFor(_contextId).GetCodeGraphBuildOutputSettingAsync(workspaceId));
                     return;
                 }
             }
@@ -421,10 +416,32 @@
         }
         finally
         {
+            if (!closed && !_disposed)
+                await ShowStoredCodeGraphAsync(workspaceId);
             _saving = false;
             // A later step failed after the name and profile were stored: the list shows what is stored now.
             if (stored && !closed && !_disposed)
                 await OnSaved.InvokeAsync();
+        }
+    }
+
+    /// <summary>After a failed save, at whatever step: the dialog shows what is stored, not what was asked for.</summary>
+    private async Task ShowStoredCodeGraphAsync(int workspaceId)
+    {
+        try
+        {
+            var manifest = ManifestFor(_contextId);
+            var setting = await manifest.GetCodeGraphSettingAsync(workspaceId);
+            var buildOutput = await manifest.GetCodeGraphBuildOutputSettingAsync(workspaceId);
+            _storedCodeGraph = setting.Effective.Value;
+            _useCodeGraph = _storedCodeGraph == true;
+            _codeGraphSource = CodeGraphSourceText(setting);
+            _buildOutput = new CodeGraphBuildOutputChoice(buildOutput);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not read the stored CodeGraph settings of workspace {WorkspaceId}", workspaceId);
+            _error = $"{_error} The stored CodeGraph settings could not be read: {ex.Message}".Trim();
         }
     }
 

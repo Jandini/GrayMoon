@@ -64,7 +64,7 @@ public sealed class WorkspaceSettingsDialogGuardTests
         var host = File.ReadAllText(Path.Combine(Modals, "WorkspaceSettingsHost.razor"));
 
         Assert.Contains("OpenAsync(WorkspaceId, SelectedContextId)", bar);
-        Assert.Contains("ManifestFor(_contextId).SyncDefinitionToDiskAsync(workspaceId)", host);
+        Assert.Contains("ManifestFor(_contextId).SyncDefinitionToDiskAsync(workspaceId,", host);
         Assert.Matches(@"CurrentPath\(\),\s+_contextId[,)]", host);
         // No save path of the dialog goes around the context.
         Assert.DoesNotContain("ManifestService.SyncDefinitionToDiskAsync", host);

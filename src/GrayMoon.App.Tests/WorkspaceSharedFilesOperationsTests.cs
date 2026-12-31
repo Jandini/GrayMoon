@@ -330,6 +330,23 @@ public sealed class WorkspaceSharedFilesOperationsTests
         AssertListed(s.Disk, "Api", "Impact", "Web");
     }
 
+    /// <summary>The dialog that attaches the repository writes exclude afterwards, when Use CodeGraph is on.</summary>
+    [Fact]
+    public async Task Enable_leaves_exclude_of_the_cloned_config_to_the_dialog()
+    {
+        await using var s = await CreateWithoutRootAsync(Impact);
+        s.Disk.Seed(ManifestTestFixture.WorkspaceFolder, s.Disk.Parse() with { CodeGraph = true, CodeGraphExcludeBuildOutput = true });
+        var config = ManifestTestFixture.WorkspaceFolder + "/" + SharedFilesDisk.CodeGraph;
+        s.Disk.Files[config] = """{ "exclude": ["docs/"] }""";
+
+        var result = await s.Fixture.Operations.EnableWorkspaceRepositoryAsync(s.WorkspaceId, await s.IdAsync("ws-root"));
+
+        Assert.True(result.Success, result.Error);
+        AssertListed(s.Disk, "Api", "Impact", "Web");
+        Assert.Contains("docs/", s.Disk[config]);
+        Assert.DoesNotContain("**/bin/", s.Disk[config]);
+    }
+
     [Fact]
     public async Task Enable_of_a_Source_takes_it_out_of_the_shared_files()
     {

@@ -253,8 +253,9 @@ public sealed partial class WorkspaceRepositoryOperations(
             // the attached repository stay in place on failure: the drift banner offers "Write Workspace definition to
             // disk" to repair the definition later.
             progress.Report("Writing Workspace definition...");
+            // The dialog that attaches the repository also asks for Use CodeGraph and writes exclude after this, if it is on.
             var files = await manifestService.WriteSharedFilesAsync(
-                workspaceId, new WorkspaceDefinitionEdit { AddAllUnlisted = true }, cancellationToken);
+                workspaceId, new WorkspaceDefinitionEdit { AddAllUnlisted = true, KeepCodeGraphExclude = true }, cancellationToken);
             if (files.Definition != WorkspaceDefinitionOutcome.WrittenOrEqual)
             {
                 return OperationResult.Fail(

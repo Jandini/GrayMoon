@@ -120,16 +120,11 @@ public interface IWorkspaceManifestService
     /// Writes <c>"codegraph": true</c> or <c>false</c> into <c>graymoon.json</c> and leaves every other property alone.
     /// Fails when the Workspace has no Workspace repository or the definition cannot be read. Does not delete an index.
     /// </summary>
-    Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// As <see cref="SetCodeGraphEnabledAsync"/>, and in the same write <c>codegraphExcludeBuildOutput</c>. Null leaves that
-    /// setting as the file has it.
-    /// </summary>
-    Task<OperationResult> SetCodeGraphForTeamAsync(int workspaceId, bool enabled, bool? excludeBuildOutput, CancellationToken cancellationToken = default) =>
-        excludeBuildOutput is null
-            ? SetCodeGraphEnabledAsync(workspaceId, enabled, cancellationToken)
-            : Task.FromResult(OperationResult.Fail("The build output setting is not available."));
+    /// <param name="excludeBuildOutput">
+    /// The value of <c>codegraphExcludeBuildOutput</c>, stored in the same write; null leaves that setting as the file has it.
+    /// </param>
+    Task<OperationResult> SetCodeGraphEnabledAsync(
+        int workspaceId, bool enabled, bool? excludeBuildOutput = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// The setting "Exclude build output" with its shared value, this computer's override and the effective result. No

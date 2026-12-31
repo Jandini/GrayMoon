@@ -521,7 +521,7 @@ public sealed class WorkspaceManifestService(
             // codegraph.json is shared wiring: only the shared switch maintains it, never this computer's override of it.
             if (definition.CodeGraph == true)
             {
-                var codeGraph = await TryWriteCodeGraphConfigAsync(workspaceId, written.Args, written.Names, definition, CancellationToken.None);
+                var codeGraph = await TryWriteCodeGraphConfigAsync(workspaceId, written.Args, written.Names, definition, edit.KeepCodeGraphExclude, CancellationToken.None);
                 if (!codeGraph.Success)
                     failed.Add(new(CodeGraphConfigFile.FilePath, codeGraph.Error ?? "unknown error"));
             }
@@ -787,10 +787,21 @@ public sealed class WorkspaceManifestService(
 
     /// <summary>
     /// <c>codegraph.json</c> with <paramref name="names"/>, and with build output excluded as this computer's setting, else
-    /// <paramref name="definition"/> (the one of the same checkout), says. The caller holds the gate.
+    /// <paramref name="definition"/> (the one of the same checkout), says. <paramref name="keepExclude"/> leaves
+    /// <c>exclude</c> alone. The caller holds the gate.
     /// </summary>
     private async Task<OperationResult> TryWriteCodeGraphConfigAsync(
-        int workspaceId, WorkerWorkspaceArgs args, IReadOnlyList<string> names, WorkspaceManifest? definition, CancellationToken cancellationToken)
+        int workspaceId, WorkerWorkspaceArgs args, IReadOnlyList<string> names, WorkspaceManifest? definition, bool keepExclude,
+        CancellationToken cancellationToken)
+    {
+        var excludeBuildOutput = keepExclude ? null : await ReadBuildOutputForConfigAsync(workspaceId, definition, cancellationToken);
+        return await TryWriteDependentFileAsync(
+            workspaceId, args, CodeGraphConfigFile.FilePath, names,
+            existing => CodeGraphConfigFile.Apply(existing, names, excludeBuildOutput),
+            cancellationToken);
+    }
+
+    private async Task<bool?> ReadBuildOutputForConfigAsync(int workspaceId, WorkspaceManifest? definition, CancellationToken cancellationToken)
     {
         var local = await ReadLocalAsync(workspaceId, cancellationToken);
         if (!local.IsTrusted)
@@ -798,15 +809,10 @@ public sealed class WorkspaceManifestService(
             // The file may hold another choice than the team's, so exclude stays as it is.
             logger.LogWarning(
                 "exclude in codegraph.json was left as it is: {Problem} WorkspaceId={WorkspaceId}", local.Error, workspaceId);
+            return null;
         }
 
-        var excludeBuildOutput = local.IsTrusted
-            ? WorkspaceEffectiveSettings.CodeGraphExcludeBuildOutput(definition, local.Trusted).Value
-            : null;
-        return await TryWriteDependentFileAsync(
-            workspaceId, args, CodeGraphConfigFile.FilePath, names,
-            existing => CodeGraphConfigFile.Apply(existing, names, excludeBuildOutput),
-            cancellationToken);
+        return WorkspaceEffectiveSettings.CodeGraphExcludeBuildOutput(definition, local.Trusted).Value;
     }
 
 
@@ -855,11 +861,8 @@ public sealed class WorkspaceManifestService(
             ? OperationResult.Fail(WorkspaceLocalSettings.NoWorkspaceRepositoryMessage)
             : await localSettings.UpdateAsync(workspaceId, m => m with { CodeGraph = enabled }, cancellationToken);
 
-    public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
-        SetCodeGraphForTeamAsync(workspaceId, enabled, excludeBuildOutput: null, cancellationToken);
-
-    public Task<OperationResult> SetCodeGraphForTeamAsync(
-        int workspaceId, bool enabled, bool? excludeBuildOutput, CancellationToken cancellationToken = default) =>
+    public Task<OperationResult> SetCodeGraphEnabledAsync(
+        int workspaceId, bool enabled, bool? excludeBuildOutput = null, CancellationToken cancellationToken = default) =>
         SetFileOwnedSwitchAsync(
             workspaceId,
             m => m with { CodeGraph = enabled, CodeGraphExcludeBuildOutput = excludeBuildOutput ?? m.CodeGraphExcludeBuildOutput },
@@ -1180,7 +1183,7 @@ public sealed class WorkspaceManifestService(
             if (error is not null)
                 return new WorkspaceCodeGraphConfigResult(error, problem);
 
-            var written = await TryWriteCodeGraphConfigAsync(workspaceId, args, names, definition, cancellationToken);
+            var written = await TryWriteCodeGraphConfigAsync(workspaceId, args, names, definition, keepExclude: false, cancellationToken);
             return new WorkspaceCodeGraphConfigResult(written.Success ? null : written.Error ?? "unknown error");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1512,12 +1515,15 @@ public static class WorkspaceManifestHooks
     /// Writes the shared files (<see cref="IWorkspaceManifestService.WriteSharedFilesAsync"/>) without adding or removing a
     /// repository; a service from <c>ForContext</c> writes that checkout. Returns what failed for the caller to show as a
     /// toast, or null when every file has its content or the Workspace has no Workspace repository.
+    /// <paramref name="keepCodeGraphExclude"/>: see <see cref="WorkspaceDefinitionEdit.KeepCodeGraphExclude"/>.
     /// </summary>
     public static async Task<string?> SyncDefinitionToDiskAsync(
         this IWorkspaceManifestService manifestService,
         int workspaceId,
-        CancellationToken cancellationToken = default) =>
-        (await manifestService.WriteSharedFilesAsync(workspaceId, WorkspaceDefinitionEdit.None, cancellationToken)).Describe();
+        CancellationToken cancellationToken = default,
+        bool keepCodeGraphExclude = false) =>
+        (await manifestService.WriteSharedFilesAsync(
+            workspaceId, WorkspaceDefinitionEdit.None with { KeepCodeGraphExclude = keepCodeGraphExclude }, cancellationToken)).Describe();
 
     /// <summary>
     /// Fire-and-forget drift detection with its own DI scope (AGENTS.md rule 3), so it never reuses a circuit's

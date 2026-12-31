@@ -1302,7 +1302,7 @@ internal sealed class RecordingManifestService(IWorkspaceManifestService? inner 
         return Task.FromResult(new GrayMoon.Common.Manifest.WorkspaceSwitchSetting(value, null, new(value, GrayMoon.Common.Manifest.WorkspaceSettingSource.Shared)) { SharedProblem = SharedProblem });
     }
 
-    public Task<GrayMoon.Application.OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default)
+    public Task<GrayMoon.Application.OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, bool? excludeBuildOutput = null, CancellationToken cancellationToken = default)
     {
         Calls.Add(enabled ? "codegraph-on" : "codegraph-off");
         CodeGraphEnabled = enabled;

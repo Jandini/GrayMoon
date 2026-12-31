@@ -874,7 +874,7 @@ public sealed class WorkspaceReferenceOperationsTests
         public Task<bool?> GetCodeGraphSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             Task.FromResult<bool?>(false);
 
-        public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, CancellationToken cancellationToken = default) =>
+        public Task<OperationResult> SetCodeGraphEnabledAsync(int workspaceId, bool enabled, bool? excludeBuildOutput = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(OperationResult.Ok());
         public Task<bool?> GetMcpSwitchAsync(int workspaceId, CancellationToken cancellationToken = default) =>
             Task.FromResult<bool?>(null);

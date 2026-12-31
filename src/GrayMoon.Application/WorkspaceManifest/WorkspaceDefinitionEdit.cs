@@ -21,4 +21,10 @@ public sealed record WorkspaceDefinitionEdit
 
     /// <summary>Adds every Source repository of the Workspace that the definition does not list.</summary>
     public bool AddAllUnlisted { get; init; }
+
+    /// <summary>
+    /// Leaves <c>exclude</c> in <c>codegraph.json</c> as it is, whatever the build output setting says: a save of the
+    /// Workspace dialog with Use CodeGraph off.
+    /// </summary>
+    public bool KeepCodeGraphExclude { get; init; }
 }

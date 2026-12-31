@@ -784,7 +784,7 @@ Rules:
 
 - A new DB-owned section must be produced by `BuildFromDatabaseAsync`, imported on Restore / Sync, and decide whether it takes part in drift.
 - A new file-owned section must be copied forward in `WorkspaceDefinitionMerge.Merge`, or the next write deletes it.
-- Write the three shared files together with `WriteSharedFilesAsync`. Pass `WorkspaceDefinitionEdit.None` unless a person added or removed a repository; `AddAllUnlisted` belongs to write-back and Enable only. The names in `.gitignore` and `codegraph.json` come from the definition of the same checkout, never from the database when that definition exists.
+- Write the three shared files together with `WriteSharedFilesAsync`. Pass `WorkspaceDefinitionEdit.None` unless a person added or removed a repository; `AddAllUnlisted` belongs to write-back and Enable only, `KeepCodeGraphExclude` to Enable and a Workspace dialog saved with Use CodeGraph off. The names in `.gitignore` and `codegraph.json` come from the definition of the same checkout, never from the database when that definition exists.
 - A definition that is there and cannot be read stops the write of all three files. Never use the database in its place.
 - Never write anything local: the Workspace name, database ids, paths, credentials, the pinned AI provider (`Workspaces.PinnedAiProviderId` is per machine).
 - Keep the schema at `version` 1 for optional additive sections; a reader rejects a newer version. Strict parse errors are user-visible, so keep new sections lenient where safe (unknown AI providers are kept and reported, not rejected).
