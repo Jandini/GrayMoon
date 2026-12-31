@@ -1523,7 +1523,9 @@ public static class WorkspaceManifestHooks
         CancellationToken cancellationToken = default,
         bool keepCodeGraphExclude = false) =>
         (await manifestService.WriteSharedFilesAsync(
-            workspaceId, WorkspaceDefinitionEdit.None with { KeepCodeGraphExclude = keepCodeGraphExclude }, cancellationToken)).Describe();
+            workspaceId,
+            keepCodeGraphExclude ? WorkspaceDefinitionEdit.None with { KeepCodeGraphExclude = true } : WorkspaceDefinitionEdit.None,
+            cancellationToken)).Describe();
 
     /// <summary>
     /// Fire-and-forget drift detection with its own DI scope (AGENTS.md rule 3), so it never reuses a circuit's
