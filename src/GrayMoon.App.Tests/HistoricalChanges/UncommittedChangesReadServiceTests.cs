@@ -22,7 +22,7 @@ public sealed class UncommittedChangesReadServiceTests : IAsyncLifetime
 
     private IUncommittedChangesReadService Service => _scope.ServiceProvider.GetRequiredService<IUncommittedChangesReadService>();
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         _rig = await CreateAsync();
         _scope = _rig.Ctx.CreateScope();
@@ -30,7 +30,7 @@ public sealed class UncommittedChangesReadServiceTests : IAsyncLifetime
         Answer("GetFileContents", _ => new { contentBase64 = Convert.ToBase64String([1, 2]), contentType = "image/png" });
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         await _scope.DisposeAsync();
         await _rig.DisposeAsync();

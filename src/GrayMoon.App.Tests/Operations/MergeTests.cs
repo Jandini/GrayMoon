@@ -1077,7 +1077,7 @@ public sealed class MergeAuthorizationStoreTests : IAsyncLifetime
     private OperationHoldStore _holds = null!;
     private MergeAuthorizationStore _store = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var services = new ServiceCollection();
         services.AddDbContextFactory<AppDbContext>(o => o.UseSqlite($"Data Source={_path}"));
@@ -1089,7 +1089,7 @@ public sealed class MergeAuthorizationStoreTests : IAsyncLifetime
         _store = new MergeAuthorizationStore(_factory, _holds, _clock);
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         await _provider.DisposeAsync();
         SqliteConnection.ClearAllPools();

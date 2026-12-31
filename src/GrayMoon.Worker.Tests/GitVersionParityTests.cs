@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using GrayMoon.Worker.Commands;
 using GrayMoon.Worker.Jobs.Requests;
 using GrayMoon.Worker.Models;
@@ -272,7 +273,8 @@ public sealed class FactIfGitVersionAttribute : FactAttribute
         }
     });
 
-    public FactIfGitVersionAttribute()
+    public FactIfGitVersionAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+        : base(sourceFilePath, sourceLineNumber)
     {
         if (!Installed.Value)
             Skip = "dotnet-gitversion is not installed. Install it with 'dotnet tool install -g GitVersion.Tool' to run the GitVersion parity check (R3).";

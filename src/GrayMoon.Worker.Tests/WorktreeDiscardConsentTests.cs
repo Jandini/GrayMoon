@@ -7,7 +7,6 @@ using GrayMoon.Worker.Jobs.Response;
 using GrayMoon.Worker.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Xunit.Abstractions;
 
 namespace GrayMoon.Worker.Tests;
 

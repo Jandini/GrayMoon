@@ -28,7 +28,7 @@ public sealed class WorkAuthorizationStoreTests : IAsyncLifetime
     private WorkAuthorizationStore _store = null!;
     private int _changes;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var services = new ServiceCollection();
         services.AddDbContextFactory<AppDbContext>(o => o.UseSqlite($"Data Source={_path}"));
@@ -40,7 +40,7 @@ public sealed class WorkAuthorizationStoreTests : IAsyncLifetime
         _store.Changed += () => Interlocked.Increment(ref _changes);
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         await _provider.DisposeAsync();
         SqliteConnection.ClearAllPools();

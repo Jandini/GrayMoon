@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.Common;
@@ -483,7 +484,8 @@ public sealed class AiCliRunnerTests : IDisposable
     /// </summary>
     private sealed class ForkedWriterFactAttribute : FactAttribute
     {
-        public ForkedWriterFactAttribute()
+        public ForkedWriterFactAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+            : base(sourceFilePath, sourceLineNumber)
         {
             if (OperatingSystem.IsWindows())
                 Skip = "Windows child processes do not inherit a file another thread has open for writing.";

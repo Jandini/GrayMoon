@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace GrayMoon.Worker.Tests;
 
 /// <summary>A test that needs a link to a file. Every account may make one on Linux; Windows wants a right that most accounts do not have.</summary>
@@ -5,7 +7,8 @@ public sealed class FileLinkFactAttribute : FactAttribute
 {
     private static readonly Lazy<string?> Missing = new(Try);
 
-    public FileLinkFactAttribute() => Skip = Missing.Value;
+    public FileLinkFactAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+        : base(sourceFilePath, sourceLineNumber) => Skip = Missing.Value;
 
     private static string? Try()
     {

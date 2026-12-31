@@ -15,7 +15,8 @@ public sealed class CodeGraphLiveFactAttribute : FactAttribute
 {
     public const string Variable = "GRAYMOON_CODEGRAPH_LIVE";
 
-    public CodeGraphLiveFactAttribute()
+    public CodeGraphLiveFactAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+        : base(sourceFilePath, sourceLineNumber)
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Variable)))
             Skip = $"Runs the installed CodeGraph CLI on a small repository of its own: set {Variable}=1.";

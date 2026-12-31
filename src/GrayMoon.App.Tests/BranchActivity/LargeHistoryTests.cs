@@ -6,7 +6,6 @@ using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Tests.BranchHistory;
 using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
-using Xunit.Abstractions;
 
 namespace GrayMoon.App.Tests.BranchActivity;
 

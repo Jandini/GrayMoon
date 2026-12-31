@@ -3,9 +3,9 @@ using GrayMoon.Worker.Services;
 namespace GrayMoon.Worker.Tests;
 
 /// <summary>
-/// Entry point of the test assembly when a test starts it as a child process (<c>dotnet GrayMoon.Worker.Tests.dll
-/// &lt;argument&gt;</c>). The test runner never calls it. Used for checks that need a process of their own, such as
-/// loading a native library that this process has already loaded.
+/// Entry point of the test assembly. The test runner starts it, and the runner of xUnit then runs the tests. A test also
+/// starts it as a child process (<c>dotnet GrayMoon.Worker.Tests.dll &lt;argument&gt;</c>), for checks that need a process of
+/// their own, such as loading a native library that this process has already loaded.
 /// </summary>
 internal static class TestProcessEntryPoint
 {
@@ -43,7 +43,6 @@ internal static class TestProcessEntryPoint
         if (args is [ThroughRunnerArgument, var runner, ..])
             return ChildWorker.PrintEnvironmentOfAChild(runner, args.Length > 2 ? args[2] : null);
 
-        Console.Error.WriteLine("This assembly is run by the test runner.");
-        return 1;
+        return Xunit.Runner.InProc.SystemConsole.ConsoleRunner.Run(args).GetAwaiter().GetResult();
     }
 }

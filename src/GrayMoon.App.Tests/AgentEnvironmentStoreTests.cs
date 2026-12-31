@@ -33,7 +33,7 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
     private SqliteConnection _connection = null!;
     private IDbContextFactory<AppDbContext> _factory = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         _connection = new SqliteConnection("Data Source=:memory:");
         await _connection.OpenAsync();
@@ -43,7 +43,7 @@ public sealed class AgentEnvironmentStoreTests : IAsyncLifetime
         _factory = new GitChangesTestDbContext.TestDbContextFactory(options);
     }
 
-    public async Task DisposeAsync() => await _connection.DisposeAsync();
+    public async ValueTask DisposeAsync() => await _connection.DisposeAsync();
 
     // A new instance each time: nothing may come from an earlier instance's memory.
     private AgentEnvironmentStore NewStore() =>

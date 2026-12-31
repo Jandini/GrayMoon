@@ -1,5 +1,3 @@
-using Xunit.Abstractions;
-
 namespace GrayMoon.App.Tests.BranchActivity;
 
 /// <summary>

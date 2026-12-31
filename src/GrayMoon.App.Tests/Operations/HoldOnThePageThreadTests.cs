@@ -32,7 +32,7 @@ public sealed class HoldOnThePageThreadTests : IAsyncLifetime
     private AiOperationsControls Controls => _tab.ServiceProvider.GetRequiredService<AiOperationsControls>();
     private OperationHoldStore Holds => _file.Services.GetRequiredService<OperationHoldStore>();
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         _file = await DatabaseFile.CreateAsync(configure: services => services
             .AddSingleton<TimeProvider>(_clock)
@@ -43,7 +43,7 @@ public sealed class HoldOnThePageThreadTests : IAsyncLifetime
         _tab = _file.Services.CreateAsyncScope();
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         // After a failure: lets a stop that blocks the page's thread give up, so the thread can end.
         _clock.Advance(DatabaseWriteGate.WaitLimit);

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using GrayMoon.Common;
@@ -16,7 +17,8 @@ public sealed class MappedDriveTheoryAttribute : TheoryAttribute
 {
     public const string Variable = "GRAYMOON_MAPPED_DRIVE";
 
-    public MappedDriveTheoryAttribute()
+    public MappedDriveTheoryAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+        : base(sourceFilePath, sourceLineNumber)
     {
         if (!OperatingSystem.IsWindows())
             Skip = "Only Windows has drive letters.";

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
@@ -31,7 +32,8 @@ public sealed class AotWorkerFactAttribute : FactAttribute
 {
     public const string ExeVariable = "GRAYMOON_AOT_WORKER_EXE";
 
-    public AotWorkerFactAttribute()
+    public AotWorkerFactAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+        : base(sourceFilePath, sourceLineNumber)
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ExeVariable)))
             Skip = $"Needs a published Native AOT Worker: run dev/Test-WorkerAot.ps1 (it sets {ExeVariable}).";

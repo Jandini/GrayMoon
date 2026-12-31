@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace GrayMoon.Worker.Tests;
 
 /// <summary>For what only Windows does: elsewhere the test is reported as skipped.</summary>
@@ -6,7 +8,8 @@ public sealed class WindowsFactAttribute : FactAttribute
 {
     public const string Reason = "Only Windows does this.";
 
-    public WindowsFactAttribute()
+    public WindowsFactAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+        : base(sourceFilePath, sourceLineNumber)
     {
         if (!OperatingSystem.IsWindows())
             Skip = Reason;
@@ -17,7 +20,8 @@ public sealed class WindowsFactAttribute : FactAttribute
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class WindowsTheoryAttribute : TheoryAttribute
 {
-    public WindowsTheoryAttribute()
+    public WindowsTheoryAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+        : base(sourceFilePath, sourceLineNumber)
     {
         if (!OperatingSystem.IsWindows())
             Skip = WindowsFactAttribute.Reason;

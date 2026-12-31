@@ -36,7 +36,7 @@ public sealed class CodeGraphAdditionLiveTests : IAsyncLifetime
         _feature = Path.Combine(_parent, "features", Feature);
     }
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         GitScenarios.CommittedRepository(_workspace);
         Write(_workspace, ".gitignore", $"/.codegraph/\n/{Member}/\n/{Added}/\n");
@@ -53,7 +53,7 @@ public sealed class CodeGraphAdditionLiveTests : IAsyncLifetime
         await AddWorktreeAsync(Member);
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         foreach (var server in _servers)
         {

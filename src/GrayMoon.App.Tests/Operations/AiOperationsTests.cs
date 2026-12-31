@@ -42,7 +42,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
     private WorkspaceOperationRunner _runner = null!;
     private OperationCoordinator _coordinator = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var services = new ServiceCollection();
         services.AddDbContextFactory<AppDbContext>(o => o.UseSqlite($"Data Source={_path}").AddInterceptors(_slowRead));
@@ -60,7 +60,7 @@ public sealed class AiOperationsTests : IAsyncLifetime
         _coordinator = new OperationCoordinator(_runner, _clock, NullLogger<OperationCoordinator>.Instance, _journal, _holds);
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         await _provider.DisposeAsync();
         SqliteConnection.ClearAllPools();

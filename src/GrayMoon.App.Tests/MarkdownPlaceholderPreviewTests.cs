@@ -7,7 +7,7 @@ namespace GrayMoon.App.Tests;
 /// Regression for Git Changes -> Preview -> Changes corrupting inline code / bold that holds a
 /// <c>{PLACEHOLDER}</c> (heading cut after the backtick, literal &amp;#x20; text in the paragraph).
 /// </summary>
-public sealed class MarkdownPlaceholderPreviewTests(Xunit.Abstractions.ITestOutputHelper output)
+public sealed class MarkdownPlaceholderPreviewTests(ITestOutputHelper output)
 {
     private const string Placeholder = "{STAGE_NUMBER}";
 

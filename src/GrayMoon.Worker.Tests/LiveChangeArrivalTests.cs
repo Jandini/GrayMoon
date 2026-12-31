@@ -1,11 +1,11 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using GrayMoon.Common.Git;
 using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Services;
 using GrayMoon.Worker.Services.GitChanges;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Xunit.Abstractions;
 
 namespace GrayMoon.Worker.Tests;
 
@@ -60,7 +60,8 @@ public sealed class LiveChangeArrivalTests(ITestOutputHelper output) : IDisposab
     /// <summary>For a test that measures times with many rounds. What it does arrives in the other tests as well, with few rounds.</summary>
     private sealed class MeasureTheoryAttribute : TheoryAttribute
     {
-        public MeasureTheoryAttribute()
+        public MeasureTheoryAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+            : base(sourceFilePath, sourceLineNumber)
         {
             if (Environment.GetEnvironmentVariable(MeasureVariable) != "1")
                 Skip = $"Measures times on a quiet machine: set {MeasureVariable}=1.";
@@ -107,7 +108,8 @@ public sealed class LiveChangeArrivalTests(ITestOutputHelper output) : IDisposab
     /// <summary>For a test that turns a repository into the reftable format.</summary>
     private sealed class ReftableTheoryAttribute : TheoryAttribute
     {
-        public ReftableTheoryAttribute()
+        public ReftableTheoryAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+            : base(sourceFilePath, sourceLineNumber)
         {
             var version = GitConfigTestSupport.Git(Directory.GetCurrentDirectory(), "version").Split(' ')[2].Split('.');
             if (new Version(int.Parse(version[0]), int.Parse(version[1])) < new Version(2, 46))

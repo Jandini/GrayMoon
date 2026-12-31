@@ -82,7 +82,7 @@ public sealed class CodeSymbolWorkerClientTests
         }
     }
 
-    public static TheoryData<object?> UnusableAnswers => new() { null, new { }, new { success = true }, new { outcome = 99 }, new { outcome = "what" } };
+    public static TheoryData<object?> UnusableAnswers => new() { (object?)null, new { }, new { success = true }, new { outcome = 99 }, new { outcome = "what" } };
 
     [Theory]
     [MemberData(nameof(UnusableAnswers), DisableDiscoveryEnumeration = true)]

@@ -55,7 +55,7 @@ public sealed class RepositoriesPageContextTests
     /// <summary>Return_to_Default_is_refused_in_a_Feature holds the two that are left out.</summary>
     public static IEnumerable<object[]> ActionsInAFeature => AllActions.Where(a => a[0] is not ("ReturnAllToDefaultAsync" or "ShowConfirmReturnToDefaultLevel"));
 
-    public static IEnumerable<object[]> AllActions => ConfirmedActions.Concat(((IEnumerable<object[]>)OtherActions));
+    public static IEnumerable<object[]> AllActions => ConfirmedActions.Concat(OtherActions.Select(row => new object[] { row.Data.Item1, row.Data.Item2 }));
 
     private static object?[] ArgumentsOf(string action, RepositoriesPageFixture page) => action switch
     {
@@ -339,7 +339,7 @@ public sealed class RepositoriesPageContextTests
     [Fact]
     public void No_dialog_of_the_page_is_forgotten() =>
         Assert.Equal(
-            ((IEnumerable<object[]>)DialogsOfAContext).Select(row => (string)row[0]).Concat(["_operationErrorModal", "_repositoriesModal"]).Order(),
+            DialogsOfAContext.Select(row => row.Data).Concat(["_operationErrorModal", "_repositoriesModal"]).Order(),
             typeof(GrayMoon.App.Components.Pages.WorkspaceRepositories).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
                 .Where(f => f.Name.EndsWith("Modal", StringComparison.Ordinal) && f.FieldType.GetProperty("IsVisible") is not null).Select(f => f.Name).Order());
 

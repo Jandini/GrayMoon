@@ -404,7 +404,7 @@ public sealed class HookListenerHostedServiceTests : IAsyncLifetime
     private string _repo = null!;
     private int _port;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var roots = Path.Combine(_root, "roots");
         _repo = Path.Combine(roots, "ws", "Repo");
@@ -433,7 +433,7 @@ public sealed class HookListenerHostedServiceTests : IAsyncLifetime
         }
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         await _listener.StopAsync(CancellationToken.None);
         await _listener.DisposeAsync();
