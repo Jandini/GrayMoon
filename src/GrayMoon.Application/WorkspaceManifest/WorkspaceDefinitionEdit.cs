@@ -24,7 +24,7 @@ public sealed record WorkspaceDefinitionEdit
 
     /// <summary>
     /// Leaves <c>exclude</c> in <c>codegraph.json</c> as it is, whatever the build output setting says: a save of the
-    /// Workspace dialog with Use CodeGraph off.
+    /// Workspace dialog with Use CodeGraph off, and attaching a Workspace repository.
     /// </summary>
     public bool KeepCodeGraphExclude { get; init; }
 }

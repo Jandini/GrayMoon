@@ -4,14 +4,17 @@ namespace GrayMoon.App.Services.Features;
 
 /// <summary>
 /// The tickbox "Exclude build output" while a Workspace dialog is open: what was stored when it opened and what the person
-/// did. When nothing is stored, turning on Use CodeGraph ticks it once. Only a click of the person replaces a stored value:
-/// <see cref="ValueToStore"/> gets what is stored at the save, which the dialog may not have seen (a Workspace repository
-/// that was attached by the same save, a file that could not be read when the dialog opened, a later edit).
+/// did. When nothing is stored, turning on Use CodeGraph ticks it once. The value stored at the save can be one the dialog
+/// did not see (a Workspace repository that was attached by the same save, a file that could not be read when the dialog
+/// opened, a later edit). Only a click of the person replaces it; without one, <see cref="ShowsAnotherValue"/> stops the save.
 /// </summary>
 public sealed class CodeGraphBuildOutputChoice(WorkspaceSwitchSetting? stored = null)
 {
     public const string TrackedFileNote =
         "Saving for this computer can change codegraph.json, which Git tracks. Do not commit that change unless the team wants it.";
+
+    public const string AnotherValueStored =
+        "The stored value of Exclude build output is not the one this dialog showed, so the CodeGraph settings were not saved. The dialog now shows what is stored. Check it and save again.";
 
     private readonly bool _hasStoredValue = stored?.Effective.Value is not null;
     private readonly bool _isUnreadable = (stored?.LocalProblem ?? stored?.SharedProblem) is not null;
@@ -37,6 +40,10 @@ public sealed class CodeGraphBuildOutputChoice(WorkspaceSwitchSetting? stored = 
         Selected = true;
         _tickedByDefault = true;
     }
+
+    /// <summary>Nobody clicked the tickbox, and it shows another value than the one that is stored now.</summary>
+    public bool ShowsAnotherValue(WorkspaceSwitchSetting storedNow) =>
+        !_clicked && Selected != (storedNow.Effective.Value ?? _tickedByDefault);
 
     /// <summary>
     /// The value the save stores, or null when it stores none. A save for the team also stores a value that nobody clicked,

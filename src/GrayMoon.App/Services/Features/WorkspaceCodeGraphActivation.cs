@@ -2,6 +2,7 @@ using GrayMoon.App.Services.WorkspaceManifest;
 using GrayMoon.Application;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.WorkspaceManifest;
+using GrayMoon.Common.Manifest;
 
 namespace GrayMoon.App.Services.Features;
 
@@ -93,6 +94,8 @@ public sealed class WorkspaceCodeGraphActivation(
             // Without the team's value it is not known whether this save would replace it.
             if (setting.SharedProblem is { } unreadable)
                 return unreadable;
+            if (buildOutput.ShowsAnotherValue(setting))
+                return CodeGraphBuildOutputChoice.AnotherValueStored;
             excludeBuildOutput = buildOutput.ValueToStore(setting, forTeam: true);
         }
 
@@ -161,6 +164,17 @@ public sealed class WorkspaceCodeGraphActivation(
         if ((setting.LocalProblem ?? setting.SharedProblem) is { } problem)
             return problem;
 
+        // Read before the first write, so a save that stops here stores nothing.
+        WorkspaceSwitchSetting? buildOutputNow = null;
+        if (selected && buildOutput is not null)
+        {
+            buildOutputNow = await manifest.GetCodeGraphBuildOutputSettingAsync(workspaceId, cancellationToken);
+            if ((buildOutputNow.LocalProblem ?? buildOutputNow.SharedProblem) is { } unreadable)
+                return unreadable;
+            if (buildOutput.ShowsAnotherValue(buildOutputNow))
+                return CodeGraphBuildOutputChoice.AnotherValueStored;
+        }
+
         // An absent shared switch reads as an unticked box, so unticking it here is no override either.
         bool? local = selected == (setting.Shared ?? false) ? null : selected;
         var write = await workspaceManifest.SetCodeGraphLocalAsync(workspaceId, local, cancellationToken);
@@ -170,8 +184,8 @@ public sealed class WorkspaceCodeGraphActivation(
         if (!selected)
             return null;
 
-        if (buildOutput is not null
-            && await SaveBuildOutputLocalAsync(manifest, workspaceId, buildOutput, cancellationToken) is { } buildOutputProblem)
+        if (buildOutput is not null && buildOutputNow is not null
+            && await SaveBuildOutputLocalAsync(manifest, workspaceId, buildOutput, buildOutputNow, cancellationToken) is { } buildOutputProblem)
             return buildOutputProblem;
 
         if (!await codeGraph.HasWorkspaceConfigAsync(workspaceId, contextId, cancellationToken))
@@ -186,12 +200,12 @@ public sealed class WorkspaceCodeGraphActivation(
     /// after a failed write repairs them.
     /// </summary>
     private static async Task<string?> SaveBuildOutputLocalAsync(
-        IWorkspaceManifestService manifest, int workspaceId, CodeGraphBuildOutputChoice buildOutput, CancellationToken cancellationToken)
+        IWorkspaceManifestService manifest,
+        int workspaceId,
+        CodeGraphBuildOutputChoice buildOutput,
+        WorkspaceSwitchSetting setting,
+        CancellationToken cancellationToken)
     {
-        var setting = await manifest.GetCodeGraphBuildOutputSettingAsync(workspaceId, cancellationToken);
-        if ((setting.LocalProblem ?? setting.SharedProblem) is { } problem)
-            return problem;
-
         if (buildOutput.ValueToStore(setting, forTeam: false) is { } exclude)
         {
             bool? local = setting.Shared == exclude ? null : exclude;

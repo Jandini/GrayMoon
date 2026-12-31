@@ -258,17 +258,56 @@ public sealed class CodeGraphBuildOutputTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task The_automatic_tick_never_replaces_a_stored_value(bool forTeam)
+    public async Task A_stored_value_the_dialog_did_not_show_stops_the_save(bool forTeam)
     {
         await using var s = await CreateAsync(shared: false);
+        var definition = s.Disk[$"{Main}/{SharedFilesDisk.Definition}"];
+        var config = s.Disk[MainConfig];
+        var local = s.Local.Content;
         var choice = new CodeGraphBuildOutputChoice();
         choice.OnSwitchChanged(true);
 
-        Assert.Null(await s.SaveAsync(forTeam, choice));
+        Assert.Equal(CodeGraphBuildOutputChoice.AnotherValueStored, await s.SaveAsync(forTeam, choice));
 
-        Assert.False(s.Disk.Parse().CodeGraphExcludeBuildOutput);
-        Assert.Null(s.Local.Manifest?.CodeGraphExcludeBuildOutput);
-        Assert.Empty(Excluded(s.Disk[MainConfig]));
+        Assert.Equal(definition, s.Disk[$"{Main}/{SharedFilesDisk.Definition}"]);
+        Assert.Equal(local, s.Local.Content);
+        Assert.Equal(config, s.Disk[MainConfig]);
+
+        // A click is a choice of the person, also over a value the dialog did not show.
+        choice.Choose(true);
+        Assert.Null(await s.SaveAsync(forTeam, choice));
+        Assert.Equal(Patterns, Excluded(s.Disk[MainConfig]));
+    }
+
+    [Fact]
+    public async Task This_computers_value_that_the_dialog_did_not_show_does_not_become_the_teams()
+    {
+        await using var s = await CreateAsync(shared: true, local: false);
+        // The dialog opened while graymoon.local.json could not be read, and showed the team's value.
+        var choice = new CodeGraphBuildOutputChoice(Stored(true) with { LocalProblem = "graymoon.local.json is locked." });
+
+        Assert.Equal(CodeGraphBuildOutputChoice.AnotherValueStored, await s.SaveAsync(forTeam: true, choice));
+
+        Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+        Assert.False(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
+    }
+
+    [Theory]
+    [InlineData(null, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(null, true, true)]
+    public void An_untouched_tickbox_is_compared_with_what_is_stored_at_the_save(bool? storedNow, bool shown, bool another)
+    {
+        var now = storedNow is { } value ? Stored(value) : Nothing;
+
+        Assert.Equal(another, new CodeGraphBuildOutputChoice(Stored(shown)).ShowsAnotherValue(now));
+
+        var clicked = new CodeGraphBuildOutputChoice(Stored(shown));
+        clicked.Choose(shown);
+        Assert.False(clicked.ShowsAnotherValue(now));
     }
 
     // --- Saving for this computer ---
