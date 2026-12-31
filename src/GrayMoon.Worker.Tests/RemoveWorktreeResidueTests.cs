@@ -503,6 +503,65 @@ public sealed class RemoveWorktreeResidueTests : IDisposable
     }
 
     [Fact]
+    public async Task Files_that_can_be_deleted_are_deleted_however_many_locked_files_there_are()
+    {
+        var (main, worktree, featureRoot, storageRoot) = await NewWorktreeAsync("many-locked");
+        var head = await _reader.GetHeadCommitAsync(main, CancellationToken.None);
+
+        // Three locked files whose retries, one after the other, take longer than the time limit of the cleanup.
+        var lockedFolders = Enumerable.Range(1, 3).Select(i => Path.Combine(worktree, $"locked-{i}")).ToList();
+        foreach (var folder in lockedFolders)
+        {
+            Directory.CreateDirectory(folder);
+            await File.WriteAllTextAsync(Path.Combine(folder, "locked.bin"), "locked\n");
+        }
+
+        // Many, because Linux lists a folder in any order: some of them come after the locked ones.
+        for (var i = 0; i < 40; i++)
+            await File.WriteAllTextAsync(Path.Combine(worktree, $"open-{i}.txt"), "open\n");
+
+        var fingerprint = await WorkingTreeReview.FingerprintAsync(_worktrees, main, worktree);
+        var handles = new List<FileStream>();
+        RemoveGitWorktreeResponse result;
+        try
+        {
+            // The same two kinds of "cannot delete this" as in the test above.
+            foreach (var folder in lockedFolders)
+            {
+                if (OperatingSystem.IsWindows())
+                    handles.Add(new FileStream(Path.Combine(folder, "locked.bin"), FileMode.Open, FileAccess.Read, FileShare.None));
+                else
+                    File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
+
+            result = await _remove.ExecuteAsync(new RemoveGitWorktreeRequest
+            {
+                MainRepositoryPath = main,
+                WorktreePath = worktree,
+                Force = true,
+                ExpectedHeadSha = head,
+                ExpectedWorkingTreeFingerprint = fingerprint,
+                FeatureRootPath = featureRoot,
+                FeatureStorageRoot = storageRoot,
+            });
+        }
+        finally
+        {
+            handles.ForEach(h => h.Dispose());
+            if (!OperatingSystem.IsWindows())
+            {
+                foreach (var folder in lockedFolders)
+                    File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(3, result.ResidueFileCount);
+        Assert.All(result.ResidueSampleFiles!, file => Assert.EndsWith("locked.bin", file));
+        Assert.Empty(Directory.EnumerateFiles(worktree, "open-*"));
+    }
+
+    [Fact]
     public async Task Feature_root_is_removed_only_when_it_becomes_empty()
     {
         var mainPath = Path.Combine(_root, "main3");
