@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Services.Features;
@@ -16,7 +15,7 @@ public sealed class CodeGraphWorkspaceTests
     [Fact]
     public void Config_file_lists_every_source_repository_folder()
     {
-        var content = CodeGraphConfigFile.Apply(null, ["Web", "Api", "api"]);
+        var content = CodeGraphConfigFile.Apply(null, ["Web", "Api", "api"]).Content;
 
         Assert.Equal("{\n  \"include\": [\n    \"Api/\",\n    \"Web/\"\n  ]\n}\n", content);
     }
@@ -26,7 +25,7 @@ public sealed class CodeGraphWorkspaceTests
     {
         const string existing = "{\n  \"exclude\": [\"**/bin/**\"],\n  \"Include\": [\"Old/\"],\n  \"x\": 1\n}\n";
 
-        var content = CodeGraphConfigFile.Apply(existing, ["Api"]);
+        var content = CodeGraphConfigFile.Apply(existing, ["Api"]).Content;
 
         using var doc = JsonDocument.Parse(content!);
         Assert.Equal(["exclude", "Include", "x"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToArray());
@@ -39,13 +38,16 @@ public sealed class CodeGraphWorkspaceTests
     {
         const string existing = "{\r\n  \"include\": [\r\n    \"Api/\"\r\n  ]\r\n}\r\n";
 
-        Assert.Equal(existing, CodeGraphConfigFile.Apply(existing, ["Api"]));
+        Assert.Equal(existing, CodeGraphConfigFile.Apply(existing, ["Api"]).Content);
     }
 
     [Fact]
     public void Config_file_that_is_not_json_is_never_overwritten()
     {
-        Assert.Null(CodeGraphConfigFile.Apply("{ not json", ["Api"]));
+        var edit = CodeGraphConfigFile.Apply("{ not json", ["Api"]);
+
+        Assert.Null(edit.Content);
+        Assert.Equal("codegraph.json is not a valid JSON object; fix it by hand.", edit.Problem);
     }
 
     [Theory]
@@ -245,46 +247,6 @@ public sealed class CodeGraphWorkspaceTests
     }
 
     [Fact]
-    public void Build_output_of_a_dotnet_repository_is_excluded_once_and_a_removed_entry_stays_removed()
-    {
-        var first = CodeGraphConfigFile.Apply(null, ["Api", "Tool"], ["Api"])!;
-
-        Assert.Equal(["Api/**/bin/", "Api/**/obj/"], Excluded(first));
-        Assert.Equal(["Tool"], CodeGraphConfigFile.NamesWithoutBuildOutputDecision(first, ["Api", "Tool"]));
-        Assert.Equal(first, CodeGraphConfigFile.Apply(first, ["Api", "Tool"], ["Api"]));
-
-        var edited = JsonNode.Parse(first)!.AsObject();
-        edited["exclude"] = new JsonArray();
-        var later = CodeGraphConfigFile.Apply(edited.ToJsonString(), ["Api", "Tool", "Web"], ["Api", "Web"])!;
-
-        Assert.Equal(["Web/**/bin/", "Web/**/obj/"], Excluded(later));
-    }
-
-    [Fact]
-    public void A_pattern_for_every_folder_is_not_repeated_per_repository_and_other_entries_stay()
-    {
-        var content = CodeGraphConfigFile.Apply("""{ "exclude": ["**/bin/", "docs/"] }""", ["Api"], ["Api"])!;
-
-        Assert.Equal(["**/bin/", "docs/", "Api/**/obj/"], Excluded(content));
-    }
-
-    [Theory]
-    [InlineData("""{ "exclude": "docs/" }""")]
-    [InlineData("""{ "graymoon": true }""")]
-    public void A_property_of_another_shape_is_left_as_it_is(string existing)
-    {
-        var content = CodeGraphConfigFile.Apply(existing, ["Api"], ["Api"])!;
-
-        var expected = JsonNode.Parse(existing)!.AsObject();
-        var actual = JsonNode.Parse(content)!.AsObject();
-        actual.Remove("include");
-        Assert.True(JsonNode.DeepEquals(expected, actual));
-    }
-
-    private static string[] Excluded(string content) =>
-        JsonNode.Parse(content)!["exclude"]!.AsArray().Select(e => e!.GetValue<string>()).ToArray();
-
-    [Fact]
     public async Task Write_codegraph_config_creates_the_file_in_the_workspace_repository()
     {
         await using var fixture = await ManifestTestFixture.CreateAsync();
@@ -300,7 +262,7 @@ public sealed class CodeGraphWorkspaceTests
         var args = ManifestTestFixture.ToJson(Assert.Single(fixture.Bridge.Sent, s => s.Command == WorkerHubMethods.WriteRepositoryFile).Args);
         Assert.Equal(CodeGraphConfigFile.FilePath, args.GetProperty("filePath").GetString());
         Assert.Equal("ws-root", args.GetProperty("repositoryName").GetString());
-        Assert.Equal(CodeGraphConfigFile.Apply(null, ["Api", "Web"]), args.GetProperty("content").GetString());
+        Assert.Equal(CodeGraphConfigFile.Apply(null, ["Api", "Web"]).Content, args.GetProperty("content").GetString());
     }
 
     [Theory]

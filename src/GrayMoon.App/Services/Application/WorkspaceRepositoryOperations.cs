@@ -565,6 +565,7 @@ public sealed partial class WorkspaceRepositoryOperations(
             fileManifest) with
         {
             CodeGraph = fileManifest.CodeGraph,
+            CodeGraphExcludeBuildOutput = fileManifest.CodeGraphExcludeBuildOutput,
             Ai = fileManifest.Ai,
             Mcp = fileManifest.Mcp,
         };

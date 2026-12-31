@@ -232,7 +232,9 @@
                ShowCodeGraph="@editorShowCodeGraph"
                IsCodeGraphChecking="@editorCodeGraphChecking"
                UseCodeGraph="@editorUseCodeGraph"
-               UseCodeGraphChanged="value => editorUseCodeGraph = value"
+               UseCodeGraphChanged="OnEditorCodeGraphChanged"
+               ExcludeBuildOutput="@editorBuildOutput.Selected"
+               ExcludeBuildOutputChanged="value => editorBuildOutput.Choose(value)"
                IsTypeDisabled="@(editingWorkspaceId != null && editingWorkspaceHasFeatures)"
                TypeDisabledHint="@(editingWorkspaceHasFeatures ? "Rename and root changes are not possible while Features exist. Remove Features first." : null)"
                WorkspaceRepositoryId="@editorWorkspaceRepositoryId"
@@ -404,6 +406,7 @@
     private bool editorUseGitVersion = true;
     private bool editorUseGitHubActions = true;
     private bool editorUseCodeGraph;
+    private CodeGraphBuildOutputChoice editorBuildOutput = new();
     private bool editorShowCodeGraph;
     private bool editorCodeGraphChecking;
     private CancellationTokenSource? _codeGraphOfferCts;
@@ -540,6 +543,12 @@
         workspaceEntryHrefs = hrefs;
     }
 
+    private void OnEditorCodeGraphChanged(bool value)
+    {
+        editorUseCodeGraph = value;
+        editorBuildOutput.OnSwitchChanged(value);
+    }
+
     private async Task ShowCreateModalAsync()
     {
         editingWorkspaceId = null;
@@ -549,6 +558,7 @@
         editorUseGitVersion = true;
         editorUseGitHubActions = true;
         editorUseCodeGraph = false;
+        editorBuildOutput = new();
         editorShowCodeGraph = false;
         editorStoredCodeGraph = null;
         editorWorkspaceRepositoryId = null;
@@ -838,12 +848,14 @@
                     codeGraphWorkspaceId,
                     editorStoredCodeGraph,
                     editorUseCodeGraph,
-                    WorkspaceJobKeys.NormalizeOverlayKey(new Uri(Navigation.Uri).AbsolutePath));
+                    WorkspaceJobKeys.NormalizeOverlayKey(new Uri(Navigation.Uri).AbsolutePath),
+                    excludeBuildOutput: editorBuildOutput.ToSave);
                 if (codeGraphError is not null)
                 {
                     editorErrorMessage = codeGraphError;
                     editorStoredCodeGraph = await ManifestService.GetCodeGraphSwitchAsync(codeGraphWorkspaceId);
                     editorUseCodeGraph = editorStoredCodeGraph == true;
+                    editorBuildOutput = new CodeGraphBuildOutputChoice(await ManifestService.GetCodeGraphBuildOutputSettingAsync(codeGraphWorkspaceId));
                     // The Workspace itself is stored; the list shows it while the dialog stays open on the error.
                     await LoadWorkspacesAsync();
                     return;

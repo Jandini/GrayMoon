@@ -678,6 +678,25 @@ public sealed class WorkspaceRepositoryOperationsTests
         Assert.Equal(["gitignore"], fixture.Manifest.Calls.ToArray());
     }
 
+    /// <summary>The database does not hold the settings that only the file owns, so they are no difference.</summary>
+    [Fact]
+    public async Task Restore_does_not_rewrite_a_definition_because_of_the_CodeGraph_settings()
+    {
+        await using var fixture = await OperationsFixture.CreateAsync();
+        var root = await fixture.SeedRootAsync();
+        var github = await fixture.GetGitHubConnectorAsync();
+        await fixture.Seed.AddRepositoryAsync(github, "Api", "https://github.com/acme/Api.git");
+        var file = new WorkspaceManifestFile();
+        Assert.True(file.TryParse(
+            Definition(("basic", "none", "none"), ["https://github.com"], ("Api", "https://github.com/acme/Api.git")), out var definition, out var error), error);
+        fixture.UseDefinition(file.Serialize(definition! with { CodeGraph = true, CodeGraphExcludeBuildOutput = true }));
+
+        var result = await fixture.Operations.RestoreFromRepositoryAsync(root.RepositoryId, "a-local-name");
+
+        Assert.True(result.Success, result.Error);
+        Assert.DoesNotContain("manifest", fixture.Manifest.Calls);
+    }
+
     [Fact]
     public async Task Restore_with_missing_items_succeeds_reports_them_and_never_rewrites_the_definition()
     {

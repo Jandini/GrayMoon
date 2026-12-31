@@ -41,6 +41,7 @@ public sealed class WorkspaceLocalManifestTests
             {
               "version": 1,
               "codegraph": false,
+              "codegraphExcludeBuildOutput": true,
               "mcp": null,
               "workspace": { "reference": true },
               "ai": { "providers": [ { "provider": "claude", "model": "opus" }, { "provider": "codex" } ] },
@@ -52,6 +53,7 @@ public sealed class WorkspaceLocalManifestTests
             """);
 
         Assert.False(manifest.CodeGraph);
+        Assert.True(manifest.CodeGraphExcludeBuildOutput);
         Assert.Null(manifest.Mcp);
         Assert.True(manifest.ReferenceDefault);
         Assert.Equal(["claude/opus", "codex/"], manifest.Ai!.Select(p => $"{p.Provider}/{p.Model}"));
@@ -67,6 +69,7 @@ public sealed class WorkspaceLocalManifestTests
     [InlineData("{ \"codegraph\": true }", "\"version\" is missing")]
     [InlineData("{ \"version\": 2 }", "version 2 is not supported")]
     [InlineData("{ \"version\": 1, \"codegraph\": \"yes\" }", "\"codegraph\" must be true, false or null")]
+    [InlineData("{ \"version\": 1, \"codegraphExcludeBuildOutput\": \"true\" }", "\"codegraphExcludeBuildOutput\" must be true, false or null")]
     [InlineData("{ \"version\": 1, \"theme\": \"dark\" }", "\"theme\" is not a setting this GrayMoon knows")]
     [InlineData("{ \"version\": 1, \"versionFiles\": [] }", "\"versionFiles\" is shared by the team")]
     [InlineData("{ \"version\": 1, \"workspace\": { \"profile\": {} } }", "\"workspace.profile\" is shared by the team")]
@@ -100,6 +103,20 @@ public sealed class WorkspaceLocalManifestTests
         Assert.DoesNotContain("codegraph", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true, "true")]
+    [InlineData(false, "false")]
+    public void The_build_output_setting_is_written_and_read_back(bool value, string text)
+    {
+        var manifest = WorkspaceLocalManifest.Empty with { CodeGraphExcludeBuildOutput = value };
+
+        Assert.False(manifest.IsEmpty);
+        var json = WorkspaceLocalManifestFile.Serialize(manifest);
+        Assert.Contains($"\"codegraphExcludeBuildOutput\": {text}", json, StringComparison.Ordinal);
+        Assert.Equal(value, Parse(json).CodeGraphExcludeBuildOutput);
+        Assert.Null(Parse("{ \"version\": 1, \"codegraphExcludeBuildOutput\": null }").CodeGraphExcludeBuildOutput);
+    }
+
     [Fact]
     public void Setting_a_repository_to_null_removes_its_entry_and_a_revision_needs_read_only()
     {
@@ -131,10 +148,11 @@ public sealed class WorkspaceLocalManifestTests
     [InlineData(null, false, false, WorkspaceSettingSource.Local)]
     public void A_switch_is_local_then_shared_then_default(bool? shared, bool? local, bool? effective, WorkspaceSettingSource source)
     {
-        var sharedManifest = Shared() with { CodeGraph = shared, Mcp = shared };
-        var localManifest = WorkspaceLocalManifest.Empty with { CodeGraph = local, Mcp = local };
+        var sharedManifest = Shared() with { CodeGraph = shared, CodeGraphExcludeBuildOutput = shared, Mcp = shared };
+        var localManifest = WorkspaceLocalManifest.Empty with { CodeGraph = local, CodeGraphExcludeBuildOutput = local, Mcp = local };
 
         Assert.Equal(new WorkspaceEffectiveSwitch(effective, source), WorkspaceEffectiveSettings.CodeGraph(sharedManifest, localManifest));
+        Assert.Equal(new WorkspaceEffectiveSwitch(effective, source), WorkspaceEffectiveSettings.CodeGraphExcludeBuildOutput(sharedManifest, localManifest));
         Assert.Equal(new WorkspaceEffectiveSwitch(effective, source), WorkspaceEffectiveSettings.Mcp(sharedManifest, localManifest));
     }
 

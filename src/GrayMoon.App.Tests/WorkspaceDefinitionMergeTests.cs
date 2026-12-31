@@ -152,13 +152,14 @@ public sealed class WorkspaceDefinitionMergeTests
     {
         var versionFile = new WorkspaceManifestVersionFile("Impact", "version.txt", ["{Impact}"]);
         var ai = new WorkspaceManifestAi([new WorkspaceManifestAiProvider("claude", "x")]);
-        var existing = Definition([Api]) with { CodeGraph = true, Mcp = true, Ai = ai, VersionFiles = [versionFile] };
+        var existing = Definition([Api]) with { CodeGraph = true, CodeGraphExcludeBuildOutput = false, Mcp = true, Ai = ai, VersionFiles = [versionFile] };
         var profile = new WorkspaceManifestProfile("dotnet", "gitversion", "github");
         var local = Definition([Api]) with { Workspace = new WorkspaceManifestWorkspace(profile) };
 
         var merged = Merge(existing, local);
 
         Assert.True(merged.CodeGraph);
+        Assert.False(merged.CodeGraphExcludeBuildOutput);
         Assert.True(merged.Mcp);
         Assert.Same(ai, merged.Ai);
         Assert.Equal([versionFile], merged.VersionFiles);

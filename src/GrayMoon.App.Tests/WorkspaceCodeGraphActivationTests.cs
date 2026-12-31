@@ -210,7 +210,7 @@ public sealed class WorkspaceCodeGraphActivationTests
             throw new NotSupportedException();
     }
 
-    private sealed class RecordingLock : IWorkspaceOperationLock
+    internal sealed class RecordingLock : IWorkspaceOperationLock
     {
         public bool TryStartStructural(
             int workspaceId,

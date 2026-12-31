@@ -16,12 +16,14 @@ namespace GrayMoon.Common.Manifest;
 /// <param name="ReferenceDefault"><c>workspace.reference</c>: whether a Source added later starts read only here; null inherits.</param>
 /// <param name="Ai"><c>ai.providers</c>: per-provider model overrides, merged into the shared ones by provider id.</param>
 /// <param name="Repositories"><c>repositories</c>: per-repository read only overrides, keyed by normalized repository URL.</param>
+/// <param name="CodeGraphExcludeBuildOutput"><c>codegraphExcludeBuildOutput</c>: whether <c>codegraph.json</c> excludes build output; null inherits.</param>
 public sealed record WorkspaceLocalManifest(
     bool? CodeGraph = null,
     bool? Mcp = null,
     bool? ReferenceDefault = null,
     IReadOnlyList<WorkspaceManifestAiProvider>? Ai = null,
-    IReadOnlyList<WorkspaceLocalRepository>? Repositories = null)
+    IReadOnlyList<WorkspaceLocalRepository>? Repositories = null,
+    bool? CodeGraphExcludeBuildOutput = null)
 {
     public const int SchemaVersion = 1;
 
@@ -29,7 +31,7 @@ public sealed record WorkspaceLocalManifest(
 
     /// <summary>True when the file holds no override at all.</summary>
     public bool IsEmpty =>
-        CodeGraph is null && Mcp is null && ReferenceDefault is null
+        CodeGraph is null && CodeGraphExcludeBuildOutput is null && Mcp is null && ReferenceDefault is null
         && Ai is not { Count: > 0 } && Repositories is not { Count: > 0 };
 
     /// <summary>The override of one repository, or null when it has none.</summary>
@@ -152,6 +154,8 @@ public static class WorkspaceLocalManifestFile
             writer.WriteNumber("version", WorkspaceLocalManifest.SchemaVersion);
             if (manifest.CodeGraph is { } codeGraph)
                 writer.WriteBoolean("codegraph", codeGraph);
+            if (manifest.CodeGraphExcludeBuildOutput is { } excludeBuildOutput)
+                writer.WriteBoolean("codegraphExcludeBuildOutput", excludeBuildOutput);
             if (manifest.Mcp is { } mcp)
                 writer.WriteBoolean("mcp", mcp);
             if (manifest.ReferenceDefault is { } referenceDefault)
@@ -214,7 +218,7 @@ public static class WorkspaceLocalManifestFile
             throw new LocalManifestException("the file must be a JSON object.");
 
         int? version = null;
-        bool? codeGraph = null, mcp = null, referenceDefault = null;
+        bool? codeGraph = null, excludeBuildOutput = null, mcp = null, referenceDefault = null;
         IReadOnlyList<WorkspaceManifestAiProvider>? ai = null;
         IReadOnlyList<WorkspaceLocalRepository>? repositories = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -233,6 +237,9 @@ public static class WorkspaceLocalManifestFile
                     break;
                 case "codegraph":
                     codeGraph = ReadSwitch(property.Value, "codegraph");
+                    break;
+                case "codegraphExcludeBuildOutput":
+                    excludeBuildOutput = ReadSwitch(property.Value, "codegraphExcludeBuildOutput");
                     break;
                 case "mcp":
                     mcp = ReadSwitch(property.Value, "mcp");
@@ -258,7 +265,7 @@ public static class WorkspaceLocalManifestFile
         if (version != WorkspaceLocalManifest.SchemaVersion)
             throw new LocalManifestException($"version {version} is not supported by this GrayMoon (it reads version {WorkspaceLocalManifest.SchemaVersion}). Update GrayMoon.");
 
-        return new WorkspaceLocalManifest(codeGraph, mcp, referenceDefault, ai, repositories);
+        return new WorkspaceLocalManifest(codeGraph, mcp, referenceDefault, ai, repositories, excludeBuildOutput);
     }
 
     private static bool? ReadSwitch(JsonElement value, string name) => value.ValueKind switch
@@ -444,6 +451,10 @@ public static class WorkspaceEffectiveSettings
 {
     public static WorkspaceEffectiveSwitch CodeGraph(WorkspaceManifest? shared, WorkspaceLocalManifest? local) =>
         Switch(shared?.CodeGraph, local?.CodeGraph);
+
+    /// <summary>Whether <c>codegraph.json</c> excludes build output. No value means GrayMoon leaves <c>exclude</c> as it is.</summary>
+    public static WorkspaceEffectiveSwitch CodeGraphExcludeBuildOutput(WorkspaceManifest? shared, WorkspaceLocalManifest? local) =>
+        Switch(shared?.CodeGraphExcludeBuildOutput, local?.CodeGraphExcludeBuildOutput);
 
     public static WorkspaceEffectiveSwitch Mcp(WorkspaceManifest? shared, WorkspaceLocalManifest? local) =>
         Switch(shared?.Mcp, local?.Mcp);

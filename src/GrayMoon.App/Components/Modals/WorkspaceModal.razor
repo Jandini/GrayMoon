@@ -136,9 +136,24 @@
                                             <span class="form-text ms-2 text-nowrap">@CodeGraphSource</span>
                                         }
                                     </div>
+                                    <div class="form-check ms-4" title="Keeps the bin and obj folders of every repository out of the CodeGraph index.">
+                                        <input class="form-check-input form-check-input-gray" type="checkbox" id="workspaceCodeGraphExcludeBuildOutput"
+                                               checked="@ExcludeBuildOutput"
+                                               disabled="@(IsCodeGraphChecking || !UseCodeGraph)"
+                                               @onchange="OnExcludeBuildOutputChanged" />
+                                        <label class="form-check-label text-nowrap" for="workspaceCodeGraphExcludeBuildOutput">Exclude build output (bin, obj)</label>
+                                        @if (!string.IsNullOrEmpty(ExcludeBuildOutputSource))
+                                        {
+                                            <span class="form-text ms-2 text-nowrap">@ExcludeBuildOutputSource</span>
+                                        }
+                                        @if (UseCodeGraph && !string.IsNullOrEmpty(ExcludeBuildOutputNote))
+                                        {
+                                            <div class="form-text">@ExcludeBuildOutputNote</div>
+                                        }
+                                    </div>
                                     @if (ShowCodeGraphForTeam)
                                     {
-                                        <div class="form-check ms-4" title="Writes graymoon.json, .gitignore and codegraph.json, which you commit. Otherwise only this computer's setting changes.">
+                                        <div class="form-check ms-4" title="Writes graymoon.json, .gitignore and codegraph.json, which you commit. Otherwise the settings are saved for this computer.">
                                             <input class="form-check-input form-check-input-gray" type="checkbox" id="workspaceCodeGraphForTeam"
                                                    checked="@CodeGraphForTeam"
                                                    disabled="@IsCodeGraphChecking"
@@ -260,6 +275,13 @@
     [Parameter] public EventCallback<bool> UseCodeGraphChanged { get; set; }
     /// <summary>Where Use CodeGraph's value comes from ("Set on this computer", "The team's setting"), or null.</summary>
     [Parameter] public string? CodeGraphSource { get; set; }
+    /// <summary>"Exclude build output", below Use CodeGraph; it can be changed only while that is ticked.</summary>
+    [Parameter] public bool ExcludeBuildOutput { get; set; }
+    [Parameter] public EventCallback<bool> ExcludeBuildOutputChanged { get; set; }
+    /// <summary>Where its value comes from, or null.</summary>
+    [Parameter] public string? ExcludeBuildOutputSource { get; set; }
+    /// <summary>What a save for this computer does to a tracked file, or null.</summary>
+    [Parameter] public string? ExcludeBuildOutputNote { get; set; }
     /// <summary>Offers "Save for the team": an edited Workspace saves Use CodeGraph for this computer unless it is ticked.</summary>
     [Parameter] public bool ShowCodeGraphForTeam { get; set; }
     [Parameter] public bool CodeGraphForTeam { get; set; }
@@ -428,6 +450,9 @@
 
     private Task OnCodeGraphChanged(ChangeEventArgs e) =>
         UseCodeGraphChanged.InvokeAsync(e.Value is true or "true" or "on");
+
+    private Task OnExcludeBuildOutputChanged(ChangeEventArgs e) =>
+        ExcludeBuildOutputChanged.InvokeAsync(e.Value is true or "true" or "on");
 
     private Task OnCodeGraphForTeamChanged(ChangeEventArgs e) =>
         CodeGraphForTeamChanged.InvokeAsync(e.Value is true or "true" or "on");

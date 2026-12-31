@@ -76,6 +76,7 @@ public static class WorkspaceDefinitionMerge
             // The file owns these sections: the database has no copy of codegraph, ai and mcp, and only the Versions
             // page changes versionFiles, after it compared them with the database.
             CodeGraph = existing.CodeGraph,
+            CodeGraphExcludeBuildOutput = existing.CodeGraphExcludeBuildOutput,
             Ai = existing.Ai,
             Mcp = existing.Mcp,
             VersionFiles = existing.VersionFiles,

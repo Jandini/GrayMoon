@@ -1,0 +1,445 @@
+using System.Text.Json.Nodes;
+using GrayMoon.Abstractions.Worker;
+using GrayMoon.App.Components.Modals;
+using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.Worker;
+using GrayMoon.App.Services.WorkspaceManifest;
+using GrayMoon.Application.Features;
+using GrayMoon.Common.Manifest;
+using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.JSInterop;
+
+namespace GrayMoon.App.Tests;
+
+/// <summary>
+/// "Exclude build output": the setting lives in graymoon.json and graymoon.local.json, and codegraph.json, which belongs
+/// to CodeGraph, only gets the two patterns in <c>exclude</c>.
+/// </summary>
+public sealed class CodeGraphBuildOutputTests
+{
+    private const string Main = ManifestTestFixture.WorkspaceFolder;
+    private const string Feature = FeatureFolderPathResolver.FeatureFolder;
+    private const string MainConfig = Main + "/" + SharedFilesDisk.CodeGraph;
+    private const string FeatureConfig = Feature + "/" + SharedFilesDisk.CodeGraph;
+    private static readonly string[] Patterns = ["**/bin/", "**/obj/"];
+
+    // --- codegraph.json ---
+
+    [Fact]
+    public void The_file_gets_the_patterns_and_nothing_of_GrayMoon()
+    {
+        var root = JsonNode.Parse(CodeGraphConfigFile.Apply(null, ["Api"], true).Content!)!.AsObject();
+
+        Assert.Equal(["include", "exclude"], root.Select(p => p.Key));
+        Assert.Equal(Patterns, Excluded(root.ToJsonString()));
+    }
+
+    [Theory]
+    [InlineData(true, new[] { "docs/", "**/bin/", "**/obj/" })]
+    [InlineData(false, new[] { "docs/" })]
+    [InlineData(null, new[] { "docs/", "**/bin/", "**/bin/" })]
+    public void Only_the_two_patterns_change_and_each_is_there_once(bool? setting, string[] expected)
+    {
+        const string existing = """{ "extensions": { ".x": "csharp" }, "exclude": ["docs/", "**/bin/", "**/bin/"], "mine": [1] }""";
+
+        foreach (var content in new[]
+        {
+            CodeGraphConfigFile.Apply(existing, ["Api"], setting).Content!,
+            CodeGraphConfigFile.ApplyBuildOutput(existing, setting).Content!,
+        })
+        {
+            Assert.Equal(expected, Excluded(content));
+            var root = JsonNode.Parse(content)!;
+            Assert.Equal("csharp", root["extensions"]![".x"]!.GetValue<string>());
+            Assert.Equal(1, root["mine"]![0]!.GetValue<int>());
+        }
+    }
+
+    [Theory]
+    [InlineData("{ \"exclude\": [\"**/bin/\", \"**/obj/\"] }", false)]
+    [InlineData("{ \"exclude\": [] }", true)]
+    public void A_list_that_the_removal_leaves_empty_goes_and_one_that_was_empty_stays(string existing, bool kept)
+    {
+        Assert.Equal(kept, JsonNode.Parse(CodeGraphConfigFile.Apply(existing, ["Api"], false).Content!)!.AsObject().ContainsKey("exclude"));
+    }
+
+    [Theory]
+    [InlineData("{\r\n    \"exclude\": [ \"**/bin/\", \"**/obj/\" ], \"note\": \"\u017C\" }", true)]
+    [InlineData("{ \"include\":[\"Api/\"] }", false)]
+    [InlineData("", false)]
+    public void Patterns_that_are_right_already_leave_every_byte(string existing, bool setting)
+    {
+        Assert.Equal(existing, CodeGraphConfigFile.ApplyBuildOutput(existing, setting).Content);
+    }
+
+    [Fact]
+    public void An_exclude_that_is_not_a_list_is_refused_only_when_there_is_a_setting()
+    {
+        const string existing = """{ "exclude": "docs/" }""";
+
+        Assert.All([true, false], setting =>
+        {
+            var edit = CodeGraphConfigFile.Apply(existing, ["Api"], setting);
+            Assert.Null(edit.Content);
+            Assert.Contains("\"exclude\"", edit.Problem);
+        });
+        Assert.NotNull(CodeGraphConfigFile.Apply(existing, ["Api"], null).Content);
+    }
+
+    // --- graymoon.json ---
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData("\"true\"", true)]
+    [InlineData("\"false\"", false)]
+    [InlineData("null", null)]
+    public void The_definition_reads_the_setting_and_keeps_it(string value, bool? expected)
+    {
+        var file = new WorkspaceManifestFile();
+        var json = "{\"version\":1,\"workspace\":{\"name\":\"ws\"},\"codegraphExcludeBuildOutput\":" + value + "}";
+
+        Assert.True(file.TryParse(json, out var manifest, out var error), error);
+        Assert.Equal(expected, manifest!.CodeGraphExcludeBuildOutput);
+        Assert.Equal(expected is not null, file.Serialize(manifest).Contains("codegraphExcludeBuildOutput", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Another_value_in_the_definition_is_an_error_that_names_the_setting()
+    {
+        var json = "{\"version\":1,\"workspace\":{\"name\":\"ws\"},\"codegraphExcludeBuildOutput\":\"yes\"}";
+
+        Assert.False(new WorkspaceManifestFile().TryParse(json, out _, out var error));
+        Assert.Contains("codegraphExcludeBuildOutput", error);
+    }
+
+    // --- Writing the shared files ---
+
+    [Fact]
+    public async Task A_rewrite_keeps_the_setting_follows_it_and_searches_no_project()
+    {
+        await using var s = await CreateAsync(shared: true);
+        s.Disk.Files.Remove(MainConfig);
+
+        Assert.Null(await s.Service.SyncDefinitionToDiskAsync(s.WorkspaceId));
+
+        Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+        Assert.Equal(Patterns, Excluded(s.Disk[MainConfig]));
+        Assert.DoesNotContain(s.Fixture.Bridge.Sent, sent => sent.Command == "SearchFiles");
+        Assert.False((await s.Service.DetectDriftAsync(s.WorkspaceId)).HasDrift);
+    }
+
+    [Fact]
+    public async Task This_computers_value_wins_over_the_teams()
+    {
+        await using var s = await CreateAsync(shared: true, local: false);
+
+        Assert.Null(await s.Service.SyncDefinitionToDiskAsync(s.WorkspaceId));
+
+        Assert.Empty(Excluded(s.Disk[MainConfig]));
+        Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+    }
+
+    [Fact]
+    public async Task With_a_local_file_that_cannot_be_read_exclude_stays_as_it_is()
+    {
+        await using var s = await CreateAsync(shared: true);
+        s.Local.Content = "{ broken";
+        s.Disk.Files[MainConfig] = """{ "exclude": ["docs/"] }""";
+
+        Assert.Null(await s.Service.SyncDefinitionToDiskAsync(s.WorkspaceId));
+
+        Assert.Equal(["docs/"], Excluded(s.Disk[MainConfig]));
+        Assert.Equal(["Api", "Web"], s.Disk.IncludedNames());
+    }
+
+    [Fact]
+    public async Task The_config_of_a_Feature_follows_the_definition_of_that_Feature()
+    {
+        await using var s = await CreateAsync(shared: false);
+        s.Disk.Seed(Feature, s.Built with { CodeGraphExcludeBuildOutput = true });
+        s.Disk.Files.Remove(FeatureConfig);
+        var main = s.Disk[MainConfig];
+
+        Assert.True((await s.Service.WriteCodeGraphConfigAsync(s.WorkspaceId, FeatureFolderPathResolver.Feature)).Success);
+
+        Assert.Equal(Patterns, Excluded(s.Disk[FeatureConfig]));
+        Assert.Equal(main, s.Disk[MainConfig]);
+    }
+
+    // --- Saving for the team ---
+
+    [Fact]
+    public async Task A_team_save_writes_the_shown_value_and_removes_this_computers()
+    {
+        await using var s = await CreateAsync(shared: true, local: false);
+
+        Assert.Null(await s.SaveAsync(forTeam: true, exclude: false));
+
+        Assert.False(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+        Assert.Null(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
+        Assert.Empty(Excluded(s.Disk[MainConfig]));
+
+        Assert.Null(await s.SaveAsync(forTeam: true, exclude: true));
+
+        Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+        Assert.Equal(Patterns, Excluded(s.Disk[MainConfig]));
+    }
+
+    [Fact]
+    public async Task A_new_team_value_reaches_the_config_although_this_computer_had_another()
+    {
+        await using var s = await CreateAsync(shared: null, local: false);
+
+        Assert.Null(await s.SaveAsync(forTeam: true, exclude: true));
+
+        Assert.Equal(Patterns, Excluded(s.Disk[MainConfig]));
+        Assert.Null(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Without_a_choice_or_with_the_switch_off_the_setting_and_exclude_stay(bool switchOn)
+    {
+        await using var s = await CreateAsync(shared: true, local: false);
+        s.Disk.Files[MainConfig] = """{ "exclude": ["docs/", "**/bin/"] }""";
+
+        Assert.Null(await s.SaveAsync(forTeam: false, exclude: switchOn ? null : true, selected: switchOn));
+
+        Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+        Assert.False(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
+        Assert.Equal(["docs/", "**/bin/"], Excluded(s.Disk[MainConfig]));
+
+        if (!switchOn)
+        {
+            Assert.Null(await s.SaveAsync(forTeam: true, exclude: true, selected: false));
+            Assert.True(s.Disk.Parse().CodeGraphExcludeBuildOutput);
+            Assert.False(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
+            Assert.Equal(["docs/", "**/bin/"], Excluded(s.Disk[MainConfig]));
+        }
+    }
+
+    // --- Saving for this computer ---
+
+    [Theory]
+    [InlineData(null, false, false)]
+    [InlineData(null, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, null)]
+    [InlineData(false, false, null)]
+    public async Task A_local_save_stores_only_what_differs_from_the_team(bool? shared, bool selected, bool? stored)
+    {
+        await using var s = await CreateAsync(shared, local: !selected);
+        var definition = s.Disk[$"{Main}/{SharedFilesDisk.Definition}"];
+        var ignored = s.Disk[$"{Main}/{SharedFilesDisk.GitIgnore}"];
+
+        Assert.Null(await s.SaveAsync(forTeam: false, exclude: selected));
+
+        Assert.Equal(stored, s.Local.Manifest!.CodeGraphExcludeBuildOutput);
+        Assert.Equal(definition, s.Disk[$"{Main}/{SharedFilesDisk.Definition}"]);
+        Assert.Equal(ignored, s.Disk[$"{Main}/{SharedFilesDisk.GitIgnore}"]);
+        Assert.Equal(selected ? Patterns : [], Excluded(s.Disk[MainConfig]));
+    }
+
+    [Fact]
+    public async Task A_local_save_does_not_touch_include_and_never_creates_the_config()
+    {
+        await using var s = await CreateAsync(shared: null);
+        s.Disk.Files[MainConfig] = """{ "include": ["Other/"] }""";
+
+        Assert.Null(await s.SaveAsync(forTeam: false, exclude: true));
+        Assert.Equal(["Other"], s.Disk.IncludedNames());
+        Assert.Equal(Patterns, Excluded(s.Disk[MainConfig]));
+
+        s.Disk.Files.Remove(MainConfig);
+        Assert.Equal(WorkspaceCodeGraphActivation.SetupRequiredMessage, await s.SaveAsync(forTeam: false, exclude: false));
+        Assert.False(s.Disk.Files.ContainsKey(MainConfig));
+    }
+
+    [Fact]
+    public async Task A_local_save_from_a_Feature_changes_the_config_of_that_Feature_only()
+    {
+        await using var s = await CreateAsync(shared: null);
+        s.Disk.Seed(Feature, s.Built);
+        var main = s.Disk[MainConfig];
+
+        Assert.Null(await s.SaveAsync(forTeam: false, exclude: true, context: FeatureFolderPathResolver.Feature));
+
+        Assert.Equal(Patterns, Excluded(s.Disk[FeatureConfig]));
+        Assert.Equal(main, s.Disk[MainConfig]);
+        Assert.True(s.Local.Manifest!.CodeGraphExcludeBuildOutput);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failed_write_of_the_config_is_reported_and_the_next_save_repairs_it(bool forTeam)
+    {
+        await using var s = await CreateAsync(shared: null);
+        s.Disk.WriteError = key => key == MainConfig ? "The disk is full." : null;
+
+        Assert.Contains("The disk is full.", await s.SaveAsync(forTeam, exclude: true));
+        Assert.True((await s.Service.GetCodeGraphBuildOutputSettingAsync(s.WorkspaceId)).Effective.Value);
+
+        s.Disk.WriteError = null;
+        Assert.Null(await s.SaveAsync(forTeam, exclude: true));
+        Assert.Equal(Patterns, Excluded(s.Disk[MainConfig]));
+    }
+
+    [Fact]
+    public async Task With_a_local_file_that_cannot_be_read_a_local_save_fails_with_the_cause()
+    {
+        await using var s = await CreateAsync(shared: true);
+        s.Local.Content = "{ broken";
+        var config = s.Disk[MainConfig];
+
+        Assert.Contains("graymoon.local.json", await s.SaveAsync(forTeam: false, exclude: false));
+
+        Assert.Equal("{ broken", s.Local.Content);
+        Assert.Equal(config, s.Disk[MainConfig]);
+        Assert.Equal(
+            "This computer's settings cannot be read",
+            WorkspaceSettingsHost.CodeGraphSourceText(await s.Service.GetCodeGraphBuildOutputSettingAsync(s.WorkspaceId)));
+    }
+
+    // --- The tickbox ---
+
+    [Fact]
+    public void Turning_on_Use_CodeGraph_ticks_it_once_when_nothing_is_stored()
+    {
+        var choice = new CodeGraphBuildOutputChoice();
+        Assert.False(choice.Selected);
+        Assert.Null(choice.ToSave);
+
+        choice.OnSwitchChanged(true);
+        Assert.True(choice.ToSave);
+        Assert.Equal(CodeGraphBuildOutputChoice.TrackedFileNote, choice.NoteFor(forTeam: false));
+        Assert.Null(choice.NoteFor(forTeam: true));
+
+        choice.Choose(false);
+        choice.OnSwitchChanged(false);
+        choice.OnSwitchChanged(true);
+        Assert.False(choice.Selected);
+        Assert.False(choice.ToSave);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_stored_value_is_shown_and_not_changed_by_Use_CodeGraph(bool value)
+    {
+        var choice = new CodeGraphBuildOutputChoice(new WorkspaceSwitchSetting(value, null, new(value, WorkspaceSettingSource.Shared)));
+
+        choice.OnSwitchChanged(true);
+
+        Assert.Equal(value, choice.Selected);
+        Assert.Equal(value, choice.ToSave);
+        Assert.Null(choice.NoteFor(forTeam: false));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task The_tickbox_is_below_Use_CodeGraph_and_follows_it(bool useCodeGraph, bool disabled)
+    {
+        bool? changed = null;
+        await using var provider = new ServiceCollection().AddSingleton<IJSRuntime>(new SilentScript()).BuildServiceProvider();
+        var renderer = new ComponentTestRenderer(provider);
+        try
+        {
+            await renderer.RenderAsync<WorkspaceModal>(new()
+            {
+                ["IsVisible"] = true,
+                ["ShowCodeGraph"] = true,
+                ["UseCodeGraph"] = useCodeGraph,
+                ["ExcludeBuildOutput"] = true,
+                ["ExcludeBuildOutputSource"] = "The team's setting",
+                ["ExcludeBuildOutputNote"] = "A note.",
+                ["ExcludeBuildOutputChanged"] = EventCallback.Factory.Create<bool>(this, value => changed = value),
+            });
+
+            var html = await renderer.HtmlAsync();
+            var start = html.IndexOf("id=\"workspaceCodeGraphExcludeBuildOutput\"", StringComparison.Ordinal);
+            Assert.True(start > html.IndexOf("id=\"workspaceUseCodeGraph\"", StringComparison.Ordinal));
+            var input = html[html.LastIndexOf('<', start)..(html.IndexOf('>', start) + 1)];
+            Assert.Contains("checked", input);
+            Assert.Equal(disabled, input.Contains("disabled", StringComparison.Ordinal));
+            Assert.Contains("Exclude build output (bin, obj)", html);
+            Assert.Contains("The team's setting", html);
+            Assert.Equal(useCodeGraph, html.Contains("A note.", StringComparison.Ordinal));
+
+            await renderer.CheckAsync("workspaceCodeGraphExcludeBuildOutput", false);
+            Assert.False(changed);
+        }
+        finally
+        {
+            await renderer.DisposeAsync();
+        }
+    }
+
+    private static string[] Excluded(string content) =>
+        JsonNode.Parse(content)!["exclude"]?.AsArray().Select(e => e!.GetValue<string>()).ToArray() ?? [];
+
+    private static async Task<Setup> CreateAsync(bool? shared, bool? local = null)
+    {
+        var fixture = await ManifestTestFixture.CreateAsync();
+        var workspace = await fixture.SeedWorkspaceWithRootRepositoryAsync();
+        var disk = new SharedFilesDisk(fixture.Bridge)
+        {
+            Other = (_, _) => new WorkerCommandResponse(true, new { success = true, outcome = "AlreadyInitialized" }, null),
+        };
+        var localDisk = new LocalSettingsDisk
+        {
+            Content = local is null ? null : WorkspaceLocalManifestFile.Serialize(WorkspaceLocalManifest.Empty with { CodeGraphExcludeBuildOutput = local }),
+        };
+        fixture.Bridge.Handler = localDisk.Wrap(fixture.Bridge.Handler!);
+        var service = new WorkspaceManifestService(
+            fixture.Factory,
+            new WorkspaceManifestFile(),
+            fixture.Bridge,
+            new FeatureFolderPathResolver(),
+            new FakeFeatureContextResolver(),
+            NullLogger<WorkspaceManifestService>.Instance,
+            LocalSettingsDisk.CreateService(fixture));
+        var built = await service.BuildFromDatabaseAsync(workspace.WorkspaceId) with { CodeGraph = true, CodeGraphExcludeBuildOutput = shared };
+        disk.Seed(Main, built);
+
+        var codeGraph = new FeatureCodeGraphService(
+            service,
+            fixture.Bridge,
+            new FeatureFolderPathResolver(),
+            new FakeFeatureContextResolver(),
+            NullLogger<FeatureCodeGraphService>.Instance,
+            new HostInfoCache(NullLogger<HostInfoCache>.Instance, TestCursorCli.NoChoice));
+        var activation = new WorkspaceCodeGraphActivation(
+            service, codeGraph, new WorkspaceCodeGraphActivationTests.RecordingLock(), NullLogger<WorkspaceCodeGraphActivation>.Instance);
+        return new Setup(fixture, workspace.WorkspaceId, service, activation, disk, localDisk, built);
+    }
+
+    private sealed record Setup(
+        ManifestTestFixture Fixture,
+        int WorkspaceId,
+        WorkspaceManifestService Service,
+        WorkspaceCodeGraphActivation Activation,
+        SharedFilesDisk Disk,
+        LocalSettingsDisk Local,
+        WorkspaceManifest Built) : IAsyncDisposable
+    {
+        public Task<string?> SaveAsync(bool forTeam, bool? exclude, bool selected = true, WorkspaceFeatureContextId? context = null) =>
+            Activation.SaveAsync(
+                WorkspaceId, storedSwitch: true, selected, "/workspaces", context, forTeam: forTeam, excludeBuildOutput: exclude);
+
+        public ValueTask DisposeAsync() => Fixture.DisposeAsync();
+    }
+
+    private sealed class SilentScript : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => default;
+
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) => default;
+    }
+}

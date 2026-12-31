@@ -47,6 +47,10 @@
                UseCodeGraph="@_useCodeGraph"
                UseCodeGraphChanged="OnCodeGraphChanged"
                CodeGraphSource="@_codeGraphSource"
+               ExcludeBuildOutput="@_buildOutput.Selected"
+               ExcludeBuildOutputChanged="value => _buildOutput.Choose(value)"
+               ExcludeBuildOutputSource="@(_buildOutput.Setting is { } buildOutputSetting ? CodeGraphSourceText(buildOutputSetting) : null)"
+               ExcludeBuildOutputNote="@_buildOutput.NoteFor(_codeGraphForTeam)"
                ShowCodeGraphForTeam="@(_originalRepositoryId is not null)"
                CodeGraphForTeam="@_codeGraphForTeam"
                CodeGraphForTeamChanged="value => _codeGraphForTeam = value"
@@ -99,6 +103,7 @@
     private bool _useCodeGraph;
     private bool? _storedCodeGraph;
     private string? _codeGraphSource;
+    private CodeGraphBuildOutputChoice _buildOutput = new();
     /// <summary>Use CodeGraph is saved for this computer unless "Save for the team" is ticked.</summary>
     private bool _codeGraphForTeam;
     private bool _localOverlay;
@@ -166,6 +171,7 @@
 
             var codeGraphSetting = await ManifestFor(contextId).GetCodeGraphSettingAsync(workspaceId);
             var storedCodeGraph = codeGraphSetting.Effective.Value;
+            var buildOutputSetting = await ManifestFor(contextId).GetCodeGraphBuildOutputSettingAsync(workspaceId);
 
             if (generation != _openGeneration || _disposed || _saving)
                 return;
@@ -189,6 +195,7 @@
             _storedCodeGraph = storedCodeGraph;
             _useCodeGraph = storedCodeGraph == true;
             _codeGraphSource = CodeGraphSourceText(codeGraphSetting);
+            _buildOutput = new CodeGraphBuildOutputChoice(buildOutputSetting);
             _codeGraphForTeam = false;
             // The dialog does not wait for the Worker: Use CodeGraph shows its stored value at once and can be
             // changed when the host check has answered. An answer already known is applied before the first render.
@@ -288,6 +295,7 @@
     private Task OnCodeGraphChanged(bool value)
     {
         _useCodeGraph = value;
+        _buildOutput.OnSwitchChanged(value);
         return Task.CompletedTask;
     }
 
@@ -379,12 +387,16 @@
                     _contextId,
                     // The repository change above has run: null means the Workspace repository was just removed.
                     hasWorkspaceRepository: _originalRepositoryId is not null,
-                    forTeam: _codeGraphForTeam);
+                    forTeam: _codeGraphForTeam,
+                    excludeBuildOutput: _buildOutput.ToSave);
                 if (codeGraphError is not null)
                 {
                     _error = codeGraphError;
-                    _storedCodeGraph = await ManifestFor(_contextId).GetCodeGraphSwitchAsync(workspaceId);
+                    var storedSetting = await ManifestFor(_contextId).GetCodeGraphSettingAsync(workspaceId);
+                    _storedCodeGraph = storedSetting.Effective.Value;
+                    _codeGraphSource = CodeGraphSourceText(storedSetting);
                     _useCodeGraph = _storedCodeGraph == true;
+                    _buildOutput = new CodeGraphBuildOutputChoice(await ManifestFor(_contextId).GetCodeGraphBuildOutputSettingAsync(workspaceId));
                     return;
                 }
             }
