@@ -42,6 +42,9 @@
     --text-primary: #cccccc;
     --text-secondary: #858585;
     --text-muted: #6a6a6a;
+    /* The names in the file trees (.git-changes-tree__row): the files between them have --text-primary. */
+    --text-tree-repository: #e6e6e6;
+    --text-tree-folder: #9a9a9a;
 
     /* The one gray of a grid badge that asks for nothing: PR "none", dependencies "none", the no-upstream cloud. */
     --badge-neutral-bg: #495057;

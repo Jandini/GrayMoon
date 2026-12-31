@@ -902,6 +902,190 @@ public sealed class BranchActivityViewTests
         Assert.Equal(["setShown(false)", "setShown(true)"], fixture.Browser.Commands);
     }
 
+    // What the map takes over from the other views of the page.
+
+    private static readonly BranchActivityFileToShow Asked = new(1, "src/a.cs", IsUncommitted: false, Folders: [new(1, ""), new(1, "docs", IsClosed: false)]);
+
+    private static (string Name, object? Value) Tells(List<(BranchActivityFileToShow File, bool IsOnMap)> told) =>
+        (nameof(BranchActivityView.OnFileShown), EventCallback.Factory.Create<(BranchActivityFileToShow File, bool IsOnMap)>(told, t => told.Add(t)));
+
+    private static List<string> TakenOver(MapFixture fixture) =>
+        fixture.Browser.Commands.Where(c => c.StartsWith("showFile", StringComparison.Ordinal) || c.StartsWith("setOutlineFolders", StringComparison.Ordinal)).ToList();
+
+    /// <summary>The file is shown after the folders, which would close the ones above it again.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_of_another_view_is_shown_once_as_soon_as_the_map_is_open(bool isOnMap)
+    {
+        var (fixture, _) = await StartAsync(f => f.Browser.Answer("showFile", _ => isOnMap));
+        await using var _f = fixture;
+        List<(BranchActivityFileToShow File, bool IsOnMap)> told = [];
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked), Tells(told));
+        Assert.Empty(TakenOver(fixture));
+
+        await fixture.ReportAsync(Open);
+        Assert.Equal(
+            ["setOutlineFolders([{\"RepositoryId\":1,\"Path\":\"\",\"IsClosed\":true},{\"RepositoryId\":1,\"Path\":\"docs\",\"IsClosed\":false}])", "showFile(1, \"src/a.cs\", false, true)"],
+            TakenOver(fixture));
+        var (file, wasOnMap) = Assert.Single(told);
+        Assert.Same(Asked, file);
+        Assert.Equal(isOnMap, wasOnMap);
+
+        // Another report or another render of the page is not another wish; the same file asked for again is.
+        await fixture.ReportAsync(Open with { OutlineVersion = "b" });
+        await SetAsync(fixture, (nameof(BranchActivityView.IsExpanded), true));
+        Assert.Single(told);
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked with { Folders = null }));
+        Assert.Equal(2, told.Count);
+        Assert.Equal(3, TakenOver(fixture).Count);
+    }
+
+    [Fact]
+    public async Task Without_a_file_only_the_folders_are_taken_over()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        List<(BranchActivityFileToShow File, bool IsOnMap)> told = [];
+        await fixture.ReportAsync(Open);
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked with { Path = null, IsAsked = false }), Tells(told));
+        Assert.StartsWith("setOutlineFolders(", Assert.Single(TakenOver(fixture)), StringComparison.Ordinal);
+        Assert.True(Assert.Single(told).IsOnMap);
+    }
+
+    [Fact]
+    public async Task While_the_page_shows_something_else_no_file_is_shown()
+    {
+        var (fixture, _) = await StartAsync(more: new() { [nameof(BranchActivityView.IsShown)] = false });
+        await using var _f = fixture;
+        await fixture.ReportAsync(Open);
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked));
+        Assert.Empty(TakenOver(fixture));
+
+        await SetAsync(fixture, (nameof(BranchActivityView.IsShown), true));
+        Assert.Equal(2, TakenOver(fixture).Count);
+        // The map is told first that it is shown: a hidden one would not go there.
+        Assert.True(fixture.Browser.Commands.IndexOf("setShown(true)") < fixture.Browser.Commands.IndexOf(TakenOver(fixture)[0]));
+    }
+
+    /// <summary>The map waits for the status and the list, and not the page: only the map knows when the person selects something else meanwhile. The answer can take longer than the minute that Blazor gives a call.</summary>
+    [Fact]
+    public async Task An_uncommitted_file_is_given_to_the_map_before_the_status_is_here_and_without_a_time_limit()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        await fixture.ReportAsync(Open);
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), new BranchActivityFileToShow(1, "new.cs", IsUncommitted: true)));
+        Assert.Equal(["showFile(1, \"new.cs\", true, true)"], TakenOver(fixture));
+        Assert.Equal(0, fixture.Browser.Count("setPending"));
+        Assert.DoesNotContain("showFile", fixture.Browser.Limited);
+    }
+
+    /// <summary>The script sends its next report only after the answer to this one, and the bridge the next status, which the map needs to answer.</summary>
+    [Fact]
+    public async Task While_the_map_looks_for_the_file_reports_and_statuses_go_on()
+    {
+        var held = new TaskCompletionSource();
+        var (fixture, _) = await StartAsync(f => { f.Browser.Wait = name => name == "showFile" ? held.Task : Task.CompletedTask; f.Browser.Answer("showFile", _ => true); });
+        await using var _f = fixture;
+        List<(BranchActivityFileToShow File, bool IsOnMap)> told = [];
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked), Tells(told));
+
+        var reporting = fixture.ReportAsync(Open);
+        await fixture.UntilAsync(() => fixture.Browser.Count("showFile") == 1);
+        await fixture.UntilAsync(() => reporting.IsCompleted);
+        Assert.Contains("No renderer is loaded.", await fixture.ReportAsync(Open with { RendererError = "No renderer is loaded." }));
+        fixture.Bridge.Open(fixture.Rig.Ctx.WorkspaceId, fixture.Rig.Workspace);
+        await fixture.UntilAsync(() => fixture.Browser.Count("setPending") == 1 && !fixture.Bridge.IsBusy);
+        Assert.Empty(told);
+
+        held.SetResult();
+        await fixture.UntilAsync(() => told.Count == 1);
+        Assert.True(told[0].IsOnMap);
+    }
+
+    /// <summary>Only the map can say that a file has no place there.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Without_an_answer_nothing_is_said_about_the_file(bool isGone)
+    {
+        var (fixture, _) = await StartAsync(f => f.Browser.Failures["showFile"] = isGone ? new TaskCanceledException() : new JSException("It failed."));
+        await using var _f = fixture;
+        List<(BranchActivityFileToShow File, bool IsOnMap)> told = [];
+        await fixture.ReportAsync(Open);
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked), Tells(told));
+        await fixture.UntilAsync(() => fixture.Browser.Count("showFile") == 1);
+        await fixture.OnPageAsync(() => Task.CompletedTask);
+        Assert.Empty(told);
+        Assert.Equal(isGone ? 0 : 1, fixture.Log.Entries.Count(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Error));
+    }
+
+    /// <summary>The answer can wait for a list of files. When the map ended meanwhile, it is not about the next one.</summary>
+    [Fact]
+    public async Task An_answer_of_a_map_that_ended_is_not_told()
+    {
+        var held = new TaskCompletionSource();
+        var (fixture, _) = await StartAsync(f => f.Browser.Wait = name => name == "showFile" ? held.Task : Task.CompletedTask);
+        await using var _f = fixture;
+        List<(BranchActivityFileToShow File, bool IsOnMap)> told = [];
+        await fixture.ReportAsync(Open);
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked), Tells(told));
+        Assert.Equal(1, fixture.Browser.Count("showFile"));
+        await SetAsync(fixture, (nameof(BranchActivityView.ContextId), new WorkspaceFeatureContextId(77)));
+        await fixture.OnPageAsync(() => { held.SetResult(); return Task.CompletedTask; });
+        await fixture.OnPageAsync(() => Task.CompletedTask); // after what was waiting
+        Assert.Empty(told);
+    }
+
+    /// <summary>The person chose another file while the map still looked for the first one, or for its folders.</summary>
+    [Theory]
+    [InlineData("showFile", 2)]
+    [InlineData("setOutlineFolders", 1)] // the late one must not take the map back
+    public async Task Only_the_file_that_the_page_wants_now_is_told(string slow, int shown)
+    {
+        var held = new TaskCompletionSource();
+        var waits = new Queue<Task>([held.Task]);
+        var (fixture, _) = await StartAsync(f => f.Browser.Wait = name => name == slow && waits.TryDequeue(out var wait) ? wait : Task.CompletedTask);
+        await using var _f = fixture;
+        List<(BranchActivityFileToShow File, bool IsOnMap)> told = [];
+        await fixture.ReportAsync(Open);
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked), Tells(told));
+        Assert.Empty(waits);
+        var second = new BranchActivityFileToShow(1, "b.cs", IsUncommitted: false);
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), second));
+        await fixture.OnPageAsync(() => { held.SetResult(); return Task.CompletedTask; });
+        await fixture.OnPageAsync(() => Task.CompletedTask); // after what was waiting
+
+        Assert.Same(second, Assert.Single(told).File);
+        Assert.Equal(shown, fixture.Browser.Count("showFile"));
+        Assert.Equal("showFile(1, \"b.cs\", false, true)", TakenOver(fixture)[^1]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_map_says_whether_it_leads_to_changes(bool hasData)
+    {
+        var (fixture, _) = await StartAsync(f => f.Browser.Answer("leaveToChanges", _ => hasData));
+        await using var _f = fixture;
+        var leads = !hasData;
+        await fixture.OnPageAsync(async () => leads = await fixture.View.LeaveToChangesAsync());
+        Assert.Equal(hasData, leads);
+        Assert.Contains("leaveToChanges()", fixture.Browser.Commands);
+    }
+
+    /// <summary>The page goes to Changes itself then.</summary>
+    [Fact]
+    public async Task A_map_that_could_not_start_does_not_lead_to_changes()
+    {
+        var (fixture, _) = await StartAsync(f => f.Browser.Failures["grayMoonActivity.host.mount"] = new JSException("Could not find 'grayMoonActivity.host.mount'."));
+        await using var _f = fixture;
+        var leads = true;
+        await fixture.OnPageAsync(async () => leads = await fixture.View.LeaveToChangesAsync());
+        Assert.False(leads);
+    }
+
     [Fact]
     public async Task A_browser_that_is_gone_is_not_an_error()
     {

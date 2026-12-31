@@ -1,7 +1,7 @@
 @namespace GrayMoon.App.Components.GitChanges
 @using GrayMoon.App.Services.GitChanges
 @using GrayMoon.Common.Git
-@* The working changes as the outline of Branch Activity: the tree of Changes without its actions. The page has the rows, and what is open and closed in them is the same in both views. *@
+@* The working changes as the outline of Branch Activity: the tree of Changes, where a row can only copy its paths. The page has the rows, and what is open and closed in them is the same in both views. *@
 <div class="branch-activity-outline">
     @if (!string.IsNullOrEmpty(SearchSummary))
     {
@@ -20,6 +20,8 @@
                     OnToggleExpand="OnToggleExpand"
                     OnLoadMore="OnLoadMore"
                     OnCopyPath="OnCopyPath"
+                    IconTitle="Show in Changes"
+                    OnShowOnMap="OnOpenFile"
                     OnSelectFile="args => OnSelectFile.InvokeAsync(args.Row)" />
 </div>
 
@@ -43,6 +45,9 @@
     [Parameter] public EventCallback<GitChangesTreeRow> OnLoadMore { get; set; }
     [Parameter] public EventCallback<GitChangesTreeRow> OnCopyPath { get; set; }
     [Parameter] public EventCallback<GitChangesTreeRow> OnSelectFile { get; set; }
+
+    /// <summary>The icon of a file: Changes, with its diff.</summary>
+    [Parameter] public EventCallback<GitChangesTreeRow> OnOpenFile { get; set; }
 
     private GitChangesTreeRow? _selected;
     private WorkingChangesFile? _file;

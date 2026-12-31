@@ -564,6 +564,11 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     background: var(--bg-active);
 }
 
+/* The dim color of a folder has too little contrast on that. */
+.branch-activity-outline__rows:focus-visible .branch-activity-outline__active.git-changes-tree__row--folder {
+    color: var(--text-primary);
+}
+
 /* No arrow and no icon stand before the text. */
 .branch-activity-outline__commit {
     padding-left: 0.375rem;

@@ -697,15 +697,17 @@ public sealed class BranchActivityPanelTests
         Assert.Matches("role=\"treeitem\" aria-level=\"2\" aria-posinset=\"2\" aria-setsize=\"2\" aria-selected=\"true\"", html);
         Assert.Matches("aria-level=\"2\"[^>]*aria-selected=\"true\"", html);
         Assert.Matches("aria-level=\"1\"[^>]*aria-expanded=\"true\"", html);
-        Assert.Matches("<i class=\"bi bi-git\" aria-hidden=\"true\"></i></span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi class=\"git-changes-tree__repo-name\">api<", html);
-        Assert.DoesNotContain("bi-box", html);
+        // No icon on a repository or a folder: the name comes after the arrow.
+        Assert.Matches("<i class=\"bi bi-chevron-down\" aria-hidden=\"true\"></i>\\s*</span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi class=\"git-changes-tree__repo-name\">api<", html);
+        Assert.Matches("git-changes-tree__row--folder[ \"][^>]*>\\s*<span class=\"git-changes-tree__toggle\"[^>]*>\\s*<i class=\"bi bi-chevron-right\" aria-hidden=\"true\"></i>\\s*</span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi>src</bdi></span>\\s*</div>", html);
+        Assert.DoesNotMatch("bi-(git|box|folder)", html);
         Assert.Contains("Could not be read", html);
         // A file: the icon, the name, and the letter at the right edge, with its word for a screen reader. A repository has the number of its files there.
-        Assert.Matches("<i class=\"bi bi-file-earmark\" aria-hidden=\"true\"></i></span>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi>a\\.cs</bdi></span>\\s*<span class=\"git-changes-tree__status git-changes-tree__status--renamed\" role=\"img\" aria-label=\"Modified, renamed\" title=\"Modified, renamed\"[^>]*>R</span>\\s*</div>", html);
+        Assert.Matches("<i class=\"bi bi-file-earmark\" aria-hidden=\"true\"></i></button>\\s*<span class=\"git-changes-tree__label\"[^>]*><bdi>a\\.cs</bdi></span>\\s*<span class=\"git-changes-tree__status git-changes-tree__status--renamed\" role=\"img\" aria-label=\"Modified, renamed\" title=\"Modified, renamed\"[^>]*>R</span>\\s*</div>", html);
         Assert.Matches("<bdi class=\"git-changes-tree__repo-name\">api</bdi></span>\\s*<span class=\"branch-activity-outline__detail\">2 files</span>", html);
         // Bold, as in Changes and in the review. A folder and a file are not.
-        Assert.Matches("class=\"git-changes-tree__row [^\"]*git-changes-tree__row--repository[ \"][^>]*>(?:(?!role=\"treeitem\")[\\s\\S])*bi-git", html);
-        Assert.DoesNotMatch("git-changes-tree__row--repository[ \"][^>]*>(?:(?!role=\"treeitem\")[\\s\\S])*bi-(folder|file)", html);
+        Assert.Matches("class=\"git-changes-tree__row [^\"]*git-changes-tree__row--repository[ \"][^>]*>(?:(?!role=\"treeitem\")[\\s\\S])*git-changes-tree__repo-name", html);
+        Assert.DoesNotMatch("git-changes-tree__row--repository[ \"][^>]*>(?:(?!role=\"treeitem\")[\\s\\S])*bi-file", html);
 
         Task ShowAsync(string version) => fixture.OnPageAsync(() => outline.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Script"] = fixture.Script, ["Version"] = version, ["ShowsCommits"] = true })));
         await ShowAsync("1");
@@ -1368,25 +1370,38 @@ public sealed class BranchActivityPanelTests
         Assert.Contains("aria-label=\"Repositories, folders and files of this commit\"", html);
     }
 
-    /// <summary>What an open folder has is below it. The numbers of a repository are about all of it.</summary>
-    [Fact]
-    public async Task Only_a_closed_folder_has_numbers_and_a_repository_always()
+    /// <summary>As in the other trees: the numbers of a repository are about all of it, and a folder has none, open or closed.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_a_repository_has_numbers(bool isExpanded)
     {
         await using var fixture = await MapFixture.CreateAsync();
-        var folder = Rows[1] with { Path = "src/app/parts", Name = "src/app/parts", TouchedCount = 8 };
+        var folder = Rows[1] with { Path = "src/app/parts", Name = "parts", TouchedCount = 8, IsExpanded = isExpanded };
         fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(2, [Rows[0] with { TouchedCount = 9 }, folder]));
         await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "1" });
         var html = await fixture.Page.HtmlAsync();
-        Assert.Contains("8 files", html);
-        Assert.Contains("9 files", html);
-        // Without room the way is cut off, and never the last name.
-        Assert.Matches("class=\"file-path\"[^>]*title=\"src/app/parts\"[^>]*><bdi class=\"file-path__folder\"[^>]*>src/app/</bdi><bdi class=\"file-path__name\"[^>]*>parts</bdi>", html);
-
-        fixture.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(2, [Rows[0] with { TouchedCount = 9 }, folder with { IsExpanded = true }]));
-        await fixture.Page.RenderAsync<BranchActivityOutline>(new() { ["Script"] = fixture.Script, ["Version"] = "2" });
-        html = await fixture.Page.HtmlAsync();
         Assert.DoesNotContain("8 files", html);
         Assert.Contains("9 files", html);
+        Assert.Single(Regex.Matches(html, "branch-activity-outline__detail"));
+        Assert.Matches("<span class=\"git-changes-tree__label\" title=\"src/app/parts\"[^>]*><bdi>parts</bdi>", html);
+    }
+
+    /// <summary>The rows are the stop of the keyboard, so the button is none.</summary>
+    [Fact]
+    public async Task The_icon_of_a_file_opens_its_review_and_the_row_does_not_hear_the_click()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        await ListAsync(fixture);
+        var button = Assert.Single(Regex.Matches(await fixture.Page.HtmlAsync(), "<button [^>]*>")).Value;
+        Assert.Contains("type=\"button\" tabindex=\"-1\" class=\"git-changes-tree__icon git-changes-tree__icon--action\" title=\"Review this file\" aria-label=\"Review this file: a.cs\"", button, StringComparison.Ordinal);
+        Assert.Contains("stopPropagation", button, StringComparison.Ordinal);
+
+        fixture.Browser.Forget();
+        await fixture.Page.ClickLabelledAsync("Review this file: a.cs");
+        Assert.Contains("reviewFile(1, \"a.cs\")", fixture.Browser.Commands);
+        Assert.DoesNotContain(fixture.Browser.Commands, c => c.StartsWith("visit", StringComparison.Ordinal));
+        Assert.Matches("aria-activedescendant=\"[^\"]*-2\"", await fixture.Page.HtmlAsync()); // the keyboard goes on from there
     }
 
     /// <summary>The empty place of an arrow belongs to the row: a click on it selects the file.</summary>

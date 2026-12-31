@@ -698,7 +698,10 @@ public sealed class ChangesPageModeTests
         Assert.Matches("git-changes-tree__status--added\" title=\"New file\">\\s*A\\s*<", html);
         Assert.Matches("git-changes-tree__status--modified\" title=\"Modified\">\\s*M\\s*<", html);
         Assert.Contains("<span class=\"git-changes-tree__detail\">2 files</span>", html);
-        Assert.DoesNotContain("git-changes-tree__actions", html);
+        // Every row has a copy button, and no other one that acts on it.
+        var actions = Regex.Matches(html, "<button[^>]*class=\"git-changes-tree__action-btn[^>]*>").Select(m => m.Value).ToList();
+        Assert.NotEmpty(actions);
+        Assert.All(actions, button => Assert.Matches("title=\"Copy (path|all paths)\"", button));
         Assert.Contains(">Changes</button>", html);
 
         await page.ToggleAsync();
@@ -746,13 +749,28 @@ public sealed class ChangesPageModeTests
     }
 
     [Fact]
-    public async Task Changes_without_a_selected_file_opens_the_list_as_it_was()
+    public async Task Changes_without_a_selected_file_opens_the_list_without_one()
     {
         await using var page = await OpenOutlineAsync(Changed(FileName));
         await ShowChangesAsync(page, null);
         await page.WhenAsync(ShowsWorking);
         Assert.Null(page.Tree.SelectedRow);
         Assert.Empty(page.Worker.Named("GetDiffAsync"));
+    }
+
+    /// <summary>The icon of a file beside the map is the short way to its difference, of the section that it was pressed in.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_icon_of_a_file_beside_the_map_opens_it_in_the_list(bool isStaged)
+    {
+        await using var page = await OpenOutlineAsync(new GitChangeEntry { Path = FileName, IndexChange = GitChangeKind.Modified, WorktreeChange = GitChangeKind.Modified });
+
+        await page.OnPageAsync(() => page.Tree.OnShowOnMap.InvokeAsync(page.Tree.Rows.Single(r => r.FilePath == FileName && r.IsStagedSection == isStaged)));
+
+        await page.WhenAsync(ShowsWorking);
+        await page.UntilAsync(() => page.Browser.Count("setDiff") > 0, "the difference");
+        Assert.Equal((FileName, isStaged), (page.Tree.SelectedRow?.FilePath, page.Tree.SelectedRow!.IsStagedSection));
     }
 
     /// <summary>Too many new files of one folder have no mark. The person hears that, and the button opens the file all the same.</summary>
@@ -803,7 +821,7 @@ public sealed class ChangesPageModeTests
         if (isOtherAsked)
             await ShowChangesAsync(page, "src/b.cs");
         else
-            await page.ToggleAsync();
+            await page.ToggleAsync(); // the map is not open yet: it does not say what is selected
 
         await page.WhenAsync(ShowsWorking);
         await page.UntilAsync(() => page.Browser.Count("setDiff") > 0, "the difference");

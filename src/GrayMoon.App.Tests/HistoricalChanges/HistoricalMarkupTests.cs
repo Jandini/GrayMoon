@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Tests.BranchHistory;
@@ -73,6 +74,122 @@ public sealed class HistoricalMarkupTests
         Assert.DoesNotContain("<button", html);
         Assert.DoesNotContain("git-changes-tree__actions", html);
         Assert.DoesNotContain("multi-selected", html);
+    }
+
+    private static EventCallback<GitChangesTreeRow> Into(List<GitChangesTreeRow> rows) => EventCallback.Factory.Create<GitChangesTreeRow>(new object(), rows.Add);
+
+    /// <summary>The titles of the buttons at the end of the rows, one entry for each row that has some.</summary>
+    private static List<string> ButtonsOf(string html) =>
+        Regex.Matches(html, "<span class=\"git-changes-tree__actions\">(.*?)</span>", RegexOptions.Singleline)
+            .Select(m => string.Join(", ", Regex.Matches(m.Groups[1].Value, "<button[^>]*\\stitle=\"([^\"]*)\"").Select(b => b.Groups[1].Value))).ToList();
+
+    /// <summary>The rows have buttons, and each of them only copies.</summary>
+    internal static void AssertOnlyCopies(string html)
+    {
+        var buttons = ButtonsOf(html);
+        Assert.NotEmpty(buttons);
+        Assert.All(buttons, b => Assert.Contains(b, new[] { "Copy path", "Copy all paths" }));
+        Assert.Equal(buttons.Count, html.Split("git-changes-tree__action-btn").Length - 1);
+    }
+
+    [Fact]
+    public async Task Every_row_copies_its_paths_and_the_button_stands_before_undo_and_stage()
+    {
+        var tree = Tree(isReadOnly: false);
+        tree["OnCopyPath"] = Into([]);
+        var html = await RenderAsync<GitChangesTree>(tree);
+
+        Assert.Equal(
+            [
+                "Copy all paths, Unstage all items in Staged", "Copy all paths, Unstage repository", "Copy all paths, Unstage folder", "Copy path, Unstage selected",
+                "Copy all paths, Undo all changes in Changed, Stage all items in Changed", "Copy all paths, Undo all changes in repository, Stage repository",
+                "Copy all paths, Undo all changes in folder, Stage folder", "Copy path, Undo selected, Stage selected",
+            ],
+            ButtonsOf(html));
+        // The name says of which row it is.
+        Assert.Equal(
+            [
+                "Copy all paths: Staged", "Copy all paths: api", "Copy all paths: src", "Copy path: b.cs",
+                "Copy all paths: Changed", "Copy all paths: api", "Copy all paths: src", "Copy path: a.cs",
+            ],
+            Regex.Matches(html, "aria-label=\"(Copy [^\"]*)\"").Select(m => m.Groups[1].Value));
+    }
+
+    [Fact]
+    public async Task A_read_only_tree_copies_paths_and_does_nothing_else()
+    {
+        var tree = Tree(isReadOnly: true);
+        tree["OnCopyPath"] = Into([]);
+        var html = await RenderAsync<GitChangesTree>(tree);
+
+        AssertOnlyCopies(html);
+        Assert.Equal(8, ButtonsOf(html).Count);
+        Assert.Equal(8, html.Split("<button").Length - 1);
+    }
+
+    private static GitChangesTreeRow Row(GitChangesTreeRowKind kind, string label) => new() { Key = $"changed/1/{label}", Kind = kind, Depth = 0, Label = label, WorkspaceRepositoryId = 1 };
+
+    [Fact]
+    public async Task A_row_without_a_path_has_no_copy_button_and_an_untracked_folder_has_one_path()
+    {
+        var copied = new List<GitChangesTreeRow>();
+        var html = await RenderAsync<GitChangesTree>(new()
+        {
+            ["IsReadOnly"] = true,
+            ["OnCopyPath"] = Into(copied),
+            ["Rows"] = new List<GitChangesTreeRow>
+            {
+                Row(GitChangesTreeRowKind.Repository, "failed") with { StateText = "Could not be read", CanRetry = true },
+                Row(GitChangesTreeRowKind.Repository, "reading") with { StateText = "Reading...", IsLoadingChildren = true },
+                Row(GitChangesTreeRowKind.Folder, "nested") with { FilePath = "nested/", IsDirectoryEntry = true },
+            },
+        }, renderer => renderer.ClickWhereAsync(a => a.GetValueOrDefault("title") as string == "Copy path"));
+
+        Assert.Equal(["Copy path"], ButtonsOf(html));
+        Assert.Equal("nested/", Assert.Single(copied).FilePath);
+    }
+
+    [Fact]
+    public async Task Only_files_and_sections_have_an_icon_and_a_folder_that_loads_turns_its_arrow()
+    {
+        var html = await RenderAsync<GitChangesTree>(Tree(isReadOnly: false));
+        Assert.Equal(["bi-pencil-square", "bi-file-earmark", "bi-pencil", "bi-file-earmark"], Regex.Matches(html, "<span class=\"git-changes-tree__icon\"><i class=\"bi ([a-z-]+)\"").Select(m => m.Groups[1].Value));
+        Assert.Equal(4, html.Split("git-changes-tree__icon").Length - 1);
+
+        // The spinner has the place of the arrow, so that the name does not move.
+        var loading = await RenderAsync<GitChangesTree>(new() { ["Rows"] = new List<GitChangesTreeRow> { Row(GitChangesTreeRowKind.Folder, "src") with { HasChildren = true, IsLoadingChildren = true } } });
+        Assert.Matches("<span class=\"git-changes-tree__toggle\">\\s*<span class=\"git-changes-tree__action-spinner\"", loading);
+        Assert.DoesNotMatch("git-changes-tree__icon|bi-chevron", loading);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_icon_of_a_file_is_a_button_that_shows_the_file_in_the_other_view(bool isReadOnly)
+    {
+        var shown = new List<GitChangesTreeRow>();
+        var tree = Tree(isReadOnly);
+        tree["OnShowOnMap"] = Into(shown);
+        var html = await RenderAsync<GitChangesTree>(tree, renderer => renderer.ClickLabelledAsync("Show on the map: a.cs"));
+
+        Assert.Equal("src/a.cs", Assert.Single(shown).FilePath);
+        // One for each file. The rows of this tree are no stop for Tab, so the button has to be one.
+        Assert.Equal(2, Regex.Matches(html, "<button type=\"button\" class=\"git-changes-tree__icon git-changes-tree__icon--action\" title=\"Show on the map\"").Count);
+        Assert.Equal(2, html.Split("git-changes-tree__icon--action").Length - 1);
+        Assert.DoesNotContain("tabindex", html);
+    }
+
+    [Fact]
+    public async Task In_the_outline_of_uncommitted_files_the_icon_opens_Changes()
+    {
+        var (opened, selected) = (new List<GitChangesTreeRow>(), new List<GitChangesTreeRow>());
+        var html = await RenderAsync<WorkingChangesOutline>(
+            new() { ["Rows"] = Tree(isReadOnly: true)["Rows"], ["OnOpenFile"] = Into(opened), ["OnSelectFile"] = Into(selected), ["OnCopyPath"] = Into([]) },
+            renderer => renderer.ClickLabelledAsync("Show in Changes: a.cs"));
+
+        Assert.Equal("src/a.cs", Assert.Single(opened).FilePath);
+        Assert.Empty(selected);
+        AssertOnlyCopies(html);
     }
 
     [Fact]

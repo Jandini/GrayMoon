@@ -24,7 +24,7 @@
                            ShownView="_mode.View"
                            UnseenCommits="@(_activityStatus?.UnseenCommits ?? 0)"
                            UncommittedFiles="@_activityStatus?.UncommittedFiles"
-                           OnToggleActivity="ToggleModeAsync"
+                           OnToggleActivity="SwitchViewAsync"
                            Moment="_moment"
                            MomentSummary="_momentSummary"
                            OnWorkingChanges="ShowWorkingChangesAsync"
@@ -87,6 +87,8 @@
                                 OnSearchChanged="OnActivityMatchesChanged"
                                 OnFileStepsChanged="OnActivityFileStepsChanged"
                                 OnSearchRequested="FocusSearchAsync"
+                                FileToShow="_fileToShow"
+                                OnFileShown="OnFileShownOnMap"
                                 OnReviewRequested="ReviewMomentAsync"
                                 OnChangesRequested="ShowChangesAsync">
                 <WorkingChanges Context="selected">
@@ -101,6 +103,7 @@
                                            OnLoadMore="LoadMoreAsync"
                                            OnCopyPath="CopyPathAsync"
                                            OnSelectFile="SelectOnMapAsync"
+                                           OnOpenFile="OpenFromOutlineAsync"
                                            OnFileHidden="OpenFoldersOfAsync" />
                 </WorkingChanges>
             </BranchActivityView>
@@ -123,6 +126,7 @@
                                IsNoLongerOnBranch="_isMomentGone"
                                Newest="@NewestOf(moment)"
                                OnReviewCommit="ReviewCommitAsync"
+                               OnShowOnMap="ShowOnMapAsync"
                                OnBackToActivity="BackToActivityAsync" />
     }
     else if (_view == null || !IsWorkingShown)
@@ -306,6 +310,7 @@
                                  OnToggleExpand="ToggleExpanded"
                                  OnLoadMore="LoadMoreAsync"
                                  OnSelectFile="SelectFile"
+                                 OnShowOnMap="ShowOnMapAsync"
                                  OnCopyPath="CopyPathAsync"
                                  OnStage="args => StageAsync(args.WorkspaceRepositoryId, args.Scope, args.Paths, args.RowKey)"
                                  OnUnstage="args => UnstageAsync(args.WorkspaceRepositoryId, args.Scope, args.Paths, args.RowKey)"

@@ -37,7 +37,7 @@ public sealed class UncommittedReviewTests
     }
 
     [Fact]
-    public async Task It_is_the_same_view_with_the_files_of_the_folder_and_no_action()
+    public async Task It_is_the_same_view_with_the_files_of_the_folder_and_only_copies_paths()
     {
         _files.Note = "A part of this is staged.";
         await using var rig = await OpenAsync();
@@ -50,7 +50,8 @@ public sealed class UncommittedReviewTests
         Assert.Contains("(not committed)", html);
         Assert.Contains("2 files", html);
         Assert.Equal([("before", "one")], rig.Js.Diffs);
-        foreach (var action in new[] { "Branch to here", "git-changes-tree__actions", "Stage", "Undo", "Discard", "Changed</", "draggable", "contextmenu", "textarea" })
+        HistoricalMarkupTests.AssertOnlyCopies(html);
+        foreach (var action in new[] { "Branch to here", "Stage", "Undo", "Discard", "Changed</", "draggable", "contextmenu", "textarea" })
             Assert.DoesNotContain(action, html);
         Assert.Equal(0, rig.History.TreeReads);
     }

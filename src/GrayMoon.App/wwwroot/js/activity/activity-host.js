@@ -146,6 +146,7 @@
         let hold = false, walk = null, walkedAt = null;
         let described = null; // the selection of the last report, see describeSelection
         const uncommittedFiles = new Map(), listing = new Set(); // what of the lists is shown, by repository id; the repositories whose list is on its way
+        let asked = null; // the file that the page waits for until the list of its repository is here: { id, path, answer }
         const pointers = new Map();
         let miniPointer = null, pointer = null, hovered = -1, drawnFade = 1, gesture = null, lastClick = null, unnamed = '', timeline = null, isSending = false, isNoted = false, isNoting = false, sent = '';
         const watch = machine = machine && machine.visit === options.visit ? machine : newMachine(options.visit);
@@ -1153,6 +1154,39 @@
             note();
             wake();
             askLists();
+            answerAsked();
+        }
+
+        /** The status or a list that says whether a file of this repository is there is still to come. */
+        function isListOnItsWay(id) {
+            return !uncommitted.has(id) || listing.has(id) || State.wantedPending(uncommitted).some(function (w) { return w.repositoryId === id; });
+        }
+
+        /** The page hears of the file that it waits for, as soon as the newest list says whether it is there. */
+        function answerAsked() {
+            if (!asked || isListOnItsWay(asked.id)) return;
+            const was = asked;
+            asked = null;
+            was.answer(showFile(was.id, was.path));
+        }
+
+        /** The page does not wait for the file any more. `isOnMap`: what it hears. */
+        function endAsked(isOnMap) {
+            const was = asked;
+            asked = null;
+            if (was) was.answer(isOnMap);
+        }
+
+        /** Selects a file and goes to it: the camera stays there. Without a place on the map nothing is selected. */
+        function showFile(id, path) {
+            const node = nodeAt(id, path);
+            if (node >= 0) goToNode(node); else selectNode(-1);
+            return node >= 0;
+        }
+        function goToNode(node) {
+            selectNode(node);
+            showInOutline(node);
+            focusNode(node);
         }
 
         function noteSave(id, path, isGone) {
@@ -1454,6 +1488,7 @@
         // What the person does with the map.
 
         function selectNode(node) {
+            endAsked(true); // the person chose something else meanwhile, which is no news for them
             const wasHeld = hold;
             setHold(false);
             if (wasHeld && node >= 0) trail.done = momentKey(); // the outline stays at the choice, and goes on with the next commit
@@ -1478,9 +1513,26 @@
             wake();
         }
 
+        let near = null; // where the camera went last for one node: { key, bounds, view }, view: the goal of that movement
+
+        function rememberNear(node, bounds) { near = { key: keyOfNode(node), bounds: bounds, view: C.snapshot(camera).view }; }
+
+        /** The camera is at this node, or on its way there. Not after the person moved the map, the playback took it elsewhere, or the node has another place. */
+        function isNear(node) {
+            const bounds = C.boundsFor(layout, [node]), now = C.snapshot(camera).view;
+            if (!near || !near.view || !now || !bounds || near.key !== keyOfNode(node)) return false;
+            return ['left', 'top', 'right', 'bottom'].every(function (side) { return Math.abs(bounds[side] - near.bounds[side]) < 1e-6; }) &&
+                Math.abs(now.k / near.view.k - 1) < 0.001 && Math.hypot(now.cx - near.view.cx, now.cy - near.view.cy) * now.k < 1;
+        }
+
+        /** The whole map, with the selection. When the camera follows, it goes on with the next commit or save. */
+        function lookAtWhole() {
+            if (camera.following && camera.world) { C.look(camera, camera.world, clock()); wake(); note(); } else showWhole();
+        }
+
         function focusNode(node) {
             const bounds = C.boundsFor(layout, [node]);
-            if (bounds) C.focus(camera, bounds, clock());
+            if (bounds) { C.focus(camera, bounds, clock()); rememberNear(node, bounds); }
             save();
             note();
             wake();
@@ -1775,15 +1827,30 @@
         /** The review of what is not committed. The map stays live behind it. */
         function openUncommitted(review) {
             saveNow();
-            call('OnReview', { generation: null, stepIndex: null, repositoryId: review.repositoryId, sha: '', path: review.path, comparison: 'commit', isUncommitted: true });
+            call('OnReview', { generation: null, stepIndex: null, repositoryId: review.repositoryId, sha: '', path: review.path, comparison: 'commit', isUncommitted: true, closed: null });
+        }
+
+        /**
+         * The folders and repositories that are closed in the outline, for the tree of the review. Null while the person does not see that tree: then the review has
+         * its own. What a search opens and closes is no choice for the whole tree, and is left out. A movement of the playback can be to another tree, so this is asked before it.
+         */
+        function closedInOutline() {
+            const list = scene ? listOfOutline() : null, one = scene ? ofCommit() : null, closed = [];
+            if (!list || listsCommits(list)) return null;
+            for (let node = 0; node < model.nodeCount; node++) {
+                if (model.isFile[node] || !isInOutline(node)) continue;
+                const at = placeOf(node);
+                if (!isOpenInTree(one, keyOf(at.repositoryId, at.path))) closed.push(at);
+            }
+            return closed;
         }
 
         /** Asks the page to open the review of a step. The playback waits there, and what the branch did up to there is known only then. */
         function openReview(review) {
-            const s = review.step;
+            const s = review.step, closed = closedInOutline();
             command(function () { if (!review.isElsewhere && s + 1 !== playback.position) P.seek(playback, s + 1); P.pause(playback); });
             saveNow();
-            call('OnReview', { generation: model.generation, stepIndex: s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: model.stepSha[s], path: review.path, comparison: review.isElsewhere ? 'branch' : comparisonAt(s, review.node), isUncommitted: false });
+            call('OnReview', { generation: model.generation, stepIndex: s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: model.stepSha[s], path: review.path, comparison: review.isElsewhere ? 'branch' : comparisonAt(s, review.node), isUncommitted: false, closed: closed });
         }
 
         function click(p, hit, isMouse) {
@@ -1994,7 +2061,7 @@
             const item = query.items[index];
             if (!item) return;
             query.index = index;
-            if (item.node >= 0) { selectNode(item.node); showInOutline(item.node); focusNode(item.node); return; }
+            if (item.node >= 0) { goToNode(item.node); return; }
             travel(function () { P.seek(playback, item.step + 1); });
             const list = listOfOutline();
             if (!list || !listsCommits(list)) return;
@@ -2059,53 +2126,21 @@
             if (outline.key === key) return outline.rows;
             const rows = [];
             // place, of: which one it is among the rows of the same folder, for a screen reader.
-            function add(first, depth, place, of) {
-                const node = endOfChain(first), row = { node: node, first: first, depth: depth, place: place, of: of };
-                rows.push(row);
+            function add(node, depth, place, of) {
+                rows.push({ node: node, depth: depth, place: place, of: of });
                 // Its path costs more than all the rest.
                 if (model.isFile[node] || isSurelyClosed(node)) return;
                 const key = keyOfNode(node), inside = [];
-                if (!isOpenRow(row, key)) return;
+                if (!isListed(node, key)) return;
                 for (let id = model.firstChild[node]; id >= 0; id = model.nextSibling[id]) if (isListedIn(id, node, key)) inside.push(id);
                 inside.sort(function (a, b) { return M.compareSiblings(model, a, b); }).forEach(function (id, i) { add(id, depth + 1, i + 1, inside.length); });
             }
             const found = matching(), one = ofCommit(), repositories = [];
-            for (let r = 0; r < model.repoCount; r++) if ((!found || found.nodes.has(r)) && (!one || one.above.has(r))) repositories.push(r);
+            // As in the other trees, a repository without changes has no row. One whose history is not here says so in its row. A search finds the files of later commits too, as on the map.
+            for (let r = 0; r < model.repoCount; r++) if (found ? found.nodes.has(r) && (!one || one.above.has(r)) : one ? one.above.has(r) : isTouched(r) || model.manifest.repositories[r].state !== 'Ready') repositories.push(r);
             repositories.forEach(function (r, i) { add(r, 0, i + 1, repositories.length); });
             outline.key = key;
             return outline.rows = rows;
-        }
-
-        /**
-         * Folders that would show nothing but one other folder are one row, { node, first }: node is the deepest, which the row opens and selects, and first the
-         * highest. A repository always has its own row. When another file or folder comes on the way, the row divides there; see toggleOutline for what is open then.
-         */
-        function endOfChain(node) {
-            if (node < model.repoCount || model.isFile[node]) return node;
-            for (let only = node; only >= 0;) {
-                node = only;
-                only = -1;
-                const key = keyOfNode(node);
-                for (let id = model.firstChild[node]; id >= 0; id = model.nextSibling[id]) {
-                    if (!canList(id, node, key)) continue;
-                    if (only >= 0 || model.isFile[id]) return node;
-                    only = id;
-                }
-            }
-            return node;
-        }
-        /** The keys of all folders that are one row with this one, when it is the deepest of them; else its own. */
-        function keysOfRow(node) {
-            const row = rowOf(node);
-            return row ? chainOf(row).map(keyOfNode) : [keyOfNode(node)];
-        }
-        /** The row whose deepest folder this is. */
-        function rowOf(node) { return outlineNodes().find(function (one) { return one.node === node; }); }
-        /** The folders of a row, the deepest first. */
-        function chainOf(row) {
-            const chain = [row.node];
-            while (chain[chain.length - 1] !== row.first) chain.push(model.parent[chain[chain.length - 1]]);
-            return chain;
         }
 
         function isTouched(node) { return model.net[node] !== 0 || M.touchedIn(model, node) > 0; }
@@ -2166,13 +2201,14 @@
         function isListed(node, key) {
             const found = matching();
             if (found) return !query.shut.has(key) && (query.open.has(key) || found.above.has(node));
-            if (ofCommit()) return !outline.shut.has(key);
-            return outline.open.has(key) || trail.auto.has(key);
+            return isOpenInTree(ofCommit(), key);
         }
-
-        /** One folder of the row that the person closed keeps it closed, also when the ones below that were left open. */
-        function isOpenRow(row, key) {
-            return isListed(row.node, key) && (row.node === row.first || chainOf(row).every(function (node) { return isListed(node, keyOfNode(node)); }));
+        /** The same without a search. `one`: the answer of ofCommit. */
+        function isOpenInTree(one, key) { return one ? !outline.shut.has(key) : outline.open.has(key) || trail.auto.has(key); }
+        /** The person opens or closes a folder there. */
+        function setOpenInTree(one, key, isOpen) {
+            if (one) { if (isOpen) outline.shut.delete(key); else outline.shut.add(key); return; }
+            if (isOpen) { outline.open.add(key); trail.shut.delete(key); } else { outline.open.delete(key); trail.auto.delete(key); trail.shut.add(key); }
         }
 
         /** The node has a row below an open folder: while something is searched only when it leads to a match, or the person opened a folder that was found itself. */
@@ -2297,7 +2333,7 @@
          */
         function openWay(list, nodes) {
             if (matching() || ofCommit()) {
-                const rows = new Map(outlineNodes().flatMap(function (row, i) { return chainOf(row).map(function (node) { return [node, i]; }); })), there = nodes.find(function (node) { return rows.has(node); });
+                const rows = new Map(outlineNodes().map(function (row, i) { return [row.node, i]; })), there = nodes.find(function (node) { return rows.has(node); });
                 return there === undefined ? -1 : rows.get(there);
             }
             const target = trail.number + 1, seen = new Set(), counted = new Set();
@@ -2315,7 +2351,7 @@
                 }
                 let rows = 0;
                 way.forEach(function (folder) {
-                    if (counted.has(folder.id) || folder.id >= model.repoCount && endOfChain(folder.id) !== folder.id) return; // one row with the next one
+                    if (counted.has(folder.id)) return;
                     for (let id = model.firstChild[folder.id]; id >= 0; id = model.nextSibling[id]) if (isInOutline(id)) rows++;
                 });
                 if (counted.size > 0 && rows > room) break;
@@ -2326,7 +2362,7 @@
             outline.version++;
             // The rows go down the tree, so the last one on the way is the nearest.
             const way = new Set(wayTo(nodes[0]).concat(nodes[0]));
-            return outlineNodes().reduce(function (found, row, i) { return chainOf(row).some(function (node) { return way.has(node); }) ? i : found; }, -1);
+            return outlineNodes().reduce(function (found, row, i) { return way.has(row.node) ? i : found; }, -1);
         }
 
         /** A hand is in the list: it scrolls, presses, or moves over it. A list that moves below a pointer at rest is not that, and neither is its own scrolling. */
@@ -2351,12 +2387,12 @@
         function canList(node, folder, key) { const found = matching(); return isListedIn(node, folder, key) || (!!found && (found.own.has(folder) || !found.nodes.has(folder)) && isInOutline(node)); }
 
         function outlineRow(row) {
-            const node = row.node, at = placeOf(node), key = keyOf(at.repositoryId, at.path), kind = kindOf(node), chain = chainOf(row), isOpen = isOpenRow(row, key), one = ofCommit(), open = one ? null : uncommittedAt(node);
+            const node = row.node, at = placeOf(node), key = keyOf(at.repositoryId, at.path), kind = kindOf(node), isOpen = isListed(node, key), one = ofCommit(), open = one ? null : uncommittedAt(node);
             let hasRows = false;
             for (let id = model.firstChild[node]; id >= 0 && !hasRows; id = model.nextSibling[id]) hasRows = canList(id, node, key);
             return {
-                repositoryId: at.repositoryId, path: at.path, name: chain.map(function (id) { return clean(model.name[id]); }).reverse().join('/'), kind: kind, depth: row.depth, place: row.place, siblings: row.of, net: model.net[node], sign: model.sign[node],
-                change: one && one.nodes.has(node) ? one.nodes.get(node) : null, touchedCount: one ? one.above.get(node) || 0 : M.touchedIn(model, node), canExpand: hasRows, isExpanded: isOpen, isSelected: chain.indexOf(selected) >= 0, isCurrent: !one && isShownNow(node, isOpen),
+                repositoryId: at.repositoryId, path: at.path, name: clean(model.name[node]), kind: kind, depth: row.depth, place: row.place, siblings: row.of, net: model.net[node], sign: model.sign[node],
+                change: one && one.nodes.has(node) ? one.nodes.get(node) : null, touchedCount: one ? one.above.get(node) || 0 : M.touchedIn(model, node), canExpand: hasRows, isExpanded: isOpen, isSelected: node === selected, isCurrent: !one && isShownNow(node, isOpen),
                 state: kind === 'Repository' ? model.manifest.repositories[node].state : null, isUnknown: open !== null && open.count === 0
             };
         }
@@ -2441,7 +2477,7 @@
             load: function () { load(); },
             tryAgain: function () { if (rendererError) { rendererError = null; wake(); } if (phase === 'failed') setPhase('loading'); loadError = null; note(); load(); },
             /** False while something else is shown in place of the map. Nothing is loaded or drawn then. */
-            setShown: function (on) { if (shown === on) return; shown = on; onVisibility(); if (on) onSize(); },
+            setShown: function (on) { if (shown === on) return; shown = on; if (!on) endAsked(false); onVisibility(); if (on) onSize(); },
             dismissNotice: function () { notice = null; note(); },
 
             play: function () { travel(function () { P.play(playback); }); if (!sound.isReplay) hearStory(); },
@@ -2494,17 +2530,31 @@
             setInspectorOpen: function (on) { state = State.capture(state, { inspectorOpen: on }); note(); save(); },
             setAllDependencies: function (on) { state = State.capture(state, { showAllEdges: on }); if (scene) S.set(scene, { showAllDependencies: on }); note(); save(); wake(); },
 
-            select: function (repositoryId, path) { const node = scene ? nodeAt(repositoryId, path) : -1; if (node >= 0) { selectNode(node); showInOutline(node); focusNode(node); } },
+            select: function (repositoryId, path) { const node = scene ? nodeAt(repositoryId, path) : -1; if (node >= 0) goToNode(node); },
+            /** A file of another view of the page. An uncommitted one is shown at the newest moment, and no story plays on. False, or a promise of it, when it has no place on the map. */
+            showFile: function (repositoryId, path, isUncommitted, isAsked) {
+                endAsked(false);
+                if (!scene) return false;
+                // The page was left with the file that is selected here: the map stays where it was.
+                if (!isAsked && selectedAt && selectedAt.repositoryId === repositoryId && selectedAt.path === path) { showInOutline(selected); return true; }
+                if (!isUncommitted) return showFile(repositoryId, path);
+                command(function () { P.goLive(playback); if (playback.position < model.stepCount) P.goLive(playback); }); // the second time it plays nothing on the way
+                if (nodeAt(repositoryId, path) >= 0 || !isListOnItsWay(repositoryId)) return showFile(repositoryId, path);
+                return new Promise(function (resolve) { asked = { id: repositoryId, path: path, answer: resolve }; });
+            },
             /** The next file (1) or the one before (-1): through the files of a commit, then through the commit beside it, and after the last one through what is not committed. */
             stepFile: function (way) { stepFile(way); },
             /** A row of the outline or of the working changes: as select, but the camera goes on following when it does. False when it has no place on the map; then nothing is selected there. */
             visit: function (repositoryId, path) {
                 const node = scene ? nodeAt(repositoryId, path) : -1;
                 if (node < 0) { if (scene) choose(-1); return false; }
+                // The second click on the same row shows where it is in the whole map, and the next one goes there again.
+                const isBack = node === selected && isNear(node);
                 choose(node);
+                if (isBack) { lookAtWhole(); return true; }
                 if (!camera.following) { focusNode(node); return true; }
                 const bounds = C.boundsFor(layout, [node]);
-                if (bounds) C.look(camera, bounds, clock());
+                if (bounds) { C.look(camera, bounds, clock()); rememberNear(node, bounds); }
                 return true;
             },
             /** Selects a file by its path below the folder of the context. False when no commit here has it. */
@@ -2512,9 +2562,7 @@
                 const r = scene ? model.manifest.repositories.findIndex(function (info) { return path.toLowerCase().startsWith(info.name.toLowerCase() + '/'); }) : -1;
                 const node = r < 0 ? -1 : nodeAt(model.manifest.repositories[r].id, path.slice(model.name[r].length + 1));
                 if (node < 0) return false;
-                selectNode(node);
-                showInOutline(node);
-                focusNode(node);
+                goToNode(node);
                 return true;
             },
             clearSelection: function () { if (scene) selectNode(-1); },
@@ -2549,25 +2597,38 @@
             /** The outline is in the page with its rows, or lists something else now. */
             outlineShown: function () { beginTrail(); if (scene && !camera.following) showInOutline(selected); note(); },
             outline: function (offset, count) { return scene ? part(outlineNodes(), offset, count, outlineRow) : nothing(); },
+            /** What is open and closed in the tree of the review that the person leaves, for the tree that the outline shows: [{ repositoryId, path, isClosed }]. */
+            setOutlineFolders: function (folders) {
+                if (!scene) return;
+                const one = ofCommit();
+                folders.forEach(function (f) { setOpenInTree(one, keyOf(f.repositoryId, f.path), !f.isClosed); });
+                trail.done = momentKey(); // following does not open the folders of this moment again
+                outline.version++;
+                save();
+                note();
+            },
+            /** The icon of a file in the outline: its review, as a double click on the map. Without one of its own it is that of the commit, as with the button. */
+            reviewFile: function (repositoryId, path) {
+                const node = scene ? nodeAt(repositoryId, path) : -1;
+                if (node < 0) return;
+                choose(node);
+                api.review(null, null);
+            },
+            /** The button of the page that leads to Changes. False when there is no map yet: then the page goes there itself. */
+            leaveToChanges: function () { if (!scene) return false; openChanges(); return true; },
             toggleOutline: function (repositoryId, path) {
                 const key = keyOf(repositoryId, path), node = scene ? nodeAt(repositoryId, path) : -1;
                 if (node < 0) return;
-                // All folders of the row are opened: when it divides later, what is in it is still there.
-                const keys = keysOfRow(node), row = rowOf(node), isOpen = row ? isOpenRow(row, key) : isListed(node, key);
-                if (matching()) {
-                    if (isOpen) { query.open.delete(key); query.shut.add(key); } else keys.forEach(function (one) { query.open.add(one); query.shut.delete(one); });
-                    outline.version++;
-                    note();
-                    return;
-                }
-                if (ofCommit()) {
-                    if (isOpen) outline.shut.add(key); else keys.forEach(function (one) { outline.shut.delete(one); });
-                    outline.version++;
+                const isOpen = isListed(node, key), found = matching();
+                if (found) {
+                    if (isOpen) { query.open.delete(key); query.shut.add(key); } else { query.open.add(key); query.shut.delete(key); }
+                } else {
+                    setOpenInTree(ofCommit(), key, !isOpen);
                     save();
-                    note();
-                    return;
                 }
-                if (isOpen) { outline.open.delete(key); trail.auto.delete(key); trail.shut.add(key); } else keys.forEach(function (one) { outline.open.add(one); trail.shut.delete(one); }); outline.version++; save(); note(); },
+                outline.version++;
+                note();
+            },
             /** The tab of the panel, and what the outline lists. The page has it already; it is kept for the next visit. */
             keepPanel: function (showsOutline, listsCommits) { state = Object.assign({}, state, { showsOutline: showsOutline, listsCommits: listsCommits }); save(); },
             commits: function (offset, count) { return scene ? part(outlineSteps(), offset, count, commitRow) : nothing(); },
@@ -2611,7 +2672,7 @@
                 pending.clear();
                 counts.forEach(function (c) { if (c.count !== null && c.count !== undefined) pending.set(c.repositoryId, c.count); });
                 uncommitted = State.pendingStatus(uncommitted, counts);
-                if (scene) { findUncommitted(); askLists(); note(); wake(); }
+                if (scene) { findUncommitted(); askLists(); answerAsked(); note(); wake(); }
             },
             /** The uncommitted files of a repository, or of all with 0, in a folder when one is given; and whether that is known now for the repository: Known, TooMany, NoCheckout or Unknown. */
             uncommitted: function (repositoryId, offset, count, folder) {
@@ -2625,10 +2686,11 @@
                 if (review) { if (review.isUncommitted) openUncommitted(review); else openReview(review); return; }
                 const s = !scene ? -1 : sha ? stepOf(repositoryId, sha) : (hold ? positionOfWalk() : playback.position) - 1;
                 if (s < 0 && !(scene && sha && model.repoOfId.has(repositoryId))) return;
+                const closed = closedInOutline();
                 command(function () { if (s >= 0 && s + 1 !== playback.position) P.seek(playback, s + 1); P.pause(playback); });
                 saveNow();
                 const id = s < 0 ? repositoryId : model.manifest.repositories[model.stepRepo[s]].id, isFile = !!sha && selected >= 0 && kindOf(selected) === 'File' && selectedAt.repositoryId === id;
-                call('OnReview', { generation: s < 0 ? null : model.generation, stepIndex: s < 0 ? null : s, repositoryId: id, sha: s < 0 ? sha : model.stepSha[s], path: isFile ? selectedAt.path : null, comparison: comparisonAt(s, isFile && s >= 0 ? selected : -1), isUncommitted: false });
+                call('OnReview', { generation: s < 0 ? null : model.generation, stepIndex: s < 0 ? null : s, repositoryId: id, sha: s < 0 ? sha : model.stepSha[s], path: isFile ? selectedAt.path : null, comparison: comparisonAt(s, isFile && s >= 0 ? selected : -1), isUncommitted: false, closed: closed });
             },
 
             dispose: function () {
@@ -2637,6 +2699,7 @@
                 endGesture(false);
                 saveNow();
                 disposed = true;
+                endAsked(false);
                 if (loading) loading.controller.abort();
                 loading = null;
                 requests.forEach(function (r) { r.controller.abort(); });

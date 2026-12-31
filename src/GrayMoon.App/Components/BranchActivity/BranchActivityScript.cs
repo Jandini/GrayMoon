@@ -78,6 +78,34 @@ public sealed class BranchActivityScript(IJSObjectReference map, ILogger logger)
     /// <summary>Selects a file by its repository and path. The camera goes on following when it does. False when it has no place on the map: then nothing is selected there.</summary>
     public Task<bool> VisitAsync(int repositoryId, string path) => AskAsync(false, "visit", repositoryId, path);
 
+    /// <summary>
+    /// Selects a file of another view of the page and goes to it. An uncommitted one is shown at the newest moment, and the answer waits for the list that has it, however
+    /// long that takes. False when the map says that it has no place there: then nothing is selected. Null when nobody answered.
+    /// </summary>
+    public async Task<bool?> ShowFileAsync(BranchActivityFileToShow file)
+    {
+        if (_isDisposed)
+            return null;
+        try
+        {
+            // With a token there is no time limit of Blazor, after which the map would still go there.
+            return await map.InvokeAsync<bool>("showFile", CancellationToken.None, [file.RepositoryId, file.Path, file.IsUncommitted, file.IsAsked]);
+        }
+        catch (Exception ex) when (IsGone(ex))
+        {
+            logger.LogDebug(ex, "Branch Activity: the browser is gone, the file was not shown");
+        }
+        catch (JSException ex)
+        {
+            logger.LogError(ex, "Branch Activity: showFile failed in the browser");
+        }
+
+        return null;
+    }
+
+    /// <summary>Asks for the Changes view with the selected file. False when there is no map that knows it.</summary>
+    public Task<bool> LeaveToChangesAsync() => AskAsync(false, "leaveToChanges");
+
     public async ValueTask DisposeAsync()
     {
         if (_isDisposed)

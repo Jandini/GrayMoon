@@ -227,6 +227,9 @@ internal sealed class ViewRig : IAsyncDisposable
     /// <summary>What the page remembers of a file from an earlier visit, and what it is told now.</summary>
     public string? InitialFileSha { get; set; }
     public string? InitialFilter { get; set; }
+
+    /// <summary>The folders that were closed at an earlier visit. Null: nobody chose.</summary>
+    public IReadOnlyCollection<string>? InitialClosed { get; set; }
     public List<string?> FileShas { get; } = [];
     public Script Js { get; } = new();
     public ToastService Toasts { get; } = new();
@@ -312,6 +315,7 @@ internal sealed class ViewRig : IAsyncDisposable
         ["Comparison"] = comparison,
         ["InitialFile"] = file,
         ["InitialFileSha"] = InitialFileSha,
+        ["InitialClosed"] = InitialClosed,
         ["FilterQuery"] = InitialFilter,
         ["FileShaChanged"] = EventCallback.Factory.Create<string?>(this, FileShas.Add),
         ["Newest"] = Newest,

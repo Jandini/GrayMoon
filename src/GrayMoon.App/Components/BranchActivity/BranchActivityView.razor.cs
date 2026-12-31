@@ -49,6 +49,12 @@ public sealed partial class BranchActivityView(
     /// <summary>"Changes", in place of "Review" while <see cref="BranchActivityReport.OpensChanges"/>: the page shows the working changes, with this file.</summary>
     [Parameter] public EventCallback<BranchActivityWorkingFile> OnChangesRequested { get; set; }
 
+    /// <summary>What the page shows on the map as soon as that is open. Each object is taken once.</summary>
+    [Parameter] public BranchActivityFileToShow? FileToShow { get; set; }
+
+    /// <summary>The file was looked for. False when it has no place on the map.</summary>
+    [Parameter] public EventCallback<(BranchActivityFileToShow File, bool IsOnMap)> OnFileShown { get; set; }
+
     /// <summary>
     /// The tree of the working changes, which the page has. It is the list of files of the outline while the map shows what is not committed. It gets what is
     /// selected on the map, and selects there with <see cref="SelectFileAsync"/>.
@@ -79,6 +85,7 @@ public sealed partial class BranchActivityView(
     private bool _hasNews;
     private bool _isShownThere = true;
     private string _searchThere = "";
+    private BranchActivityFileToShow? _fileTaken;
     private bool _isDisposed;
 
     private bool IsOpen => _report.Phase is BranchActivityPhase.Open;
@@ -239,6 +246,7 @@ public sealed partial class BranchActivityView(
         var status = _status;
         var ending = EndMapAsync(ContextId);
         _status = status;
+        _fileTaken = null; // one that the page still waits for is shown on the new map
         await ending;
     }
 
@@ -261,7 +269,43 @@ public sealed partial class BranchActivityView(
             _searchThere = text;
             await RunAsync("search", text);
         }
+
+        ShowWantedFile();
     }
+
+    /// <summary>Nobody waits for it: the answer of the map can take long, and the reports of the script and the statuses that it needs for it go on meanwhile.</summary>
+    private void ShowWantedFile()
+    {
+        if (!IsOpen || !IsShown || _script is not { } script || FileToShow is not { } file || ReferenceEquals(file, _fileTaken))
+            return;
+        _fileTaken = file;
+        _ = ShowWantedFileAsync((script, file));
+    }
+
+    private async Task ShowWantedFileAsync((BranchActivityScript Script, BranchActivityFileToShow File) wanted)
+    {
+        try
+        {
+            var (script, file) = wanted;
+            if (file.Folders is { Count: > 0 } folders)
+                await script.RunAsync("setOutlineFolders", folders);
+            if (!Shows(wanted))
+                return;
+            var isOnMap = file.Path is null ? true : await script.ShowFileAsync(file);
+            if (!Shows(wanted))
+                return;
+            if (isOnMap is { } answer) // without one there is nothing to say about the file
+                await OnFileShown.InvokeAsync((file, answer));
+        }
+        catch (Exception ex)
+        {
+            await DispatchExceptionAsync(ex);
+        }
+    }
+
+    /// <summary>It is still this map, and the page still wants this file.</summary>
+    private bool Shows((BranchActivityScript Script, BranchActivityFileToShow File) wanted) =>
+        !_isDisposed && ReferenceEquals(wanted.Script, _script) && ReferenceEquals(wanted.File, FileToShow);
 
     private Task RunAsync(string command, params object?[] arguments) => _script?.RunAsync(command, arguments) ?? Task.CompletedTask;
 
@@ -355,6 +399,7 @@ public sealed partial class BranchActivityView(
         await Task.WhenAll(
             StepsOf(report) == steps ? Task.CompletedTask : OnFileStepsChanged.InvokeAsync(StepsOf(report)),
             isSame ? Task.CompletedTask : OnSearchChanged.InvokeAsync(report.Search));
+        ShowWantedFile();
     }
 
     private static BranchActivityFileSteps StepsOf(BranchActivityReport report) => new(report.CanNextFile, report.CanPreviousFile);
@@ -372,6 +417,9 @@ public sealed partial class BranchActivityView(
 
     /// <summary>Selects a file on the map. False when it has no place there, or there is no map.</summary>
     public Task<bool> SelectFileAsync(int repositoryId, string path) => _script?.VisitAsync(repositoryId, path) ?? Task.FromResult(false);
+
+    /// <summary>Goes to Changes with what is selected here, through <see cref="OnChangesRequested"/>. False when there is no map yet.</summary>
+    public Task<bool> LeaveToChangesAsync() => _script?.LeaveToChangesAsync() ?? Task.FromResult(false);
 
     [JSInvokable]
     public Task OnFocusSearch(int number) => _isDisposed || number != _mapNumber ? Task.CompletedTask : OnSearchRequested.InvokeAsync();
