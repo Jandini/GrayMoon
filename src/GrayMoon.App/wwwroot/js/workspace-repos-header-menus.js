@@ -1,11 +1,13 @@
 /**
  * Positions WorkspaceRepositories header action menus with position:fixed so they
  * do not expand article.content scrollable overflow (overflow-x:hidden forces
- * overflow-y:auto on that scrollport). Scoped to .workspace-repository-actions-menu only.
+ * overflow-y:auto on that scrollport). Scoped to .workspace-repository-actions-menu, and to
+ * the folder list and tooltip of the feature selector's tool buttons for the same reason.
  */
 (function () {
     const HEADER_SEL = '.workspace-repos-header';
     const MENU_SEL = '.workspace-repository-actions-menu';
+    const TOOL_LAYER_SEL = '.workspace-feature-selector__tool-menu, .workspace-feature-selector__tool-hint';
     const GAP = 2;
     const MARGIN = 8;
 
@@ -71,4 +73,52 @@
     }, true);
 
     window.addEventListener('resize', positionOpenMenus);
+
+    // Tool button layers open on hover, not on a click, and only one is open at a time.
+    let observedButton = null;
+    const buttonObserver = new ResizeObserver(positionToolLayer);
+
+    // The fit script can hide the button of an open layer and show it again.
+    function observeButton(button) {
+        if (observedButton === button) return;
+        buttonObserver.disconnect();
+        observedButton = button;
+        if (button) buttonObserver.observe(button);
+    }
+
+    function positionToolLayer() {
+        const layer = document.querySelector(TOOL_LAYER_SEL);
+        const button = layer ? layer.parentElement.querySelector('button') : null;
+        observeButton(button);
+        if (!button) return;
+
+        const anchor = button.getBoundingClientRect();
+        if (anchor.width === 0) return;
+
+        const viewWidth = document.documentElement.clientWidth;
+        const viewHeight = document.documentElement.clientHeight;
+        // The sidebar covers the layer, so the layer stays inside the content area.
+        const minLeft = document.querySelector('article.content').getBoundingClientRect().left + MARGIN;
+        let top = anchor.bottom;
+        let left = anchor.left;
+        if (layer.classList.contains('workspace-feature-selector__tool-menu')) {
+            // Height first: the list is wider when it has a scrollbar.
+            const space = Math.max(0, viewHeight - anchor.bottom - MARGIN);
+            layer.style.maxHeight = Math.min(viewHeight / 3, space) + 'px';
+            layer.style.maxWidth = (viewWidth - MARGIN - minLeft) + 'px';
+            // One pixel over the button, so the pointer never leaves both on its way to the list.
+            top -= 1;
+        } else {
+            left += (anchor.width - layer.offsetWidth) / 2;
+        }
+
+        const maxLeft = viewWidth - MARGIN - layer.getBoundingClientRect().width;
+        layer.style.top = top + 'px';
+        layer.style.left = Math.max(minLeft, Math.min(left, maxLeft)) + 'px';
+    }
+
+    // Not in requestAnimationFrame: the layer must be in place before its first paint.
+    new MutationObserver(positionToolLayer).observe(document.body, { childList: true, subtree: true });
+    document.addEventListener('scroll', positionToolLayer, true);
+    window.addEventListener('resize', positionToolLayer);
 })();
