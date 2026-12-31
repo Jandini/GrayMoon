@@ -47,8 +47,8 @@ public sealed class GitWorktreeService(
     private static readonly char[] PathSeparators = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
     private static readonly int[] ResidueDeleteRetryDelaysMs = [200, 400, 800, 1600, 3200];
 
-    // Upper bound for the whole residue walk. The per-entry retries multiply across a folder full of locked files
-    // (about 6 s each), which would otherwise hang the Remove dialog for minutes; what is left is reported as residue.
+    // Upper bound for the whole residue walk, so a very large or slow folder cannot hang the Remove dialog; what is left is
+    // reported as residue. The retries wait about 6 s in total, however many files are locked.
     private static readonly TimeSpan ResidueCleanupBudget = TimeSpan.FromSeconds(15);
 
     public async Task<(bool Success, IReadOnlyList<GitWorktreeInfo> Worktrees, string? ErrorCode, string? ErrorMessage)> ListWorktreesAsync(
@@ -2054,26 +2054,37 @@ public sealed class GitWorktreeService(
 
     /// <summary>
     /// Deletes everything under <paramref name="folderPath"/> with a custom walk (never
-    /// <c>Directory.Delete(path, true)</c>): clears read-only attributes, deletes reparse points
-    /// (junctions/symlinks) as the link itself without entering them, and retries each entry up to 5
-    /// times (200, 400, 800, 1600, 3200 ms) on <see cref="IOException"/> or
-    /// <see cref="UnauthorizedAccessException"/> (for example a file still open in another program).
+    /// <c>Directory.Delete(path, true)</c>): clears read-only attributes and deletes reparse points
+    /// (junctions/symlinks) as the link itself without entering them. Every entry is tried once before anything waits, so
+    /// a file that is still open in another program never keeps the others from being deleted. What failed with an
+    /// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> is then tried again, all of it together,
+    /// up to 5 times (after 200, 400, 800, 1600, 3200 ms).
     /// Leaves whatever it could not delete in place; the caller reports that as residue. The pending-delete marker of a
     /// folder goes last and only when nothing else is left in it: it is what allows a later pass to delete the rest.
     /// <paramref name="retry"/> false tries each entry once, for a caller that will run again later anyway.
     /// </summary>
     internal static async Task DeleteFolderRecursivelyWithRetryAsync(string folderPath, CancellationToken ct, bool retry = true)
     {
+        var maxAttempt = retry ? ResidueDeleteRetryDelaysMs.Length : 0;
+        for (var attempt = 0; !DeleteFolderContent(folderPath, ct) && attempt < maxAttempt; attempt++)
+            await Task.Delay(ResidueDeleteRetryDelaysMs[attempt], ct);
+    }
+
+    /// <summary>One pass over the content of a folder, without waiting. False when another pass may delete more.</summary>
+    private static bool DeleteFolderContent(string folderPath, CancellationToken ct)
+    {
         List<FileSystemInfo> entries;
         try
         {
             entries = new DirectoryInfo(folderPath).EnumerateFileSystemInfos().ToList();
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return;
+            // Not readable: the caller can still delete the folder itself when it is empty, and reports it when it stays.
+            return true;
         }
 
+        var done = true;
         var record = entries.Find(e => e is FileInfo && e.Name == PendingDeleteMarker.FileName);
         foreach (var entry in entries)
         {
@@ -2082,14 +2093,16 @@ public sealed class GitWorktreeService(
 
             ct.ThrowIfCancellationRequested();
             var isReparsePoint = entry.Attributes.HasFlag(FileAttributes.ReparsePoint);
-            if (entry is DirectoryInfo && !isReparsePoint)
-                await DeleteFolderRecursivelyWithRetryAsync(entry.FullName, ct, retry);
-
-            await DeleteResidueEntryWithRetryAsync(entry, retry, ct);
+            // A folder that still has content cannot be deleted, so it is not tried.
+            if (entry is DirectoryInfo && !isReparsePoint && !DeleteFolderContent(entry.FullName, ct))
+                done = false;
+            else
+                done &= DeleteResidueEntry(entry);
         }
 
         if (record != null && IsOnlyEntry(folderPath, record.Name))
-            await DeleteResidueEntryWithRetryAsync(record, retry, ct);
+            done &= DeleteResidueEntry(record);
+        return done;
     }
 
     private static bool IsOnlyEntry(string folderPath, string name)
@@ -2104,39 +2117,22 @@ public sealed class GitWorktreeService(
         }
     }
 
-    private static async Task DeleteResidueEntryWithRetryAsync(FileSystemInfo entry, bool retry, CancellationToken ct)
+    /// <summary>False when the entry could not be deleted now and a later try may succeed.</summary>
+    private static bool DeleteResidueEntry(FileSystemInfo entry)
     {
-        var maxAttempt = retry ? ResidueDeleteRetryDelaysMs.Length : 0;
-        for (var attempt = 0; attempt <= maxAttempt; attempt++)
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                if (entry.Attributes.HasFlag(FileAttributes.ReadOnly))
-                    entry.Attributes &= ~FileAttributes.ReadOnly;
+            if (entry.Attributes.HasFlag(FileAttributes.ReadOnly))
+                entry.Attributes &= ~FileAttributes.ReadOnly;
 
-                if (entry is DirectoryInfo directory)
-                {
-                    // Delete the entry itself only (reparse point: the link; otherwise an already-emptied directory).
-                    directory.Delete(false);
-                }
-                else
-                {
-                    entry.Delete();
-                }
-
-                return;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (attempt == maxAttempt)
-                    return;
-                await Task.Delay(ResidueDeleteRetryDelaysMs[attempt], ct);
-            }
-            catch
-            {
-                return;
-            }
+            // A folder without recursion: the entry itself only (reparse point: the link; otherwise an already emptied folder).
+            entry.Delete();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // ArgumentException: attributes the file system does not accept.
+            return false;
         }
     }
 

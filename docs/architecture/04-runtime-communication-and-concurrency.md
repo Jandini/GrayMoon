@@ -582,7 +582,8 @@ worktree list re-check                           only after a non-zero exit (git
                                                  GitFailed when still registered. Exit 0 is trusted and not listed again
 residue delete                                   only when ValidateResidueRemovalGuards passes (featureStorageRoot and featureRootPath
                                                  set, beneath the root, never a .git); clears read-only, deletes reparse points
-                                                 without following; retries 200/400/800/1600/3200 ms within a 15 s budget
+                                                 without following; every entry once, then what is left together
+                                                 after 200/400/800/1600/3200 ms, within a 15 s budget
 report residueRemaining / residueFileCount / residueSampleFiles; remove an empty Feature root
 ```
 

@@ -374,8 +374,7 @@ public sealed class BestEffortCatchConventionTests
         ["GrayMoon.Worker/Services/GitWorktreeService.cs: catch { }"] =
             "Deletes an empty worktree folder; the residue scan that follows reports what is left.",
         ["GrayMoon.Worker/Services/GitWorktreeService.cs: catch { return; }"] =
-            "Three places. Two are in the residue delete, whose caller scans for residue afterwards. "
-            + "OPEN: the third is in that residue scan (VisitResidueEntries), where a folder that cannot be listed is counted as empty.",
+            "OPEN: in the residue scan (VisitResidueEntries) a folder that cannot be listed is counted as empty.",
         ["GrayMoon.Worker/Services/WorkspaceFileSearchService.cs: catch { return Task.FromResult<IReadOnlyList<WorkspaceFileSearchResult>>([]); }"] =
             "OPEN: a workspace folder that cannot be listed gives an empty search result with no reason.",
         ["GrayMoon.Worker/Services/WorktreeCreateHookDeferral.cs: catch (Exception) { return path.Trim(); }"] =
