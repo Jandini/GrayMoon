@@ -2078,8 +2078,9 @@ public sealed class GitWorktreeService(
         {
             entries = new DirectoryInfo(folderPath).EnumerateFileSystemInfos().ToList();
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // Not readable: the caller can still delete the folder itself when it is empty, and reports it when it stays.
             return true;
         }
 
@@ -2128,13 +2129,10 @@ public sealed class GitWorktreeService(
             entry.Delete();
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            // ArgumentException: attributes the file system does not accept.
             return false;
-        }
-        catch
-        {
-            return true;
         }
     }
 
