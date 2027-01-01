@@ -311,6 +311,24 @@ public sealed class WorkspaceDetachOperationsTests
         Assert.Equal(3, (await fixture.GetLinksAsync(workspace.WorkspaceId)).Count);
     }
 
+    /// <summary>The rows are the only record of the folders, so they go only when the answer as a whole is a success.</summary>
+    [Fact]
+    public async Task Remove_deletes_nothing_when_the_response_failed_although_its_payload_says_success()
+    {
+        await using var fixture = await OperationsFixture.CreateAsync();
+        var workspace = await fixture.Seed.SeedWorkspaceWithRootRepositoryAsync();
+        fixture.Bridge.Handler = (command, args) => command == Detach
+            ? DetachScript.Answer(command, args) with { Success = false, Error = "The job was stopped." }
+            : DetachScript.Answer(command, args);
+
+        var result = await fixture.Operations.RemoveWorkspaceAsync(workspace.WorkspaceId);
+
+        Assert.False(result.Success);
+        Assert.Contains("The job was stopped.", result.Error);
+        Assert.DoesNotContain("0 of", result.Error);
+        Assert.Equal(3, (await fixture.GetLinksAsync(workspace.WorkspaceId)).Count);
+    }
+
     // ---- A Source repository leaves the Workspace --------------------------------------------------------------
 
     [Fact]

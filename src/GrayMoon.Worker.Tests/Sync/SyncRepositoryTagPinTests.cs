@@ -22,7 +22,10 @@ public sealed class SyncRepositoryTagPinTests : IDisposable
 
     public SyncRepositoryTagPinTests()
     {
-        var commandLine = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
+        // As the Worker registers it: git stays in the folder it was started in, and does not find a repository above it.
+        var commandLine = new RepositoryAccessCommandLineService(
+            new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions())),
+            new RepositoryAccess(NullLogger<RepositoryAccess>.Instance));
         var runner = new GitProcessRunner(commandLine, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
         _reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
         _git = new GitService(Options.Create(new WorkerOptions()), NullLogger<GitService>.Instance, runner, _reader, new LibGit2SharpGitIgnoreService());
@@ -85,6 +88,30 @@ public sealed class SyncRepositoryTagPinTests : IDisposable
         Assert.False(response.Success);
         Assert.Contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", response.ErrorMessage);
         Assert.False(Directory.Exists(RepoPath()));
+    }
+
+    /// <summary>
+    /// Real git does not fetch in an empty folder, also when the Workspace folder above it is a repository that could
+    /// be fetched. So the folder is left as it was, and the answer says that there is no checkout.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_empty_folder_is_not_fetched_into_and_is_not_cloned(bool workspaceIsRepository)
+    {
+        var (origin, _, _) = await CreateOriginAsync();
+        var workspace = Path.Combine(_root, "ws");
+        if (workspaceIsRepository)
+            await RunGitAsync(_root, $"clone \"{origin}\" ws");
+        Directory.CreateDirectory(RepoPath());
+
+        var response = await SyncAsync(origin, applyRepositoryTagPin: false);
+
+        Assert.False(response.Success);
+        Assert.False(string.IsNullOrWhiteSpace(response.ErrorMessage));
+        Assert.True(response.NotCloned);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(RepoPath()));
+        Assert.Equal(workspaceIsRepository, Directory.Exists(Path.Combine(workspace, ".git")));
     }
 
     [Fact]

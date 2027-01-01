@@ -132,7 +132,7 @@ public sealed class WorkspaceCommitSyncHandler(
             await ApplyResultToDbAsync(stateWriter, contextId, workspaceId, repositoryId, result, startedAt, deferProjects: false, cancellationToken);
             if (pullOnly && response.Success)
                 await RecordReferenceRevisionAsync(workspaceId, contextId, repositoryId, result, cancellationToken);
-            if (result != null)
+            if (ChangedStoredState(result))
                 await CompletePullAsync(workspaceId, contextId, [], setPageError, cancellationToken);
             await hubContext.Clients.All.SendAsync("WorkspaceSynced", workspaceId, cancellationToken);
 
@@ -186,7 +186,7 @@ public sealed class WorkspaceCommitSyncHandler(
         // The repositories are pulled at the same time. Each writes its own row as it finishes; their projects are
         // held back and written as one projection after all of them, followed by one recompute for the whole pull.
         var pulled = new System.Collections.Concurrent.ConcurrentBag<(int RepositoryId, RepositoryStateSnapshot Snapshot)>();
-        var anyResult = 0;
+        var anyStateChange = 0;
 
         var tasks = repositoryIds.Select(async repositoryId =>
         {
@@ -200,12 +200,10 @@ public sealed class WorkspaceCommitSyncHandler(
                 }
 
                 var result = response.Result;
-                if (result != null)
-                {
-                    Interlocked.Exchange(ref anyResult, 1);
-                    if (result.State is { ProjectsProbed: true } state)
-                        pulled.Add((repositoryId, state));
-                }
+                if (ChangedStoredState(result))
+                    Interlocked.Exchange(ref anyStateChange, 1);
+                if (result?.State is { ProjectsProbed: true } state)
+                    pulled.Add((repositoryId, state));
 
                 setRepositoryError(repositoryId, ErrorOf(response.Success, response.Error, result));
             }
@@ -230,7 +228,7 @@ public sealed class WorkspaceCommitSyncHandler(
             // Caller handles reload on cancel.
         }
 
-        if (anyResult == 1 && !cancellationToken.IsCancellationRequested)
+        if (anyStateChange == 1 && !cancellationToken.IsCancellationRequested)
         {
             await CompletePullAsync(workspaceId, contextId, pulled.ToList(), setPageError, cancellationToken);
             await hubContext.Clients.All.SendAsync("WorkspaceSynced", workspaceId, cancellationToken);
@@ -280,7 +278,7 @@ public sealed class WorkspaceCommitSyncHandler(
             try
             {
                 var response = await PullOneAsync(pull, repositoryId, cancellationToken, CancellationToken.None, () => sent = true);
-                if (response is { Success: true, Result: { State: { ProjectsProbed: true } state } })
+                if (response?.Result?.State is { ProjectsProbed: true } state)
                     projects.Add((repositoryId, state));
                 answers.Add(response is null
                     ? new PullAnswer(repositoryId, PullAnswerKind.NotSent, "Repository not found.")
@@ -298,7 +296,7 @@ public sealed class WorkspaceCommitSyncHandler(
         }
 
         string? refreshError = null;
-        if (answers.Any(a => a.Result is { Success: true }))
+        if (answers.Any(a => ChangedStoredState(a.Result)))
         {
             await CompletePullAsync(workspaceId, contextId, projects, error => refreshError = error, CancellationToken.None);
             await hubContext.Clients.All.SendAsync("WorkspaceSynced", workspaceId, CancellationToken.None);
@@ -446,6 +444,12 @@ public sealed class WorkspaceCommitSyncHandler(
         var branch = result.State?.BranchName ?? result.Branch;
         await revisionRecorder.RecordAsync(workspaceId, contextId, repositoryId, branch, commit, cancellationToken);
     }
+
+    /// <summary>
+    /// True when the pull gave the context something to recompute from: it succeeded, or the Worker read the checkout after
+    /// the failure. A failure before that (no folder, no branch, no fetch) changed only the sync status of the row.
+    /// </summary>
+    private static bool ChangedStoredState(CommitSyncResponse? result) => result is { Success: true } or { State: not null };
 
     /// <summary>What the row shows after a pull; null when it went well.</summary>
     private static string? ErrorOf(bool success, string? error, CommitSyncResponse? result) =>

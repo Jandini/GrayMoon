@@ -43,7 +43,7 @@ public sealed partial class WorkspaceGitService
     {
         if (response.Data == null || ReadSyncPayload(response.Data) is not { } payload)
         {
-            var transportError = GitHubSsoAuthorization.Redact(response.Error) ?? "Sync failed";
+            var transportError = RedactAndBound(response.Error, MaxFailureLength) ?? "Sync failed";
             return new RepoGitVersionInfo
             {
                 Version = "-",
@@ -72,11 +72,11 @@ public sealed partial class WorkspaceGitService
         var (hasUpstream, upstreamProbed) = GetUpstream(response.Data);
         // Prefer Tag from the top-level response, fall back to currentTag from the branches block.
         var resolvedTag = !string.IsNullOrWhiteSpace(tag) ? tag : currentTag;
-        var combinedError = GitHubSsoAuthorization.Redact(CombineRepoErrors(
-            payload.ErrorMessage, gitFetchError, gitVersionError, maxLength: commandSucceeded ? MaxWarningLength : int.MaxValue));
+        var combinedError = CombineRepoErrors(
+            payload.ErrorMessage, gitFetchError, gitVersionError, maxLength: commandSucceeded ? MaxWarningLength : MaxFailureLength);
         var fatal = !commandSucceeded;
         if (fatal && string.IsNullOrWhiteSpace(combinedError))
-            combinedError = GitHubSsoAuthorization.Redact(response.Error) ?? "Sync failed.";
+            combinedError = RedactAndBound(response.Error, MaxFailureLength) ?? "Sync failed.";
 
         var authorizationUrl = GitHubSsoAuthorization.TryValidateAuthorizationUrl(payload.SsoAuthorizationUrl);
         var sso = string.Equals(payload.FailureKind, GitRemoteFailureKind.SsoAuthorizationRequired, StringComparison.Ordinal)
@@ -264,6 +264,16 @@ public sealed partial class WorkspaceGitService
 
     private const int MaxWarningLength = 500;
 
+    /// <summary>The text of a failure is what the person acts on: no usual Git text is this long, and an endless one still ends.</summary>
+    private const int MaxFailureLength = 4_000;
+
+    /// <summary>Redacts before it cuts: a secret address that is cut in the middle would no longer be recognized.</summary>
+    private static string? RedactAndBound(string? text, int maxLength)
+    {
+        var redacted = GitHubSsoAuthorization.Redact(text);
+        return redacted is null || redacted.Length <= maxLength ? redacted : redacted[..maxLength] + "...";
+    }
+
     private static string? CombineRepoErrors(string? fetchError, string? versionError)
         => CombineRepoErrors(null, fetchError, versionError, MaxWarningLength);
 
@@ -288,8 +298,7 @@ public sealed partial class WorkspaceGitService
         if (parts.Count == 0)
             return null;
 
-        var text = string.Join("\n", parts);
-        return text.Length <= maxLength ? text : text[..maxLength] + "...";
+        return RedactAndBound(string.Join("\n", parts), maxLength);
     }
 
     private static int? GetProjects(object data)

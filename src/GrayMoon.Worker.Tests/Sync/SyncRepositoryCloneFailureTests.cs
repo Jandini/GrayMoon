@@ -59,7 +59,62 @@ public sealed class SyncRepositoryCloneFailureTests : IDisposable
         Assert.Equal(1, git.CloneCalls);
         Assert.Equal(1, git.FetchCalls);
         Assert.False(response.Success);
+        Assert.False(response.NotCloned);
         Assert.Equal("Git fetch failed.", response.ErrorMessage);
+    }
+
+    /// <summary>A definition entry that cannot be used stops the sync and removes the clone, so no checkout is left.</summary>
+    [Fact]
+    public async Task A_clone_that_is_removed_because_its_pin_failed_is_not_cloned()
+    {
+        var repo = Path.Combine(_root, "ws", "cifx");
+
+        var response = await Command(ClonesRepository()).ExecuteAsync(PinnedRequest());
+
+        Assert.False(response.Success);
+        Assert.Contains("full commit hash", response.ErrorMessage, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(repo));
+        Assert.True(response.NotCloned);
+    }
+
+    /// <summary>What is on the disk decides, not the step that failed. Windows, where an open file cannot be deleted.</summary>
+    [Fact]
+    public async Task A_clone_that_could_not_be_removed_after_its_pin_failed_is_still_cloned()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        FileStream? open = null;
+        try
+        {
+            var git = ClonesRepository(repo => open = new FileStream(Path.Combine(repo, ".git", "HEAD"), FileMode.Create, FileAccess.Write, FileShare.None));
+
+            var response = await Command(git).ExecuteAsync(PinnedRequest());
+
+            Assert.False(response.Success);
+            Assert.True(Directory.Exists(Path.Combine(_root, "ws", "cifx", ".git")));
+            Assert.False(response.NotCloned);
+        }
+        finally
+        {
+            open?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task An_empty_folder_whose_fetch_fails_is_not_cloned()
+    {
+        var repo = Path.Combine(_root, "ws", "cifx");
+        Directory.CreateDirectory(repo);
+        var git = new CloneGit();
+
+        var response = await Command(git).ExecuteAsync(Request("https://github.com/acme/cifx.git"));
+
+        Assert.Equal((0, 1), (git.CloneCalls, git.FetchCalls));
+        Assert.False(response.Success);
+        Assert.True(response.NotCloned);
+        Assert.Equal("Git fetch failed.", response.ErrorMessage);
+        Assert.True(Directory.Exists(repo));
     }
 
     [Fact]
@@ -98,6 +153,7 @@ public sealed class SyncRepositoryCloneFailureTests : IDisposable
         var existing = await Command(git).ExecuteAsync(Request("https://github.com/acme/cifx.git"));
 
         Assert.False(existing.Success);
+        Assert.False(existing.NotCloned);
         Assert.Equal(0, git.CloneCalls);
         Assert.Equal(1, git.FetchCalls);
         Assert.True(Directory.Exists(Path.Combine(repo, ".git")));
@@ -134,6 +190,31 @@ public sealed class SyncRepositoryCloneFailureTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_root, "ws", "cifx")));
     }
 
+    private static CloneGit ClonesRepository(Action<string>? cloned = null) => new()
+    {
+        OnClone = workspace =>
+        {
+            var repo = Path.Combine(workspace, "cifx");
+            Directory.CreateDirectory(Path.Combine(repo, ".git"));
+            cloned?.Invoke(repo);
+            return GitCloneResult.Succeeded();
+        },
+        FetchSucceeds = true,
+    };
+
+    /// <summary>The definition has the repository on a tag without the commit that belongs to it.</summary>
+    private SyncRepositoryRequest PinnedRequest()
+    {
+        const string url = "https://github.com/acme/cifx.git";
+        Directory.CreateDirectory(Path.Combine(_root, "ws"));
+        File.WriteAllText(
+            Path.Combine(_root, "ws", "graymoon.json"),
+            $$"""{ "repositories": [ { "name": "cifx", "repositoryUrl": "{{url}}", "tag": "v1.0.0" } ] }""");
+        var request = Request(url);
+        request.ApplyRepositoryTagPin = true;
+        return request;
+    }
+
     private SyncRepositoryCommand Command(CloneGit git)
         => new(git, null!, null!, null!, null!);
 
@@ -152,6 +233,7 @@ public sealed class SyncRepositoryCloneFailureTests : IDisposable
         public int FetchCalls { get; private set; }
         public int CloneCalls { get; set; }
         public Func<string, GitCloneResult>? OnClone { get; set; }
+        public bool FetchSucceeds { get; init; }
 
         public Task<GitCloneResult> CloneAsync(string workingDir, string cloneUrl, string? bearerToken, CancellationToken ct)
         {
@@ -162,7 +244,7 @@ public sealed class SyncRepositoryCloneFailureTests : IDisposable
         public Task<(bool Success, string? ErrorMessage)> FetchAsync(string repoPath, bool includeTags, string? bearerToken, CancellationToken ct, bool skipHooks = false)
         {
             FetchCalls++;
-            return Task.FromResult<(bool, string?)>((false, "Git fetch failed."));
+            return Task.FromResult<(bool, string?)>(FetchSucceeds ? (true, null) : (false, "Git fetch failed."));
         }
 
         public Task AddSafeDirectoryAsync(string repoPath, CancellationToken ct) => Task.CompletedTask;

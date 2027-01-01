@@ -561,7 +561,7 @@ broadcast Workspace sync
 
 A GitHub API call refused for SSO (a 403 with `X-GitHub-SSO: required`, or naming SAML enforcement) is turned into one short message without GitHub's text or URL (`GitHubSsoRefusal`, `GitHubApiErrorHelper`). The Repositories page shows the banner `Connector "x" uses a token that needs to be authorized.` with **Authorize**; Restore From Repository shows the same message with **Authorize** and **Retry** where the branches could not be listed.
 
-A failed clone stays failed: the row shows **not cloned** (or **error** when the repository was already cloned and the fetch failed) with a short sanitized reason, never InSync. A folder created by the failed clone that holds only `.git` (or nothing) is deleted; other content is left and the message says to move it aside.
+A failed clone stays failed: the row shows **not cloned** (or **error** when the repository was already cloned and the fetch failed) with a short sanitized reason, never InSync. A folder created by the failed clone that holds only `.git` (or nothing) is deleted; other content is left and the message says to move it aside. After a failed fetch or a failed checkout of the recorded commit, the disk decides: without a `.git` in the folder (an empty folder, or a clone that was removed again) the row says **not cloned**, otherwise **error**.
 
 When GitHub rejects the token for SAML SSO (`GitHubSsoAuthorization`, `GitRemoteFailureKind.ssoAuthorizationRequired`, detected only from explicit markers and winning over a generic 403), the row shows "GitHub SSO authorization required" with an explanation naming the OAuth app and organization, and an **Authorize SSO** link:
 

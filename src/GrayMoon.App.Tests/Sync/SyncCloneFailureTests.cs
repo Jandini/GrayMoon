@@ -75,6 +75,45 @@ public sealed class SyncCloneFailureTests
         Assert.Equal(text, (await SyncAsync(ctx))[ctx.RepositoryId].ErrorMessage);
     }
 
+    /// <summary>A bound for the text of a failure: far above what Git writes, and every way into the row has it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failure_text_has_a_bound(bool hasPayload)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var usual = new string('x', 4_000);
+        var endless = new string('x', 50_000);
+
+        Assert.Equal(usual, await ErrorOfAsync(usual));
+        Assert.Equal(usual + "...", await ErrorOfAsync(endless));
+
+        async Task<string?> ErrorOfAsync(string text)
+        {
+            if (hasPayload)
+                ctx.WorkerBridge.Respond("SyncRepository", new { success = false, errorMessage = text, version = "-", branch = "-" });
+            else
+                ctx.WorkerBridge.Respond("SyncRepository", data: null, success: false, error: text);
+            var info = (await SyncAsync(ctx))[ctx.RepositoryId];
+            Assert.Equal(info.ErrorMessage, info.Snapshot!.ErrorMessage);
+            return info.ErrorMessage;
+        }
+    }
+
+    /// <summary>The address is taken out before the text is cut, so a cut in the middle of it leaves no part of it.</summary>
+    [Fact]
+    public async Task A_cut_failure_text_keeps_no_part_of_an_authorization_url()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var text = new string('x', 4_000 - SsoUrl.IndexOf("request=", StringComparison.Ordinal) - 4) + " " + SsoUrl + " " + new string('y', 500);
+        ctx.WorkerBridge.Respond("SyncRepository", CloneFailure(text, GitRemoteFailureKind.Unknown));
+
+        var info = (await SyncAsync(ctx))[ctx.RepositoryId];
+
+        Assert.DoesNotContain("sso?", info.ErrorMessage, StringComparison.Ordinal);
+        Assert.True(info.ErrorMessage!.Length <= 4_003);
+    }
+
     [Fact]
     public async Task An_authorization_url_in_the_failure_text_is_redacted()
     {

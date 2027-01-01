@@ -88,7 +88,7 @@ public sealed class SyncRepositoryCommand(
         if (!IsWorkspaceRoot(repoPath, workspacePath) && !WorkerRepositoryPaths.HasGitMetadata(repoPath))
         {
             // A folder that is already there is not clone residue. An empty one still goes through fetch, which fails
-            // there with git's own message (RepositoryBoundary), so it is not reported as a checkout.
+            // there with git's own message (RepositoryBoundary) and is answered as not cloned.
             // Anything else is left untouched: this command did not create it.
             if (Directory.Exists(repoPath))
             {
@@ -164,6 +164,7 @@ public sealed class SyncRepositoryCommand(
                 return new SyncRepositoryResponse
                 {
                     Success = false,
+                    NotCloned = HasNoCheckout(repoPath),
                     ErrorMessage = fetchError ?? "Git fetch failed.",
                     Version = version,
                     Branch = branch,
@@ -183,6 +184,7 @@ public sealed class SyncRepositoryCommand(
                     return new SyncRepositoryResponse
                     {
                         Success = false,
+                        NotCloned = HasNoCheckout(repoPath),
                         ErrorMessage = pinError,
                         Version = version,
                         Branch = branch
@@ -355,6 +357,11 @@ public sealed class SyncRepositoryCommand(
 
     private static bool IsWorkspaceRoot(string repoPath, string workspacePath)
         => string.Equals(Path.GetFullPath(repoPath), Path.GetFullPath(workspacePath), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// What a failure leaves is read from the disk: the clone may have been removed, could not be removed, or was never made.
+    /// </summary>
+    private static bool HasNoCheckout(string repoPath) => !WorkerRepositoryPaths.HasGitMetadata(repoPath);
 
     private static SyncRepositoryResponse NotCloned(string message) => new()
     {

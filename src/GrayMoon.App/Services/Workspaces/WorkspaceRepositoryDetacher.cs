@@ -161,7 +161,12 @@ public sealed class WorkspaceRepositoryDetacher(
                     r.RestoredHooks ?? [],
                     r.LeftoverReplacedHooks ?? []))
                 .ToList();
-            var summary = new DetachSummary(data.Success && !outcomes.Any(o => o.Failed), null, outcomes, data.ReleasedWatchers ?? []);
+            // The caller deletes rows on a success, so the response and its payload both have to say so.
+            var succeeded = response.Success && data.Success;
+            if (!succeeded && !outcomes.Any(o => o.Failed))
+                return DetachSummary.NotAvailable(response.Error ?? "The Worker could not clean up the repositories.");
+
+            var summary = new DetachSummary(succeeded && !outcomes.Any(o => o.Failed), null, outcomes, data.ReleasedWatchers ?? []);
 
             logger.LogInformation(
                 "Detached repositories. WorkspaceId={WorkspaceId} WorkspaceRemoved={WorkspaceRemoved} Requested={Requested} Failed={Failed} ReleasedWatchers={ReleasedWatchers}",
