@@ -39,8 +39,10 @@ public interface IBackgroundJobService
     /// like <see cref="StartJob"/> when the key or the lock is busy, or the Feature it is for is being removed.
     /// </summary>
     /// <param name="workingContextId">As in <see cref="StartJob"/>; a context <paramref name="scope"/> already names it.</param>
+    /// <param name="isShownInPlace">The page of <paramref name="jobKey"/> shows the job itself: <see cref="BackgroundJobHandle.IsShownInPlace"/>.</param>
     BackgroundJobHandle StartWorkspaceJob(string jobKey, string displayMessage, OperationDescriptor descriptor,
-        OperationScope scope, Func<BackgroundJobHandle, CancellationToken, Task> work, WorkspaceFeatureContextId? workingContextId = null);
+        OperationScope scope, Func<BackgroundJobHandle, CancellationToken, Task> work, WorkspaceFeatureContextId? workingContextId = null,
+        bool isShownInPlace = false);
 
     /// <summary>
     /// Shows <paramref name="work"/> in this tab's overlay under <paramref name="jobKey"/> without taking any Workspace
@@ -49,8 +51,9 @@ public interface IBackgroundJobService
     /// the key's own job already runs: nothing ran, and this tab is told like <see cref="StartJob"/>. Abort cancels the
     /// work and throws <see cref="OperationCanceledException"/>; closing the tab only hides it.
     /// </summary>
+    /// <param name="isShownInPlace">As in <see cref="StartWorkspaceJob"/>.</param>
     Task<bool> RunWithoutLockAsync(string jobKey, string displayMessage,
-        Func<BackgroundJobHandle, CancellationToken, Task> work, CancellationToken cancellationToken);
+        Func<BackgroundJobHandle, CancellationToken, Task> work, CancellationToken cancellationToken, bool isShownInPlace = false);
 
     /// <summary>
     /// True when a start of <paramref name="scope"/> under <paramref name="jobKey"/> would be refused now: the key's own
@@ -73,6 +76,7 @@ public interface IBackgroundJobService
 public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
 {
     private readonly ConcurrentDictionary<string, BackgroundJobHandle> _jobs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _attachLock = new();
     private readonly OperationCoordinator _coordinator;
     private readonly IWorkspaceOperationRunner _runner;
     private readonly ILogger<BackgroundJobService> _logger;
@@ -188,7 +192,8 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         string jobKey,
         string displayMessage,
         Func<BackgroundJobHandle, CancellationToken, Task> work,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool isShownInPlace = false)
     {
         if (GetJob(jobKey) is { State: BackgroundJobState.Running } existing)
         {
@@ -199,7 +204,7 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
             return false;
         }
 
-        var handle = new BackgroundJobHandle(jobKey, displayMessage);
+        var handle = new BackgroundJobHandle(jobKey, displayMessage, isShownInPlace);
         // Not the handle's own token: that one is also cancelled when the circuit ends, and a reload must not stop the work.
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         void OnHandleChanged()
@@ -222,6 +227,11 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
             // An Abort that arrives as the work ends still counts: the caller must not go on.
             cts.Token.ThrowIfCancellationRequested();
             return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            handle.MarkFaulted(ex);
+            throw;
         }
         finally
         {
@@ -258,7 +268,8 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         OperationDescriptor descriptor,
         OperationScope scope,
         Func<BackgroundJobHandle, CancellationToken, Task> work,
-        WorkspaceFeatureContextId? workingContextId = null)
+        WorkspaceFeatureContextId? workingContextId = null,
+        bool isShownInPlace = false)
     {
         if (_jobs.TryGetValue(jobKey, out var existing) && existing.State == BackgroundJobState.Running)
         {
@@ -278,7 +289,8 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
                 return null;
             },
             out var operation,
-            out var result);
+            out var result,
+            configure: started => started.IsShownInPlace = isShownInPlace);
 
         if (result.Refusal == AdmissionRefusal.ContextRemoving)
             return RefuseRemoving(jobKey, displayMessage);
@@ -387,15 +399,19 @@ public sealed class BackgroundJobService : IBackgroundJobService, IDisposable
         return operation != null;
     }
 
+    /// <summary>The start and its work ask for the handle on two threads; both get the same one.</summary>
     private BackgroundJobHandle Attach(string jobKey, WorkspaceOperation operation)
     {
-        if (_jobs.TryGetValue(jobKey, out var existing) && existing.State == BackgroundJobState.Running && existing.IsBoundTo(operation))
-            return existing;
+        lock (_attachLock)
+        {
+            if (_jobs.TryGetValue(jobKey, out var existing) && existing.IsBoundTo(operation))
+                return existing;
 
-        var handle = new BackgroundJobHandle(jobKey, operation);
-        handle.Changed += RaiseChanged;
-        _jobs[jobKey] = handle;
-        return handle;
+            var handle = new BackgroundJobHandle(jobKey, operation);
+            handle.Changed += RaiseChanged;
+            _jobs[jobKey] = handle;
+            return handle;
+        }
     }
 
     private void RaiseChanged()

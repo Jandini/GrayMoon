@@ -4,7 +4,8 @@
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @implements IDisposable
 
-@if (_job is { State: BackgroundJobState.Running })
+@* A job that the page shows itself (JobLogStrip) is not covered as well. *@
+@if (_job is { State: BackgroundJobState.Running, IsShownInPlace: false })
 {
     @* Cancelling: the work was asked to stop and still runs; the overlay stays until it has, without a second Abort. *@
     <LoadingOverlay IsVisible="true"

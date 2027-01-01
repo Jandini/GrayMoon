@@ -1,0 +1,96 @@
+@using GrayMoon.Abstractions.Worker
+@using GrayMoon.App.Services
+@inject IJSRuntime JS
+@inject OverlayCommandTerminalService CommandTerminal
+@implements IDisposable
+
+@* The lines of a job, in the loading overlay and in JobLogStrip. It fills its positioned parent; the styles are in loading-overlay.css. *@
+<div class="@(CanScroll ? "loading-overlay-terminal loading-overlay-terminal--readable" : "loading-overlay-terminal")" aria-hidden="@(CanScroll ? "false" : "true")">
+    <div @ref="_scroll" class="loading-overlay-terminal__inner">
+        @foreach (var line in _lines)
+        {
+            <p class="loading-overlay-terminal__line loading-overlay-terminal__line--@KindCss(line.Kind)">
+                <span class="loading-overlay-terminal__prefix">[@(string.IsNullOrWhiteSpace(line.StreamLabel) ? "worker" : line.StreamLabel)]</span><span class="loading-overlay-terminal__text">@line.Text</span>
+            </p>
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>The lines of one job. Null shows the global <see cref="OverlayCommandTerminalService"/>.</summary>
+    [Parameter] public JobTerminalBuffer? Buffer { get; set; }
+
+    /// <summary>True when the work has ended: a person can scroll and select the lines. While it runs the pointer goes through them.</summary>
+    [Parameter] public bool CanScroll { get; set; }
+
+    private ElementReference _scroll;
+    private JobTerminalBuffer? _subscribedBuffer;
+    private IReadOnlyList<OverlayTerminalLine> _lines = [];
+    private int _lastScrolledLineCount = -1;
+
+    protected override void OnInitialized()
+    {
+        CommandTerminal.Changed += OnGlobalChanged;
+        _lines = CommandTerminal.GetSnapshot();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(Buffer, _subscribedBuffer))
+            return;
+
+        if (_subscribedBuffer != null)
+            _subscribedBuffer.Changed -= OnBufferChanged;
+        _subscribedBuffer = Buffer;
+        if (_subscribedBuffer != null)
+            _subscribedBuffer.Changed += OnBufferChanged;
+        _lines = Snapshot();
+        _lastScrolledLineCount = -1;
+    }
+
+    private IReadOnlyList<OverlayTerminalLine> Snapshot() => _subscribedBuffer?.GetSnapshot() ?? CommandTerminal.GetSnapshot();
+
+    private void OnBufferChanged() => Refresh();
+
+    private void OnGlobalChanged(object? sender, EventArgs e)
+    {
+        if (_subscribedBuffer == null)
+            Refresh();
+    }
+
+    private void Refresh() => _ = InvokeAsync(() =>
+    {
+        _lines = Snapshot();
+        StateHasChanged();
+    });
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_lines.Count == _lastScrolledLineCount)
+            return;
+
+        _lastScrolledLineCount = _lines.Count;
+        try
+        {
+            await JS.InvokeVoidAsync("loadingOverlayTerminal.scrollToEnd", _scroll);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or OperationCanceledException)
+        {
+            // The circuit closed, or the page is being torn down: the lines are gone with it.
+        }
+    }
+
+    private static string KindCss(WorkerCommandStreamKind kind) => kind switch
+    {
+        WorkerCommandStreamKind.Stderr => "err",
+        WorkerCommandStreamKind.CommandLine => "cmd",
+        _ => "out"
+    };
+
+    public void Dispose()
+    {
+        CommandTerminal.Changed -= OnGlobalChanged;
+        if (_subscribedBuffer != null)
+            _subscribedBuffer.Changed -= OnBufferChanged;
+    }
+}

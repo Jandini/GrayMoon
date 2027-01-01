@@ -19,15 +19,18 @@ public static class WorkspaceCommitMessageFirst
     /// <summary>
     /// Runs <paramref name="write"/> behind the overlay of <paramref name="jobKey"/>, with no lock. Each progress step is
     /// the overlay's message and a terminal line labelled <paramref name="terminalLabel"/>; the Worker adds the CLI call.
-    /// The key is free again when this returns, so the commit job can start under it. Abort is a cancelled write.
+    /// The key is free again when this returns, so the commit job can start under it. Abort is a cancelled write. A failed
+    /// write is reported at the job, so a page that shows it in place keeps its lines.
     /// </summary>
+    /// <param name="isShownInPlace">See <see cref="BackgroundJobHandle.IsShownInPlace"/>.</param>
     public static async Task<WorkspaceGitChangesCommitGeneration.Outcome> WithOverlayAsync(
         IBackgroundJobService jobs,
         string jobKey,
         string displayMessage,
         string terminalLabel,
         Func<IProgress<OperationProgress>, CancellationToken, Task<WorkspaceGitChangesCommitGeneration.Outcome>> write,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool isShownInPlace = false)
     {
         var outcome = WorkspaceGitChangesCommitGeneration.Outcome.CancelledResult;
         await jobs.RunWithoutLockAsync(
@@ -41,8 +44,11 @@ public static class WorkspaceCommitMessageFirst
                     job.Terminal.Append(terminalLabel, WorkerCommandStreamKind.Stdout, message);
                 });
                 outcome = await write(progress, ct);
+                if (outcome.Error is { } error)
+                    job.ReportFailure(error);
             },
-            cancellationToken);
+            cancellationToken,
+            isShownInPlace);
         return outcome;
     }
 

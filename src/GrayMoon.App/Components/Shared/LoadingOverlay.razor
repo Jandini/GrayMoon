@@ -1,4 +1,3 @@
-@using GrayMoon.Abstractions.Worker
 @using GrayMoon.App.Services
 @inject IJSRuntime JS
 @inject MatrixOverlayPreferenceService MatrixPreference
@@ -18,27 +17,12 @@
     }
     @if (IsVisible && ShouldShowCommandTerminal)
     {
-        <div class="loading-overlay-terminal" aria-hidden="true">
-            <div @ref="_terminalScroll" class="loading-overlay-terminal__inner">
-                @foreach (var line in _terminalLines)
-                {
-                    <p class="loading-overlay-terminal__line loading-overlay-terminal__line--@KindCss(line.Kind)">
-                        <span class="loading-overlay-terminal__prefix">[@(string.IsNullOrWhiteSpace(line.StreamLabel) ? "worker" : line.StreamLabel)]</span><span class="loading-overlay-terminal__text">@line.Text</span>
-                    </p>
-                }
-            </div>
-        </div>
+        <CommandLog Buffer="TerminalBuffer" />
     }
     <div class="loading-overlay__brand">
         @if (ShowCommandTerminal)
         {
-            <button type="button"
-                    class="loading-overlay__terminal-toggle @(CommandTerminalOverlayPreference.IsVisible ? "loading-overlay__terminal-toggle--on" : "")"
-                    aria-label="@(CommandTerminalOverlayPreference.IsVisible ? "Hide live command log" : "Show live command log")"
-                    aria-pressed="@(CommandTerminalOverlayPreference.IsVisible ? "true" : "false")"
-                    @onclick="ToggleCommandTerminalOverlay">
-                <i class="bi bi-terminal" aria-hidden="true"></i>
-            </button>
+            <CommandLogToggle />
         }
     </div>
     <div class="loading-overlay-content">
@@ -111,13 +95,8 @@
     /// <summary>When set, terminal output is read from this per-job buffer instead of the global OverlayCommandTerminalService.</summary>
     [Parameter] public JobTerminalBuffer? TerminalBuffer { get; set; }
 
-    private JobTerminalBuffer? _subscribedBuffer;
-
     private bool ShouldShowCommandTerminal => ShowCommandTerminal && CommandTerminalOverlayPreference.IsVisible;
 
-    private ElementReference _terminalScroll;
-    private IReadOnlyList<OverlayTerminalLine> _terminalLines = Array.Empty<OverlayTerminalLine>();
-    private int _lastScrolledLineCount = -1;
     private bool _prevIsVisibleForTerminal;
 
     /// <summary>Dim strength 0..100 (matrix mode only).</summary>
@@ -141,24 +120,8 @@
 
     protected override void OnParametersSet()
     {
-        // Manage subscription to the per-job TerminalBuffer (swapped when parameter changes).
-        if (TerminalBuffer != _subscribedBuffer)
-        {
-            if (_subscribedBuffer != null)
-                _subscribedBuffer.Changed -= OnJobTerminalChanged;
-            _subscribedBuffer = TerminalBuffer;
-            if (_subscribedBuffer != null)
-                _subscribedBuffer.Changed += OnJobTerminalChanged;
-        }
-
-        if (IsVisible && !_prevIsVisibleForTerminal)
-        {
-            if (TerminalBuffer == null && WorkerQueueStateService.GetTotalPendingCount() == 0)
-                CommandTerminal.Clear();
-
-            _terminalLines = TerminalBuffer?.GetSnapshot() ?? CommandTerminal.GetSnapshot();
-            _lastScrolledLineCount = -1;
-        }
+        if (IsVisible && !_prevIsVisibleForTerminal && TerminalBuffer == null && WorkerQueueStateService.GetTotalPendingCount() == 0)
+            CommandTerminal.Clear();
 
         _prevIsVisibleForTerminal = IsVisible;
 
@@ -201,21 +164,6 @@
         CommandTerminalOverlayPreference.IsVisibleChanged += OnCommandTerminalOverlayPreferenceChanged;
         OverlayUiSettings.Changed += OnOverlayUiSettingsChanged;
         WorkerQueueStateService.OnQueueStateChanged(OnQueueStateChanged);
-        CommandTerminal.Changed += OnTerminalChanged;
-        _terminalLines = TerminalBuffer?.GetSnapshot() ?? CommandTerminal.GetSnapshot();
-    }
-
-    private void OnJobTerminalChanged()
-    {
-        _terminalLines = _subscribedBuffer?.GetSnapshot() ?? Array.Empty<OverlayTerminalLine>();
-        _ = InvokeAsync(StateHasChanged);
-    }
-
-    private void OnTerminalChanged(object? sender, EventArgs e)
-    {
-        if (TerminalBuffer != null) return; // job buffer takes precedence
-        _terminalLines = CommandTerminal.GetSnapshot();
-        _ = InvokeAsync(StateHasChanged);
     }
 
     private void OnQueueStateChanged(object? sender, EventArgs e) => _ = InvokeAsync(StateHasChanged);
@@ -227,7 +175,6 @@
 
     private void OnCommandTerminalOverlayPreferenceChanged(object? sender, EventArgs e)
     {
-        _lastScrolledLineCount = -1;
         _ = InvokeAsync(StateHasChanged);
     }
 
@@ -276,19 +223,6 @@
                 // The circuit closed, or the page is being torn down: the canvas is gone with it.
             }
         }
-
-        if (IsVisible && ShouldShowCommandTerminal && _terminalLines.Count != _lastScrolledLineCount)
-        {
-            _lastScrolledLineCount = _terminalLines.Count;
-            try
-            {
-                await JS.InvokeVoidAsync("loadingOverlayTerminal.scrollToEnd", _terminalScroll);
-            }
-            catch (Exception)
-            {
-                // circuit / JS unavailable
-            }
-        }
     }
 
     private readonly record struct OverlayMessageParts(string Primary, string? LevelCaption, string? CountdownBody);
@@ -330,13 +264,6 @@
         return !s.IsEmpty && int.TryParse(s, out _);
     }
 
-    private static string KindCss(WorkerCommandStreamKind kind) => kind switch
-    {
-        WorkerCommandStreamKind.Stderr => "err",
-        WorkerCommandStreamKind.CommandLine => "cmd",
-        _ => "out"
-    };
-
     private async Task AbortClicked() => await OnAbort.InvokeAsync();
 
     private async Task BackgroundClicked() => await OnBackground.InvokeAsync();
@@ -346,8 +273,6 @@
         MatrixPreference.Toggle();
     }
 
-    private void ToggleCommandTerminalOverlay() => CommandTerminalOverlayPreference.Toggle();
-
     public void Dispose()
     {
         _disposed = true;
@@ -356,9 +281,6 @@
         CommandTerminalOverlayPreference.IsVisibleChanged -= OnCommandTerminalOverlayPreferenceChanged;
         OverlayUiSettings.Changed -= OnOverlayUiSettingsChanged;
         WorkerQueueStateService.RemoveQueueStateChanged(OnQueueStateChanged);
-        CommandTerminal.Changed -= OnTerminalChanged;
-        if (_subscribedBuffer != null)
-            _subscribedBuffer.Changed -= OnJobTerminalChanged;
     }
 
     public async ValueTask DisposeAsync()

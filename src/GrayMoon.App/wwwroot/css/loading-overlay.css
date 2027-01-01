@@ -35,11 +35,17 @@
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* The dark background of the overlay, and of JobLogStrip over the viewer */
+.loading-overlay--simple,
+.job-log-strip--viewer {
   background-color: rgba(0, 0, 0, 0.7);
 }
 
 /* Opaque simple overlay: solid black (no app show-through). */
-.loading-overlay--simple.loading-overlay--backdrop-opaque {
+.loading-overlay--simple.loading-overlay--backdrop-opaque,
+.job-log-strip--viewer.loading-overlay--backdrop-opaque {
   background-color: #000000;
 }
 
@@ -83,6 +89,11 @@
   pointer-events: none;
   padding: 0 0.5rem 0.35rem;
   box-sizing: border-box;
+}
+
+/* The work has ended and its lines stay: now they can be scrolled and selected. */
+.loading-overlay-terminal--readable {
+  pointer-events: auto;
 }
 
 .loading-overlay-terminal__inner {
@@ -182,6 +193,21 @@
 .grid-page-body .table.actions-table tbody tr.actions-row-running-terminal .actions-gha-terminal .loading-overlay-terminal.actions-gha-terminal__terminal .actions-gha-terminal__step-timing--active {
   color: rgba(220, 190, 72, 0.9) !important;
   opacity: 1 !important;
+}
+
+/* Abort, Background and Close, in the overlay and in JobLogStrip */
+.loading-overlay-abort {
+  color: #6a6a6a !important;
+  background-color: transparent !important;
+  border: 2px solid #3e3e42 !important;
+}
+
+.loading-overlay-abort:hover,
+.loading-overlay-abort:focus-visible {
+  color: #c4c4c4 !important;
+  background-color: transparent !important;
+  border-color: #5a5a5a !important;
+  box-shadow: none !important;
 }
 
 /* Terminal toggle - top-right of overlay; above full-height terminal */

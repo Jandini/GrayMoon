@@ -31,17 +31,3 @@
     margin: 0;
     font-size: 1.1rem;
 }
-
-.loading-overlay-abort {
-    color: #6a6a6a !important;
-    background-color: transparent !important;
-    border: 2px solid #3e3e42 !important;
-}
-
-.loading-overlay-abort:hover,
-.loading-overlay-abort:focus-visible {
-    color: #c4c4c4 !important;
-    background-color: transparent !important;
-    border-color: #5a5a5a !important;
-    box-shadow: none !important;
-}

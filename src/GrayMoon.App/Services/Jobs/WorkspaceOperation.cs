@@ -245,6 +245,12 @@ public sealed class WorkspaceOperation : IWorkspaceLockedOperation, IOperationCo
     /// </summary>
     internal Func<WorkspaceOperation, Task>? BeforeRelease { get; set; }
 
+    /// <summary>See <see cref="BackgroundJobHandle.IsShownInPlace"/>; set at admission, so every tab on the page reads the same.</summary>
+    internal bool IsShownInPlace { get; set; }
+
+    /// <summary>See <see cref="BackgroundJobHandle.ReportFailure"/>.</summary>
+    internal ReportedFailure ReportedFailure { get; } = new();
+
     /// <summary>The MCP caller's retry key and argument fingerprint, set at admission; journaled with the operation.</summary>
     internal string? IdempotencyKey { get; set; }
 

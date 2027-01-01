@@ -20,4 +20,18 @@ public static class BackgroundJobOverlayLookup
         var pathJob = jobs.GetJob(pathKey);
         return pathJob is { IsStructural: true } ? pathJob : job;
     }
+
+    /// <summary>
+    /// The job that the page of this URL shows itself (<see cref="BackgroundJobHandle.IsShownInPlace"/>): the one that runs,
+    /// else the last one started under the page's own key while it is a failure that the person has not closed.
+    /// </summary>
+    public static BackgroundJobHandle? FindJobShownInPlace(this IBackgroundJobService jobs, Uri uri)
+    {
+        if (jobs.FindOverlayJob(uri) is { State: BackgroundJobState.Running } running)
+            return running.IsShownInPlace ? running : null;
+
+        return jobs.GetJob(WorkspaceJobKeys.ContextPageKey(uri)) is { HasFailed: true, IsShownInPlace: true, IsFailureClosed: false } failed
+            ? failed
+            : null;
+    }
 }
