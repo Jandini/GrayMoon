@@ -15,7 +15,10 @@ public interface IGitChangesLineStatsRefresh
     /// <summary>Marks this workspace as wanting background +/- while the Changes page is open.</summary>
     IDisposable Subscribe(int workspaceId);
 
-    /// <summary>Fills +/- for every repository in the workspace. No-op when nobody is subscribed.</summary>
+    /// <summary>
+    /// Fills +/- for every repository in the workspace. No-op when nobody is subscribed. While such a count runs, all requests together give one more
+    /// at its end: a file can have changed in a context that it has passed, while nobody was subscribed.
+    /// </summary>
     void RequestWorkspace(int workspaceId);
 
     /// <summary>
@@ -24,10 +27,13 @@ public interface IGitChangesLineStatsRefresh
     /// </summary>
     void RequestRepository(int workspaceId, int repositoryId, WorkspaceFeatureContextId? contextId = null);
 
-    /// <summary>A count that covers this repository of the context waits or runs: from its request until it has ended, well or not.</summary>
+    /// <summary>
+    /// A count that covers this repository of the context waits or runs: from its request until it has ended, well or not. The count of a workspace has
+    /// ended for a context when it goes on to the next one.
+    /// </summary>
     bool IsCounting(int workspaceId, int repositoryId, WorkspaceFeatureContextId contextId);
 
-    /// <summary>A count began to wait, or it has ended. What it found is stored by then. Raised on any thread.</summary>
+    /// <summary>A count began to wait, or it has ended. What it found is stored by then. Raised on any thread. A listener that fails is logged and stops nothing.</summary>
     event Action<GitChangesCountingChange>? CountingChanged;
 }
 
@@ -49,11 +55,8 @@ public sealed class GitChangesLineStatsRefresh(
 {
     private readonly object _gate = new();
     private readonly Dictionary<int, int> _interest = [];
-    /// <summary>
-    /// The running Workspace refreshes, with the repository requests that came meanwhile. The refresh covers a request that
-    /// it got before it scanned the context. The others are made again when it ends.
-    /// </summary>
-    private readonly Dictionary<int, HashSet<RepoKey>> _workspaceInFlight = [];
+    /// <summary>The running Workspace refreshes. Each access is under <see cref="_gate"/>.</summary>
+    private readonly Dictionary<int, WorkspaceRun> _workspaceInFlight = [];
     /// <summary>The repository requests that wait or run. A request is in here until it has ended or is cancelled.</summary>
     private readonly ConcurrentDictionary<RepoKey, CancellationTokenSource> _repoDebounce = new();
 
@@ -63,7 +66,7 @@ public sealed class GitChangesLineStatsRefresh(
     {
         lock (_gate)
         {
-            if (_workspaceInFlight.ContainsKey(workspaceId))
+            if (_workspaceInFlight.TryGetValue(workspaceId, out var run) && run.IsCounting(workspaceId, repositoryId, contextId.Value))
             {
                 return true;
             }
@@ -90,17 +93,27 @@ public sealed class GitChangesLineStatsRefresh(
             return;
         }
 
+        var isNew = false;
         lock (_gate)
         {
-            if (!_workspaceInFlight.TryAdd(workspaceId, []))
+            if (_workspaceInFlight.TryGetValue(workspaceId, out var run))
             {
-                return;
+                run.IsRequestedAgain = true;
+            }
+            else
+            {
+                _workspaceInFlight[workspaceId] = new WorkspaceRun();
+                isNew = true;
             }
         }
 
-        CancelRepositoryDebounces(workspaceId);
-        CountingChanged?.Invoke(new GitChangesCountingChange(workspaceId));
-        _ = RunWorkspaceAsync(workspaceId);
+        if (isNew)
+        {
+            CancelRepositoryDebounces(workspaceId);
+            _ = RunWorkspaceAsync(workspaceId);
+        }
+
+        Raise(new GitChangesCountingChange(workspaceId));
     }
 
     public void RequestRepository(int workspaceId, int repositoryId, WorkspaceFeatureContextId? contextId = null)
@@ -111,27 +124,50 @@ public sealed class GitChangesLineStatsRefresh(
         }
 
         var key = new RepoKey(workspaceId, repositoryId, contextId?.Value);
+        var isKept = false;
         lock (_gate)
         {
-            if (_workspaceInFlight.TryGetValue(workspaceId, out var requestedMeanwhile))
+            if (_workspaceInFlight.TryGetValue(workspaceId, out var run))
             {
-                requestedMeanwhile.Add(key);
-                return;
+                run.Requested.Add(key);
+                isKept = true;
             }
         }
 
-        StartRepository(key);
+        if (isKept)
+        {
+            Raise(key.Change);
+        }
+        else
+        {
+            StartRepository(key);
+        }
+    }
+
+    private void Raise(GitChangesCountingChange change)
+    {
+        foreach (var listener in Delegate.EnumerateInvocationList(CountingChanged))
+        {
+            try
+            {
+                listener(change);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "A listener failed to follow the count of the lines of workspace {WorkspaceId}", change.WorkspaceId);
+            }
+        }
     }
 
     private void StartRepository(RepoKey key)
     {
         var cts = new CancellationTokenSource();
-        if (SwapDebounce(key, cts))
-        {
-            CountingChanged?.Invoke(key.Change);
-        }
-
+        var isNew = SwapDebounce(key, cts);
         _ = RunRepositoryDebouncedAsync(key, cts);
+        if (isNew)
+        {
+            Raise(key.Change);
+        }
     }
 
     /// <summary>
@@ -169,39 +205,49 @@ public sealed class GitChangesLineStatsRefresh(
 
     private async Task RunWorkspaceAsync(int workspaceId)
     {
-        try
+        do
         {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var contextResolver = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>();
-            var contexts = await contextResolver.ListForWorkspaceAsync(workspaceId);
-            foreach (var ctx in contexts)
+            try
             {
-                var covered = TakeRequestedMeanwhile(workspaceId, ctx.ContextId.Value);
-                var isScanned = false;
-                try
-                {
-                    isScanned = await scanner.ScanWorkspaceAsync(workspaceId, ctx.ContextId, CancellationToken.None, includeLineStats: true)
-                        == GitChangesScanOutcome.Scanned;
-                }
-                finally
-                {
-                    if (!isScanned)
-                    {
-                        lock (_gate)
-                        {
-                            _workspaceInFlight[workspaceId].UnionWith(covered);
-                        }
-                    }
-                }
+                await ScanContextsAsync(workspaceId);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "The lines of workspace {WorkspaceId} could not be counted", workspaceId);
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        while (!EndWorkspace(workspaceId));
+    }
+
+    private async Task ScanContextsAsync(int workspaceId)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var contextResolver = scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>();
+        var contexts = await contextResolver.ListForWorkspaceAsync(workspaceId);
+        foreach (var ctx in contexts)
         {
-            logger.LogWarning(ex, "The lines of workspace {WorkspaceId} could not be counted", workspaceId);
-        }
-        finally
-        {
-            EndWorkspace(workspaceId);
+            var covered = TakeRequestedMeanwhile(workspaceId, ctx.ContextId.Value);
+            var isScanned = false;
+            try
+            {
+                isScanned = await scanner.ScanWorkspaceAsync(workspaceId, ctx.ContextId, CancellationToken.None, includeLineStats: true)
+                    == GitChangesScanOutcome.Scanned;
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    var run = _workspaceInFlight[workspaceId];
+                    if (!isScanned)
+                    {
+                        run.Requested.UnionWith(covered);
+                    }
+
+                    run.Passed.Add(ctx.ContextId.Value);
+                }
+            }
+
+            Raise(new GitChangesCountingChange(workspaceId, ContextId: ctx.ContextId.Value));
         }
     }
 
@@ -213,7 +259,7 @@ public sealed class GitChangesLineStatsRefresh(
     {
         lock (_gate)
         {
-            var requestedMeanwhile = _workspaceInFlight[workspaceId];
+            var requestedMeanwhile = _workspaceInFlight[workspaceId].Requested;
             var taken = requestedMeanwhile.Where(key => key.ContextId == contextId).ToList();
             requestedMeanwhile.ExceptWith(taken);
             return taken;
@@ -221,28 +267,39 @@ public sealed class GitChangesLineStatsRefresh(
     }
 
     /// <summary>Makes the requests that the refresh did not cover again, and only then ends it: their repositories are counting without a break.</summary>
-    private void EndWorkspace(int workspaceId)
+    /// <returns>False when the whole workspace was requested meanwhile, and is counted once more.</returns>
+    private bool EndWorkspace(int workspaceId)
     {
         while (true)
         {
             List<RepoKey> notCovered;
             lock (_gate)
             {
-                var requestedMeanwhile = _workspaceInFlight[workspaceId];
-                if (requestedMeanwhile.Count == 0 || _interest.GetValueOrDefault(workspaceId) == 0)
+                var run = _workspaceInFlight[workspaceId];
+                run.Starting = [];
+                var isWanted = _interest.GetValueOrDefault(workspaceId) > 0;
+                if (isWanted && run.IsRequestedAgain)
+                {
+                    run.IsRequestedAgain = false;
+                    run.Passed.Clear();
+                    return false;
+                }
+
+                if (!isWanted || run.Requested.Count == 0)
                 {
                     _workspaceInFlight.Remove(workspaceId);
                     break;
                 }
 
-                notCovered = [.. requestedMeanwhile];
-                requestedMeanwhile.Clear();
+                run.Starting = notCovered = [.. run.Requested];
+                run.Requested.Clear();
             }
 
             notCovered.ForEach(StartRepository);
         }
 
-        CountingChanged?.Invoke(new GitChangesCountingChange(workspaceId));
+        Raise(new GitChangesCountingChange(workspaceId));
+        return true;
     }
 
     private async Task RunRepositoryDebouncedAsync(RepoKey key, CancellationTokenSource cts)
@@ -304,7 +361,7 @@ public sealed class GitChangesLineStatsRefresh(
             if (_repoDebounce.TryRemove(new KeyValuePair<RepoKey, CancellationTokenSource>(key, cts)))
             {
                 cts.Dispose();
-                CountingChanged?.Invoke(key.Change);
+                Raise(key.Change);
             }
         }
     }
@@ -331,7 +388,7 @@ public sealed class GitChangesLineStatsRefresh(
 
         if (CancelRepositoryDebounces(workspaceId))
         {
-            CountingChanged?.Invoke(new GitChangesCountingChange(workspaceId));
+            Raise(new GitChangesCountingChange(workspaceId));
         }
     }
 
@@ -385,6 +442,27 @@ public sealed class GitChangesLineStatsRefresh(
     private readonly record struct RepoKey(int WorkspaceId, int RepositoryId, int? ContextId)
     {
         public GitChangesCountingChange Change => new(WorkspaceId, RepositoryId, ContextId);
+    }
+
+    private sealed class WorkspaceRun
+    {
+        /// <summary>The whole workspace was requested since this count began.</summary>
+        public bool IsRequestedAgain { get; set; }
+
+        /// <summary>The repository requests that came meanwhile. The scan of a context covers those it got before it began. The others are made again at the end.</summary>
+        public HashSet<RepoKey> Requested { get; } = [];
+
+        /// <summary>Those that are being made again right now.</summary>
+        public List<RepoKey> Starting { get; set; } = [];
+
+        /// <summary>The contexts this count has nothing more to do in.</summary>
+        public HashSet<int> Passed { get; } = [];
+
+        public bool IsCounting(int workspaceId, int repositoryId, int contextId)
+        {
+            return IsRequestedAgain || !Passed.Contains(contextId) || Requested.Concat(Starting).Any(key =>
+                key.WorkspaceId == workspaceId && key.RepositoryId == repositoryId && (key.ContextId is null || key.ContextId == contextId));
+        }
     }
 
     private sealed class Lease(GitChangesLineStatsRefresh owner, int workspaceId) : IDisposable

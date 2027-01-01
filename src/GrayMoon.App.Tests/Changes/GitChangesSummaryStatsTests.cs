@@ -233,6 +233,23 @@ public class GitChangesSummaryStatsTests
         Assert.Equal(new GitChangesLinesNote("lines not read", expected + ": a"), note);
     }
 
+    /// <summary>Its numbers are those of the last good read, and the files can be others by now.</summary>
+    [Theory]
+    [InlineData("Failed", null)]
+    [InlineData(null, "The HEAD is damaged.")]
+    public void Old_numbers_of_a_repository_whose_last_read_failed_are_not_known(string? code, string? message)
+    {
+        var view = View(
+            RepoWithLines(1, "a", 10, 2, changedCount: 1),
+            RepoWithLines(2, "b", 5, 5, changedCount: 1) with { LastErrorCode = code, LastErrorMessage = message });
+
+        var stats = GitChangesSummaryStats.From(view, GitChangesLineCountStatus.Idle with { IsDoubtShown = true });
+        Assert.Equal((0, 0, false), (stats.Insertions, stats.Deletions, stats.HasLineStats));
+        Assert.Null(stats.LinesNote);
+
+        Assert.Equal("The repository could not be read: b", GitChangesSummaryStats.From(view).LinesNote?.Title);
+    }
+
     /// <summary>"1 not known" in the same header has the same reason in its tooltip. What only the count knows is still said.</summary>
     [Fact]
     public void A_reason_that_the_header_gives_already_is_not_said_again()

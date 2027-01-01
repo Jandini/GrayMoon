@@ -21,11 +21,11 @@
                         @repositories
                     </span>
                 }
-                @if (Moment is null && Now?.Label is { } notKnown)
-                {
-                    <span class="git-changes-header__summary-item git-changes-header__not-known" title="@Now.Tooltip">@notKnown</span>
-                }
             </span>
+            @if (Moment is null && Now?.Label is { } notKnown)
+            {
+                <span class="git-changes-header__summary-item git-changes-header__not-known" title="@Now.Tooltip">@notKnown</span>
+            }
             @if (Moment is null && RepoCount > 0)
             {
                 @if (StagedCount > 0 || IsZeroKnown)

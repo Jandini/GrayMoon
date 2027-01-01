@@ -325,6 +325,7 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>Called whenever a job changes, also after its end.</summary>
     private void StartAskedScan()
     {
+        FollowScan();
         if (_isScanAsked && !_disposed && !IsLocalGitChangesWorkRunning)
         {
             _isScanAsked = false;

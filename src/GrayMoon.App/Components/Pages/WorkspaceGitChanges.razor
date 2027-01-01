@@ -161,7 +161,7 @@
             else
             {
                 var now = Now;
-                <div role="status" title="@now.Tooltip">
+                <div role="status" class="@(now.Label is null ? null : "git-changes-empty__status--not-known")" title="@now.Tooltip">
                     @if ((now.Kind == BranchActivityNowKind.Clean ? "No changes" : now.Title) is { } title)
                     {
                         <div class="git-changes-empty__label">@title</div>

@@ -31,9 +31,9 @@ public sealed record GitChangesSummaryStats(
         GitChangeKind.TypeChanged,
     ];
 
-    /// <summary>It has files that are not staged, and nobody knows their lines.</summary>
+    /// <summary>It has files that are not staged, and nobody knows their lines. After a failed read the numbers are those of the read before it, so they are not known.</summary>
     public static bool IsWithoutLines(WorkspaceGitChangesRepositoryView repo) =>
-        HasUnstagedFiles(repo) && repo is not { Insertions: not null, Deletions: not null };
+        HasUnstagedFiles(repo) && repo is not { Insertions: not null, Deletions: not null, LastErrorCode: null, LastErrorMessage: null };
 
     private static bool HasUnstagedFiles(WorkspaceGitChangesRepositoryView repo) => repo.ChangedCount > 0 || repo.Changes.Any(c => c.IsChanged);
 

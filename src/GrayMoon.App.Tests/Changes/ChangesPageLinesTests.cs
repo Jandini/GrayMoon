@@ -6,6 +6,9 @@ using GrayMoon.Application.Features;
 using GrayMoon.Application.GitChanges;
 using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using static GrayMoon.App.Tests.Changes.ChangesPageFixture;
 
 namespace GrayMoon.App.Tests.Changes;
@@ -204,6 +207,110 @@ public sealed class ChangesPageLinesTests
         await StoreAsync(page, 12);
         held.SetResult(GitChangesScanOutcome.Scanned);
         Assert.DoesNotContain(Counting, await page.WhenAsync(h => h.Contains("+12")));
+    }
+
+    /// <summary>The scan belongs to a visit before this one, so nobody loads the page at its end. Its numbers are stored, and the page still reads them.</summary>
+    [Fact]
+    public async Task Between_the_end_of_a_scan_and_its_rows_it_is_still_a_count()
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: Changed("src/a.cs"));
+        var scan = page.Hold();
+        page.Get<IBackgroundJobService>().StartJob(WorkspaceJobKeys.GitChangesScanKey(page.Ctx.WorkspaceId), "Scan", (_, _) => scan.Task);
+        await page.OpenListAsync();
+        await page.WhenAsync(h => h.Contains(Counting));
+        var held = page.Hold();
+        page.Reads.Answers["GetRepositoryAsync"] = args => AnswerAsync(args);
+        async Task<WorkspaceGitChangesRepositoryView?> AnswerAsync(object?[] args)
+        {
+            await held.Task;
+            return await page.Get<WorkspaceGitChangesReadService>().GetRepositoryAsync((int)args[0]!, (WorkspaceFeatureContextId)args[1]!, (int)args[2]!, CancellationToken.None);
+        }
+
+        await StoreAsync(page, 12);
+        // The scan is over, and the page is busy and has not heard of it: a render now still shows a count.
+        await page.OnPageAsync(() =>
+        {
+            _ = Task.Run(() => scan.SetResult());
+            var jobs = page.Get<IBackgroundJobService>();
+            Assert.True(SpinWait.SpinUntil(() => !jobs.IsRunning(WorkspaceJobKeys.GitChangesScanKey(page.Ctx.WorkspaceId)), TimeSpan.FromMinutes(1)));
+            Assert.Contains(page.Ctx.RepositoryId, ((GitChangesLineCountStatus)typeof(Components.Pages.WorkspaceGitChanges)
+                .GetProperty("LineCount", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(page.Page)!).CountingRepositoryIds);
+            return Task.CompletedTask;
+        });
+        await page.UntilAsync(() => page.LineCounts.Named("RequestWorkspace").Count > 0, "the end of the scan");
+
+        var html = await page.Renderer.HtmlAsync();
+        Assert.Contains(Counting, html);
+        Assert.DoesNotContain(NotRead, html);
+        held.SetResult();
+        Assert.DoesNotContain(Counting, await page.WhenAsync(h => h.Contains("+12")));
+    }
+
+    /// <summary>The page over the real service. What a scan of a context does is up to the test.</summary>
+    private static async Task<ChangesPageFixture> CreateWithServiceAsync(Func<WorkspaceFeatureContextId, Task> scan)
+    {
+        var page = await CreateAsync();
+        page.Scanner.Answers["ScanWorkspaceAsync"] = args => ScanAsync((WorkspaceFeatureContextId)args[1]!);
+        page.LineCounts.Inner = new GitChangesLineStatsRefresh(
+            page.Scanner.Service, page.Ctx.Resolve<IServiceScopeFactory>(), Options.Create(new GitChangesOptions { WatcherDebounceMilliseconds = 0 }),
+            NullLogger<GitChangesLineStatsRefresh>.Instance, TimeProvider.System);
+        return page;
+
+        async Task<GitChangesScanOutcome> ScanAsync(WorkspaceFeatureContextId contextId)
+        {
+            await scan(contextId);
+            return GitChangesScanOutcome.Scanned;
+        }
+    }
+
+    [Fact]
+    public async Task A_change_while_nobody_looked_is_counted_for_a_visit_during_the_count()
+    {
+        ChangesPageFixture? opened = null;
+        var (inFeature, release) = (new TaskCompletionSource(), new TaskCompletionSource());
+        var lines = 7;
+        await using var page = opened = await CreateWithServiceAsync(async contextId =>
+        {
+            if (contextId == opened!.Workspace)
+            {
+                await StoreAsync(opened, lines);
+                return;
+            }
+
+            inFeature.TrySetResult();
+            await release.Task;
+        });
+        await page.AddFeatureAsync("other");
+        await page.ScanAsync(files: Changed("src/a.cs"));
+        await page.OpenListAsync();
+        await page.WhenAsync(h => h.Contains("+7"));
+        await inFeature.Task;
+
+        await page.Page.DisposeAsync();
+        lines = 12;
+        await page.ScanAsync(files: [Changed("src/a.cs"), Changed("src/b.cs")]);
+        await page.ReplacePageAsync();
+        await page.WhenAsync(h => h.Contains(Counting) && h.Contains("2 changed"));
+        release.SetResult();
+
+        Assert.DoesNotContain(Counting, await page.WhenAsync(h => h.Contains("+12")));
+    }
+
+    [Fact]
+    public async Task A_count_that_failed_is_said_while_another_context_is_counted()
+    {
+        ChangesPageFixture? opened = null;
+        var release = new TaskCompletionSource();
+        await using var page = opened = await CreateWithServiceAsync(contextId =>
+            contextId == opened!.Workspace ? StoreAsync(opened, null, GitLineStatsReasons.NumstatFailed) : release.Task);
+        await page.AddFeatureAsync("other");
+        await page.ScanAsync(files: Changed("src/a.cs"));
+        await page.OpenListAsync();
+
+        var html = await page.WhenAsync(h => h.Contains(NotRead) && h.Contains("The count failed"));
+        Assert.DoesNotContain(Counting, html);
+        release.SetResult();
     }
 
     [Fact]

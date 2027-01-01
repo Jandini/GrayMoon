@@ -48,6 +48,7 @@ public sealed class GitChangesLineStatsRefreshTests
         Assert.Null(scanner.LastRepositoryId);
     }
 
+    /// <summary>The second request was dropped until now. It gives a count after the one that runs, because that one can have passed what changed.</summary>
     [Fact]
     public async Task RequestWorkspace_coalesces_while_in_flight()
     {
@@ -55,7 +56,7 @@ public sealed class GitChangesLineStatsRefreshTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var (refresh, scanner) = CreateRefresh(async () =>
         {
-            entered.SetResult();
+            entered.TrySetResult();
             await release.Task;
         });
         using var lease = refresh.Subscribe(8);
@@ -68,7 +69,8 @@ public sealed class GitChangesLineStatsRefreshTests
         Assert.Equal(1, scanner.Calls);
 
         release.SetResult();
-        await WaitUntilAsync(() => scanner.Completed == 1);
+        await EndOfCountsAsync(refresh, 4, 1);
+        Assert.Equal(2, scanner.Calls);
     }
 
     /// <summary>
@@ -154,6 +156,109 @@ public sealed class GitChangesLineStatsRefreshTests
         Assert.Equal([(10, null), (12, null), (12, 3)], scanner.Scans);
     }
 
+    /// <summary>
+    /// A person left Changes while a later context was counted, a file changed in one that the count had passed, and the person came back. The
+    /// request of the new visit was dropped because a count ran, and the repository stayed without numbers until its next change.
+    /// </summary>
+    [Fact]
+    public async Task Requests_for_the_workspace_during_its_count_give_one_more_count()
+    {
+        var scanner = new PerContextScanner { BlockedContextId = 12 };
+        var refresh = CreateRefresh(scanner, new FakeContextCatalog().With(8, 10).With(8, 12));
+        var lease = refresh.Subscribe(8);
+        refresh.RequestWorkspace(8);
+        await scanner.Blocked.Task;
+        lease.Dispose();
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(10)); // nobody is there
+        using var next = refresh.Subscribe(8);
+        var answers = new List<bool>();
+        refresh.CountingChanged += _ => answers.Add(refresh.IsCounting(8, 3, new WorkspaceFeatureContextId(12)));
+
+        refresh.RequestWorkspace(8);
+        refresh.RequestWorkspace(8);
+        refresh.RequestWorkspace(8);
+        Assert.True(refresh.IsCounting(8, 3, new WorkspaceFeatureContextId(10)));
+        scanner.Release.SetResult();
+
+        await EndOfCountsAsync(refresh, 3, 10, 12);
+        Assert.Equal([(10, null), (12, null), (10, null), (12, null)], scanner.Scans);
+        // No end is told between the two counts, and in the second one the context is counting until its turn is over.
+        Assert.DoesNotContain(true, answers.SkipWhile(a => a));
+        Assert.Equal(2, answers.Count(a => !a)); // the end of its turn, and that of the whole count
+    }
+
+    /// <summary>Nobody looks any more when the first count ends.</summary>
+    [Fact]
+    public async Task One_more_count_is_not_made_for_nobody()
+    {
+        var scanner = new PerContextScanner { BlockedContextId = 12 };
+        var refresh = CreateRefresh(scanner, new FakeContextCatalog().With(8, 10).With(8, 12));
+        var lease = refresh.Subscribe(8);
+        refresh.RequestWorkspace(8);
+        await scanner.Blocked.Task;
+        refresh.RequestWorkspace(8);
+        lease.Dispose();
+        scanner.Release.SetResult();
+
+        await EndOfCountsAsync(refresh, 3, 10, 12);
+        Assert.Equal([(10, null), (12, null)], scanner.Scans);
+    }
+
+    /// <summary>The service lives as long as the App: a page that fails must not end the counts of all others.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_listener_that_fails_stops_no_count_and_no_other_listener(bool isWorkspace)
+    {
+        var log = new Warnings();
+        var (refresh, scanner) = CreateRefresh(log: log);
+        using var lease = refresh.Subscribe(8);
+        var heard = 0;
+        refresh.CountingChanged += _ => throw new InvalidOperationException("no");
+        refresh.CountingChanged += _ => Interlocked.Increment(ref heard);
+
+        for (var count = 1; count <= 2; count++)
+        {
+            if (isWorkspace)
+                refresh.RequestWorkspace(8);
+            else
+                refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(1));
+            PassDebounce();
+            await EndOfCountsAsync(refresh, 3, 1);
+            Assert.Equal(count, scanner.Calls);
+        }
+
+        Assert.True(heard >= 4);
+        Assert.NotEmpty(log.Texts);
+    }
+
+    /// <summary>The count of the repository has ended, and its reason is stored. What the count does in other contexts is no news for it.</summary>
+    [Fact]
+    public async Task A_context_that_the_count_has_passed_is_not_counting()
+    {
+        var scanner = new PerContextScanner { BlockedContextId = 12 };
+        var refresh = CreateRefresh(scanner, new FakeContextCatalog().With(8, 10).With(8, 12));
+        using var lease = refresh.Subscribe(8);
+        var news = new List<GitChangesCountingChange>();
+        refresh.CountingChanged += news.Add;
+
+        refresh.RequestWorkspace(8);
+        await scanner.Blocked.Task;
+
+        Assert.False(refresh.IsCounting(8, 3, new WorkspaceFeatureContextId(10)));
+        Assert.True(refresh.IsCounting(8, 3, new WorkspaceFeatureContextId(12)));
+        Assert.Contains(new GitChangesCountingChange(8, null, 10), news);
+
+        // It changed again: the request is kept, so it is counting, and somebody hears of it.
+        news.Clear();
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(10));
+        Assert.True(refresh.IsCounting(8, 3, new WorkspaceFeatureContextId(10)));
+        Assert.False(refresh.IsCounting(8, 4, new WorkspaceFeatureContextId(10)));
+        Assert.Equal([new GitChangesCountingChange(8, 3, 10)], news);
+        scanner.Release.SetResult();
+        await EndOfCountsAsync(refresh, 3, 10, 12);
+    }
+
     [Fact]
     public async Task A_repository_is_counting_from_the_request_until_the_count_has_ended()
     {
@@ -205,7 +310,8 @@ public sealed class GitChangesLineStatsRefreshTests
 
         release.SetResult();
         await EndOfCountsAsync(refresh, 3, 1);
-        Assert.Equal([(new GitChangesCountingChange(8), true), (new GitChangesCountingChange(8), false)], news);
+        Assert.Equal((new GitChangesCountingChange(8), true), news[0]);
+        Assert.Equal((new GitChangesCountingChange(8), false), news[^1]);
     }
 
     /// <summary>Otherwise "counting lines" would stay for good. Nothing counts again by itself, and the log says it once.</summary>
@@ -254,16 +360,24 @@ public sealed class GitChangesLineStatsRefreshTests
         using var lease = refresh.Subscribe(8);
         refresh.RequestWorkspace(8);
         await scanner.Blocked.Task;
+        refresh.RequestRepository(8, 5, new WorkspaceFeatureContextId(10)); // this one is made again first, while the other still waits for it
         refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(10));
         var answers = new List<bool>();
-        refresh.CountingChanged += _ => answers.Add(refresh.IsCounting(8, 3, new WorkspaceFeatureContextId(10)));
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        refresh.CountingChanged += change =>
+        {
+            answers.Add(refresh.IsCounting(8, 3, new WorkspaceFeatureContextId(10)));
+            if (change == new GitChangesCountingChange(8))
+                ended.SetResult();
+        };
 
         scanner.Release.SetResult();
-        await EndOfCountsAsync(refresh, 4, 10);
+        await ended.Task.WaitAsync(TimeSpan.FromMinutes(2)); // that of the workspace
         PassDebounce();
         await EndOfCountsAsync(refresh, 3, 10);
 
-        Assert.Equal([true, true, false], answers);
+        Assert.DoesNotContain(true, answers.SkipWhile(a => a));
+        Assert.True(answers.Count(a => a) >= 4);
     }
 
     [Fact]
@@ -386,20 +500,6 @@ public sealed class GitChangesLineStatsRefreshTests
         return (refresh, scanner);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(60);
-        while (!condition())
-        {
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException("Timed out waiting for background +/- fill.");
-            }
-
-            await Task.Delay(10);
-        }
-    }
-
     private sealed class Warnings : ILogger<GitChangesLineStatsRefresh>
     {
         public List<string> Texts { get; } = [];
@@ -464,7 +564,6 @@ public sealed class GitChangesLineStatsRefreshTests
         private readonly SemaphoreSlim _called = new(0);
 
         public int Calls;
-        public int Completed;
         public int? LastWorkspaceId;
         public int? LastRepositoryId;
         public bool LastIncludeLineStats;
@@ -495,7 +594,6 @@ public sealed class GitChangesLineStatsRefreshTests
                 await onScan();
             }
 
-            Interlocked.Increment(ref Completed);
             return GitChangesScanOutcome.Scanned;
         }
     }

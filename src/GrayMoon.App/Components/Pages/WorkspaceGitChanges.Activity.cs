@@ -33,6 +33,7 @@ public sealed partial class WorkspaceGitChanges
         // When already active (no local Changes scan/job), fill +/- in the background and show them
         // when the snapshot lands. Do not gate on workspace-wide IsBusy (Push Updated elsewhere).
         _isCountOwed = true;
+        _isScanShown = IsScanRunning;
         RequestOwedCount();
     }
 
@@ -57,9 +58,25 @@ public sealed partial class WorkspaceGitChanges
 
     private int _countNewsBeforeLoad;
 
+    /// <summary>A scan is shown as a count until its end was heard.</summary>
+    private bool _isScanShown;
+
+    /// <summary>Called whenever a job changes. A scan stores its rows before it ends, and the page can still have those of before: they are counting until they were read again.</summary>
+    private void FollowScan()
+    {
+        var hasEnded = _isScanShown && !IsScanRunning;
+        _isScanShown = IsScanRunning;
+        if (!hasEnded || _disposed || _view is not { } view)
+            return;
+
+        Interlocked.Increment(ref _countNews);
+        _countingRepositoryIds.UnionWith(view.Repositories.Where(GitChangesSummaryStats.IsWithoutLines).Select(r => r.RepositoryId));
+        _ = FollowCountingAsync(new GitChangesCountingChange(WorkspaceId));
+    }
+
     /// <summary>For the header. A scan of this page counts the lines too.</summary>
     private GitChangesLineCountStatus LineCount => new(
-        IsScanRunning && _view is { } view ? view.Repositories.Select(r => r.RepositoryId).ToHashSet() : _countingRepositoryIds,
+        (_isScanShown || IsScanRunning) && _view is { } view ? view.Repositories.Select(r => r.RepositoryId).ToHashSet() : _countingRepositoryIds,
         IsPaused: IsShownContextPaused,
         IsWorkerAway: !WorkerBridge.IsWorkerConnected);
 
