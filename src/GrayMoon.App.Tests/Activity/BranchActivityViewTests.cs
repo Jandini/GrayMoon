@@ -680,6 +680,8 @@ public sealed class BranchActivityViewTests
         await using var _f = fixture;
         var html = await fixture.ReportAsync(report);
         Assert.All(texts, text => Assert.Contains(text, html, StringComparison.Ordinal));
+        // Live is a choice on an open map only.
+        Assert.Equal(report.Phase != BranchActivityPhase.Open, Regex.IsMatch(html, "<button[^>]*\\sdisabled(=\"[^\"]*\")?[^>]*>\\s*<i class=\"bi bi-broadcast\""));
         Assert.DoesNotContain("Worker", html, StringComparison.Ordinal);
     }
 

@@ -165,7 +165,7 @@
                 }
             </div>
         </div>
-        <BranchActivityTimeline @ref="_timeline" Status="_report.Playback" IsWaiting="IsWaiting" OnPlay="@(() => RunAsync("play"))" OnPause="@(() => RunAsync("pause"))" OnFirst="@(() => RunAsync("first"))" OnLast="@(() => RunAsync("last"))" OnPrevious="@(() => RunAsync("previous"))" OnNext="@(() => RunAsync("next"))"
+        <BranchActivityTimeline @ref="_timeline" Status="_report.Playback" IsWaiting="IsWaiting" IsUnavailable="!IsOpen && !IsWaiting" OnPlay="@(() => RunAsync("play"))" OnPause="@(() => RunAsync("pause"))" OnFirst="@(() => RunAsync("first"))" OnLast="@(() => RunAsync("last"))" OnPrevious="@(() => RunAsync("previous"))" OnNext="@(() => RunAsync("next"))"
                                 OnReplay="@(() => RunAsync("replay"))" OnGoLive="@(() => RunAsync("goLive"))" OnSpeedChanged="@(speed => RunAsync("setSpeed", speed))" />
     </div>
 </section>

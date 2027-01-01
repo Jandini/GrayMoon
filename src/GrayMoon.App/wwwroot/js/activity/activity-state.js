@@ -622,6 +622,9 @@
         return wanted;
     }
 
+    /** Something is uncommitted, and the list that says what is not here yet. */
+    function isListMissing(pending) { return Array.from(pending.values()).some(function (e) { return e.state === 'Known' && e.count > 0 && !e.isFailed && e.wanted > e.version; }); }
+
     function askPending(pending, repositoryId, version) { return withPending(pending, repositoryId, { asked: version }); }
 
     /** The list of this version did not come. The status can have gone on since then: that version is not what failed. */
@@ -685,7 +688,7 @@
     function pendingState(entry) { return !entry || !entry.state || entry.isFailed ? 'Unknown' : entry.state; }
 
     activity.state = {
-        noPending: noPending, pendingStatus: pendingStatus, wantedPending: wantedPending, askPending: askPending, pendingFailed: pendingFailed, takePending: takePending, pendingMissed: pendingMissed, changedFiles: changedFiles, goneFiles: goneFiles, pendingState: pendingState,
+        noPending: noPending, pendingStatus: pendingStatus, wantedPending: wantedPending, isListMissing: isListMissing, askPending: askPending, pendingFailed: pendingFailed, takePending: takePending, pendingMissed: pendingMissed, changedFiles: changedFiles, goneFiles: goneFiles, pendingState: pendingState,
         empty: empty, open: open, save: save, hasSound: hasSound, keepSound: keepSound, soundThemeOf: soundThemeOf, keepSoundTheme: keepSoundTheme, hasTheatre: hasTheatre, keepTheatre: keepTheatre, begin: begin, unseenSteps: unseenSteps, capture: capture, resetLayout: resetLayout,
         encode: encode, decode: decode, START: START, PREFIX: PREFIX, INDEX: INDEX, MOST: MOST, MOST_CHARACTERS: MOST_CHARACTERS, MOST_CONTEXTS: MOST_CONTEXTS
     };

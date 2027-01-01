@@ -19,7 +19,7 @@ public sealed class BranchActivityTimelineTests
     private static string Component(string extension) =>
         File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityTimeline.razor" + extension));
 
-    private static async Task<(string Html, List<string> Raised)> RenderAsync(BranchActivityTimelineStatus status, Func<ComponentTestRenderer, Task>? act = null, bool isWaiting = false)
+    private static async Task<(string Html, List<string> Raised)> RenderAsync(BranchActivityTimelineStatus status, Func<ComponentTestRenderer, Task>? act = null, bool isWaiting = false, bool isUnavailable = false)
     {
         await using var services = new ServiceCollection().AddLogging().AddSingleton<IJSRuntime>(new MapBrowser()).BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(services);
@@ -27,6 +27,8 @@ public sealed class BranchActivityTimelineTests
         var parameters = Commands.ToDictionary(name => name, name => (object?)EventCallback.Factory.Create(raised, () => raised.Add(name)));
         parameters["Status"] = status;
         parameters["IsWaiting"] = isWaiting;
+        if (isUnavailable)
+            parameters["IsUnavailable"] = true;
         parameters["OnSpeedChanged"] = EventCallback.Factory.Create<double>(raised, speed => raised.Add(FormattableString.Invariant($"speed {speed}")));
         await renderer.RenderAsync<BranchActivityTimeline>(parameters);
         var html = await renderer.HtmlAsync();
@@ -54,6 +56,21 @@ public sealed class BranchActivityTimelineTests
         Assert.Matches("aria-label=\"Replay\"[\\s\\S]*<button[^>]*aria-label=\"Speed 1x\"[\\s\\S]*bi-broadcast", html);
         Assert.DoesNotContain("<select", html);
         Assert.DoesNotContain("Sound", html); // on the map, and the theme in Settings
+    }
+
+    /// <summary>A branch without commits has the choice for Live. A map that failed has nothing that a press could reach.</summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task Without_an_open_map_the_live_button_cannot_be_pressed(bool isUnavailable, int presses)
+    {
+        var (html, raised) = await RenderAsync(new() { IsNow = true }, async renderer =>
+        {
+            if (!isUnavailable)
+                await PressLiveAsync(renderer);
+        }, isUnavailable: isUnavailable);
+        Assert.Equal(isUnavailable, Regex.IsMatch(html, "<button[^>]*\\sdisabled(=\"[^\"]*\")?[^>]*>\\s*<i class=\"bi bi-broadcast\""));
+        Assert.Equal(presses, raised.Count);
     }
 
     /// <summary>One family: a triangle to where it goes, with a bar at the ends, filled for "Play", and two filled bars as high as it for "Pause". Two triangles look like fast forward.</summary>

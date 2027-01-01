@@ -130,8 +130,9 @@
         p.reportedNow = null;
         const given = Number.isFinite(wanted.position), at = given ? Math.max(0, Math.min(end, Math.floor(wanted.position))) : end;
         if (end === 0) { place(p, 0); p.state = 'Idle'; }
-        else if (!p.live) arrive(p);
+        else if (!p.live) arriveStill(p);
         else if (wanted.firstVisit || wanted.playing) { if (p.reducedMotion) go(p, end, 'Live', true); else go(p, wanted.firstVisit ? 0 : at, 'Playing', !!(wanted.firstVisit || wanted.isNow)); }
+        else if (wanted.live && at === end) { arriveStill(p); p.state = 'Live'; } // nothing is new, and the camera stays too
         else if (wanted.live || !given) go(p, catchUpFrom(p, at), 'Live', true);
         else { place(p, at); p.state = 'Paused'; p.isNow = false; p.unseen.delete(at - 1); } // also at the end, where new commits can be before it
     }
@@ -245,7 +246,7 @@
         if (!drag) return false;
         if (p.position === drag.position && drag.isNow === isAtNow(p)) return cancelSeek(p);
         p.drag = null;
-        if (drag.isNow) toNow(p, true); else seek(p, drag.position);
+        if (drag.isNow) toNow(p); else seek(p, drag.position);
         return true;
     }
 
@@ -267,17 +268,17 @@
     function replay(p) { endSeek(p); if (total(p) > 0) go(p, 0, 'Playing', false); }
 
     /**
-     * To Now, with the choice for Live as it is. With Live on, new commits that nobody saw yet are animated on the way when they are the last ones; not with `isDirect`, and
-     * while that runs it jumps to the end. With Live off nothing is played.
+     * To Now at once, with the choice for Live as it is. Only with `plays` and Live on, new commits that nobody saw yet are animated on the way when they are the last ones, and
+     * while that runs it jumps to the end.
      */
-    function toNow(p, isDirect) {
+    function toNow(p, plays) {
         endSeek(p);
         const end = total(p);
         if (end === 0) return;
         if (!p.live) { if (isAtNow(p)) p.state = 'Paused'; else arrive(p); return; }
         let from = end;
         while (from > 0 && p.unseen.has(from - 1)) from--;
-        const to = isDirect || p.state === 'Live' ? end : catchUpFrom(p, Math.max(from, p.position));
+        const to = !plays || p.state === 'Live' ? end : catchUpFrom(p, Math.max(from, p.position));
         // From the same place it goes on, and an end that was reached is not reached again.
         if (to !== p.position) go(p, to, 'Live', true);
         p.state = 'Live';
@@ -287,10 +288,13 @@
     }
 
     /** To Now with Live on. */
-    function goLive(p) { endSeek(p); p.live = true; toNow(p); }
+    function goLive(p) { endSeek(p); p.live = true; toNow(p, true); }
 
-    /** The choice for Live alone, for a place that is gone to next. */
-    function setLive(p, on) { p.live = !!on; }
+    /** The choice for Live, without going anywhere. At Now and on the way there in Live it is what the button does; at a commit and in a story it says what Now will be. */
+    function setLive(p, on) {
+        if (p.live === !!on) return;
+        if (p.isNow && p.state !== 'Playing') { if (on) goLive(p); else pause(p); } else p.live = !!on;
+    }
 
     /** One of SPEEDS. Another value changes nothing and returns false. */
     function setSpeed(p, speed) {
@@ -382,7 +386,7 @@
     /**
      * Moves the clock to `now` (milliseconds). Returns:
      *   position, changed   seek the model to `position` when `changed`; also true after a command moved it
-     *   isNow               the map shows Now, and not the commit at the position
+     *   isNow               the place is Now, and not the commit at the position; while the scrubber is held, the one where it is held
      *   unseen, show        how many commits are new to the person. When `show`, the position, isNow or this count is another one: the browser writes them itself
      *   steps               steps that were applied one after the other since the last call. After a jump there are none.
      *   pulses              the steps to animate; none with reduced motion
@@ -399,7 +403,7 @@
         }
         result.position = p.drag ? p.drag.position : p.position;
         result.changed = result.position !== from;
-        result.isNow = arrived(p);
+        result.isNow = p.drag ? p.drag.isNow : isAtNow(p);
         result.unseen = p.unseen.size;
         result.show = result.changed || result.isNow !== p.reportedNow || result.unseen !== p.reportedUnseen;
         result.pulses = p.reducedMotion ? [] : p.flash.concat(result.steps);

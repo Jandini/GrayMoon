@@ -146,7 +146,7 @@ public sealed class ActivityFileWalkScriptTests
     public void It_stops_what_plays_and_leaves_live_alone()
     {
         var host = Host("host.goLive(); host.goLive();");
-        Assert.Equal("Paused c4 w.ts", Press(host, 1));
+        Assert.Equal("Paused c4 x.ts last", Press(host, -1));
         Assert.True(host.Is("last().playback.live")); // the choice stays, and the walk is at a commit
 
         host = Host("host.goTo(1, 'c1'); host.setSpeed(1); host.play(); host.stepFile(1);");
@@ -205,6 +205,32 @@ public sealed class ActivityFileWalkScriptTests
         Assert.Equal("Paused c1 a/b/c.cs first", Press(Host(open + "host.goTo(1, 'c1'); host.select(1, 'n/b.cs');"), 1));
     }
 
+    /// <summary>The last file of the newest commit is uncommitted too. The walk comes from the commit, so the list begins at its first file and not at that one.</summary>
+    [Fact]
+    public void From_the_newest_commit_the_list_begins_at_its_first_file()
+    {
+        var host = Host("host.goLive(); host.goLive(); host.setPending([list(1, 3, ['M a/z.cs @ 11']), list(2, 3, ['M x.ts @ 20'])]); host.previous(); host.select(2, 'x.ts');");
+        Assert.Equal("now c4 a/z.cs", Press(host, 1));
+        Assert.Equal("now c4 x.ts last", Press(host, 1));
+        Assert.Equal("now c4 a/z.cs", Press(host, -1));
+        Assert.Equal("Paused c4 x.ts", Press(host, -1));
+    }
+
+    /// <summary>Now is after the newest commit, also when there is no list: nothing comes next, and the last file of that commit is the one before.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("host.select(2, 'w.ts');")]
+    [InlineData("host.select(1, 'a.cs');")]
+    public void At_now_without_uncommitted_files_only_the_way_back_is_there(string select)
+    {
+        var host = Host("host.goLive(); host.goLive();" + select);
+        Assert.Equal("false true", host.Text("last().canNextFile + ' ' + last().canPreviousFile"));
+        var before = host.Text("where()");
+        Assert.Equal(before, Press(host, 1));
+        Assert.Equal("Paused c4 x.ts last", Press(host, -1));
+        Assert.Equal("Paused c4 w.ts", Press(host, -1));
+    }
+
     [Fact]
     public void An_agent_that_saves_does_not_change_the_order_of_the_walk()
     {
@@ -233,9 +259,17 @@ public sealed class ActivityFileWalkScriptTests
         host = Host(three);
         Press(host, 1);
         host.Run("host.pause(); host.setPending([list(1, 4, [])]);").Go(1000);
-        Assert.EndsWith(" last", Press(host, 1));
+        Assert.Equal("now c4 a/z.cs last", Press(host, 1));
         Assert.Equal("Paused c4 x.ts last", Press(host, -1));
         Assert.False(host.Is("last().playback.live"));
+
+        // The same with Live on. When the walk ends, a new commit has the camera and the outline again.
+        host = Host("gmList('files', 30); " + three);
+        Press(host, 1);
+        host.Run("host.setPending([list(1, 4, [])]);").Go(1000);
+        Assert.Equal("now c4 a/z.cs last", Press(host, 1));
+        host.Run("host.goLive();").Go(3000).Run(NewCommit).Go(9000);
+        Assert.Equal("away.ts", host.Text("gmGoal()"));
     }
 
     private const string NewCommit = $$"""
@@ -245,8 +279,8 @@ public sealed class ActivityFileWalkScriptTests
         """;
 
     [Theory]
-    [InlineData("gmList('files', 30); host.goLive(); host.goLive();", "host.visit(1, 'a.cs');", "a.cs")] // a row of the outline
-    [InlineData("gmList('files', 30); host.goLive(); host.goLive(); host.setFollowing(false);", "var at = gmScreen(2, 'w.ts'); press(at); release(at);", "w.ts")] // on the map; following would go to x.ts
+    [InlineData("gmList('files', 30); host.goLive(); host.goLive(); host.previous();", "host.visit(1, 'a.cs');", "a.cs")] // a row of the outline
+    [InlineData("gmList('files', 30); host.goLive(); host.goLive(); host.previous(); host.setFollowing(false);", "var at = gmScreen(2, 'w.ts'); press(at); release(at);", "w.ts")] // on the map; following would go to x.ts
     public void What_the_person_selects_after_the_walk_stays_in_the_outline(string where, string select, string goal)
     {
         var host = Host(where + " host.toggleOutline(1, '');").Run("host.stepFile(1);").Go(3000);
@@ -261,7 +295,7 @@ public sealed class ActivityFileWalkScriptTests
     [Fact]
     public void A_new_commit_during_the_walk_leaves_out_no_file()
     {
-        var host = Host("host.goLive(); host.goLive();");
+        var host = Host("host.goLive(); host.goLive(); host.previous();");
         Assert.Equal("Paused c4 w.ts", Press(host, 1));
         host.Run(NewCommit).Go(6000);
         Assert.Equal("c4 w.ts", host.Text("last().moment.sha + ' ' + last().selection.path"));
@@ -270,7 +304,7 @@ public sealed class ActivityFileWalkScriptTests
         Assert.Equal("Paused c5 far/away.ts last", Press(host, 1));
 
         // The commit of the walk is gone: from what is shown, which is the commit before it.
-        host = Host("host.goLive(); host.goLive();");
+        host = Host("host.goLive(); host.goLive(); host.previous();");
         Press(host, 1);
         host.Run(NewCommit.Replace("'g2', ", "'g2', JSON.parse(JSON.stringify(", StringComparison.Ordinal).Replace("return r; }), 1000)", "return r; })).replaceAll('c4', 'c9')), 1000)", StringComparison.Ordinal)).Go(9000);
         Assert.Equal("Paused c3 n/b.cs", Press(host, 1));
@@ -309,13 +343,13 @@ public sealed class ActivityFileWalkScriptTests
     [Fact]
     public void Previous_and_a_reset_during_the_walk()
     {
-        var host = Host("host.goLive(); host.goLive();");
+        var host = Host("host.goLive(); host.goLive(); host.previous();");
         Press(host, 1);
         host.Run(NewCommit).Go(9000);
         Assert.Equal("Paused c3 a.cs", Press(host, -1));
 
         // The commit of the walk is not there any more, and nothing took its place.
-        host = Host("host.goLive(); host.goLive();");
+        host = Host("host.goLive(); host.goLive(); host.previous();");
         Press(host, 1);
         host.Run($"server.data = gmData('g2', {Commits}.map(function (r) {{ if (r.id === 2) r.commits = []; return r; }}), 1000); host.load();").Go(9000);
         Assert.Contains("c3 n/b.cs", Press(host, 1));
@@ -328,7 +362,7 @@ public sealed class ActivityFileWalkScriptTests
     [InlineData("var p = gmScreen(2, 'w.ts'); press(p); release(p); press(p); release(p);")]
     public void The_review_during_the_walk_is_that_of_its_commit(string open)
     {
-        var host = Host("host.goLive(); host.goLive();");
+        var host = Host("host.goLive(); host.goLive(); host.previous();");
         Press(host, 1);
         host.Run(NewCommit).Go(9000).Run(open).Go(1000);
         Assert.Equal("1 c4 w.ts false", host.Text("[named('OnReview').length, named('OnReview')[0].sha, named('OnReview')[0].path, named('OnReview')[0].isUncommitted].join(' ')"));
@@ -340,7 +374,7 @@ public sealed class ActivityFileWalkScriptTests
     [InlineData("var p = gmScreen(2, 'w.ts'); press(p); release(p); press(p); release(p);")]
     public void The_review_during_the_walk_compares_as_at_its_commit(string open)
     {
-        var host = Host("host.goLive(); host.goLive();");
+        var host = Host("host.goLive(); host.goLive(); host.previous();");
         Press(host, 1);
         host.Run(NewCommit.Replace("A far/away.ts", "D w.ts")).Go(9000);
         Assert.Equal("c4 5", host.Text("last().moment.sha + ' ' + last().stepCount"));

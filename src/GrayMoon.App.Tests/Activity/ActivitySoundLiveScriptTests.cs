@@ -552,6 +552,21 @@ public sealed class ActivitySoundLiveScriptTests
         Assert.Equal("Paused suspended", host.Text("last().playback.state + ' ' + engine()"));
     }
 
+    /// <summary>With Live off both are there at once and nobody hears them; with Live on they are heard.</summary>
+    [Theory]
+    [InlineData("host.pause();", false)]
+    [InlineData("", true)]
+    public void At_now_with_live_off_a_save_and_a_commit_are_silent(string live, bool isHeard)
+    {
+        var host = Map().Run("server.data = gmFirst('g1', 2);").Open().Run("host.setSpeed(2); host.goLive(); save(1, []); save(2, []); save(3, []);").Go(60000).Run("host.setSound(true);").Go(1000).Run("gmRun(2);").Run(live)
+            .Go(1000).Run("var told = []; gmRun(4); save(1, ['M src/api.cs']);").Go(3000);
+        Assert.Equal(isHeard, host.Text("heardSaves()") != "");
+        host.Run("fedSaves = []; gmRun(70);").Go(65000).Run("gmRun(140); var was = bells(), liveAt = sound.score ? sound.score.memory.liveAt : 0; server.data = gmFirst('g2', 3); host.load();").Go(1500);
+        Assert.Equal(3, host.Number("last().stepCount"));
+        Assert.Equal(isHeard, host.Is("bells() > was && sound.score.memory.liveAt > liveAt"));
+        Assert.Equal(isHeard, host.Is("engine() === 'running'"));
+    }
+
     [Fact]
     public void At_rest_there_is_no_frame_no_timer_and_no_engine()
     {

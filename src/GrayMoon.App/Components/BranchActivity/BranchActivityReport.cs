@@ -88,7 +88,7 @@ public sealed record BranchActivityReport
     /// <summary>Why there are no stars although it is on, or that the browser does not keep the choice. Empty when there is nothing to say.</summary>
     public string TheatreProblem { get; init; } = "";
 
-    /// <summary>The commit that was applied last; null before the first one.</summary>
+    /// <summary>The commit that was applied last; null before the first one. At Now it is the newest one, which is not what is shown there.</summary>
     public BranchActivityCommit? Moment { get; init; }
 
     public BranchActivitySelection? Selection { get; init; }

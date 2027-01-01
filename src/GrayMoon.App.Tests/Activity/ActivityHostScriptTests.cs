@@ -29,7 +29,7 @@ public sealed class ActivityHostScriptTests
 
         Assert.Equal("Live true lib11", host.Text("last().playback.state + ' ' + last().playback.atEnd + ' ' + last().moment.sha"));
         Assert.Equal("36 0 true", host.Text("shown[shown.length - 1].join(' ')"));
-        Assert.Equal("Git author: Bob", host.Text("parts.author.textContent"));
+        Assert.Equal("", host.Text("parts.author.textContent")); // the map is at Now, which is no commit
         var draws = host.Number("drawing.draws");
         Assert.True(draws > 100);
         host.Go(5000);
@@ -1296,7 +1296,9 @@ public sealed class ActivityHostScriptTests
         var host = Trail().Go(1000).Run("root.fire('pointermove', { target: world.outline, clientX: 5, clientY: 5 }); root.fire('pointerdown', { target: gmElement('button'), clientX: 50, clientY: 500 });");
         host.Run(go).Go(100);
         Assert.Equal(file, host.Text("gmGoal()"));
-        Assert.Contains(file + "*", host.Text("gmRows()"));
+        // The files of the newest commit are in view at Now too, and there it is not the shown one.
+        Assert.Contains(file, host.Text("gmRows()"));
+        Assert.Equal(!host.Is("last().opensChanges"), host.Text("gmRows()").Contains(file + "*", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -2498,6 +2500,74 @@ public sealed class ActivityHostScriptTests
             host.Run("host.search('web3');").Go().Run(during).Go(3000).Run("host.search('');").Go(6000);
             Assert.Equal(expected, host.Text(Stop));
         }
+    }
+
+    /// <summary>The commit of the stop was rewritten meanwhile, so the end of the search is Now, as after a reload. Live is as it was before, and the map does what it says.</summary>
+    [Theory]
+    [InlineData("", "host.last(); key(' ');", "Live lib5 Changes on")]
+    [InlineData("host.pause();", "host.goLive();", "Paused lib5 Changes off")]
+    [InlineData("", "host.stepResult(1); key(' '); key(' ');", "Live lib5 Changes on")]
+    public void The_end_of_a_search_whose_stop_is_gone_is_now(string before, string during, string expected)
+    {
+        var host = Rested().Run(before + " host.goTo(1, 'api2');").Go(3000).Run("host.search('web3');").Go().Run(during).Go(3000)
+            .Run("server.data = JSON.parse(JSON.stringify(gmThree('g2', 6)).replaceAll('api2', 'other')); host.load();").Go(3000).Run("host.search('');").Go(6000);
+        Assert.Equal(expected, host.Text(Stop));
+        Assert.True(host.Is("last().isNow"));
+    }
+
+    /// <summary>End and the end of a search go to Now at once, also with commits that nobody saw. L plays them.</summary>
+    [Theory]
+    [InlineData("host.previous();", "host.last();", true)]
+    [InlineData("host.previous();", "key('End');", true)]
+    [InlineData("host.search('web3'); host.goTo(1, 'api2');", "host.search('');", true)]
+    [InlineData("host.previous();", "host.goLive();", false)]
+    public void What_goes_to_now_plays_nothing(string before, string act, bool isThere)
+    {
+        var host = Rested().Run(before).Go(3000).Run("server.data = gmThree('g2', 9); host.load();").Go(3000).Run(act).Go(50);
+        Assert.Equal($"Live 27 {(isThere ? "true" : "false")}", host.Text("[last().playback.state, last().stepCount, last().playback.atEnd].join(' ')"));
+    }
+
+    /// <summary>The author, the area and the dependencies of the newest commit, and its row in the list of commits.</summary>
+    private const string Marks = """
+        (function () {
+            var n = drawing.list.nodes, active = 0, c = drawing.list.curves, strong = 0;
+            for (var i = 0; i < n.count; i++) if (/-active$/.test(S.NODE_STYLES[n.style[i]])) active++;
+            for (i = 0; i < c.count; i++) if (S.EDGE_STYLES[c.style[i]] === 'dependency-shown') strong++;
+            return [parts.author.textContent, active > 0, strong > 0, host.commits(0, 100).rows.filter(function (r) { return r.isCurrent; }).map(function (r) { return r.sha; }).join()].join('|');
+        })()
+        """;
+
+    /// <summary>Now is no commit: nothing on the map or in the lists says that the newest one is shown. At the commit, in a replay and on the way to Now it is.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("host.pause();")]
+    public void At_now_nothing_has_a_mark_of_the_newest_commit(string live)
+    {
+        var host = Rested().Run(live).Go(1000);
+        Assert.Equal("|false|false|", host.Text(Marks));
+        var version = host.Text("last().outlineVersion");
+        host.Run("host.previous();").Go(3000);
+        Assert.Matches("^Git author: \\w+\\|true\\|(true|false)\\|lib5$", host.Text(Marks));
+        Assert.NotEqual(version, host.Text("last().outlineVersion")); // the page reads the rows again
+        host.Run("host.next();").Go(3000);
+        Assert.Equal("|false|false|", host.Text(Marks));
+
+        host.Run("timelineCalls.begin(); timelineCalls.preview(18);").Go(300);
+        Assert.StartsWith("Git author: ", host.Text(Marks), StringComparison.Ordinal);
+        host.Run("timelineCalls.preview(19);").Go(300);
+        Assert.StartsWith("|false", host.Text(Marks), StringComparison.Ordinal);
+        host.Run("timelineCalls.cancel();").Go(300).Run("host.replay();").Go(2000);
+        Assert.Matches("^Git author: \\w+\\|true", host.Text(Marks));
+    }
+
+    [Fact]
+    public void On_the_way_to_now_the_commit_that_is_played_has_its_marks()
+    {
+        var host = Rested().Run("server.data = gmThree('g2', 9); host.load();").Go(1200);
+        Assert.Equal("Live false", host.Text("last().playback.state + ' ' + last().playback.atEnd"));
+        Assert.Matches("^Git author: \\w+\\|true", host.Text(Marks));
+        host.Go(12_000);
+        Assert.Equal("|false|false|", host.Text(Marks));
     }
 
     /// <summary>The position is the same, and the outline shows the commit all the same.</summary>

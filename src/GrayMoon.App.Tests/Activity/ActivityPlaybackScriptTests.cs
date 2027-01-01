@@ -1065,6 +1065,43 @@ public sealed class ActivityPlaybackScriptTests
         Assert.Equal("Now Fix", scripts.Text("[P.describe(model, 20, true).isNow ? 'Now' : '', P.describe(model, 20, true).sha, P.describe(model, 20, false).sha ? 'Fix' : ''].join(' ').replace('  ', ' ')"));
     }
 
+    /// <summary>The person reads where the scrubber is held. What is not committed is on the map only when the map is there.</summary>
+    [Theory]
+    [InlineData("P.stopAt(p, 5);", "false 5|true 20 false|false 7")]
+    [InlineData("P.stopAt(p, 20);", "false 20|true 20 false|false 7")]
+    [InlineData("P.replay(p);", "false 0|true 20 false|false 7")]
+    [InlineData("", "true 20|true 20 true|false 7")]
+    public void The_text_follows_the_scrubber_that_is_held(string from, string expected)
+    {
+        var scripts = Stops().Run($"{from} function text() {{ var r = P.advance(p, 2); return r.isNow + ' ' + r.position; }}");
+        Assert.Equal(expected, scripts.Text("[text(), (P.beginSeek(p), P.preview(p, 21), text() + ' ' + P.arrived(p)), (P.preview(p, 7), text())].join('|')"));
+    }
+
+    /// <summary>At Now the state and the choice say the same. At a commit and in a story it is a choice only.</summary>
+    [Theory]
+    [InlineData("", "false", "Paused 20 now off")]
+    [InlineData("P.pause(p);", "true", "Live 20 now on")]
+    [InlineData("P.pause(p);", "false", "Paused 20 now off")]
+    [InlineData("P.adopt(p, more(25)); P.advance(p, 2);", "false", "Paused 25 now off")] // on the way there, as the button does it
+    [InlineData("P.stopAt(p, 20);", "false", "Paused 20 stop off")]
+    [InlineData("P.replay(p);", "false", "Playing 0 stop off")]
+    public void The_choice_for_live_and_the_state_at_now_are_never_apart(string before, string on, string expected)
+    {
+        var scripts = Stops().Run($"P.advance(p, 1); {before} P.setLive(p, {on});");
+        Assert.Equal(expected, scripts.Text("at()"));
+    }
+
+    /// <summary>"Now" is a place to go to. Only the command that switches Live on plays what nobody saw.</summary>
+    [Theory]
+    [InlineData("P.toNow(p)", "Live 25 now on 0")]
+    [InlineData("P.goLive(p)", "Live 20 to now on 0")]
+    public void Only_go_live_plays_the_counted_commits(string act, string expected)
+    {
+        var scripts = Stops().Run($"P.advance(p, 1); P.stopAt(p, 20); P.adopt(p, more(25)); var counted = P.advance(p, 2).unseen; {act};");
+        Assert.Equal(5, scripts.Number("counted"));
+        Assert.Equal(expected, scripts.Text("at() + ' ' + P.unseenSteps(p).length"));
+    }
+
     /// <summary>The camera goes to the newest commit from Now, and to Now with Live off once. Nothing else of Live off moves it.</summary>
     [Fact]
     public void A_step_from_now_to_the_newest_commit_is_a_place_for_the_camera()

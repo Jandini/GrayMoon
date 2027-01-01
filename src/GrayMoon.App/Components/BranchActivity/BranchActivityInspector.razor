@@ -1,7 +1,7 @@
 @* What the map shows at this moment, and what is selected on it, in words. *@
 <div>
     <section class="branch-activity-panel__section" aria-label="This moment">
-        @if (Report.Moment is { } commit)
+        @if (Report.Moment is { } commit && !Report.OpensChanges)
         {
             <h3 class="branch-activity-panel__title"><bdi>@commit.Subject</bdi></h3>
             <dl class="branch-activity-panel__facts">
@@ -57,6 +57,11 @@
                     }
                 </div>
             }
+        }
+        else if (Report.StepCount > 0 && Report.OpensChanges)
+        {
+            <h3 class="branch-activity-panel__title">Now</h3>
+            <p class="branch-activity-panel__quiet">This is the state after the newest commit, with what is not committed yet.</p>
         }
         else
         {

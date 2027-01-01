@@ -179,9 +179,9 @@
 
     /** How much of its own color a mark keeps at the levels 0 to 3; the rest is that of the background. */
     const STRENGTHS = [1, 0.7, 0.55, 0.25];
-    /** The same in the clean look: for the circles of the repositories, and for everything else. These two values can be changed here alone. */
+    /** The same in the clean look: for the circles of the repositories, and for everything else. These two values can be changed here alone, each to one from 0.25 to 1. */
     const CLEAN = { repository: 0.7, rest: 0.4 };
-    /** The level at which a mark has this strength. */
+    /** The level at which a mark has this strength, which is from the last one of STRENGTHS to the first. */
     function levelOf(strength) {
         const i = STRENGTHS.findIndex(function (s) { return s <= strength; });
         return Math.fround(i < 0 ? STRENGTHS.length - 1 : i === 0 ? 0 : i - (strength - STRENGTHS[i]) / (STRENGTHS[i - 1] - STRENGTHS[i]));
@@ -193,11 +193,14 @@
      * to: for every node 0 when it stands out, 1 for another one of a repository that has something lit, 2 for one of another repository. In the dark (Live, and
      * something is worked on, or `isAlone` with a commit) 1 is the way to what stands out, 2 a repository without any of it and 3 everything else. The clean look is such a dark with
      * less of it: in place of 2 and 3 it has the levels of CLEAN. arrows: the same for the dependencies of each
-     * repository, of which the brighter end counts. sums: the same for the one mark of a small repository, which is as dark as its files. shining: in the dark, the nodes that stand out themselves: a mark that stands for one of them does so too.
+     * repository, of which the brighter end counts. sums: the same for the one mark of a small repository, which is as dark as its files when nothing in it stands out. names: the same for the names, of which
+     * none is weaker than at the level 2 in the clean look: there that of a repository can still be read. smallNames: for the small names of the repositories. In the dark these do not step
+     * back: they are as quiet as a large one that does, and weaker nobody could read them. shining: in the dark, the nodes that stand out themselves: a mark that stands for one of them does so
+     * too. working: those of them that look like work, in the clean look only what is fresh and a commit that is played, and not what a person looks for.
      */
     function levelsOf(scene) {
         const model = scene.model, state = scene.state, first = state.lit[0], last = Math.min(state.lit[1], model.stepCount), levels = new Float32Array(model.nodeCount), arrows = new Float32Array(model.repoCount), sums = new Float32Array(model.repoCount);
-        const isLit = first < last, isAlone = state.live === null && state.isAlone && isLit, isDark = isAlone || state.isClean || state.live !== null && (isLit || state.live.size > 0), circle = state.isClean ? levelOf(CLEAN.repository) : 2, rest = state.isClean ? levelOf(CLEAN.rest) : 3, shining = new Set(), way = isDark ? 1 : 0, found = { to: levels, arrows: arrows, sums: sums, shining: shining, isDark: isDark };
+        const isLit = first < last, isAlone = state.live === null && state.isAlone && isLit, isDark = isAlone || state.isClean || state.live !== null && (isLit || state.live.size > 0), circle = state.isClean ? levelOf(CLEAN.repository) : 2, rest = state.isClean ? levelOf(CLEAN.rest) : 3, shining = new Set(), working = state.isClean ? new Set() : shining, touched = new Uint8Array(model.repoCount), way = isDark ? 1 : 0, found = { to: levels, arrows: arrows, sums: sums, names: levels, smallNames: levels.subarray(0, model.repoCount), shining: shining, working: working, isDark: isDark };
         if (!isLit && !isDark) return found;
         if (isDark) { levels.fill(rest); levels.fill(circle, 0, model.repoCount); arrows.fill(rest); } else {
             const repositories = new Uint8Array(model.repoCount).fill(2);
@@ -207,24 +210,31 @@
         /** The node and the way to it. */
         function light(node) {
             if (isDark) shining.add(node);
+            touched[model.repoOf[node]] = 1;
             levels[node] = 0;
             for (let id = model.parent[node]; id >= 0 && levels[id] > way; id = model.parent[id]) levels[id] = way;
         }
-        function done() { for (let r = 0; r < sums.length; r++) sums[r] = isDark && levels[r] === circle ? rest : levels[r]; return found; }
+        function work(node) { working.add(node); light(node); }
+        function done() {
+            for (let r = 0; r < sums.length; r++) sums[r] = isDark && touched[r] === 0 ? rest : levels[r];
+            if (state.isClean) found.names = levels.map(function (level) { return Math.min(level, 2); });
+            if (isDark) found.smallNames = new Float32Array(model.repoCount);
+            return found;
+        }
         function lightFilesOf(s) {
             for (let e = model.stepFirstEvent[s]; e < model.stepFirstEvent[s + 1]; e++) {
-                light(model.eventNode[e]);
-                if (model.eventKind[e] === activity.model.KIND.renamed) light(model.eventFrom[e]);
+                work(model.eventNode[e]);
+                if (model.eventKind[e] === activity.model.KIND.renamed) work(model.eventFrom[e]);
             }
         }
         for (let s = first; s < last; s++) {
             // Alone a commit has its files, and its repository is only the way to them.
-            if (isAlone) levels[model.stepRepo[s]] = way; else { light(model.stepRepo[s]); arrows[model.stepRepo[s]] = 0; }
+            if (isAlone) { levels[model.stepRepo[s]] = way; touched[model.stepRepo[s]] = 1; } else { work(model.stepRepo[s]); arrows[model.stepRepo[s]] = 0; }
             lightFilesOf(s);
         }
         state.matches.forEach(light);
-        if (isDark) { if (state.live) state.live.forEach(light); state.freshSteps.forEach(lightFilesOf); }
-        if (state.hovered >= 0) levels[state.hovered] = 0; // the way to it is not under the pointer
+        if (isDark) { if (state.live) state.live.forEach(work); state.freshSteps.forEach(lightFilesOf); }
+        if (state.hovered >= 0) { levels[state.hovered] = 0; if (state.hovered < model.repoCount) touched[state.hovered] = 1; } // the way to it is not under the pointer
         if (state.selected < 0) return done();
         // What is selected, with everything in it, and the circles that its dependencies lead to.
         const inside = new Uint8Array(levels.length), own = model.repoOf[state.selected];
@@ -233,7 +243,7 @@
         inside[state.selected] = 1;
         for (let id = Math.max(model.repoCount, state.selected + 1); id < levels.length; id++) if (inside[model.parent[id]]) { inside[id] = 1; levels[id] = 0; }
         model.manifest.repositories.forEach(function (repository, from) {
-            repository.dependsOn.forEach(function (id) { const to = model.repoOfId.get(id); if (to !== undefined && (from === own || to === own)) levels[from] = levels[to] = 0; });
+            repository.dependsOn.forEach(function (id) { const to = model.repoOfId.get(id); if (to !== undefined && (from === own || to === own)) { levels[from] = levels[to] = 0; touched[from] = touched[to] = 1; } });
         });
         return done();
     }
@@ -245,24 +255,26 @@
     }
 
     /**
-     * The levels after a change of the state. One that comes while another is on its way goes on from what is on the screen. from, fromArrows, fromSums: the levels before it.
+     * The levels after a change of the state. One that comes while another is on its way goes on from what is on the screen. from, fromArrows, fromSums, fromNames, fromSmallNames: the levels before it.
      * before: what shone then. ended: where the files were that are not fresh any more. Their rings and names go with the same fade.
      */
     function relevel(scene, now) {
         const old = scene.levels, count = scene.model.nodeCount, state = scene.state;
         if (old && !old.isOld && old.to.length === count) return;
         const next = Object.assign(levelsOf(scene), { live: state.live, fresh: state.fresh, freshSteps: state.freshSteps, isAlone: state.isAlone, isClean: state.isClean, isOld: false });
-        if (!old) { scene.levels = Object.assign(next, { from: new Float32Array(next.to), fromArrows: new Float32Array(next.arrows), fromSums: new Float32Array(next.sums), before: new Set(), ended: new Map(), start: -Infinity, duration: FADE_MS }); return; }
+        if (!old) { scene.levels = Object.assign(next, { from: new Float32Array(next.to), fromArrows: new Float32Array(next.arrows), fromSums: new Float32Array(next.sums), fromNames: new Float32Array(next.names), fromSmallNames: next.smallNames, before: new Set(), ended: new Map(), start: -Infinity, duration: FADE_MS }); return; }
         const ended = old.fresh === next.fresh ? [] : Array.from(old.fresh).filter(function (node) { return !next.fresh.has(node); });
         const isSwitched = old.live !== next.live || old.isClean !== next.isClean || old.freshSteps !== next.freshSteps, isOther = ended.length > 0 || isOtherLevel(old.to, next.to) || isOtherLevel(old.arrows, next.arrows) || isOtherLevel(old.sums, next.sums);
-        if (!isOther && old.to.length === count) { Object.assign(old, { live: next.live, fresh: next.fresh, freshSteps: next.freshSteps, isAlone: next.isAlone, isClean: next.isClean, shining: next.shining, isDark: next.isDark, isOld: false }); return; }
+        if (!isOther && old.to.length === count) { Object.assign(old, { live: next.live, fresh: next.fresh, freshSteps: next.freshSteps, isAlone: next.isAlone, isClean: next.isClean, names: next.names === next.to ? old.to : next.names, smallNames: next.smallNames, shining: next.shining, working: next.working, isDark: next.isDark, isOld: false }); return; }
         const t = fadeAt(scene, now);
         next.from = onScreen(old.from, old.to, next.to, t);
         next.fromArrows = onScreen(old.fromArrows, old.arrows, next.arrows, t);
         next.fromSums = onScreen(old.fromSums, old.sums, next.sums, t);
+        // They have levels of their own only where these are others.
+        next.fromNames = old.names === old.to && next.names === next.to && (t === 1 || old.fromNames === old.from) ? next.from : onScreen(old.fromNames, old.names, next.names, t);
+        next.fromSmallNames = onScreen(old.fromSmallNames, old.smallNames, next.smallNames, t);
         next.before = t === 1 ? old.shining : new Set([...old.shining, ...old.before]);
         next.ended = new Map(ended.filter(function (node) { return scene.spots.has(node); }).map(function (node) { return [node, scene.spots.get(node)]; }));
-        next.wasClean = old.isClean;
         next.start = state.reducedMotion || !isOther && t === 1 ? -Infinity : now;
         next.duration = isSwitched && next.live === null ? LIVE_OFF_MS : isSwitched || ended.length > 0 ? LIVE_FADE_MS : old.isAlone !== next.isAlone ? LIVE_OFF_MS : FADE_MS;
         scene.levels = next;
@@ -395,7 +407,7 @@
         const edited = new Set(); // the bubbles with uncommitted files
         state.edits.forEach(function (_, node) { force(node); edited.add(layout.bubbleOf[node]); });
         state.more.forEach(function (_, folder) { force(folder); if (layout.hub[folder] >= 0) edited.add(layout.hub[folder]); });
-        const bright = brightMarks(scene), spots = scene.spots = new Map(), sums = scene.sums = new Map(), watched = new Set(state.edits.keys());
+        const bright = brightMarks(scene), working = scene.levels.working === scene.levels.shining ? bright : brightMarks(scene, scene.levels.working), spots = scene.spots = new Map(), sums = scene.sums = new Map(), watched = new Set(state.edits.keys());
         if (state.live) state.live.forEach(function (node) { watched.add(node); });
         /** The levels of a mark that stands for what is in the bubble `n`, or in a repository with -1 - r: as bright as the brightest of that. */
         function levelsOfSum(n, node) {
@@ -403,7 +415,7 @@
             return own ? [Math.min(own[0], to), Math.min(own[1], from)] : [to, from];
         }
         /** Whether a mark for the bubble `n`, or for a repository with -1 - r, stands for a file that shines in the dark. At this zoom it is that file. */
-        function isLive(n) { return scene.levels.isDark && bright.has(n) && bright.get(n)[0] === 0; }
+        function isLive(n) { return scene.levels.isDark && working.has(n) && working.get(n)[0] === 0; }
         if (state.selected >= 0) { force(state.selected); active.add(model.repoOf[state.selected]); }
         const shownRepository = state.step >= 0 ? model.stepRepo[state.step] : -1;
         if (shownRepository >= 0) active.add(shownRepository);
@@ -529,7 +541,7 @@
     function isThere(scene, node) { const model = scene.model; return !model.isFile[node] || model.net[node] !== 0 || scene.state.edits.has(node); }
 
     /** By bubble, and by -1 - r for a repository: the levels of the brightest file in it that shines, or did before the last change. A folder that is only on the way to it is weaker. */
-    function brightMarks(scene) {
+    function brightMarks(scene, only) {
         const model = scene.model, levels = scene.levels, found = new Map();
         function add(key, node) {
             const own = found.get(key), isSum = node < model.repoCount, to = isSum ? levels.sums[node] : levels.to[node], was = isSum ? levels.fromSums[node] : levels.from[node];
@@ -538,6 +550,7 @@
             own[1] = Math.min(own[1], was);
         }
         function look(node) { if (!isThere(scene, node)) return; const n = scene.layout.bubbleOf[node]; if (n >= 0) add(n, node); add(-1 - model.repoOf[node], node); }
+        if (only) { only.forEach(look); return found; }
         levels.shining.forEach(look);
         levels.before.forEach(look);
         return found;
@@ -563,7 +576,7 @@
                 touched++;
                 level = Math.min(level, scene.levels.to[node]);
                 was = Math.min(was, scene.levels.from[node]);
-                if (scene.levels.shining.has(node)) isLive = true;
+                if (scene.levels.working.has(node)) isLive = true;
             }
             if (touched === 0) continue;
             const d = reach * Math.sqrt(inner * inner + (1 - inner * inner) * (g + 0.5) / count), x = b.x + Math.cos(g * GOLDEN) * d, y = b.y + Math.sin(g * GOLDEN) * d, r = reach * 0.62 / Math.sqrt(count);
@@ -775,12 +788,11 @@
         gone.forEach(function (since, id) { if (!(now - since < AWAY_MS)) gone.delete(id); });
         const levels = scene.levels, isFading = fadeAt(scene, now) < 1;
         /**
-         * The levels of a name: those of its node. In the dark a small name of a repository does not step back: it is as quiet as a large one that does, and weaker nobody
-         * could read it. In the clean look no name is weaker than at the level 2, where that of a repository can still be read. The name of a file that is not fresh any more goes when it had it only for that. Null for one that is not drawn: it is at the last level.
+         * The levels of a name: those of its node, except where `levelsOf` says another. The name of a file that is not fresh any more goes when it had it only for that. Null for one that is not drawn: it is at the last level.
          */
         function levelsOfName(node, style) {
-            const isSmall = levels.isDark && node < model.repoCount && style === 1, isEnded = k < NAMES_ZOOM && levels.ended.has(node) && style === 1;
-            const own = isSmall ? [0, 0] : isEnded ? [3, 0] : [levels.isClean ? Math.min(levels.to[node], 2) : levels.to[node], levels.wasClean ? Math.min(levels.from[node], 2) : levels.from[node]];
+            const isSmall = node < model.repoCount && style === 1, isEnded = k < NAMES_ZOOM && levels.ended.has(node) && style === 1;
+            const own = isSmall ? [levels.smallNames[node], levels.fromSmallNames[node]] : isEnded ? [3, 0] : [levels.names[node], levels.fromNames[node]];
             if (own[0] < 3) return own;
             if (!isFading || own[1] === 3) return null;
             scene.fadedAt = levels.start + levels.duration;
@@ -1273,6 +1285,6 @@
 
     activity.scene = {
         create: create, replace: replace, resize: resize, set: set, discard: discard, update: update, pulse: pulse, touch: touch, together: together, begun: begun, timeOfCircles: timeOfCircles, arrive: arrive, dropWaiting: dropWaiting, dropSaved: dropSaved, takeWaiting: takeWaiting, wakesAt: wakesAt, isAnimating: isAnimating, hit: hit, displayText: displayText, shortNames: shortNames, titleOf: titleOf,
-        NODE_STYLES: NODE_STYLES, EDGE_STYLES: EDGE_STYLES, RING_STYLES: RING_STYLES, LABEL_STYLES: LABEL_STYLES, PULSE_STYLES: PULSE_STYLES, EDIT_KINDS: EDIT_KINDS, MAX_NODE_PULSES: MAX_NODE_PULSES, STRENGTHS: STRENGTHS, CLEAN: CLEAN, SIGNS: SIGNS, PULSE_MS: PULSE_MS, FADE_MS: FADE_MS, BESIDE_PX: BESIDE_PX
+        NODE_STYLES: NODE_STYLES, EDGE_STYLES: EDGE_STYLES, RING_STYLES: RING_STYLES, LABEL_STYLES: LABEL_STYLES, PULSE_STYLES: PULSE_STYLES, EDIT_KINDS: EDIT_KINDS, MAX_NODE_PULSES: MAX_NODE_PULSES, STRENGTHS: STRENGTHS, CLEAN: CLEAN, levelOf: levelOf, SIGNS: SIGNS, PULSE_MS: PULSE_MS, FADE_MS: FADE_MS, BESIDE_PX: BESIDE_PX
     };
 })();

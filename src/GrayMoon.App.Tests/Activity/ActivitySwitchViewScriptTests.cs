@@ -176,7 +176,7 @@ public sealed class ActivitySwitchViewScriptTests
     public void An_uncommitted_file_is_shown_now(string before, string state)
     {
         var host = Host().Run(before + "save('3');").Go(1000).Run("host.goTo(1, 'a1');").Go(1000).Run("show(2, 'new/reader.h', true, true);").Go(100);
-        Assert.Equal($"true {state} true", host.Text("shownFiles.join() + ' ' + last().playback.state + ' ' + last().isNow"));
+        Assert.Equal($"true {state} true true true", host.Text("[shownFiles.join(), last().playback.state, last().isNow, last().playback.atEnd, last().opensChanges].join(' ')"));
         host.Go(3000);
         Assert.Equal("file new/reader.h", host.Text("lens() + ' ' + last().selection.path"));
     }

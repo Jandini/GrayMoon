@@ -19,6 +19,8 @@ public sealed partial class BranchActivityTimeline
 
     /// <summary>There is no playback yet. The controls are there and grey, and what is pressed is not kept for later.</summary>
     [Parameter] public bool IsWaiting { get; set; }
+    /// <summary>There is no map that a press could reach: it failed, or the context has none. Without commits the map is open, and Live is a choice.</summary>
+    [Parameter] public bool IsUnavailable { get; set; }
     [Parameter] public EventCallback OnPlay { get; set; }
     [Parameter] public EventCallback OnPause { get; set; }
     [Parameter] public EventCallback OnFirst { get; set; }

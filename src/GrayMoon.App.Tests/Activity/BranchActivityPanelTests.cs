@@ -53,6 +53,20 @@ public sealed class BranchActivityPanelTests
         Assert.DoesNotContain("Review", html);
     }
 
+    /// <summary>The report has the newest commit at Now too, and Now is no commit.</summary>
+    [Fact]
+    public async Task At_now_the_details_are_not_those_of_the_newest_commit()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var html = await InspectAsync(fixture, new() { StepCount = 3, Moment = Moment, IsNow = true, OpensChanges = true });
+        Assert.Matches("<h3[^>]*>Now</h3>", html);
+        Assert.DoesNotContain("Git author", html);
+        Assert.DoesNotContain("2 files", html);
+        // On the way there the commit that is played is shown.
+        Assert.Contains("Git author", await InspectAsync(fixture, new() { StepCount = 3, Moment = Moment, IsNow = true }));
+        Assert.Contains("No commits yet", await InspectAsync(fixture, new() { IsNow = true, OpensChanges = true }));
+    }
+
     [Fact]
     public void Text_from_git_is_never_markup()
     {

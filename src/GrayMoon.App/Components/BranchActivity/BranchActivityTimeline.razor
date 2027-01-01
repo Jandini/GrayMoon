@@ -1,7 +1,7 @@
 @*
     The controls of the playback. A button raises an event of the parent, which passes it to activity-playback.js. "Play" and "Pause" are one
     button, named after what a press does; it is filled while commits are played and grey at Now. "Go live" is a switch: pressed again the map stays at Now and nothing moves it. Without commits there is only Now,
-    and only this switch works.
+    and only this switch works. It is off when there is no open map.
     What is marked with data-activity-timeline belongs to the browser: BranchActivityTimeline.razor.js writes the position, its text, the number of new
     commits and the density, and handles the scrubber, all without a round trip. That markup is therefore constant - nothing in it is rendered from a
     value, so a render that arrives late cannot move the scrubber under the hand of the person.
@@ -36,7 +36,7 @@
         <BranchActivityMenu Name="Speed" Entries="SpeedTexts" Chosen="@SpeedText(Status.Speed)" IsDisabled="IsDisabled" IsWaiting="IsWaiting" OnChosen="ChooseSpeedAsync" />
         <button type="button" class="btn btn-sm text-nowrap flex-shrink-0 position-relative @(IsLive ? "btn-primary" : "btn-outline-secondary")"
                 title="@(IsLive ? "New commits and saved files move the map. Press to stay at Now without that." : "Go to Now and follow new commits and saved files (L)")"
-                aria-pressed="@AriaBool(IsLive)" aria-disabled="@AriaBool(IsWaiting)" @onclick="() => RaiseAsync(IsLive ? OnPause : OnGoLive)">
+                aria-pressed="@AriaBool(IsLive)" disabled="@IsUnavailable" aria-disabled="@AriaBool(IsWaiting)" @onclick="() => RaiseAsync(IsLive ? OnPause : OnGoLive)">
             <i class="bi bi-broadcast" aria-hidden="true"></i><span class="visually-hidden">Go live</span>
             <span class="badge branch-activity-timeline__unseen" aria-hidden="true" data-activity-timeline="unseen"></span><span class="visually-hidden" data-activity-timeline="unseenText"></span>
         </button>
