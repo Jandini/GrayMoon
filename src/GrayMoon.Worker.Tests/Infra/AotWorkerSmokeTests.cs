@@ -128,6 +128,9 @@ public sealed class AotWorkerSmokeTests
             var gone = await Send(WorkerHubMethods.CompareGitRevisions, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", toSha = new string('a', 40) });
             Assert.False(gone.GetProperty("success").GetBoolean(), gone.GetRawText());
             Assert.Equal(GitRevisionErrorCodes.CommitMissing, gone.GetProperty("data").GetProperty("errorCode").GetString());
+            // And a file that the commit does not have.
+            var noFile = await Send(WorkerHubMethods.GetGitRevisionFileDiff, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", fromSha = sha, toSha = sha, path = "absent.md" });
+            Assert.Equal(GitRevisionErrorCodes.FileMissing, noFile.GetProperty("data").GetProperty("errorCode").GetString());
 
             await CheckUncommittedFilesAsync(Send, root);
             await CheckLineCountsAsync(Send, root);
@@ -304,6 +307,9 @@ public sealed class AotWorkerSmokeTests
         Assert.Equal("README.md", document.GetProperty("originalPath").GetString());
         Assert.Equal("x\n", document.GetProperty("originalContent").GetString());
         Assert.Equal("x\nmore\n", document.GetProperty("modifiedContent").GetString());
+
+        var absent = await send("GetGitFileDiff", new { workspaceRoot = root, workspaceName = "ws", repositoryName = name, path = "absent.md", comparison = (int)GitDiffComparison.WorkingTree });
+        Assert.Equal(GitRevisionErrorCodes.FileMissing, absent.GetProperty("data").GetProperty("diff").GetProperty("errorCode").GetString());
 
         var text = await Contents("new.txt", asBase64: false);
         Assert.Equal("new\n", text.GetProperty("content").GetString());

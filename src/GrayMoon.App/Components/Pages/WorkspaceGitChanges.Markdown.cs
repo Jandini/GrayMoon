@@ -309,7 +309,7 @@ public sealed partial class WorkspaceGitChanges
 
             if (_markdownViewerRef != null)
             {
-                await _markdownViewerRef.SetHtmlAsync(html, heading);
+                await _markdownViewerRef.SetHtmlAsync(html, heading, isolateDiagrams: false);
             }
         }
         finally

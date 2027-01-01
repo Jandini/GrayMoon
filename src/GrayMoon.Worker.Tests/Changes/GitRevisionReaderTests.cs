@@ -751,9 +751,26 @@ public sealed class GitRevisionReaderTests : IDisposable
 
         Assert.Equal(image, await reader.GetFileBytesAsync(_repo.Path, a, "img/a.png", image.Length, CancellationToken.None));
         var missing = await Assert.ThrowsAsync<GitRevisionReadException>(() => reader.GetFileBytesAsync(_repo.Path, a, "img/only-on-disk.png", 1000, CancellationToken.None));
-        Assert.Equal($"The file is not in commit {a[..7]}: img/only-on-disk.png", missing.Message);
+        Assert.Equal(($"The file is not in commit {a[..7]}: img/only-on-disk.png", GitRevisionErrorCodes.FileMissing), (missing.Message, missing.ErrorCode));
+        var folder = await Assert.ThrowsAsync<GitRevisionReadException>(() => reader.GetFileBytesAsync(_repo.Path, a, "img", 1000, CancellationToken.None));
+        Assert.Equal(GitRevisionErrorCodes.FileMissing, folder.ErrorCode);
         var tooLarge = await Assert.ThrowsAsync<GitRevisionReadException>(() => reader.GetFileBytesAsync(_repo.Path, a, "img/a.png", image.Length - 1, CancellationToken.None));
         Assert.Contains("too large", tooLarge.Message);
+        Assert.Null(tooLarge.ErrorCode);
+    }
+
+    [Fact]
+    public async Task A_commit_compared_with_itself_gives_the_file_as_it_has_it_or_says_that_it_is_not_there()
+    {
+        var a = _repo.Commit("a", tree => _repo.Put(tree, "a.txt", "a\n"u8.ToArray()), _repo.First);
+
+        var diff = await DiffAsync(_repo, a, a, "a.txt");
+        var missing = await Assert.ThrowsAsync<GitRevisionReadException>(() => DiffAsync(_repo, a, a, "b.txt"));
+        var noCommit = await Assert.ThrowsAsync<GitRevisionReadException>(() => DiffAsync(_repo, a, new string('a', 40), "b.txt"));
+
+        Assert.Equal((GitDiffContentState.Normal, "a\n", "a\n", null), (diff.Document.State, diff.Document.OriginalContent, diff.Document.ModifiedContent, diff.Note));
+        Assert.Equal(GitRevisionErrorCodes.FileMissing, missing.ErrorCode);
+        Assert.Equal(GitRevisionErrorCodes.CommitMissing, noCommit.ErrorCode);
     }
 
     [Fact]

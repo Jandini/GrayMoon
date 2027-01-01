@@ -68,14 +68,14 @@ public sealed record GitChangesTreeRow
     /// <summary>Large-mode: children for this folder/repo are being fetched from Layer B.</summary>
     public bool IsLoadingChildren { get; init; }
 
-    /// <summary>What a Repository row of the review says at its right end when it has no files to show: that they are being read, or why there are none.</summary>
+    /// <summary>What a row says at its right end when its files are not there: that they are being read, or why there are none.</summary>
     public string? StateText { get; init; }
     public string? StateTitle { get; init; }
 
-    /// <summary>The files of the repository could not be read, and the row offers to read them again.</summary>
+    /// <summary>What belongs below this row could not be read, or for a <see cref="GitChangesTreeRowKind.More"/> row the next page. The row offers to read it again.</summary>
     public bool CanRetry { get; init; }
 
-    /// <summary>Read only: the files are read again because the person asked for it.</summary>
+    /// <summary>It is read again because the person asked for it.</summary>
     public bool IsRetrying { get; init; }
 
     /// <summary>Repo-relative folder prefix ("" = repository root) a <see cref="GitChangesTreeRowKind.More"/> row pages.</summary>
@@ -243,7 +243,7 @@ public static class GitChangesTreeBuilder
             var repoKey = $"{sectionKey}/{repo.WorkspaceRepositoryId}";
             var repoExpanded = !collapsedKeys.Contains(repoKey);
             var rootCache = nodeCache.TryGet(repo.WorkspaceRepositoryId, isStagedSection, string.Empty);
-            var repoLoading = repoExpanded && IsPrefixLoading(rootCache);
+            var failure = FailureOf(rootCache);
 
             rows.Add(new GitChangesTreeRow
             {
@@ -261,7 +261,10 @@ public static class GitChangesTreeBuilder
                 BranchName = repo.BranchName,
                 HasChildren = true,
                 IsExpanded = repoExpanded,
-                IsLoadingChildren = repoLoading,
+                IsLoadingChildren = nodeCache.Opening.Contains(repoKey) || (repoExpanded && IsPrefixLoading(rootCache)),
+                StateText = failure,
+                CanRetry = failure is not null && rootCache!.LoadFailed,
+                IsRetrying = failure is not null && rootCache!.IsRetrying,
             });
 
             if (!repoExpanded || rootCache is null || rootCache.Children.Count == 0)
@@ -271,7 +274,13 @@ public static class GitChangesTreeBuilder
         }
     }
 
-    /// <summary>Spinner on the parent icon only until the first children page is in the cache.</summary>
+    /// <summary>What the row of a folder says whose first page could not be read, also while it is read again.</summary>
+    private static string? FailureOf(GitChangesTreeNodeCache.PrefixPageCache? cache) =>
+        cache is { HasLoaded: false } && (cache.LoadFailed || cache.IsRetrying) ? NotRead : null;
+
+    internal const string NotRead = "Could not be read";
+
+    /// <summary>The sign on the parent only until the first children page is in the cache.</summary>
     private static bool IsPrefixLoading(GitChangesTreeNodeCache.PrefixPageCache? cache) =>
         cache is null
         || (cache.Children.Count == 0 && !cache.HasLoaded && !cache.LoadFailed);
@@ -318,6 +327,7 @@ public static class GitChangesTreeBuilder
                 var folderKey = $"{parentKey}/{child.Name}";
                 var expanded = !collapsedKeys.Contains(folderKey);
                 var childCache = nodeCache.TryGet(repo.WorkspaceRepositoryId, isStagedSection, child.Path);
+                var failure = FailureOf(childCache);
                 rows.Add(new GitChangesTreeRow
                 {
                     Key = folderKey,
@@ -329,7 +339,10 @@ public static class GitChangesTreeBuilder
                     RepositoryName = repo.RepositoryName,
                     HasChildren = true,
                     IsExpanded = expanded,
-                    IsLoadingChildren = expanded && IsPrefixLoading(childCache),
+                    IsLoadingChildren = nodeCache.Opening.Contains(folderKey) || (expanded && IsPrefixLoading(childCache)),
+                    StateText = failure,
+                    CanRetry = failure is not null && childCache!.LoadFailed,
+                    IsRetrying = failure is not null && childCache!.IsRetrying,
                 });
 
                 if (expanded && childCache is { Children.Count: > 0 })
@@ -341,16 +354,20 @@ public static class GitChangesTreeBuilder
                 rows.Add(MakeFileRow(parentKey, depth, isStagedSection, repo, child.Entry));
         }
 
-        // No sentinel after a failed fetch: it would remount and retry in a loop. Collapse/expand retries instead.
-        if (cache.HasMore && !cache.LoadFailed)
+        if (cache.HasMore)
         {
+            var hasFailed = cache.LoadFailed || cache.IsRetrying;
             rows.Add(new GitChangesTreeRow
             {
                 // Count in the key so each loaded page mounts a fresh sentinel.
                 Key = $"{parentKey}/:more:{cache.Children.Count}",
                 Kind = GitChangesTreeRowKind.More,
                 Depth = depth,
-                Label = "Loading more...",
+                Label = hasFailed ? "More files" : "Loading more...",
+                // After a failed fetch only the person reads it again: a row that does it by itself would do it in a loop.
+                StateText = hasFailed ? NotRead : null,
+                CanRetry = cache.LoadFailed,
+                IsRetrying = cache.IsRetrying,
                 IsStagedSection = isStagedSection,
                 WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
                 RepositoryName = repo.RepositoryName,

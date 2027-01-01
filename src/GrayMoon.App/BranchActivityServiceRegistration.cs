@@ -31,6 +31,7 @@ public static class BranchActivityServiceRegistration
         services.AddScoped<IHistoricalChangesReadService, HistoricalChangesReadService>();
         services.AddScoped<IUncommittedChangesReadService, UncommittedChangesReadService>();
         services.AddScoped<HistoricalMarkdownRenderer>();
+        services.AddScoped<WorkingFileReader>();
         return services;
     }
 }

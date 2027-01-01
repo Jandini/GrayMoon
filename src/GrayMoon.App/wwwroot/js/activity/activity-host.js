@@ -21,10 +21,11 @@
 // mount(root, options) returns what BranchActivityView.razor.cs calls. `options`:
 //   workspaceId, contextId
 //   visit             names the visit of the page: the next map of the same visit goes on with what this one learned about the machine
-//   calls, number     the .NET object: OnReport(number, report), OnReview(number, moment), OnChanges(number, file), OnFocusSearch(number), OnLastSeen(number, list). The number
+//   calls, number     the .NET object: OnReport(number, report), OnReview(number, moment), OnChanges(number, file), OnOpen(number, file), OnFocusSearch(number), OnLastSeen(number, list). The number
 //                     names this map there, because a call can still be on its way when the map has ended
 //   timeline          the module BranchActivityTimeline.razor.js, and timelineElement its element. It is outside of `root`, and its keys are those of the map
-//   panelElement      the panel with the details and the outline, or nothing. It can be in `root` or outside of it
+//   panelElement      the panel with the details and the outline, or nothing. It can be in `root`, or outside of it beside the map: then the element around both can have "space" and "handle"
+//   opensFiles        Enter and a double click open the file in the page (OnOpen), and there is no review: neither OnReview nor OnChanges is called for them
 //   pageSpace         the element that can hold the canvas on the full page, or nothing. It is not in `root`, and the next map uses it too: the host never empties it
 // Elements of the view have data-activity="...": stage, canvas, author, minimap (with map and window in it), progress and progressText. What is in them is
 // written here and never rendered by Blazor. A list with data-activity-keys handles the keys of LIST_KEYS itself. The element "tools" with the buttons of the
@@ -66,7 +67,7 @@
     const LIST_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', ' '];
     // The dialogs of the App (.modal.show), its other ones (the image of a document, the error that needs a reload, the lost connection), the overlay of a job, menus.
     const OVER_THE_PAGE = '.modal.show, [aria-modal="true"], dialog[open], .loading-overlay.show, .dropdown-menu.show, [role="menu"]';
-    const FIELDS = 'input, select, textarea, [contenteditable]';
+    const FIELDS = 'input, select, textarea, [contenteditable], [role="textbox"], .monaco-editor';
     const INTERACTIVE = FIELDS + ', button, a, summary';
     const TOOLS = '[data-activity="tools"]', TOOLS_FADED = 'data-activity-tools-faded';
     const PREVIEW = '[data-activity="minimap"]', PREVIEW_FADED = 'data-activity-preview-faded';
@@ -100,10 +101,15 @@
 
     function mount(root, options) {
         const M = activity.model, L = activity.layout, S = activity.scene, C = activity.camera, P = activity.playback, State = activity.state, Sound = activity.sound, Sky = activity.sky;
+        if (!options.timelineElement) throw new Error('The map needs the element of its timeline (timelineElement): without it nothing can be played. Mount it when the timeline is in the page.');
         const page = root.ownerDocument, base = 'api/workspaces/' + options.workspaceId + '/contexts/' + options.contextId + '/activity/';
         const parts = {};
-        ['stage', 'canvas', 'space', 'handle', 'author', 'minimap', 'map', 'window', 'progress', 'progressText'].forEach(function (name) { parts[name] = root.querySelector('[data-activity="' + name + '"]'); });
+        ['stage', 'canvas', 'author', 'minimap', 'map', 'window', 'progress', 'progressText'].forEach(function (name) { parts[name] = root.querySelector('[data-activity="' + name + '"]'); });
         parts.panel = options.panelElement || null;
+        const isPanelOutside = parts.panel !== null && !root.contains(parts.panel), around = isPanelOutside ? parts.panel.parentElement : root;
+        ['space', 'handle'].forEach(function (name) { parts[name] = around.querySelector('[data-activity="' + name + '"]'); });
+        /** The page draws the panel in the look of the map, wherever it is. */
+        function mark(name, on) { [root, isPanelOutside ? parts.panel : null].forEach(function (part) { if (part) part.toggleAttribute(name, on); }); }
         const surfaces = [root, options.timelineElement, parts.panel].filter(Boolean); // all that belongs to this map in the page
         const stage = parts.stage, motion = window.matchMedia('(prefers-reduced-motion: reduce)');
         const main = root.closest('main'), article = root.closest('article'), pageSpace = main && options.pageSpace || null; // the full page is all of `main` from the top of `article` on
@@ -121,6 +127,7 @@
         let renderer = null, rendererError = null, size = null, frameRequest = 0, mustDraw = true, drawn = null, hadPulses = false, isMovedByHand = false;
         let ticking = false, tickAgain = false, statusRevision = -1, showsPending = false, wasArrived = false, reportedAt = -Infinity;
         let selectedAt = null, selected = -1; // what was chosen, by path; and its node, -1 while it is not in the data
+        let missing = null; // the file that was chosen and has no place, { repositoryId, path }: what is selected is its folder or its repository
         // commit: see ofCommit. shut: the folders that the person closed in that tree, where all are open.
         const outline = { open: new Set(), version: 0, rows: null, key: '', commit: null, shut: new Set() };
         // The outline goes with the camera, see followOutline. steps: what the camera was given last. current: see currentNodes. done, at: what was followed last, and
@@ -193,8 +200,8 @@
         stage.toggleAttribute(PREVIEW_FADED, true);
         removals.push(function () { stage.toggleAttribute(PREVIEW_FADED, false); });
         // The panel is in use: the person scrolls or touches it, or drags the splitter, which holds it as 'drag' of the pointer. The page shows its scrollbar and the splitter then.
-        const bars = activity.fade.create({ showMs: USED_MS, clock: clock, later: later, cancel: cancel, write: function (isShown) { root.toggleAttribute(PANEL_USED, isShown); } });
-        removals.push(function () { root.toggleAttribute(PANEL_USED, false); });
+        const bars = activity.fade.create({ showMs: USED_MS, clock: clock, later: later, cancel: cancel, write: function (isShown) { mark(PANEL_USED, isShown); } });
+        removals.push(function () { mark(PANEL_USED, false); });
         let handedAt = -Infinity, ownScroll = null; // the last input in the panel, or scroll of the person; the list that the host scrolls itself, until that ends
         let wasFollowing = false; // what the minimap knows of it, see showMinimap
         let cursor = null; // where the cursor was last
@@ -241,7 +248,7 @@
             const isOpen = scene !== null, position = isOpen ? model.position : 0;
             return {
                 phase: phase, error: error, loadError: loadError, rendererError: rendererError, notice: notice,
-                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, isNow: isOpen && P.status(playback).isNow,
+                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, isNow: isOpen && P.status(playback).isNow, stop: describeStop(),
                 repositoryCount: isOpen ? model.repoCount : 0, stepCount: isOpen ? model.stepCount : 0, playback: P.status(playback),
                 isFollowing: camera.following, isHolding: hold, isInspectorOpen: state.inspectorOpen, panel: { showsOutline: state.showsOutline, listsCommits: state.listsCommits }, showsAllDependencies: state.showAllEdges, showsCommit: state.showsCommit,
                 moment: isOpen && position > 0 ? commitRow(position - 1) : null,
@@ -254,6 +261,22 @@
                 hasUncommitted: hasUncommitted(), opensChanges: opensChanges(),
                 canNextFile: isOpen && walked(M.canWalk, 1), canPreviousFile: isOpen && walked(M.canWalk, -1),
                 outlineFollow: isOpen && (trail.isOn || trail.isChosen) && trail.row >= 0 && listOfOutline() ? { number: trail.number, row: trail.row, isCommits: trail.isCommits, isSelection: trail.isChosen } : null
+            };
+        }
+
+        /**
+         * Where the timeline is, for the page. isPlaying: it does not rest there. That is also the way to new commits, and a scrubber that is held, and not Live alone. moment:
+         * the commit, as the page opens it; null at Now, at the start and on the way.
+         */
+        function describeStop() {
+            if (!scene) return { isNow: false, arrived: false, isPlaying: false, moment: null };
+            const status = P.status(playback), isPlaying = status.state === 'Playing' || isCatchingUp() || playback.drag !== null, s = model.position - 1, isAtCommit = !status.isNow && !isPlaying && s >= 0;
+            return {
+                isNow: status.isNow, arrived: arrived(), isPlaying: isPlaying,
+                moment: !isAtCommit ? null : {
+                    generation: model.generation, stepIndex: s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: model.stepSha[s],
+                    path: null, comparison: state.showsCommit ? 'commit' : 'branch', isUncommitted: false, closed: null
+                }
             };
         }
 
@@ -295,9 +318,16 @@
                 kind: kind, repositoryId: at.repositoryId, repository: clean(repository.name), path: at.path, title: clean(node < model.repoCount ? repository.name : at.path, 4096),
                 net: model.net[node], sign: model.sign[node], changeCount: kind === 'File' ? model.count[node] : model.events[node], totals: totalsOf(node),
                 uncommitted: kind === 'File' ? null : uncommittedAt(node), uncommittedFile: isUncommitted(node) && edits.files.has(node) ? uncommittedRow({ repository: r, file: edits.files.get(node) }) : null,
-                isPinned: L.isPinned(layout, node),
+                isPinned: L.isPinned(layout, node), missing: node === selected ? describeMissing() : null,
                 about: node < model.repoCount ? describeRepository(r) : null
             };
+        }
+
+        /** The file that led to this folder or repository, and why it has no place: TooMany (the App does not list so many), NoHistory (that says where the folders are), or NotHere. */
+        function describeMissing() {
+            if (!missing) return null;
+            const status = State.pendingState(uncommitted.get(missing.repositoryId)), info = model.manifest.repositories[model.repoOfId.get(missing.repositoryId)];
+            return { path: missing.path, title: clean(missing.path, 4096), reason: info.state === 'Missing' || info.state === 'Loading' ? 'NoHistory' : status === 'TooMany' ? 'TooMany' : 'NotHere' };
         }
 
         /** The map shows Now: nothing is on the way there, and the scrubber is not held over a commit. Only then uncommitted changes are about what is shown, with Live on and off. */
@@ -615,6 +645,8 @@
 
         /** The node of what is selected, after the numbers of the nodes changed or entries were added. */
         function findSelected() {
+            // It has a place now.
+            if (missing && hasPlace(nodeAt(missing.repositoryId, missing.path))) { selectedAt = missing; missing = null; }
             selected = selectedAt ? nodeAt(selectedAt.repositoryId, selectedAt.path) : -1;
             S.set(scene, { selected: selected });
         }
@@ -1146,6 +1178,7 @@
             const by = S.glide(scene, now, { held: held, middle: { x: view.cx, y: view.cy }, isStill: !isDrawn() });
             if (by.x !== 0 || by.y !== 0) {
                 C.carry(camera, by.x, by.y);
+                if (saveFrame) saveFrame = Object.assign({}, saveFrame, { bounds: C.shifted(saveFrame.bounds, by.x, by.y) });
                 if (near) near = Object.assign({}, near, { bounds: near.bounds && C.shifted(near.bounds, by.x, by.y), view: near.view && { cx: near.view.cx + by.x, cy: near.view.cy + by.y, k: near.view.k } });
             }
             C.setWorld(camera, L.boundsOf(layout), now);
@@ -1155,8 +1188,9 @@
         /** The circles that became too large get smaller when there is calm, which the layout decides. */
         function tightenWhenCalm() {
             cancel(calmTimer);
+            if (isHeld()) { whenFree().then(function () { if (!disposed && scene) tightenWhenCalm(); }); return; } // nothing settles under the hand
             const now = clock(), done = L.tighten(layout, now);
-            if (done.next < Infinity) calmTimer = later(function () { whenFree().then(function () { if (!disposed && scene) tightenWhenCalm(); }); }, done.next - now);
+            if (done.next < Infinity) calmTimer = later(tightenWhenCalm, done.next - now);
             if (!done.changed) return;
             outline.version++;
             goToPlaces();
@@ -1254,10 +1288,27 @@
             if (was) was.answer(isOnMap);
         }
 
-        /** Selects a file and goes to it: the camera stays there. Without a place on the map nothing is selected. */
+        function hasPlace(node) { return node >= 0 && L.placeOf(layout, node) !== null; }
+
+        /** The node itself, or what is nearest to one without a place: the folder above it that has one, or its repository. -1 without that. */
+        function nearestOf(id, path) {
+            let at = path, node = nodeAt(id, at);
+            while (!hasPlace(node) && at !== '') { at = at.slice(0, Math.max(0, at.lastIndexOf('/'))); node = nodeAt(id, at); }
+            return hasPlace(node) ? node : -1;
+        }
+
+        /** After the selection of the node that it led to. */
+        function keepMissing(node, id, path) {
+            if (node < 0 || M.pathOf(model, node) === path) return;
+            missing = { repositoryId: id, path: path };
+            note();
+        }
+
+        /** Selects a file and goes to it: the camera stays there. One without a place leads to its folder or its repository. False when that is not there either: then nothing is selected. */
         function showFile(id, path) {
-            const node = nodeAt(id, path);
+            const node = nearestOf(id, path);
             if (node >= 0) goToNode(node); else selectNode(-1);
+            keepMissing(node, id, path);
             return node >= 0;
         }
         /** At Now, with Live as it is. A promise while the list that says whether the file is there is on its way. */
@@ -1363,11 +1414,11 @@
                 if (holder === pageSpace) fitPageSpace();
                 const own = holder.getBoundingClientRect(), free = stage.getBoundingClientRect(), body = stage.parentElement.getBoundingClientRect(), panel = parts.panel ? parts.panel.getBoundingClientRect() : null;
                 if (!(own.width > 0 && own.height > 0)) { space = null; return; } // hidden: once it is back it has a new size
-                const isBeside = panel !== null && panel.width > 0 && panel.height > 0 && panel.right <= free.left, x = free.left - own.left, y = free.top - own.top;
+                const isBeside = panel !== null && panel.width > 0 && panel.height > 0 && panel.right <= free.left, start = isBeside ? Math.min(body.left, panel.left) : body.left, x = free.left - own.left, y = free.top - own.top;
                 // Beside the panel the map goes on below it. Else it is where the stage is seen: the body scrolls when the panel is below the map.
-                const clip = isBeside ? body : { left: Math.max(free.left, body.left), top: Math.max(free.top, body.top), right: Math.min(free.right, body.right), bottom: Math.min(free.bottom, body.bottom) };
+                const clip = isBeside ? { left: start, top: body.top, right: body.right, bottom: body.bottom } : { left: Math.max(free.left, body.left), top: Math.max(free.top, body.top), right: Math.min(free.right, body.right), bottom: Math.min(free.bottom, body.bottom) };
                 const from = { left: clip.left - own.left, top: clip.top - own.top };
-                if (isBeside) left = free.left - body.left;
+                if (isBeside) left = free.left - start;
                 // Whole pixels, as the stage has them, or the browser stretches the picture. Up and not down: the holder cuts what is too much, and a gap would show the page behind it.
                 space = { width: Math.ceil(own.width), height: Math.ceil(own.height) };
                 area = {
@@ -1400,7 +1451,7 @@
         function markTheatre(on) {
             if (isMarked === on) return;
             isMarked = on;
-            root.toggleAttribute(THEATRE, on);
+            mark(THEATRE, on);
         }
 
         function draw(t) {
@@ -1591,6 +1642,7 @@
 
         function select(node) {
             selected = node;
+            missing = null;
             isMeasured = false;
             selectedAt = node >= 0 ? placeOf(node) : null;
             S.set(scene, { selected: node });
@@ -1990,6 +2042,16 @@
             return closed;
         }
 
+        /** Asks the page to open a file as this moment has it. The playback waits there. False when it is no file. */
+        function openFile(node) {
+            if (node < 0 || kindOf(node) !== 'File') return false;
+            if (P.status(playback).state === 'Playing') command(function () { P.pause(playback); });
+            const id = placeOf(node).repositoryId, file = M.newestOf(model, node, playback.position), own = M.pathOf(model, node), newest = M.pathOf(model, file);
+            saveNow();
+            call('OnOpen', { repositoryId: id, path: listedPath(id, own) || listedPath(id, newest) || newest });
+            return true;
+        }
+
         /** Asks the page to open the review of a step. The playback waits there, and what the branch did up to there is known only then. That is never Now, and Live stays as it is. */
         function openReview(review) {
             const s = review.step, closed = closedInOutline();
@@ -2012,7 +2074,8 @@
             const held = isDouble ? lastClick.held : isWalking && node >= 0 && node === selected && kindOf(node) === 'File' ? reviewOf(node) : null;
             lastClick = isDouble ? null : { at: now, x: p.x, y: p.y, held: held };
             if (!isDouble) { choose(node); showInOutline(node); return; }
-            const review = isMouse && node >= 0 && isInFront(node) ? held || reviewOf(node) : null;
+            if (options.opensFiles && isMouse && node >= 0 && isInFront(node) && openFile(node)) return;
+            const review = !options.opensFiles && isMouse && node >= 0 && isInFront(node) ? held || reviewOf(node) : null;
             if (review && review.isUncommitted) { openUncommitted(review); return; }
             if (review) { openReview(review); return; }
             if (node < 0) showWhole(); else if (isFilePlaced(node)) lookAt(node); else focusNode(node);
@@ -2150,13 +2213,15 @@
         function onMapKey(e) {
             if (!scene || !isVisible() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
             const target = e.target, isOnPage = target === page.body || target === page.documentElement;
-            if ((!isOnPage && !surfaces.some(function (part) { return part.contains(target); })) || isCovered()) return;
+            const name = e.key.length === 1 ? e.key.toLowerCase() : e.key, isOfTimeline = TIMELINE_KEYS.indexOf(name) >= 0;
+            // The timeline is for the whole page: its keys work beside the map too, for example in the file that covers it.
+            if ((!isOnPage && !(isOfTimeline && article ? [article] : surfaces).some(function (part) { return part.contains(target); })) || isCovered()) return;
             if (e.key === 'Escape' && gesture) { e.preventDefault(); endGesture(false); return; }
             // A button has the focus after a click on it. It needs Space, Enter and the arrows, but no letter.
             if (isControl(target) && (target.closest(FIELDS) || !/^[a-z]$/i.test(e.key))) return;
             // A list moves its own mark, and .NET hears the key too; the page must not scroll with it.
             if (LIST_KEYS.indexOf(e.key) >= 0 && target.closest && target.closest('[data-activity-keys]')) { e.preventDefault(); return; }
-            const name = e.key.length === 1 ? e.key.toLowerCase() : e.key, act = isMapCovered && TIMELINE_KEYS.indexOf(name) < 0 ? null : keys[name];
+            const act = isMapCovered && !isOfTimeline ? null : keys[name];
             if (!act) return;
             e.preventDefault();
             act();
@@ -2170,7 +2235,7 @@
             '[': function () { api.previous(); }, ']': function () { api.next(); },
             Home: function () { api.first(); }, End: function () { api.last(); },
             f: function () { api.setFollowing(!camera.following); }, l: function () { api.goLive(); }, m: function () { api.setSound(!sound.isOn); },
-            Enter: function () { api.review(null, null); }, '/': function () { call('OnFocusSearch'); }
+            Enter: function () { if (options.opensFiles) openFile(selected); else api.review(null, null); }, '/': function () { call('OnFocusSearch'); }
         };
 
         // Search.
@@ -2725,7 +2790,7 @@
             setAllDependencies: function (on) { state = State.capture(state, { showAllEdges: on }); if (scene) S.set(scene, { showAllDependencies: on }); note(); save(); wake(); },
 
             select: function (repositoryId, path) { const node = scene ? nodeAt(repositoryId, path) : -1; if (node >= 0) goToNode(node); },
-            /** A file of another view of the page. An uncommitted one is shown at Now, with Live as it is, and no story plays on. False, or a promise of it, when it has no place on the map. */
+            /** A file of another view of the page. An uncommitted one is shown at Now, with Live as it is, and no story plays on. False, or a promise of it, when not even its repository is on the map. */
             showFile: function (repositoryId, path, isUncommitted, isAsked) {
                 endAsked(false);
                 if (!scene) return false;
@@ -2737,19 +2802,21 @@
             /** The next file (1) or the one before (-1): through the files of a commit, then through the commit beside it, and after the last one through what is not committed. */
             stepFile: function (way) { stepFile(way); },
             /**
-             * A row of the outline or of the working changes: as select, but for a folder or a repository the camera goes on following when it does. False, or a promise of it,
-             * when it has no place on the map; then nothing is selected there.
+             * A row of the outline or of the working changes: as select, but for a folder or a repository the camera goes on following when it does. A file without a place leads to its
+             * folder or its repository, and the report says so. False, or a promise of it, when that is not there either; then nothing is selected.
              */
             visit: function (repositoryId, path) {
                 if (!scene) return false;
                 const node = nodeAt(repositoryId, path);
                 // On the way to Now a new file has no place yet. It is not waited for: the map goes there at once.
                 if ((node < 0 || M.isSilent(model, node)) && P.status(playback).isNow && !arrived() && !playback.drag) { endAsked(true); return showAtNow(repositoryId, path); }
-                if (node < 0) { choose(-1); return false; }
+                const at = nearestOf(repositoryId, path), isMissing = at !== node;
+                if (at < 0) { choose(-1); return false; }
                 // The second click on the same row shows where it is in the whole map, and the next one goes there again.
-                const isBack = node === selected && isNear(node);
-                choose(node);
-                if (isBack) lookAtWhole(); else if (camera.following) lookAt(node); else focusNode(node);
+                const isBack = at === selected && (isMissing ? missing !== null && missing.path === path : missing === null) && isNear(at);
+                choose(at);
+                keepMissing(at, repositoryId, path);
+                if (isBack) lookAtWhole(); else if (camera.following) lookAt(at); else focusNode(at);
                 return true;
             },
             /** Selects a file by its path below the folder of the context. False when no commit here has it. */

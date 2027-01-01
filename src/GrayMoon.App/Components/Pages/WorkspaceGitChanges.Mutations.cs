@@ -57,14 +57,6 @@ public sealed partial class WorkspaceGitChanges
 
     private Task RunRepositoryScopedMutationJobAsync(PageMutation mutation, int workspaceRepositoryId, bool isStage)
     {
-        if (WorkerNotice.RefuseIfUnavailable())
-            return Task.CompletedTask;
-
-        if (IsJobRunning)
-        {
-            return Task.CompletedTask;
-        }
-
         StartPageJob(
             mutation,
             isStage ? "Staging repository..." : "Unstaging repository...",
@@ -93,9 +85,6 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task RunMutationAsync(PageMutation mutation, int workspaceRepositoryId, string rowKey, bool isDiscard, Func<MutationCheckout, Task> action)
     {
-        if (WorkerNotice.RefuseIfUnavailable())
-            return;
-
         if (!_mutatingRepositoryIds.Add(workspaceRepositoryId))
         {
             return; // A mutation for this repository is already in flight.
@@ -127,6 +116,105 @@ public sealed partial class WorkspaceGitChanges
         }
 
         await SayContextGoneAsync(mutation);
+    }
+
+    /// <summary>The names as the page shows them at the click. A job does not ask the page: it can show something else by then.</summary>
+    private Dictionary<int, string> NamesOf(IEnumerable<int> workspaceRepositoryIds) => workspaceRepositoryIds.ToDictionary(
+        id => id,
+        id => _view?.Repositories.FirstOrDefault(r => r.WorkspaceRepositoryId == id)?.RepositoryName ?? $"repository {id}");
+
+    private static Dictionary<int, IReadOnlyList<string>> PathsByRepository(IEnumerable<GitChangesTreeRow> files) => files
+        .Where(r => r.Kind == GitChangesTreeRowKind.File)
+        .GroupBy(r => r.WorkspaceRepositoryId)
+        .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Select(r => r.FilePath!).ToList());
+
+    /// <summary>
+    /// Stages or unstages these files, as the list had them at the click. They are grouped by repository, and the repositories run with the
+    /// same bounded concurrency as in <see cref="BulkSectionActionAsync"/>.
+    /// </summary>
+    private void StageFiles(IEnumerable<GitChangesTreeRow> files, bool unstage)
+    {
+        if (StartMutation() is not { } mutation)
+            return;
+
+        var targets = PathsByRepository(files.Where(r => r.IsStagedSection == unstage));
+
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        var fileCount = targets.Sum(t => t.Value.Count);
+        var label = unstage
+            ? $"Unstaging {fileCount} selected file{(fileCount == 1 ? "" : "s")}..."
+            : $"Staging {fileCount} selected file{(fileCount == 1 ? "" : "s")}...";
+
+        var names = NamesOf(targets.Keys);
+        StartPageJob(mutation, label, unstage ? OperationDescriptors.ChangesUnstage : OperationDescriptors.ChangesStage, async (job, ct) =>
+        {
+            var outcomes = new RepositoryOutcomes(targets.Keys.Select(id => (id, names[id])));
+            var completed = 0;
+            using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
+
+            var tasks = targets.Select(async kvp =>
+            {
+                var (workspaceRepositoryId, paths) = (kvp.Key, kvp.Value);
+                var name = names[workspaceRepositoryId];
+                try
+                {
+                    await semaphore.WaitAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    outcomes.Failed(workspaceRepositoryId, name, "Cancelled before it started.");
+                    throw;
+                }
+
+                try
+                {
+                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
+                    if (checkout is null)
+                    {
+                        outcomes.Failed(workspaceRepositoryId, name, refusal);
+                        return;
+                    }
+
+                    var result = unstage
+                        ? await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.ExplicitPaths, paths, ct)
+                        : await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.ExplicitPaths, paths, ct);
+
+                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false, showError: false);
+
+                    if (result.Success)
+                        outcomes.Succeeded(workspaceRepositoryId, name);
+                    else
+                        outcomes.Failed(workspaceRepositoryId, name, result.ErrorMessage ?? "Operation failed.");
+                }
+                catch (OperationCanceledException)
+                {
+                    outcomes.Failed(workspaceRepositoryId, name, "Cancelled.");
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, "Multi-select {Action} failed for workspace-repository {WorkspaceRepositoryId}", unstage ? "unstage" : "stage", workspaceRepositoryId);
+                    outcomes.Failed(workspaceRepositoryId, name, $"Unexpected error ({ex.GetType().Name}) - see logs.");
+                }
+                finally
+                {
+                    semaphore.Release();
+                    var done = Interlocked.Increment(ref completed);
+                    job.ReportProgress(unstage
+                        ? $"Unstaged {done} of {targets.Count} repositories..."
+                        : $"Staged {done} of {targets.Count} repositories...");
+                }
+            });
+
+            await Task.WhenAll(tasks);
+
+            await ReportBulkOutcomesAsync(mutation, job, outcomes, unstage ? "Unstaged" : "Staged", unstage ? "Not unstaged" : "Not staged");
+            SafeInvoke(ClearMultiSelection);
+        });
     }
 
     /// <summary>
@@ -176,6 +264,10 @@ public sealed partial class WorkspaceGitChanges
     /// </summary>
     private async Task<(MutationCheckout? Checkout, string Refusal)> ResolveCheckoutAsync(PageMutation mutation, int workspaceRepositoryId)
     {
+        // The click was refused for the same reason; it can have come true since.
+        if (mutation.IsFeature && MonitoringPause.IsPaused(mutation.ContextId.Value))
+            return (null, PausedReason);
+
         MutationCheckout checkout;
         try
         {
@@ -215,6 +307,8 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>For the terminal and the log, beside the name of a repository. The person reads one message for the whole mutation.</summary>
     private const string ContextGoneReason = "This Feature was removed.";
 
+    private const string PausedReason = "GrayMoon is creating or removing these folders. Nothing was changed here.";
+
     private async Task<bool> IsContextGoneAsync(PageMutation mutation)
     {
         if (mutation.Progress.IsContextGone)
@@ -230,12 +324,16 @@ public sealed partial class WorkspaceGitChanges
 
     /// <summary>
     /// What went wrong in a mutation, in words for the person. When the context is gone that is the reason for everything that
-    /// fails from then on, and <see cref="SayContextGoneAsync"/> says it once.
+    /// fails from then on, and <see cref="SayContextGoneAsync"/> says it once. Beside the message the strip of the job keeps it with
+    /// the lines of the work, until the person closes it.
     /// </summary>
     private async Task SayFailureAsync(PageMutation mutation, string text)
     {
-        if (!await IsFoundGoneAsync(mutation))
-            await InvokeAsync(() => ToastService.ShowError(text));
+        if (await IsFoundGoneAsync(mutation))
+            return;
+
+        mutation.Job?.ReportFailure(text);
+        await InvokeAsync(() => ToastService.ShowError(text));
     }
 
     /// <summary><see cref="IsContextGoneAsync"/> while something failed already: a question that fails does not replace that failure.</summary>

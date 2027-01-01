@@ -516,6 +516,24 @@ public sealed class ActivityStateScriptTests
         Assert.Equal(6, scripts.Number("JSON.parse(storage.getItem(KEY)).places[2].length"));
     }
 
+    /// <summary>The arrangement itself, of a repository with too many uncommitted files to repeat each step.</summary>
+    [Theory]
+    [InlineData("0", "")]
+    [InlineData("raw.places[0][7] = 'x'", "places")]
+    [InlineData("raw.places[0][7].pop()", "places")]
+    [InlineData("raw.places[0][7][1][0][0] = 5", "places")]
+    [InlineData("raw.places[0].push(1)", "places")]
+    public void A_whole_arrangement_comes_back_as_it_was_or_not_at_all(string damage, string damaged)
+    {
+        var scripts = Scripts().Run(Kept).Run($$"""
+            var whole = Object.assign(gmRow(1, [file]), { whole: { circles: [0, 1, 2, 3, 4, 5], bubbles: [['', 0, 0, 4, 1, 0, [0, 2]], ['src', 1.5, -2, 9, 0.5, 3]] } }), bare = Object.assign(gmRow(2), { whole: whole.whole });
+            var storage = gmStorage(); T.save(gmReopen(storage), gmWith([whole, bare]), 1);
+            var raw = JSON.parse(storage.getItem(KEY)); {{damage}}; storage.setItem(KEY, JSON.stringify(raw)); var found = gmReopen(storage);
+            """);
+        Assert.Equal(damaged, scripts.Text("found.damaged.join()"));
+        Assert.Equal(scripts.Text($"JSON.stringify([{(damaged == "" ? "whole" : "{ id: 1, x: 5, y: 6, commits: null, sha: null }")}, bare])"), scripts.Text("rows(storage)"));
+    }
+
     /// <summary>A part of them would put what was committed in between at other places: the arrangement is good as a whole or not at all.</summary>
     [Theory]
     [InlineData("row[6] = 'x'")]

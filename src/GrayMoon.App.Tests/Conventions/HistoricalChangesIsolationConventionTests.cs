@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.GitChanges;
@@ -18,6 +19,8 @@ public sealed class HistoricalChangesIsolationConventionTests
     /// <summary>All of the code of the historical view. A new file of it belongs here.</summary>
     private static readonly string[] Sources =
     [
+        "Components/Changes/CommitChangesReader.cs",
+        "Components/Changes/CommitViewerSource.cs",
         "Components/GitChanges/HistoricalChangesRows.razor",
         "Components/GitChanges/HistoricalChangesRows.razor.cs",
         "Components/GitChanges/HistoricalChangesView.razor",
@@ -50,9 +53,9 @@ public sealed class HistoricalChangesIsolationConventionTests
     private static string Read(string source) =>
         ConventionSource.WithoutLineComments(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, source)));
 
-    /// <summary>A record of the contract is named CommitGone or Commit; only a call or a bound attribute counts.</summary>
+    /// <summary>A record of the contract is named CommitGone or Commit, and a class can begin so; only a call or a bound attribute counts.</summary>
     private static List<string> Violations(string text) =>
-        Forbidden.Matches(Regex.Replace(text, @"@\*.*?\*@", "", RegexOptions.Singleline)).Select(m => m.Value).Where(v => v is not "CommitGone(").ToList();
+        Forbidden.Matches(Regex.Replace(text, @"@\*.*?\*@|\bclass Commit\w+", "", RegexOptions.Singleline)).Select(m => m.Value).Where(v => v is not "CommitGone(").ToList();
 
     [Fact]
     public void No_source_of_the_historical_view_names_a_mutation_or_the_working_tree()
@@ -106,6 +109,23 @@ public sealed class HistoricalChangesIsolationConventionTests
         Assert.Equal(
             ["GetChangeTreeAsync", "GetFileAsync", "GetFileDiffAsync", "IsOnBranchAsync", "OpenCommitAsync", "OpenSideCommitAsync", "OpenStepAsync"],
             Members<IHistoricalChangesReadService>());
+    }
+
+    /// <summary>The viewer shows files of a commit and of Now. What it can reach itself only shows something, and each of its sources only reads.</summary>
+    [Fact]
+    public void The_viewer_of_the_single_view_and_its_sources_only_read()
+    {
+        Assert.All(InjectedWithBase(typeof(ChangesViewer)), p => Assert.Contains(p.PropertyType.Name, AllowedServices));
+        Assert.Empty(new[] { "ChangesViewer.razor", "ChangesViewer.razor.cs", "ViewerContracts.cs", "WorkingViewerSource.cs" }.SelectMany(f => Violations(Read("Components/Changes/" + f))));
+        Assert.Equal(["FindNewsAsync", "OpenAsync", "get_Name"], Members<IFileViewerSource>().Order(StringComparer.Ordinal));
+        Assert.Equal(["CommitChangesReader", "IHistoricalChangesReadService", "HistoricalMarkdownRenderer"], Dependencies<CommitViewerSource>());
+        Assert.Equal(["IReviewSource", "HistoricalMoment", "HistoricalComparison", "ILogger"], Dependencies<CommitChangesReader>());
+        Assert.Equal(["Int32", "WorkspaceFeatureContextId", "WorkingFileReader"], Dependencies<WorkingViewerSource>());
+
+        // The files of Now come from a client that can do more: this is the only question it asks.
+        var reader = Read("Services/GitChanges/WorkingFileReader.cs");
+        Assert.Equal(["GetDiffAsync"], Regex.Matches(reader, @"\bchanges\.(\w+)").Select(m => m.Groups[1].Value).Distinct());
+        Assert.DoesNotMatch("SendCommandAsync|SaveChangesAsync|ExecuteUpdate|ExecuteDelete", reader);
     }
 
     private static string[] Dependencies<T>() => Assert.Single(typeof(T).GetConstructors()).GetParameters().Select(p => p.ParameterType.Name).ToArray();
@@ -177,19 +197,23 @@ public sealed class HistoricalChangesIsolationConventionTests
     [Fact]
     public void A_diagram_from_history_is_drawn_where_nothing_can_be_loaded_and_comes_back_as_an_image()
     {
-        Assert.Matches(@"<MarkdownDiffViewer\b[^>]*\bIsolateDiagrams=""true""", Read("Components/GitChanges/HistoricalChangesView.razor"));
-        Assert.Contains("\"init\", CancellationToken.None, _elementId, _dotNetRef, IsolateDiagrams)", Read("Components/GitChanges/MarkdownDiffViewer.razor.cs"));
+        var component = Read("Components/GitChanges/MarkdownDiffViewer.razor.cs");
+        Assert.Equal(2, Regex.Matches(component, "bool isolateDiagrams = true").Count);
+        Assert.Contains("positionKey, restorePosition, isolateDiagrams)", component);
+        Assert.Contains("positionKey, isolateDiagrams, isOtherVersion)", component);
 
         var viewer = Script("Components", "GitChanges", "MarkdownDiffViewer.razor.js");
-        // Who says nothing gets the frame. Only the two views of the working tree opt out.
-        Assert.True(new MarkdownDiffViewer().IsolateDiagrams);
-        Assert.Contains("isolateDiagrams: isolateDiagrams !== false,", viewer);
+        // Who says nothing gets the frame, for each document. Only the views of the working tree opt out.
+        Assert.Equal(2, Regex.Matches(viewer, "const isIsolated = isolateDiagrams !== false;").Count);
+        // A document is drawn as what it is, whatever the viewer shows by then.
+        Assert.Equal(["isIsolated", "isIsolated, root = entry.el", "isIsolated, staging"],
+            Regex.Matches(viewer, @"renderMermaidIn\(entry, ([^)]*)\)").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal));
         Assert.Equal(
-            ["Components/Changes/ChangesFileViewer.razor", "Components/Pages/WorkspaceDocuments.razor"],
-            ConventionSource.Files(ConventionSource.AppDirectory, ".razor", ".cs").Where(f => Regex.IsMatch(File.ReadAllText(f), @"\bIsolateDiagrams\s*=\s*(?!""?true)"))
+            ["Components/Pages/WorkspaceDocuments.Reading.cs", "Components/Pages/WorkspaceGitChanges.Markdown.cs", "Components/Pages/WorkspaceGitChanges.MarkdownLinks.cs"],
+            ConventionSource.Files(ConventionSource.AppDirectory, ".razor", ".cs").Where(f => Regex.IsMatch(File.ReadAllText(f), @"\bisolateDiagrams\s*:\s*(?!true\b)"))
                 .Select(ConventionSource.Relative).Order(StringComparer.Ordinal));
         // Mermaid is loaded into the page in the other branch only, and drawInPage needs it.
-        Assert.Contains("if (entry.isolateDiagrams) {\n            frame = await openFrameFor(entry);\n            if (!frame) {\n                return;\n            }\n        } else {\n            mermaid = await ensureMermaidLoaded();\n        }", viewer);
+        Assert.Contains("if (isIsolated) {\n            frame = await openFrameFor(entry);\n            if (!frame) {\n                return;\n            }\n        } else {\n            mermaid = await ensureMermaidLoaded();\n        }", viewer);
         Assert.Contains("mermaid = image ? null : await ensureMermaidLoaded();", viewer);
         Assert.Equal(2, Regex.Matches(viewer, @"= (?:image \? null : )?await ensureMermaidLoaded\(\)").Count);
         Assert.Contains("securityLevel: 'strict'", Regex.Match(viewer, @"const MERMAID_CONFIG = \{.*?\n\};", RegexOptions.Singleline).Value);

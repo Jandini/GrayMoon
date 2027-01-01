@@ -361,7 +361,7 @@ public sealed partial class WorkspaceGitChanges
 
             if (_markdownViewerRef != null && version == _previewVersion && ReferenceEquals(_linkedDocument, document))
             {
-                await _markdownViewerRef.SetHtmlAsync(html, heading);
+                await _markdownViewerRef.SetHtmlAsync(html, heading, isolateDiagrams: false);
             }
         }
         finally

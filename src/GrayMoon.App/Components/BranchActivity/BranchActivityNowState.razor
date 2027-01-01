@@ -26,7 +26,7 @@ else if (Title is not null || Now.Text is not null)
         </div>
         @if (Now.Kind == BranchActivityNowKind.Clean && HasCommits)
         {
-            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="@(IsMapReady ? "Show what it changed" : "The map has to be open for it")" disabled="@(!IsMapReady)" @onclick="OnReviewNewest">Review the newest commit</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="@(IsMapReady ? "Show what it changed" : "The map has to be open for it")" disabled="@(!IsMapReady)" @onclick="OnReviewNewest">@NewestText</button>
         }
         else if (Now.Kind == BranchActivityNowKind.HistoryFailed)
         {
@@ -47,6 +47,7 @@ else if (Title is not null || Now.Text is not null)
     /// <summary>The map is open: it leads to the review, and the way back is to that commit.</summary>
     [Parameter] public bool IsMapReady { get; set; }
     [Parameter] public EventCallback OnReviewNewest { get; set; }
+    [Parameter] public string NewestText { get; set; } = "Review the newest commit";
     [Parameter] public EventCallback OnRetryHistory { get; set; }
 
     private string? Title => Now.Kind == BranchActivityNowKind.Clean ? "Nothing to commit" : Now.Title;

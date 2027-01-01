@@ -933,6 +933,25 @@ public sealed class GitCliRepositoryGitChangesServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task GetDiff_staged_compares_a_renamed_file_with_its_old_path()
+    {
+        _repo.CommitInitial("old.txt", "line one\n");
+        _repo.RunGit("mv", "old.txt", "new.txt");
+
+        var diff = await _service.GetDiffAsync(
+            _repo.RepositoryPath,
+            new GitDiffRequest("new.txt", GitDiffComparison.Staged, "old.txt"),
+            CancellationToken.None);
+        var outside = await _service.GetDiffAsync(
+            _repo.RepositoryPath,
+            new GitDiffRequest("new.txt", GitDiffComparison.Staged, "../old.txt"),
+            CancellationToken.None);
+
+        Assert.Equal((GitDiffContentState.Normal, "line one\n", "line one\n"), (diff.State, diff.OriginalContent, diff.ModifiedContent));
+        Assert.Equal(GitDiffContentState.Error, outside.State);
+    }
+
+    [Fact]
     public async Task GetDiff_new_untracked_file_has_empty_original()
     {
         _repo.CommitInitial();

@@ -144,6 +144,9 @@ public enum GitDiffContentState
 /// <summary>Original/modified content pair for one file's diff, plus enough metadata to render special states safely.</summary>
 public sealed record GitDiffDocument
 {
+    /// <summary>The <see cref="Note"/> of a file whose text did not change.</summary>
+    public const string SameTextNote = "The text is the same as in the last commit. Line endings, the encoding or the byte order mark can differ.";
+
     public required string Path { get; init; }
     public string? OriginalPath { get; init; }
     public required GitDiffComparison Comparison { get; init; }
@@ -156,6 +159,9 @@ public sealed record GitDiffDocument
 
     public string? LanguageId { get; init; }
     public string? ErrorMessage { get; init; }
+
+    /// <summary>Only with <see cref="GitDiffContentState.Error"/>: one of <see cref="GitRevisionErrorCodes"/>, or null.</summary>
+    public string? ErrorCode { get; init; }
 
     /// <summary>Only for <see cref="GitDiffComparison.WorkingTree"/>: what a person should know about the content shown, as in <see cref="GitRevisionFileDiff.Note"/>.</summary>
     public string? Note { get; init; }

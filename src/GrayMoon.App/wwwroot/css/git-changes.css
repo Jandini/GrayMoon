@@ -28,7 +28,8 @@
     margin-inline-end: 0;
 }
 
-.git-changes-header__summary .git-changes-tree__status {
+/* In a tree the letter of a kind has a column of its own. In the header and in the corner of the timeline it stands in a line of text, and looks like that line. */
+:is(.git-changes-header__summary, .changes-corner) .git-changes-tree__status {
     width: auto;
     min-width: 0;
     font-size: inherit;
@@ -239,10 +240,16 @@
     flex-direction: column;
 }
 
-.git-changes-page .grid-page-body > .gm-callout,
-.git-changes-page .grid-page-body > .git-changes-empty,
-.git-changes-page .grid-page-body > .git-changes-activity,
-.git-changes-page .grid-page-body > .graymoon-splitter {
+.git-changes-page .grid-page-body > .gm-callout {
+    flex: 1 1 0;
+    min-height: 0;
+}
+
+/* What the page shows above the playback. One of its parts is shown at a time, and fills it. The log of a job lies over it (JobLogStrip), and so not over the playback. */
+.changes-stage {
+    position: relative;
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     flex: 1 1 0;
     min-height: 0;
 }

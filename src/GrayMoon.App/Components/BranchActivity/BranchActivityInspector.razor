@@ -77,6 +77,10 @@
                 <h3 class="branch-activity-panel__title branch-activity-panel__path" title="@selection.Title"><bdi>@selection.Title</bdi></h3>
                 <button type="button" class="btn-close btn-close-white branch-activity-panel__close" aria-label="Clear the selection" title="Clear the selection" @onclick="@(() => Script.RunAsync("clearSelection"))"></button>
             </div>
+            @if (selection.Missing is { } missing)
+            {
+                <p class="branch-activity-panel__quiet" role="status"><bdi>@missing.Title</bdi> @WhyMissing(missing)</p>
+            }
             @if (!selection.IsThere)
             {
                 <p class="branch-activity-panel__quiet">@(selection.IsShownAtNow ? "Uncommitted. Shown at Now." : $"This {(selection.Kind == BranchActivityNodeKind.File ? "file" : "folder")} was not there at this moment.")</p>
@@ -191,6 +195,13 @@
 </div>
 
 @code {
+    private static string WhyMissing(BranchActivityMissingFile missing) => missing.Reason switch
+    {
+        "TooMany" => "is in here. There are too many uncommitted files to show each of them.",
+        "NoHistory" => "is in here. It gets a place when the history of the repository is read.",
+        _ => "is not on the map at this moment. This is where it belongs."
+    };
+
     /// <summary>How many files are in each state; nothing about states no file is in.</summary>
     private static RenderFragment Totals(IReadOnlyList<int> totals) =>
         @<text>

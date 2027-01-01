@@ -173,7 +173,7 @@ public sealed class GitRevisionReader(
             var newSide = FindFile(RequireCommit(repository, toSha), path);
             var oldSide = fromSha is null ? null : FindFile(RequireCommit(repository, fromSha), originalPath ?? path);
             return oldSide is null && newSide is null
-                ? throw new GitRevisionReadException("The file is in neither of the two commits.")
+                ? throw new GitRevisionReadException("The file is in neither of the two commits.", errorCode: GitRevisionErrorCodes.FileMissing)
                 : ReadDiff(repository, oldSide, newSide, path, originalPath, ct);
         }));
     }
@@ -255,7 +255,7 @@ public sealed class GitRevisionReader(
         return Task.FromResult(RevisionRepository.Read(access, repoPath, cancellationToken, (repository, _) =>
         {
             var entry = FindFile(RequireCommit(repository, sha), path)
-                        ?? throw new GitRevisionReadException($"The file is not in commit {Short(sha)}: {path}");
+                        ?? throw new GitRevisionReadException($"The file is not in commit {Short(sha)}: {path}", errorCode: GitRevisionErrorCodes.FileMissing);
             if (KindOf(entry) != GitTreeEntryKind.File)
                 throw new GitRevisionReadException($"Not a regular file in commit {Short(sha)}: {path}");
 

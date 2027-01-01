@@ -162,11 +162,42 @@ public sealed class ActivitySwitchViewScriptTests
         Assert.Equal("true,true file", host.Text("shownFiles.join() + ' ' + lens()"));
     }
 
-    [Fact]
-    public void A_file_without_a_place_leaves_nothing_selected()
+    /// <summary>The click always leads somewhere: to the nearest folder that is on the map, or to the repository. The details name the file and the reason.</summary>
+    [Theory]
+    [InlineData("show(1, 'src/core/not/here.cs', false, true);", "src/core", "NotHere")]
+    [InlineData("host.visit(1, 'src/core/not/here.cs');", "src/core", "NotHere")]
+    [InlineData("host.visit(1, 'not/here.cs');", "", "NotHere")]
+    [InlineData("host.setPending([{ repositoryId: 1, count: 5000, state: 'TooMany', version: '9' }]); host.visit(1, 'docs/new/here.cs');", "docs", "TooMany")]
+    public void A_file_without_a_place_leads_to_what_is_nearest(string act, string path, string reason)
     {
-        var host = Host().Run("host.select(1, 'src/core/one.cs');").Go(1000).Run("show(1, 'not/here.cs', false, true);").Go(1000);
-        Assert.Equal("false true", host.Text("shownFiles.join() + ' ' + (last().selection === null)"));
+        var host = Host().Run("host.select(1, 'src/core/one.cs');").Go(1000).Run(act).Go(3000);
+        Assert.Equal($"{path}|here.cs|{reason}", host.Text("[last().selection.path, last().selection.missing.path.split('/').pop(), last().selection.missing.reason].join('|')"));
+        Assert.NotEqual("whole", host.Text("lens()"));
+
+        host.Run("host.visit(1, 'docs/guide.md');").Go(1000);
+        Assert.True(host.Is("last().selection.path === 'docs/guide.md' && last().selection.missing === null"));
+        host.Run("show(99, 'a.cs', false, true);").Go(1000);
+        Assert.True(host.Is("shownFiles[shownFiles.length - 1] === false && last().selection === null"));
+    }
+
+    /// <summary>The second click goes back to the whole map, as on every row. Another file of the same folder is another row.</summary>
+    [Fact]
+    public void The_clicks_on_a_file_without_a_place_go_there_and_back()
+    {
+        var host = Host().Run("host.visit(1, 'src/core/a.x');").Go(3000);
+        Assert.NotEqual("whole", host.Text("lens()"));
+        host.Run("host.visit(1, 'src/core/b.x');").Go(3000);
+        Assert.NotEqual("whole", host.Text("lens()"));
+        host.Run("host.visit(1, 'src/core/b.x');").Go(3000);
+        Assert.Equal("whole src/core/b.x", host.Text("lens() + ' ' + last().selection.missing.path"));
+    }
+
+    /// <summary>The list with the file comes later than the click.</summary>
+    [Fact]
+    public void A_file_that_gets_its_place_later_is_selected_itself()
+    {
+        var host = Host().Run("host.last();").Go(500).Run("host.visit(2, 'new/reader.h');").Go(500).Run("save('3');").Go(3000);
+        Assert.True(host.Is("last().selection.path === 'new/reader.h' && last().selection.missing === null"));
     }
 
     /// <summary>It is shown at the newest moment, and what is between is not played.</summary>
@@ -211,10 +242,10 @@ public sealed class ActivitySwitchViewScriptTests
     }
 
     [Fact]
-    public void An_uncommitted_file_that_the_status_has_no_list_for_has_no_place()
+    public void An_uncommitted_file_that_the_status_has_no_list_for_leads_to_its_repository()
     {
         var host = Host().Run("show(2, 'new/reader.h', true, true); host.setPending([{ repositoryId: 2, count: null, state: 'NoCheckout', version: null }]);").Go(3000);
-        Assert.Equal("false", host.Text("shownFiles.join()"));
+        Assert.Equal("true  new/reader.h", host.Text("shownFiles.join() + ' ' + last().selection.path + ' ' + last().selection.missing.path"));
     }
 
     /// <summary>On the canvas, before the status is here.</summary>
@@ -228,7 +259,7 @@ public sealed class ActivitySwitchViewScriptTests
     }
 
     [Theory]
-    [InlineData("server.isSlow = false; changed = [];", "false")] // it is not in the list
+    [InlineData("server.isSlow = false; changed = [];", "true")] // it is not in the list: the map goes to its folder
     [InlineData("host.setShown(false);", "false")] // the page shows something else
     [InlineData("host.dispose();", "false")]
     [InlineData("show(2, 'pages/home.ts', false, true);", "false,true")] // another file

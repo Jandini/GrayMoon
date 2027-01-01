@@ -442,6 +442,77 @@ public sealed class ActivityHostScriptTests
         Assert.Equal([true, true, true, false], host.Get<bool[]>("[root, world.timeline, parts.panel, null].map(function (place) { return key('f', from(place)).defaultPrevented; })"));
     }
 
+    /// <summary>The timeline is for the whole page: in the viewer beside it its keys work, those of the map do not, and a text that is written or read keeps all of its own.</summary>
+    [Fact]
+    public void The_keys_of_the_timeline_work_in_the_whole_page_and_not_in_a_text()
+    {
+        var host = Rested().Run("""
+            root.contains = world.timeline.contains = parts.panel.contains = function () { return false; };
+            article.contains = function (e) { return e.place === article; };
+            function from(tag, more) { return Object.assign(gmElement(tag), { place: article, up: null }, more || {}); }
+            function taken(target) { return [' ', '[', ']', 'End', 'l', 'f', '0'].filter(function (k) { return key(k, target).defaultPrevented; }).join(''); }
+            """);
+        Assert.Equal(" []Endl", host.Text("taken(from('article'))"));
+        Assert.Equal("", host.Text("taken(from('article', { place: null }))")); // the menu of the App
+        foreach (var field in new[] { "input", "textarea", "[contenteditable]", "[role=\"textbox\"]", ".monaco-editor" })
+            Assert.Equal("", host.Text($"taken(from('article', {{ closest: function (s) {{ return s.split(', ').indexOf({System.Text.Json.JsonSerializer.Serialize(field)}) >= 0 ? this : null; }} }}))"));
+    }
+
+    /// <summary>What the page does at a stop: a moment only where the playback rests at a commit.</summary>
+    [Fact]
+    public void The_report_says_where_the_timeline_is()
+    {
+        const string Stop = "[last().stop.isNow, last().stop.arrived, last().stop.isPlaying, last().stop.moment && last().stop.moment.sha].join()";
+        var host = Rested();
+        Assert.Equal("true,true,false,", host.Text(Stop)); // Live alone is no playback
+        host.Run("host.goTo(2, 'web2');").Go(500);
+        Assert.Equal("false,false,false,web2", host.Text(Stop));
+        host.Run("host.setShowsCommit(true);").Go(600);
+        Assert.Equal("g1 commit 2 true", host.Text("[last().stop.moment.generation, last().stop.moment.comparison, last().stop.moment.repositoryId, last().stop.moment.stepIndex === last().moment.position - 1].join(' ')"));
+        host.Run("host.setShowsCommit(false);").Go(600);
+        Assert.Equal("branch", host.Text("last().stop.moment.comparison"));
+
+        host.Run("host.goTo(1, 'api0'); host.play();").Go(600);
+        Assert.Equal("false,false,true,", host.Text(Stop));
+        host.Run("host.pause();").Go(600);
+        Assert.True(host.Is("!last().stop.isPlaying && last().stop.moment !== null"));
+        host.Run("host.first();").Go(600);
+        Assert.Equal("false,false,false,", host.Text(Stop)); // before the first commit
+
+        host.Run("host.last(); host.goLive();").Go(600).Run("server.data = gmThree('g2', 7); host.load();").Go(200);
+        Assert.Equal("true,false,true,", host.Text(Stop)); // new commits are on their way
+    }
+
+    /// <summary>With the viewer of the page there is no review: Enter and a double click open the file as the stop has it, and nothing without one.</summary>
+    [Fact]
+    public void Enter_and_a_double_click_open_the_file_in_the_page()
+    {
+        const string Called = "JSON.stringify(calls.filter(function (c) { return c[0] !== 'OnLastSeen'; }))", Opened = """[["OnOpen",{"repositoryId":1,"path":"src/api.cs"}]]""";
+        var host = new HostScripts("gmThree('g1', 6)").Run("world.opensFiles = true;").Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000).Run("host.goTo(1, 'api2');").Go(3000);
+        host.Run("calls = []; key('Enter'); host.select(1, 'src');").Go(1000).Run("key('Enter');").Go();
+        Assert.Equal("[]", host.Text(Called));
+
+        host.Run("host.select(1, 'src/api.cs');").Go(3000).Run("key('Enter');").Go();
+        Assert.Equal(Opened, host.Text(Called));
+        host.Run("calls = []; var f = gmScreen(1, 'src/api.cs'); press(f); release(f); press(f); release(f);").Go(500);
+        Assert.Equal(Opened, host.Text(Called));
+
+        host.Run("host.goTo(1, 'api0'); host.play();").Go(300).Run("host.select(1, 'src/api.cs'); key('Enter');").Go(600);
+        Assert.Equal("Paused", host.Text("last().playback.state"));
+    }
+
+    /// <summary>The panel is beside the map in the page, and the element around both has the space: the map goes on below the panel, which gets the look too.</summary>
+    [Fact]
+    public void The_space_goes_on_below_a_panel_outside_of_the_map()
+    {
+        HostScripts Shown(bool isOutside) => new HostScripts("gmThree('g1', 6)").Run($"world.isPanelOutside = {(isOutside ? "true" : "false")};").Open().Go(3000).Run("gmPanelBeside();" + (isOutside ? " places.space = places.body; places.body = [368, 19, 1001, 702];" : "") + " gmSized(parts.stage, parts.space);").Go(1000);
+        var (inside, outside) = (Shown(false), Shown(true));
+        Assert.True(outside.Is("world.around && isTheatre() && 'data-activity-theatre' in parts.panel.attributes"));
+        Assert.False(inside.Is("'data-activity-theatre' in parts.panel.attributes"));
+        Assert.Equal(outside.Number("parts.panel.getBoundingClientRect().left - parts.space.getBoundingClientRect().left"), outside.Number("drawing.area.clip.left"));
+        Assert.Equal(inside.Number("drawing.area.free"), outside.Number("drawing.area.free"));
+    }
+
     /// <summary>After a click on a button it has the focus. It needs Space, Enter and the arrows, and no letter.</summary>
     [Fact]
     public void The_letters_work_while_a_button_has_the_focus_and_no_key_does_in_a_field()

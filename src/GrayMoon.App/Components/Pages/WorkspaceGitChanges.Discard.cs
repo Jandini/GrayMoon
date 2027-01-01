@@ -80,9 +80,6 @@ public sealed partial class WorkspaceGitChanges
         if (StartMutation() is not { } mutation)
             return;
 
-        if (WorkerNotice.RefuseIfUnavailable())
-            return;
-
         if (IsMutating(workspaceRepositoryId))
         {
             return;
@@ -227,14 +224,6 @@ public sealed partial class WorkspaceGitChanges
     /// in the repository (via `git clean`/`git restore`).</summary>
     private Task RunRepositoryScopedDiscardJobAsync(PageMutation mutation, int workspaceRepositoryId)
     {
-        if (WorkerNotice.RefuseIfUnavailable())
-            return Task.CompletedTask;
-
-        if (IsJobRunning)
-        {
-            return Task.CompletedTask;
-        }
-
         StartPageJob(mutation, "Undoing changes in 1 repository...", OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
             var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
@@ -264,18 +253,10 @@ public sealed partial class WorkspaceGitChanges
         if (StartMutation() is not { } mutation)
             return;
 
-        if (WorkerNotice.RefuseIfUnavailable())
-            return;
-
         // Undo across all repositories never touches one that is read only or on a tag; its own Undo action still does.
         var plan = WorkspaceDiscardTargetPlanner.PlanAll(_view?.Repositories ?? []);
         var leftOut = plan.LeftOut;
         var targets = plan.Targets.ToList();
-        if (IsJobRunning)
-        {
-            return;
-        }
-
         if (targets.Count == 0)
         {
             if (leftOut.Count > 0)
@@ -311,11 +292,6 @@ public sealed partial class WorkspaceGitChanges
 
     private void RunDiscardAllChangedJob(PageMutation mutation, List<WorkspaceGitChangesRepositoryView> targets)
     {
-        if (IsJobRunning)
-        {
-            return;
-        }
-
         var label = $"Undoing changes in {targets.Count} {(targets.Count == 1 ? "repository" : "repositories")}...";
 
         StartPageJob(mutation, label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
@@ -357,26 +333,16 @@ public sealed partial class WorkspaceGitChanges
         });
     }
 
-    /// <summary>Undo for every currently multi-selected unstaged File row - the discard equivalent of
-    /// <see cref="RunSelectedSectionMutationAsync"/>. Multi-selection only ever contains unstaged rows for
-    /// discard since the undo icon does not exist on Staged rows, so no section filter is needed here.</summary>
-    private void ConfirmDiscardSelected()
+    private void ConfirmDiscardSelected() => ConfirmDiscardFiles(SelectedRows);
+
+    /// <summary>Undo for these files, as the list had them at the click - the discard equivalent of <see cref="StageFiles"/>.
+    /// A staged row has no Undo of its own, so those of a mixed selection are left out.</summary>
+    private void ConfirmDiscardFiles(IEnumerable<GitChangesTreeRow> files)
     {
         if (StartMutation() is not { } mutation)
             return;
 
-        if (WorkerNotice.RefuseIfUnavailable())
-            return;
-
-        if (IsJobRunning)
-        {
-            return;
-        }
-
-        var targets = _rows
-            .Where(r => r.Kind == GitChangesTreeRowKind.File && !r.IsStagedSection && _multiSelectedKeys.Contains(r.Key))
-            .GroupBy(r => r.WorkspaceRepositoryId)
-            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Select(r => r.FilePath!).ToList());
+        var targets = PathsByRepository(files.Where(r => !r.IsStagedSection));
 
         if (targets.Count == 0)
         {
@@ -399,11 +365,6 @@ public sealed partial class WorkspaceGitChanges
 
     private void RunDiscardSelectedJob(PageMutation mutation, Dictionary<int, IReadOnlyList<string>> targets, IReadOnlyDictionary<int, string> names)
     {
-        if (IsJobRunning)
-        {
-            return;
-        }
-
         var fileCount = targets.Sum(t => t.Value.Count);
         var label = $"Undoing {fileCount} selected file{(fileCount == 1 ? "" : "s")}...";
 

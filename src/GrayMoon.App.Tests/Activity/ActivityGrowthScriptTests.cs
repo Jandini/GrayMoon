@@ -211,6 +211,67 @@ public sealed class ActivityGrowthScriptTests
         Assert.True(host.Is("scene.target.repositories[0].r < 200 && most < 0.01 && drawing.at.k === k"), host.Text("[scene.target.repositories[0].r, most, k, drawing.at.k].join()"));
     }
 
+    /// <summary>The map has the end of the way from the start, and the picture is still on it: a click is about the picture.</summary>
+    [Fact]
+    public void A_click_in_the_page_selects_the_file_that_is_drawn_there_on_the_way()
+    {
+        var host = Host().Run("""
+            var wrong = [], far = 0;
+            list(1, 2, 900);
+            """);
+        for (var i = 0; i < 40; i++) host.Go(50).Run("""
+            // Of the two neighbours one can stand still, when the picture goes along with it.
+            var found = [[2, 'docs/web1.md'], [3, 'docs/lib1.md']].filter(function (f) {
+                var at = gmScreen(f[0], f[1]), end = L.placeOf(scene.target, gmNode(f[0], f[1]));
+                return Math.hypot(end.x * drawing.at.k + drawing.at.x - at.x, end.y * drawing.at.k + drawing.at.y - at.y) > 12;
+            })[0];
+            if (found) { var at = gmScreen(found[0], found[1]); press(at); release(at); }
+            """).Go(1).Run("if (found) { far++; host.outline(0, 1); if (!last().selection || last().selection.path !== found[1]) wrong.push(JSON.stringify(last().selection)); }");
+        Assert.Equal([], host.Get<string[]>("wrong"));
+        Assert.True(host.Is("far > 0"), "nothing was on its way: this shows nothing");
+    }
+
+    /// <summary>The frame of the last saves goes along too. Else the next one would hold an empty place where the repository was.</summary>
+    [Fact]
+    public void The_frame_of_the_saves_goes_along_with_a_repository_that_makes_room()
+    {
+        var host = Host().Run("""
+            var camera = window.grayMoonActivity.camera, whole = camera.isWholeMap, ask = camera.boundsForSaves, by = 0, carry = camera.carry, asked = null, frames = [];
+            camera.carry = function (c, x, y) { by += Math.hypot(x, y); return carry.apply(this, arguments); };
+            camera.boundsForSaves = function () { return asked = ask.apply(this, arguments); };
+            camera.isWholeMap = function (c, b) { frames.push([b.left - asked.left, b.top - asked.top, b.right - asked.right, b.bottom - asked.bottom].reduce(function (m, d) { return Math.max(m, Math.abs(d)); }, 0)); return whole.apply(this, arguments); };
+            // Each call has the state of all repositories, as in the App.
+            var set = host.setPending, known = {}; host.setPending = function (some) { some.forEach(function (one) { known[one.repositoryId] = one; }); return set(Object.keys(known).map(function (id) { return known[id]; })); };
+            host.setFollowing(true); list(1, 1, 0); list(2, 1, 0);
+            """).Go(3000).Run("frames = []; by = 0; list(2, 2, 3);").Go(2500).Run("var first = frames.length; list(1, 2, 900);").Go(700).Run("list(1, 3, 0);").Go(300).Run("list(2, 3, 4);").Go(5000);
+        Assert.True(host.Is("first > 0 && frames.length > first && by > 20"), host.Text("[first, frames.length, by].join()") + " shows nothing");
+        Assert.InRange(host.Number("frames[frames.length - 1]"), 0, 0.01);
+    }
+
+    /// <summary>Neither a list that arrives during a drag nor the time that is over settles something under the hand.</summary>
+    [Fact]
+    public void No_circle_gets_smaller_while_something_is_dragged()
+    {
+        var host = Host().Run("list(1, 2, 300);").Go(3000).Run("""
+            var large = seen(0)[2], at = gmScreen(2, 'docs/web1.md'); press(at); move({ x: at.x + 30, y: at.y + 5 });
+            list(1, 3, 0);
+            """).Go(20000).Run("var held = seen(0)[2]; move({ x: at.x + 31, y: at.y + 5 }); release({ x: at.x + 31, y: at.y + 5 });").Go(500).Run("var soon = seen(0)[2];").Go(12000);
+        Assert.True(host.Is("held === large && soon === large && seen(0)[2] < large * 0.8"), host.Text("[large, held, soon, seen(0)[2]].join()"));
+        host.Run("list(1, 4, 300);").Go(3000).Run("list(1, 5, 0);").Go(8000).Run("large = seen(0)[2]; at = gmScreen(2, 'docs/web1.md'); press(at); move({ x: at.x + 30, y: at.y + 5 });").Go(20000).Run("held = seen(0)[2]; release({ x: at.x + 30, y: at.y + 5 });").Go(2000);
+        Assert.True(host.Is("held === large && seen(0)[2] < large * 0.8"), host.Text("[large, held, seen(0)[2]].join()"));
+    }
+
+    [Fact]
+    public void A_map_without_its_timeline_is_refused_before_it_listens_to_anything()
+    {
+        var host = new HostScripts().Run("""
+            var heard = 0, error = '', listen = page.addEventListener; page.addEventListener = function () { heard++; return listen && listen.apply(this, arguments); };
+            try { window.grayMoonActivity.host.mount(root, { workspaceId: 1, contextId: 1, visit: 'a visit' }); } catch (e) { error = e.message; }
+            """);
+        Assert.Contains("timelineElement", host.Text("error"));
+        Assert.Equal(0, host.Number("heard"));
+    }
+
     /// <summary>The size means the number of files, and not the moment that is shown.</summary>
     [Fact]
     public void Steps_through_the_history_move_nothing()

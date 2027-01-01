@@ -61,6 +61,9 @@ public sealed record BranchActivityReport
     /// <summary>The timeline is at Now, or on the way there. The outline lists the working changes then; the map shows them when it arrived.</summary>
     public bool IsNow { get; init; }
 
+    /// <summary>The stop of the timeline, for the page.</summary>
+    public BranchActivityStop Stop { get; init; } = new(false, false, false, null);
+
     /// <summary>Something is not committed and the map shows it, and nothing else in its colors.</summary>
     public bool HasUncommitted { get; init; }
 
@@ -111,6 +114,13 @@ public sealed record BranchActivityReport
     /// <summary>The tabs of the panel as the browser has them. They count once, when the map opens: after that the page has the newer ones.</summary>
     public BranchActivityPanelTabs? Panel { get; init; }
 }
+
+/// <summary>Where the timeline is.</summary>
+/// <param name="IsNow">At Now or on the way there, also during the first story and while new commits are played.</param>
+/// <param name="Arrived">At Now, and nothing is on the way.</param>
+/// <param name="IsPlaying">It does not rest at this stop: a replay, new commits on their way, or a scrubber that is held. Live alone is none of them.</param>
+/// <param name="Moment">The commit, when it rests at one.</param>
+public sealed record BranchActivityStop(bool IsNow, bool Arrived, bool IsPlaying, BranchActivityReview? Moment);
 
 /// <summary>Which tab the panel shows, and what its outline lists.</summary>
 public sealed record BranchActivityPanelTabs(bool ShowsOutline, bool ListsCommits);
@@ -204,6 +214,9 @@ public sealed record BranchActivitySelection
     public IReadOnlyList<int> Totals { get; init; } = [];
     public bool IsPinned { get; init; }
 
+    /// <summary>The person chose a file that has no place on the map, and this is its folder or its repository.</summary>
+    public BranchActivityMissingFile? Missing { get; init; }
+
     public BranchActivityRepositoryInfo? About { get; init; }
 
     /// <summary>What is not committed in a repository or a folder; null without any, and at an earlier moment.</summary>
@@ -212,6 +225,11 @@ public sealed record BranchActivitySelection
     /// <summary>The same of a file.</summary>
     public BranchActivityUncommittedFile? UncommittedFile { get; init; }
 }
+
+/// <summary>A file without a place on the map.</summary>
+/// <param name="Path">The path itself, for a question; <paramref name="Title"/> is what is shown.</param>
+/// <param name="Reason"><c>TooMany</c> (the App does not list so many files), <c>NoHistory</c> (the history says where the folders are, and it is not there) or <c>NotHere</c>.</param>
+public sealed record BranchActivityMissingFile(string Path, string Title, string Reason);
 
 /// <summary>What is not committed at one place of the tree.</summary>
 /// <param name="State"><c>Known</c>, <c>TooMany</c> (there is only the number) or <c>Unknown</c> (this is what was known last).</param>

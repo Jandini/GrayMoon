@@ -79,6 +79,8 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
         await WaitAsync(file.Change.Path, cancellationToken);
         if (Diffs.TryGetValue(file.Change.Path, out var set))
             return set;
+        if (new[] { file.Before, file.After }.All(s => s is null || !_files.ContainsKey((s.Sha, s.Path))))
+            return new(HistoricalOutcome.FileMissing, Error: "The file is in neither of the two commits.");
         var (before, after) = (Text(file.Before), Text(file.After));
         return new(HistoricalOutcome.Ok, new GitRevisionFileDiff
         {
@@ -105,7 +107,7 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
             return NoFiles;
         return _files.TryGetValue((side.Sha, side.Path), out var bytes)
             ? new(HistoricalOutcome.Ok, new HistoricalFileContent(bytes, null))
-            : new(HistoricalOutcome.Failed, Error: $"The file is not in commit {side.Sha[..7]}: {side.Path}");
+            : new(HistoricalOutcome.FileMissing, Error: $"The file is not in commit {side.Sha[..7]}: {side.Path}");
     }
 
     public Task<bool> IsOnBranchAsync(HistoricalMoment moment, CancellationToken cancellationToken = default) => Task.FromResult(true);
@@ -388,6 +390,9 @@ internal sealed class Script : IJSRuntime, IJSObjectReference
     public bool HasMoreChanges { get; set; }
     public string? Preference { get; set; }
 
+    /// <summary>Text is selected, so a viewer takes no newer one.</summary>
+    public bool RefusesUpdates { get; set; }
+
     /// <summary>Monaco takes a diff only after this, when it is set.</summary>
     public TaskCompletionSource? HeldDiff { get; set; }
 
@@ -417,6 +422,7 @@ internal sealed class Script : IJSRuntime, IJSObjectReference
             "import" => this,
             "graymoonStorageGet" => Preference,
             "goToNextChange" or "goToPreviousChange" => HasMoreChanges,
+            "updateDiff" or "updateHtml" => !RefusesUpdates,
             _ when typeof(TValue) == typeof(bool) => true,
             _ => default(TValue),
         };

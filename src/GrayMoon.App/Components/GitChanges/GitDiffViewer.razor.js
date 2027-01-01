@@ -307,7 +307,8 @@ function keepEscapeOfHover(container) {
     });
 }
 
-export async function init(elementId, options) {
+/** @param dotNetRef Hears with ResumeUpdateAsync that nothing holds up a newer text any more. */
+export async function init(elementId, options, dotNetRef) {
     // Put back whatever enhanced navigation stripped from <head> before Monaco (new or already-loaded)
     // gets used again on this mount - see trackHeadInjections()/restoreHeadInjectionsIfMissing() above.
     restoreHeadInjectionsIfMissing();
@@ -389,6 +390,8 @@ export async function init(elementId, options) {
         layoutSub,
         resizeObserver,
         headersRowEl,
+        dotNetRef: dotNetRef ?? null,
+        selectionSubs: [],
     });
     return true;
 }
@@ -438,6 +441,51 @@ function readPlace(entry) {
     };
 }
 
+function isTextSelected(entry) {
+    return [entry.editor.getOriginalEditor(), entry.editor.getModifiedEditor()]
+        .some((pane) => (pane.getSelections() ?? []).some((selection) => !selection.isEmpty()));
+}
+
+function stopWaitingForSelection(entry) {
+    entry.selectionSubs.forEach((sub) => sub.dispose());
+    entry.selectionSubs = [];
+}
+
+// Asks the page for the newer text again once nothing is selected. The page has the newest one then.
+function waitForSelection(entry) {
+    stopWaitingForSelection(entry);
+    const look = () => {
+        if (!isTextSelected(entry)) {
+            stopWaitingForSelection(entry);
+            entry.dotNetRef?.invokeMethodAsync('ResumeUpdateAsync').catch(() => {});
+        }
+    };
+    entry.selectionSubs = [entry.editor.getOriginalEditor(), entry.editor.getModifiedEditor()].map((pane) => pane.onDidChangeCursorSelection(look));
+}
+
+/**
+ * Shows a newer text of the file on screen, at the lines that are read.
+ * @returns False when the editor does not show it: it has no document, or text is selected that would be lost. In the last case the page
+ * is asked for the text again.
+ */
+export async function updateDiff(elementId, originalContent, modifiedContent, languageId) {
+    const entry = editors.get(elementId);
+    if (!entry?.modifiedModel) {
+        return false;
+    }
+
+    if (entry.originalModel.getValue() === (originalContent ?? '') && entry.modifiedModel.getValue() === (modifiedContent ?? '')) {
+        stopWaitingForSelection(entry);
+        return true;
+    }
+    if (isTextSelected(entry)) {
+        waitForSelection(entry);
+        return false;
+    }
+    await setDiff(elementId, originalContent, modifiedContent, languageId, false, true);
+    return editors.get(elementId) === entry;
+}
+
 export async function setDiff(elementId, originalContent, modifiedContent, languageId, revealLast, keepPlace) {
     const entry = editors.get(elementId);
     if (!entry) {
@@ -450,6 +498,7 @@ export async function setDiff(elementId, originalContent, modifiedContent, langu
         return;
     }
 
+    stopWaitingForSelection(entry);
     const resolvedLanguage = languageId || 'plaintext';
     const newOriginalModel = monaco.editor.createModel(originalContent ?? '', resolvedLanguage);
     const newModifiedModel = monaco.editor.createModel(modifiedContent ?? '', resolvedLanguage);
@@ -521,6 +570,7 @@ export function clear(elementId) {
         return;
     }
 
+    stopWaitingForSelection(entry);
     entry.navigator.forget();
     entry.editor.setModel(null);
     disposeModels(entry);
@@ -533,6 +583,8 @@ export function dispose(elementId) {
         return;
     }
 
+    stopWaitingForSelection(entry);
+    entry.dotNetRef = null;
     entry.layoutSub?.dispose();
     entry.resizeObserver?.disconnect();
     entry.navigator.dispose();

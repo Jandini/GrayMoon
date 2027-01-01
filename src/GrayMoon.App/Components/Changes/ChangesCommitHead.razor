@@ -1,0 +1,56 @@
+@using GrayMoon.App.Components.BranchActivity
+@using GrayMoon.App.Services.BranchActivity
+@using GrayMoon.Application.GitChanges
+@* The head of the panel at a commit: what it is, what the list compares it with, and what the list has. *@
+<div class="pt-2">
+    @if (Subject is { } subject)
+    {
+        <div class="text-truncate px-2 fw-semibold" title="@Title"><bdi>@subject</bdi></div>
+        <div class="text-truncate px-2 text-muted"><bdi>@Author</bdi>@SideText</div>
+    }
+    else
+    {
+        <div class="text-truncate px-2 fw-semibold">Start of the branch</div>
+        <div class="text-truncate px-2 text-muted">Before the first commit</div>
+    }
+    <div class="branch-activity-panel__switches">
+        <BranchActivitySwitch Label="What is compared" First="This commit" Second="Branch to here"
+                              FirstTitle="What the commit changed"
+                              SecondTitle="@(IsSideCommit ? "The Workspace was never in the state of this commit" : "Everything that changed in all repositories from the start of the branch to this commit")"
+                              IsSecond="@(!IsSideCommit && Comparison == HistoricalComparison.BranchToHere)" IsSecondDisabled="IsSideCommit"
+                              IsSecondChanged="second => ComparisonChanged.InvokeAsync(second ? HistoricalComparison.BranchToHere : HistoricalComparison.ThisCommit)" />
+        <ChangesDetailsButton IsPressed="ShowsDetails" OnPressed="OnDetails" />
+    </div>
+    @* A line of its own: both switches and the button have no room in the least width of the panel. *@
+    <div class="branch-activity-panel__switches">
+        <BranchActivitySwitch Label="What the list has" First="Files" Second="Commits" IsSecond="ListsCommits" IsSecondChanged="ListsCommitsChanged" />
+        @if (CountText is not null)
+        {
+            <span class="text-truncate ms-auto text-muted" role="status">@CountText</span>
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>The moment that the list is of; null until it is read, and while the playback runs.</summary>
+    [Parameter] public HistoricalMoment? Moment { get; set; }
+
+    /// <summary>The commit as the map knows it, which is at once. Null before the first one.</summary>
+    [Parameter] public BranchActivityCommit? Commit { get; set; }
+
+    [Parameter] public HistoricalComparison Comparison { get; set; }
+    [Parameter] public EventCallback<HistoricalComparison> ComparisonChanged { get; set; }
+    [Parameter] public bool ListsCommits { get; set; }
+    [Parameter] public EventCallback<bool> ListsCommitsChanged { get; set; }
+
+    /// <summary>How many files the list has, or how far its read is.</summary>
+    [Parameter] public string? CountText { get; set; }
+    [Parameter] public bool ShowsDetails { get; set; }
+    [Parameter] public EventCallback OnDetails { get; set; }
+
+    private bool IsSideCommit => Moment is { Commit.IsSideCommit: true };
+    private string? Subject => Moment?.Commit.Subject ?? Commit?.Subject;
+    private string? Author => Moment?.Commit.Author ?? Commit?.Author;
+    private string SideText => !IsSideCommit ? "" : Moment!.Commit.MergedBySha is { } merge ? $", merged by {BranchActivityText.Sha(merge)}" : ", a merged commit";
+    private string Title => $"{Moment?.Commit.RepositoryName ?? Commit?.Repository} {Moment?.Commit.Sha ?? Commit?.Sha}\n{Subject}";
+}

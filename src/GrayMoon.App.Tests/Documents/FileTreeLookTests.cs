@@ -48,7 +48,8 @@ public sealed class FileTreeLookTests
                 Assert.Contains(part, markup, StringComparison.Ordinal);
             Assert.NotEmpty(Regex.Matches(markup, "style=\"@FileTree\\.Indent\\("));
             Assert.DoesNotContain("padding-left", markup, StringComparison.Ordinal);
-            Assert.Matches("class=\"[^\"]*gm-thin-scrollbar[^\"]*\"", markup);
+            // The rows of this one scroll in a component of their own.
+            Assert.Matches("class=\"[^\"]*gm-thin-scrollbar[^\"]*\"", tree == "GitChanges/GitChangesTree.razor" ? Read("Components", "GitChanges", "HistoricalChangesRows.razor") : markup);
         }
 
         // Chromium draws the slim scrollbar only where nothing sets the two standard properties.

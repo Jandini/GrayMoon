@@ -110,13 +110,14 @@ public sealed class ActivityHeldFileScriptTests
         Assert.Equal("api", host.Text("inPicture()"));
     }
 
+    /// <summary>It leads to its repository, and the camera holds a file only.</summary>
     [Fact]
     public void A_file_without_a_place_holds_nothing_and_lets_the_other_one_go()
     {
         var host = Host(Away).Run("host.visit(3, 'not/here.cs');").Go(1000);
-        Assert.Equal("off -", host.Text("follow()"));
+        Assert.Equal("off ", host.Text("follow()"));
         host.Run("host.visit(3, 'src/lib.cs');").Go(3000).Run("host.visit(3, 'not/here.cs');").Go(1000);
-        Assert.Equal("on -", host.Text("follow()"));
+        Assert.Equal("on ", host.Text("follow()"));
     }
 
     // What lets it go.

@@ -1,0 +1,7 @@
+@* Shows the details in the place of the list, until the next press. *@
+<button type="button" class="btn btn-outline-secondary branch-activity-switch__action text-nowrap @(IsPressed ? "active" : null)" title="@(IsPressed ? "Show the list" : "Show the details of the stop and of what is selected")" aria-pressed="@(IsPressed ? "true" : "false")" @onclick="OnPressed">Details</button>
+
+@code {
+    [Parameter] public bool IsPressed { get; set; }
+    [Parameter] public EventCallback OnPressed { get; set; }
+}

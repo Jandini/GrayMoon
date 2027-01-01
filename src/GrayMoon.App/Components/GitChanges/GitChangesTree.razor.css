@@ -1,0 +1,38 @@
+/* A folder whose files do not come at once: a still sign takes the place of the arrow after a moment, so that a quick one shows none. */
+.git-changes-tree__toggle {
+    position: relative;
+}
+
+.git-changes-tree__wait {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    visibility: hidden;
+    animation: git-changes-tree-wait 0s 0.4s forwards;
+}
+
+.git-changes-tree__toggle:has(.git-changes-tree__wait) > :not(.git-changes-tree__wait) {
+    animation: git-changes-tree-arrow 0s 0.4s forwards;
+}
+
+@keyframes git-changes-tree-wait {
+    to { visibility: visible; }
+}
+
+@keyframes git-changes-tree-arrow {
+    to { visibility: hidden; }
+}
+
+/* The actions of a row stay in view while one of them runs, as under the pointer. */
+.git-changes-tree__row:has(.git-changes-tree__at-work) > .git-changes-tree__actions {
+    position: static;
+    flex: 0 0 auto;
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.git-changes-tree__row:has(.git-changes-tree__at-work) > :is(.git-changes-tree__detail, .git-changes-tree__status) {
+    display: none;
+}

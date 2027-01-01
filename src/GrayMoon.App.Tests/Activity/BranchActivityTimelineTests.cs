@@ -19,7 +19,7 @@ public sealed class BranchActivityTimelineTests
     private static string Component(string extension) =>
         File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityTimeline.razor" + extension));
 
-    private static async Task<(string Html, List<string> Raised)> RenderAsync(BranchActivityTimelineStatus status, Func<ComponentTestRenderer, Task>? act = null, bool isWaiting = false, bool isUnavailable = false)
+    private static async Task<(string Html, List<string> Raised)> RenderAsync(BranchActivityTimelineStatus status, Func<ComponentTestRenderer, Task>? act = null, bool isWaiting = false, bool isUnavailable = false, Dictionary<string, object?>? more = null)
     {
         await using var services = new ServiceCollection().AddLogging().AddSingleton<IJSRuntime>(new MapBrowser()).BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(services);
@@ -30,6 +30,8 @@ public sealed class BranchActivityTimelineTests
         if (isUnavailable)
             parameters["IsUnavailable"] = true;
         parameters["OnSpeedChanged"] = EventCallback.Factory.Create<double>(raised, speed => raised.Add(FormattableString.Invariant($"speed {speed}")));
+        foreach (var (name, value) in more ?? [])
+            parameters[name] = value;
         await renderer.RenderAsync<BranchActivityTimeline>(parameters);
         var html = await renderer.HtmlAsync();
         if (act is not null)
@@ -326,6 +328,27 @@ public sealed class BranchActivityTimelineTests
         Assert.Matches("<span class=\"[^\"]*branch-activity-timeline__time[^\"]*\" data-activity-timeline=\"time\"", (await RenderAsync(Paused)).Html);
         Assert.Matches("__time,\\s*\\.branch-activity-timeline__subject \\{\\s*color: var\\(--text-primary\\);", Component(".css"));
         Assert.Matches("__position \\{[^}]*margin-top: 0\\.375rem;[^}]*min-height: 1\\.5em;", Component(".css"));
+    }
+
+    /// <summary>The page shows something of its own there, with Live on and off. Then the note is gone, and nothing refers to it.</summary>
+    [Fact]
+    public async Task The_corner_is_in_the_place_of_the_note()
+    {
+        foreach (var status in new[] { AtNow, AtNowWithLiveOff, Paused })
+        {
+            var (html, _) = await RenderAsync(status, more: new() { ["Corner"] = (RenderFragment)(b => b.AddMarkupContent(0, "<b>M 10</b>")) });
+            Assert.Matches("data-activity-timeline=\"subject\"[^>]*></bdi>\\s*<div class=\"[^\"]*ms-auto\"[^>]*><b>M 10</b></div>\\s*</div>", html);
+            Assert.DoesNotContain("New commits appear here", html, StringComparison.Ordinal);
+            Assert.DoesNotContain("aria-describedby", html, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_timeline_without_a_map_says_why()
+    {
+        const string Why = "The histories could not be opened.";
+        Assert.Contains($"aria-label=\"Playback\" title=\"{Why}\"", (await RenderAsync(new(), isUnavailable: true, more: new() { ["UnavailableReason"] = Why })).Html, StringComparison.Ordinal);
+        Assert.DoesNotContain(Why, (await RenderAsync(Paused, more: new() { ["UnavailableReason"] = Why })).Html, StringComparison.Ordinal);
     }
 
     /// <summary>The subject goes to the right end of its line when nothing comes after it.</summary>

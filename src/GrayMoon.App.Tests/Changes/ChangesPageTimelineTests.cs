@@ -43,7 +43,7 @@ public sealed class ChangesPageTimelineTests
         var start = html.IndexOf("<section class=\"branch-activity", StringComparison.Ordinal);
         var depth = 0;
         var end = Regex.Matches(html[start..], "<(/?)section\\b").First(tag => (depth += tag.Groups[1].Length == 0 ? 1 : -1) == 0).Index + start; // the map has sections in it
-        Assert.Matches("^</section>\\s*<div class=\"changes-playback\">\\s*<div class=\"branch-activity-timeline\"", html[end..]);
+        Assert.Matches("^</section>\\s*(</div>\\s*){2}<div class=\"changes-playback\"[^>]*>\\s*<div class=\"branch-activity-timeline\"", html[end..]);
 
         // The script gets both elements: it looks for neither in its root.
         var ids = new[] { "timelineElement", "panelElement" }.Select(name => ElementOf(page, 0, name).Id).ToList();

@@ -20,6 +20,10 @@ public sealed partial class WorkspaceGitChanges
         public int? TotalMatches { get; set; }
         public long SnapshotVersion { get; set; }
         public bool IsLoading { get; set; }
+
+        /// <summary>The last page could not be read. Nothing reads it again by itself: that would go on in a loop.</summary>
+        public bool LoadFailed { get; set; }
+        public bool IsRetrying { get; set; }
         public bool HasMore => !string.IsNullOrEmpty(NextAfterKey);
     }
 
@@ -52,14 +56,28 @@ public sealed partial class WorkspaceGitChanges
     {
         CancelSearch();
         var cts = _searchCts = new CancellationTokenSource();
-        _ = RunDebouncedSearchAsync(cts.Token);
+        _ = RunDebouncedSearchAsync(FilterReloadDebounceMs, cts.Token);
     }
 
-    private async Task RunDebouncedSearchAsync(CancellationToken cancellationToken)
+    /// <summary>"Try again" of the search or of its next page.</summary>
+    private Task RetrySearchAsync()
+    {
+        if (_search is not { LoadFailed: true } failed)
+            return Task.CompletedTask;
+        if (failed.Hits.Count > 0)
+            return LoadMoreSearchAsync();
+        CancelSearch();
+        failed.IsRetrying = true;
+        RebuildRows();
+        var cts = _searchCts = new CancellationTokenSource();
+        return RunDebouncedSearchAsync(delayMs: 0, cts.Token);
+    }
+
+    private async Task RunDebouncedSearchAsync(int delayMs, CancellationToken cancellationToken)
     {
         try
         {
-            await Task.Delay(FilterReloadDebounceMs, cancellationToken);
+            await Task.Delay(delayMs, cancellationToken);
             if (_disposed)
                 return;
 
@@ -82,6 +100,14 @@ public sealed partial class WorkspaceGitChanges
 
                     _search = state;
                     _searchCollapsedKeys.Clear();
+                    _arrivals++;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested && !_disposed)
+                {
+                    // The list says it: the files of the search before are no answer to this one.
+                    Logger.LogWarning(ex, "Git Changes search failed for workspace {WorkspaceId}", WorkspaceId);
+                    state.LoadFailed = true;
+                    _search = state;
                 }
                 finally
                 {
@@ -91,16 +117,16 @@ public sealed partial class WorkspaceGitChanges
 
                 RebuildRows();
                 StateHasChanged();
+                _workingList?.Raise();
             });
         }
         catch (OperationCanceledException)
         {
             // Superseded by a newer keystroke.
         }
-        catch (Exception ex) when (!_disposed)
+        catch (Exception ex)
         {
-            Logger.LogWarning(ex, "Git Changes search failed for workspace {WorkspaceId}", WorkspaceId);
-            ToastService.ShowError("Could not search the changes.");
+            Logger.LogWarning(ex, "The result of a Git Changes search could not be shown. WorkspaceId={WorkspaceId}", WorkspaceId);
         }
     }
 
@@ -181,6 +207,8 @@ public sealed partial class WorkspaceGitChanges
         }
 
         state.IsLoading = true;
+        state.IsRetrying = state.LoadFailed;
+        state.LoadFailed = false;
         try
         {
             var take = Math.Max(1, GitChangesOptions.Value.TreePageSize);
@@ -204,7 +232,7 @@ public sealed partial class WorkspaceGitChanges
         }
         finally
         {
-            state.IsLoading = false;
+            state.IsLoading = state.IsRetrying = false;
         }
     }
 
@@ -218,7 +246,11 @@ public sealed partial class WorkspaceGitChanges
         var token = _searchCts?.Token ?? CancellationToken.None;
         try
         {
-            await FetchSearchPageAsync(state, token);
+            var reading = FetchSearchPageAsync(state, token);
+            if (state.IsRetrying)
+                await RefreshTreeAsync();
+            await reading;
+            _arrivals++;
         }
         catch (OperationCanceledException)
         {
@@ -227,8 +259,7 @@ public sealed partial class WorkspaceGitChanges
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Git Changes search page fetch failed for workspace {WorkspaceId}", WorkspaceId);
-            state.NextAfterKey = null; // Stops the sentinel from retrying in a loop.
-            ToastService.ShowError("Could not load more matches. Edit the filter to search again.");
+            state.LoadFailed = true;
         }
 
         if (ReferenceEquals(_search, state))
@@ -286,6 +317,10 @@ public sealed partial class WorkspaceGitChanges
     private List<GitChangesTreeRow> BuildSearchRows()
     {
         var state = _search!;
+        var hasFailed = state.LoadFailed || state.IsRetrying;
+        if (state.Hits.Count == 0 && hasFailed)
+            return [MoreRow("The search failed")];
+
         var byRepo = state.Hits
             .GroupBy(h => h.WorkspaceRepositoryId)
             .ToDictionary(g => g.Key, g => g.Select(h => h.Entry).ToList());
@@ -307,16 +342,21 @@ public sealed partial class WorkspaceGitChanges
                     rows[i] = rows[i] with { Count = null };
             }
 
-            rows.Add(new GitChangesTreeRow
-            {
-                Key = $"{SearchMoreKeyPrefix}{state.Hits.Count}",
-                Kind = GitChangesTreeRowKind.More,
-                Depth = 1,
-                Label = "Loading more matches...",
-            });
+            rows.Add(MoreRow(hasFailed ? "More matches" : "Loading more matches..."));
         }
 
         return rows;
+
+        GitChangesTreeRow MoreRow(string label) => new()
+        {
+            Key = $"{SearchMoreKeyPrefix}{state.Hits.Count}",
+            Kind = GitChangesTreeRowKind.More,
+            Depth = 1,
+            Label = label,
+            StateText = hasFailed && state.Hits.Count > 0 ? GitChangesTreeBuilder.NotRead : null,
+            CanRetry = state.LoadFailed,
+            IsRetrying = state.IsRetrying,
+        };
     }
 
     private static bool IsSearchMoreRow(GitChangesTreeRow row) =>

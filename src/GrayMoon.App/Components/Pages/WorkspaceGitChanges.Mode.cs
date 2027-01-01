@@ -140,7 +140,6 @@ public sealed partial class WorkspaceGitChanges
         Remember(v => v with { MapSearch = text });
     }
 
-    /// <summary>The map that is there. After the history could not be opened the field still has the one before.</summary>
     /// <summary>The controls of this map, when they are in the page.</summary>
     private ElementReference? TimelineElementOf(int mapNumber) => _timelineState.MapNumber == mapNumber ? _timeline?.Element : null;
 
@@ -149,6 +148,7 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>A press in the timeline, by the name of the command in <c>activity-host.js</c>.</summary>
     private Task RunOnMapAsync(string command, params object?[] arguments) => _activityView?.RunAsync(command, arguments) ?? Task.CompletedTask;
 
+    /// <summary>The map that is there. After the history could not be opened the field still has the one before.</summary>
     private BranchActivityView? OpenMap => IsActivityShown && !_hasActivityFailed && _remembered is not null ? _activityView : null;
 
     private async Task OnSearchKeyDownAsync(KeyboardEventArgs e)

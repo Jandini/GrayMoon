@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.GitChanges;
@@ -27,9 +28,13 @@ public sealed partial class WorkspaceGitChanges
     /// A click that changes a checkout, with the context it was made in. Every step up to the Worker call and the stored result
     /// takes the context from here: the page can show another one by then, also without a person who chose it.
     /// </summary>
-    private sealed record PageMutation(ChangesMutationStart Start, int WorkspaceId, WorkspaceFeatureContextId ContextId)
+    /// <param name="IsFeature">Only the folders of a Feature are created and removed, so only such a context can be paused for that.</param>
+    private sealed record PageMutation(ChangesMutationStart Start, int WorkspaceId, WorkspaceFeatureContextId ContextId, bool IsFeature)
     {
         public MutationProgress Progress { get; } = new();
+
+        /// <summary>The job that does it. None for a file or a folder, which needs none.</summary>
+        public BackgroundJobHandle? Job { get; set; }
     }
 
     /// <summary>How far a mutation came, for the one message that is said when its context goes away. Used by several repositories at once.</summary>
@@ -106,13 +111,25 @@ public sealed partial class WorkspaceGitChanges
     private sealed class ContextGoneException(string message) : InvalidOperationException(message);
 
     /// <summary>
-    /// The first thing such a click does, before any question, message or await. Null when nothing may be started: only Working
-    /// Changes start a mutation, and only for the context whose files the tree shows.
+    /// The first thing such a click does, before any question, message or await. Null when nothing may be started. That the Worker is away
+    /// is the one reason that is said: the page shows all the others.
     /// </summary>
     private PageMutation? StartMutation() =>
-        _modeContext is { } context && _treeContextId == context.ContextId && _mode.StartMutation() is { IsAllowed: true } start
-            ? new PageMutation(start, context.WorkspaceId, context.ContextId)
+        _modeContext is { } context && _mode.StartMutation() is { IsAllowed: true } start && MayMutate(context.WorkspaceId, context.ContextId)
+            ? new PageMutation(start, context.WorkspaceId, context.ContextId, IsFeature: !_isSpecialWorkspace)
             : null;
+
+    /// <summary>
+    /// The answer to a question, asked before its dialog closes: what waited for its end can change the view then. The page shows the same
+    /// since the question, and everything that the click needed is still so.
+    /// </summary>
+    private bool MayConfirm(PageMutation? mutation) => mutation is not null && _mode.MayConfirm(mutation.Start) && MayMutate(mutation.WorkspaceId, mutation.ContextId);
+
+    /// <summary>Besides what the page shows: the files of the list are those of this context and were read, nothing else changes it, and the Worker is there.</summary>
+    private bool MayMutate(int workspaceId, WorkspaceFeatureContextId contextId) =>
+        _view is not null && _treeContextId == contextId && _errorMessage is null
+        && !PausedContextNote.IsShownFor(MonitoringPause, contextId, _isSpecialWorkspace)
+        && !JobService.IsBusyFor(PageJobKey, OperationScope.Context(workspaceId, contextId)) && !WorkerNotice.RefuseIfUnavailable();
 
     /// <summary>The page path plus the URL's <c>?context=</c> (<see cref="WorkspaceJobKeys.ContextPageKey"/>), as BackgroundJobOverlay builds it.</summary>
     private string PageJobKey => WorkspaceJobKeys.ContextPageKey(new Uri(NavigationManager.Uri));
@@ -216,6 +233,7 @@ public sealed partial class WorkspaceGitChanges
             : OperationScope.Context(mutation.WorkspaceId, mutation.ContextId);
         JobService.StartWorkspaceJob(jobKey, label, descriptor, scope, async (job, ct) =>
         {
+            mutation.Job = job;
             try
             {
                 // Before the first repository: a job for several must not decide what to do from the empty state of a
@@ -264,7 +282,7 @@ public sealed partial class WorkspaceGitChanges
 
                 throw;
             }
-        }, workingContextId: mutation.ContextId);
+        }, isShownInPlace: true, workingContextId: mutation.ContextId);
     }
 
     /// <summary>

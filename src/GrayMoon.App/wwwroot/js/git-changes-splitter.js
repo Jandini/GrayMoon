@@ -248,7 +248,7 @@
     }
 
     /**
-     * Heard last, from anywhere in the page: a widget of the editor, the find box of a document, a diagram in full size and an open menu take the key for
+     * Heard last, from anywhere in the page, and at the window, because the map hears its keys at the document and came there before or after this: a widget of the editor, the find box of a document, a diagram in full size, an open menu and a drag in the map take the key for
      * themselves and stop it or mark it as used. The dialogs do not, so the page is asked for them. The text area of the editor marks
      * every Escape, used or not; what a command of the editor used is stopped, so one that comes from there was not used. The other parts of the editor mark
      * only what they used. A field in which a text is being composed uses the key, and the search box while it has a text to clear.
@@ -272,13 +272,13 @@
             }
             dotNetRef.invokeMethodAsync('BackFromEscapeAsync');
         };
-        document.addEventListener('keydown', handler);
+        window.addEventListener('keydown', handler);
     };
 
     window.graymoonGitChangesUnbindDiffReviewEscape = function () {
         if (handler) {
             document.removeEventListener('keydown', handler, true);
-            document.removeEventListener('keydown', handler);
+            window.removeEventListener('keydown', handler);
             handler = null;
         }
     };

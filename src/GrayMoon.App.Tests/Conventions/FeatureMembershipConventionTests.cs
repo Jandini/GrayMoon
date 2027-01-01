@@ -117,6 +117,8 @@ public sealed class FeatureMembershipConventionTests
         ["GitRevisionWorkerClient.SendAsync"] = new(Mark.Classified, 1, "One repository, by name."),
         ["EffectiveVersionResolver.ProbeAsync"] = new(Mark.Members, 1, "The links ResolveAsync loaded.", HandedBy: ["EffectiveVersionResolver.ResolveAsync"]),
         ["WorkspaceBranchActivityOperations.ReadAsync"] = new(Mark.History, 1, "One repository of FeatureMembership.WithHistory, found by the projection store before the folder is asked for."),
+        ["WorkingFileReader.GetSideAsync"] = new(Mark.History, 1, "One repository of FeatureMembership.WithHistory, looked up before the folder is asked for."),
+        ["WorkingFileReader.RenderAsync"] = new(Mark.History, 1, "One repository of FeatureMembership.WithHistory, looked up before the folder is asked for."),
         ["BranchHistoryHydrator.ReadAsync"] = new(Mark.History, 1, "The history rows in use, of FeatureMembership.WithHistory (BranchHistoryStore)."),
         ["FeatureCodeGraphService.HasWorkspaceConfigAsync"] = new(Mark.RootOnly, 1, "Reads codegraph.json of the root."),
         ["WorkspaceFeatureOperations.RollbackFeatureCoreAsync"] = new(Mark.RootOnly, 2, "The folder of the Feature and that of the Workspace; the worktrees come from the rows."),

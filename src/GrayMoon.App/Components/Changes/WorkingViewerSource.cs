@@ -1,0 +1,125 @@
+using GrayMoon.App.Services.GitChanges;
+using GrayMoon.Application.Features;
+using GrayMoon.Application.GitChanges;
+using GrayMoon.Common.Git;
+
+namespace GrayMoon.App.Components.Changes;
+
+/// <summary>The files of one context as they are in the index and in the folder now.</summary>
+public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContextId contextId, WorkingFileReader reader) : IFileViewerSource
+{
+    private const string Head = "(HEAD)";
+    private const string Folder = "(Working Tree)";
+
+    private WorkingFileReader Reader { get; } = reader;
+
+    public string Name => "Now";
+
+    public async Task<ViewerAnswer<ViewerDocument>> OpenAsync(ViewerFile file, bool isRetry, CancellationToken cancellationToken)
+    {
+        if (await Reader.FindAsync(workspaceId, contextId, file.RepositoryId, file.Path, cancellationToken) is not { } state)
+            return new(HistoricalOutcome.NotFound, Error: "This context has no such repository.");
+        if (state.Change is not { IsConflicted: false } change)
+            return await OpenFolderAsync(file, state, cancellationToken);
+
+        // The side that was open stays as long as the file has it.
+        var isStaged = change.IsStaged && (file.IsStagedSide || !change.IsChanged);
+        var answer = await Reader.GetSideAsync(workspaceId, contextId, file.RepositoryId, change, isStaged, cancellationToken);
+        if (answer.Value is not { } diff)
+            return new(answer.Outcome, Error: answer.Error);
+        return new(HistoricalOutcome.Ok, new Document(this)
+        {
+            File = new(file.RepositoryId, change.Path, change.OriginalPath, isStaged, Sha: null),
+            Diff = diff.Document,
+            Note = diff.Note,
+            BeforeLabel = isStaged ? Head : "(Index)",
+            AfterLabel = isStaged ? "(Index)" : Folder,
+            ReadAt = state.HeadSha,
+        });
+    }
+
+    /// <summary>A file in conflict has no side in the index that it could be compared with, and a file without a change has nothing in it.</summary>
+    private async Task<ViewerAnswer<ViewerDocument>> OpenFolderAsync(ViewerFile file, WorkingFileState state, CancellationToken cancellationToken)
+    {
+        var path = state.Change?.Path ?? file.Path;
+        var answer = await Reader.GetFolderAsync(workspaceId, contextId, file.RepositoryId, path, state.Change?.OriginalPath, cancellationToken);
+        if (answer.Value is not { Document: var diff } read)
+            return new(answer.Outcome, Error: answer.Outcome == HistoricalOutcome.FileMissing ? "Not in the folder" : answer.Error);
+
+        // A scan that failed cannot say that there is no change, and one that is on its way does not know yet that the file was deleted.
+        var isUnchanged = state.Change is null
+            && diff.State != GitDiffContentState.DeletedFile
+            && (state.IsKnown || (diff.State == GitDiffContentState.Normal && diff.OriginalContent == diff.ModifiedContent));
+        return new(HistoricalOutcome.Ok, new Document(this)
+        {
+            File = new(file.RepositoryId, path, state.Change?.OriginalPath, IsStagedSide: false, Sha: null),
+            // Git does not count it as a change, for example because it is ignored or only the line endings differ: the text of the folder on both sides.
+            Diff = !isUnchanged ? diff : diff with
+            {
+                State = diff.State == GitDiffContentState.NewFile ? GitDiffContentState.Normal : diff.State,
+                OriginalContent = diff.ModifiedContent, OriginalSizeBytes = diff.ModifiedSizeBytes,
+            },
+            Note = state.Change is not null ? string.Join(" ", new[] { UncommittedChangesReadService.ConflictNote, read.Note }.OfType<string>())
+                : isUnchanged && read.Note == GitDiffDocument.SameTextNote ? null : read.Note,
+            Label = isUnchanged ? "not changed here" : null,
+            BeforeLabel = isUnchanged ? Folder : Head,
+            AfterLabel = Folder,
+            ReadAt = isUnchanged ? null : state.HeadSha,
+        });
+    }
+
+    public async Task<ViewerNews?> FindNewsAsync(ViewerFile file, string? readAt, CancellationToken cancellationToken)
+    {
+        // Without a scan nothing says that a change is gone.
+        if (readAt is null || await Reader.FindAsync(workspaceId, contextId, file.RepositoryId, file.Path, cancellationToken) is not { IsKnown: true } state)
+            return null;
+        if (await Reader.FindEndAsync(workspaceId, contextId, file.RepositoryId, file.Path, readAt, state.HeadSha, cancellationToken) is { } end)
+            return new(state.Change is null ? "This file was committed" : "This file was committed, and it has new changes", ViewerNewsKind.Committed, end.Sha, end.Path);
+        return state.Change is null ? new("No uncommitted changes any more", ViewerNewsKind.NoChanges) : null;
+    }
+
+    private sealed class Document(WorkingViewerSource source) : ViewerDocument
+    {
+        public override bool IsIsolated => false;
+
+        /// <summary>A link and an image of the side before are named from where the file was then.</summary>
+        private string PathIn(MarkdownProsePreviewMode mode) => mode == MarkdownProsePreviewMode.Before ? File.OriginalPath ?? File.Path : File.Path;
+
+        public override async Task<ViewerAnswer<ViewerRendering>> RenderAsync(MarkdownProsePreviewMode mode, CancellationToken cancellationToken)
+        {
+            var result = await source.RenderAsync(this, PathIn(mode), mode, cancellationToken);
+            return result switch
+            {
+                { Success: true } => new(HistoricalOutcome.Ok, new ViewerRendering(result.Html ?? string.Empty)),
+                { TooLarge: true } => new(HistoricalOutcome.Ok, new ViewerRendering(null, result.ErrorMessage)),
+                _ => new(HistoricalOutcome.Failed, Error: result.ErrorMessage),
+            };
+        }
+
+        public override async Task<ViewerAnswer<ViewerLink>> FollowLinkAsync(string href, MarkdownProsePreviewMode mode, CancellationToken cancellationToken)
+        {
+            var target = MarkdownLinkResolver.Resolve(PathIn(mode), href);
+            switch (target.Kind)
+            {
+                case MarkdownLinkKind.Markdown when target.FilePath != File.Path && target.FilePath != PathIn(mode):
+                    var opened = await source.OpenAsync(new(File.RepositoryId, target.FilePath!, null, File.IsStagedSide, Sha: null), isRetry: false, cancellationToken);
+                    return opened.Value is { } document ? new(HistoricalOutcome.Ok, new ViewerLink(document, target.Fragment))
+                        : opened.Outcome == HistoricalOutcome.FileMissing ? Said($"{target.FilePath} is not in the folder.")
+                        : new(opened.Outcome, Error: opened.Error);
+                case MarkdownLinkKind.Markdown or MarkdownLinkKind.Heading:
+                    return new(HistoricalOutcome.Ok, new ViewerLink(null, target.Fragment));
+                case MarkdownLinkKind.NotMarkdown:
+                    return Said($"{target.FilePath} is not a markdown file, so it does not open in the Preview.");
+                case MarkdownLinkKind.OutsideRepository:
+                    return Said("The link points outside the repository.");
+                default:
+                    return Said(null);
+            }
+        }
+
+        private static ViewerAnswer<ViewerLink> Said(string? message) => new(HistoricalOutcome.Ok, new ViewerLink(null, null, message));
+    }
+
+    private Task<MarkdownProseDiffResult> RenderAsync(ViewerDocument document, string path, MarkdownProsePreviewMode mode, CancellationToken cancellationToken) =>
+        Reader.RenderAsync(workspaceId, contextId, document.File.RepositoryId, path, document.Diff, mode, cancellationToken);
+}

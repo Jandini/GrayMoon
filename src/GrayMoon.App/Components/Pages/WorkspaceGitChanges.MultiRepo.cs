@@ -53,8 +53,9 @@ public sealed partial class WorkspaceGitChanges
         }
     }
 
-    /// <summary>Repositories a Commit Staged would commit. Staged files of a repository that is read only or on a tag do not count.</summary>
-    private int StagedRepositoryCount => _view?.Repositories.Count(r => r.StagedCount > 0 && !r.IsLocked) ?? 0;
+    /// <summary>Repositories a Commit Staged would commit. Staged files of a repository that is read only, on a tag or in conflict do not count.</summary>
+    private int StagedRepositoryCount =>
+        _view?.Repositories.Count(r => WorkspaceCommitModeHelper.CountsAsStaged(r.StagedCount, r.ConflictCount) && !r.IsLocked) ?? 0;
     private int ChangedRepositoryCount => _view?.Repositories.Count(r => r.StagedCount > 0 || r.ChangedCount > 0) ?? 0;
 
     private static readonly IReadOnlySet<string> EmptyPushPackageIds = new HashSet<string>();
@@ -125,10 +126,7 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
-        if (WorkerNotice.RefuseIfUnavailable())
-            return;
-
-        if (IsJobRunning || _defaultBranchWarningModal.IsVisible)
+        if (_defaultBranchWarningModal.IsVisible)
         {
             return;
         }
@@ -182,11 +180,6 @@ public sealed partial class WorkspaceGitChanges
     /// </param>
     private void CommitWorkspaceCoreAsync(PageMutation mutation, WorkspaceCommitMode mode, bool pushAfterCommit, List<WorkspaceGitChangesRepositoryView> clickedTargets)
     {
-        if (IsJobRunning)
-        {
-            return;
-        }
-
         // Decided here, when the commit actually starts (after any default-branch confirmation), from the box as it is now:
         // a typed message is committed as typed; an empty one only once the AI has written it.
         var typedMessage = _workspaceCommitMessage;
@@ -220,7 +213,8 @@ public sealed partial class WorkspaceGitChanges
                 $"Writing the commit message with {writer.Label}...",
                 AiTerminalLabel,
                 (progress, writeToken) => WriteCommitMessageAsync(generation, progress, writeToken),
-                ct),
+                ct,
+                isShownInPlace: true),
             message => InvokeAsync(() =>
                 StartCommitJob(mutation, jobKey, descriptor, mode, pushAfterCommit, clickedTargets, message, writer.Label)),
             Logger);
@@ -247,7 +241,8 @@ public sealed partial class WorkspaceGitChanges
         string message,
         string? messageWriter)
     {
-        if (messageWriter is not null)
+        // What the person wrote in the box meanwhile is the next message, and stays.
+        if (messageWriter is not null && string.IsNullOrWhiteSpace(CommitMessageMemory.Get(mutation.WorkspaceId, mutation.ContextId.Value)))
         {
             // Memory first: the page may be gone or on another context, and the message must stay for that context
             // (to review, or to commit again if this commit is refused or fails).
@@ -415,7 +410,8 @@ public sealed partial class WorkspaceGitChanges
 
             // The message is only consumed when every repository was handled. If any repository failed it stays in the
             // box and in memory, so the same message can be committed again after the cause is fixed.
-            if (succeeded.Count > 0 && failedCount == 0)
+            // Another text in the box was written while the commit ran.
+            if (succeeded.Count > 0 && failedCount == 0 && CommitMessageMemory.Get(mutation.WorkspaceId, mutation.ContextId.Value) == message)
             {
                 // Clear this context's message even if the page was disposed (user navigated away mid-commit).
                 // SafeInvoke no-ops when disposed, which previously left the message in memory so it
@@ -423,7 +419,7 @@ public sealed partial class WorkspaceGitChanges
                 CommitMessageMemory.Clear(mutation.WorkspaceId, mutation.ContextId.Value);
                 SafeInvoke(() =>
                 {
-                    if (_selectedContextId != mutation.ContextId)
+                    if (_selectedContextId != mutation.ContextId || _workspaceCommitMessage != message)
                         return;
                     _ignoreStaleCommitMessage = message;
                     _workspaceCommitMessage = string.Empty;
@@ -515,9 +511,6 @@ public sealed partial class WorkspaceGitChanges
         if (StartMutation() is not { } mutation)
             return;
 
-        if (WorkerNotice.RefuseIfUnavailable())
-            return;
-
         var inSection = (_view?.Repositories ?? [])
             .Where(r => unstageStagedSection ? r.StagedCount > 0 : r.ChangedCount > 0)
             .ToList();
@@ -526,11 +519,6 @@ public sealed partial class WorkspaceGitChanges
         // repository the user means, and its own stage/unstage action does the same.
         var leftOut = inSection.Count > 1 ? inSection.Where(r => r.IsLocked).ToList() : [];
         var targets = inSection.Except(leftOut).ToList();
-
-        if (IsJobRunning)
-        {
-            return;
-        }
 
         if (leftOut.Count > 0)
         {

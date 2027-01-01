@@ -246,6 +246,74 @@ public sealed class GitDiffViewerLoadTests
         Assert.Equal(0, engine.Evaluate("models").AsNumber());
     }
 
+    /// <summary>An editor with the text "old", on panes that only know their texts and what is selected.</summary>
+    private static Engine Editor()
+    {
+        var engine = Script();
+        engine.Execute("""
+            var shown = [];
+            monaco.editor.createModel = (value) => ({ getValue: () => value, dispose() {} });
+            monaco.editor.createDiffEditor = () => ({
+                getLineChanges: () => [], onDidUpdateDiff: () => null, dispose() {}, getOriginalEditor: () => gmPane, getModifiedEditor: () => gmPane,
+                setModel(m) { if (m) { shown.push(m.modified.getValue()); gmPane.getModel = () => m.modified; } },
+            });
+            Object.assign(gmPane, { getVisibleRanges: () => [], getScrollTop: () => 0, getTopForLineNumber: () => 0, getScrollLeft: () => 0, getPosition: () => null, setScrollLeft() {}, setScrollTop() {} });
+            """);
+        engine.Evaluate("init('viewer', {}, page)").UnwrapIfPromise();
+        engine.Evaluate("setDiff('viewer', '', 'old', null, false, false)").UnwrapIfPromise();
+        return engine;
+    }
+
+    private static bool Update(Engine engine, string text) => engine.Evaluate($"updateDiff('viewer', '', '{text}', null)").UnwrapIfPromise().AsBoolean();
+
+    [Fact]
+    public void A_newer_text_waits_while_text_is_selected_and_the_page_is_asked_for_the_newest_then()
+    {
+        var engine = Editor();
+        engine.Execute("select('', 'word');");
+        Assert.False(Update(engine, "newer"));
+        Assert.False(Update(engine, "newest"));
+        engine.Execute("select('other word');");
+        Assert.Equal("old|", engine.Evaluate("shown + '|' + page.calls").AsString());
+
+        engine.Execute("select('');");
+        Assert.Equal("old|ResumeUpdateAsync", engine.Evaluate("shown + '|' + page.calls").AsString());
+        Assert.True(Update(engine, "newest"));
+        engine.Execute("select('word'); select('');");
+        Assert.Equal("old,newest|ResumeUpdateAsync|0", engine.Evaluate("shown + '|' + page.calls + '|' + listening.length").AsString());
+    }
+
+    /// <summary>Nobody waits any more for the newer text of a file that is not on screen.</summary>
+    [Theory]
+    [InlineData("setDiff('viewer', '', 'other', null, false, false)")]
+    [InlineData("setDiff('viewer', '', 'the file at another commit', null, false, true)")]
+    [InlineData("clear('viewer')")]
+    [InlineData("dispose('viewer')")]
+    public void What_takes_the_place_of_a_selected_text_ends_the_wait(string instead)
+    {
+        var engine = Editor();
+        engine.Execute("select('word');");
+        Assert.False(Update(engine, "newer"));
+
+        engine.Evaluate(instead).UnwrapIfPromise();
+        engine.Execute("select('');");
+
+        Assert.Equal("|0", engine.Evaluate("page.calls + '|' + listening.length").AsString());
+    }
+
+    [Fact]
+    public void A_text_that_is_there_already_is_not_set_again_and_an_empty_editor_takes_no_newer_one()
+    {
+        var engine = Editor();
+        engine.Execute("select('word');");
+        Assert.True(Update(engine, "old"));
+        Assert.Equal("old|0", engine.Evaluate("shown + '|' + listening.length").AsString());
+
+        engine.Execute("clear('viewer'); select('');");
+        Assert.False(Update(engine, "newer"));
+        Assert.Equal("old", engine.Evaluate("shown + ''").AsString());
+    }
+
     [Theory]
     [InlineData("a b c d", "a b c d", 3, 3)]
     [InlineData("a b c d", "x y a b c d", 3, 5)] // lines before it
@@ -460,10 +528,17 @@ public sealed class GitDiffViewerLoadTests
             };
             var document = { getElementById: () => element };
             class ResizeObserver { observe() {} disconnect() {} }
+            // The panes of the editor, with what is selected in both of them.
+            var selected = [], listening = [], page = { calls: [], invokeMethodAsync(name) { this.calls.push(name); return Promise.resolve(); } };
+            var gmPane = {
+                getSelections: () => selected.length > 0 ? selected.map((text) => ({ isEmpty: () => text === '' })) : null, getLayoutInfo: () => ({ width: 1 }), onDidLayoutChange: () => null,
+                onDidChangeCursorSelection(handler) { listening.push(handler); return { dispose() { listening = listening.filter((h) => h !== handler); } }; },
+            };
+            function select(...texts) { selected = texts; for (const handler of [...listening]) if (listening.includes(handler)) handler(); }
             var monaco = { editor: {
                 setTheme() {},
                 createModel() { models++; return { dispose() {} }; },
-                createDiffEditor() { created++; return { getLineChanges: () => [], onDidUpdateDiff: () => null, setModel() {}, dispose() {} }; },
+                createDiffEditor() { created++; return { getLineChanges: () => [], onDidUpdateDiff: () => null, setModel() {}, dispose() {}, getOriginalEditor: () => gmPane, getModifiedEditor: () => gmPane }; },
             } };
             """);
         engine.Execute(script.Replace("\nexport ", "\n", StringComparison.Ordinal));

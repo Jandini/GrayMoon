@@ -2011,7 +2011,7 @@ Providers are Claude (`claude`), Codex (`codex`) and Grok Build (`agent`, then `
 generate on commit   with "Generate commit message" ticked, a provider pinned and an empty box, Commit writes
                      the message first, with no lock (other pages and contexts stay usable), puts it in the
                      box, then starts the commit job, which commits, then pushes if "Push committed" is
-                     ticked; the loading overlay shows on Changes from the click, for the write and the commit
+                     ticked; the log strip shows on Changes from the click, for the write and the commit
                      (Abort during the write cancels it); its terminal shows the AI steps, the CLI call and
                      the message labelled "ai" (never the prompt); only
                      the repositories the message was written for are committed, and one that changed while

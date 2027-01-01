@@ -98,6 +98,8 @@ public sealed class HistoricalChangesReadServiceTests
             last.Repositories.OrderBy(r => r.RepositoryId == web).Select(r => (r.RepositoryId, r.AnchorSha!, r.Sha!, r.IntegrationMergeCount)));
         Assert.All(last.Repositories, r => Assert.Null(r.Notice));
         Assert.True(last.IsWorkspaceMoment);
+        // The files of a repository without a commit yet are those of the start of its branch.
+        Assert.Equal(Sha("wbase"), first.Repositories.Single(r => r.RepositoryId == web).StartSha);
     }
 
     [Fact]
@@ -513,7 +515,7 @@ public sealed class HistoricalChangesReadServiceTests
         var moment = (await reading.OpenAsync(2)).Value!;
         var bridge = reading.Server.Rig.Ctx.WorkerBridge;
         bridge.Respond(WorkerHubMethods.GetGitRevisionFile, new { success = true, contentBase64 = Convert.ToBase64String("text"u8), contentType = "text/plain" });
-        bridge.Respond(WorkerHubMethods.GetGitRevisionFileDiff, new { success = false, errorMessage = "The file is in neither of the two commits." });
+        bridge.Respond(WorkerHubMethods.GetGitRevisionFileDiff, new { success = false, errorMessage = "The file is in neither of the two commits.", errorCode = "FileMissing" });
 
         var file = await reading.Service.GetFileAsync(moment, new HistoricalSide(moment.Commit.RepositoryId, Sha("a1"), "old/a.md", HistoricalSideKind.Before));
         Assert.Equal("text"u8.ToArray(), file.Value!.Bytes);
@@ -521,7 +523,7 @@ public sealed class HistoricalChangesReadServiceTests
         Assert.Equal((Sha("a1"), "old/a.md", "graymoon-api"), (sent.GetProperty("sha").GetString(), sent.GetProperty("path").GetString(), sent.GetProperty("repositoryName").GetString()));
 
         var diff = await reading.Service.GetFileDiffAsync(moment, new HistoricalFile(new(moment.Commit.RepositoryId, "forged", Sha("a1"), Sha("a2")), new() { Kind = GitChangeKind.Renamed, Path = "n", OriginalPath = "o" }));
-        Assert.Equal((HistoricalOutcome.Failed, "The file is in neither of the two commits."), (diff.Outcome, diff.Error));
+        Assert.Equal((HistoricalOutcome.FileMissing, "The file is in neither of the two commits."), (diff.Outcome, diff.Error));
         sent = JsonSerializer.SerializeToElement(bridge.Calls.Last().Args);
         Assert.Equal(("n", "o", "graymoon-api"), (sent.GetProperty("path").GetString(), sent.GetProperty("originalPath").GetString(), sent.GetProperty("repositoryName").GetString()));
 

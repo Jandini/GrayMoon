@@ -8,6 +8,12 @@ public sealed class GitChangesTreeNodeCache
 {
     private readonly Dictionary<PrefixKey, PrefixPageCache> _pages = new();
 
+    /// <summary>
+    /// The row keys of the folders and repositories that the person opened and whose first page is not there yet. They are drawn closed, with a
+    /// sign, and open when the page arrives.
+    /// </summary>
+    public HashSet<string> Opening { get; } = new(StringComparer.Ordinal);
+
     public PrefixPageCache? TryGet(int workspaceRepositoryId, bool isStagedSection, string pathPrefix) =>
         _pages.TryGetValue(new PrefixKey(workspaceRepositoryId, isStagedSection, pathPrefix), out var page)
             ? page
@@ -33,7 +39,11 @@ public sealed class GitChangesTreeNodeCache
             _pages.Remove(key);
     }
 
-    public void Clear() => _pages.Clear();
+    public void Clear()
+    {
+        _pages.Clear();
+        Opening.Clear();
+    }
 
     /// <summary>Number of child rows currently retained across every cached prefix.</summary>
     public int TotalCachedChildren => _pages.Values.Sum(p => p.Children.Count);
@@ -64,8 +74,11 @@ public sealed class GitChangesTreeNodeCache
         /// <summary>True once at least one page was applied for this cache (even an empty one).</summary>
         public bool HasLoaded { get; private set; }
 
-        /// <summary>The last fetch for this prefix failed; the UI stops spinning and the next expand retries.</summary>
+        /// <summary>The last fetch for this prefix failed. Its row says so and offers to read it again.</summary>
         public bool LoadFailed { get; set; }
+
+        /// <summary>What failed is being fetched again. Its row stays as it is until the answer, so that the focus stays on the button.</summary>
+        public bool IsRetrying { get; set; }
 
         /// <summary>True after a page apply with no further keyset cursor.</summary>
         public bool IsComplete => HasLoaded && string.IsNullOrEmpty(NextAfterChildKey);

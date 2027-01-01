@@ -465,13 +465,13 @@ public sealed class ActivityUncommittedScriptTests
     }
 
     [Fact]
-    public void A_pressed_file_is_selected_on_the_map_or_said_to_have_no_place()
+    public void A_pressed_file_is_selected_on_the_map_or_leads_to_its_repository()
     {
         var host = Host().Run("host.setPending([list(1, 3, Array.from({ length: 230 }, function (_, i) { return 'A brand/n' + (1000 + i) + '.cs'; }))]);").Go(2000).Run("var there = host.visit(1, 'brand/n1000.cs');").Go(1000);
         Assert.True(host.Is("there === true && last().selection.path === 'brand/n1000.cs'"));
         // The history of this repository cannot be read, so nobody knows where the folder is.
         host.Run("server.data = gmThree('g2', 6, { lib: { state: 'Missing', commits: [] } }); host.load();").Go(3000);
         host.Run("host.setPending([list(3, 3, ['A brand/x.cs'])]);").Go(2000).Run("var gone = host.visit(3, 'brand/x.cs');").Go(1000);
-        Assert.True(host.Is("gone === false && last().selection === null"), host.Text("JSON.stringify([String(gone), last().selection])"));
+        Assert.True(host.Is("gone === true && last().selection.kind === 'Repository' && last().selection.repositoryId === 3 && last().selection.missing.path === 'brand/x.cs' && last().selection.missing.reason === 'NoHistory'"), host.Text("JSON.stringify([String(gone), last().selection])"));
     }
 }

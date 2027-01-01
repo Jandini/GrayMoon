@@ -155,6 +155,8 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
             services.AddScoped<NavigationManager, Navigation>();
             services.AddScoped<IToastService, ToastService>();
             services.AddScoped<WorkerNoticeService>();
+            services.AddSingleton<GrayMoon.App.Services.Ui.CommandTerminalOverlayPreferenceService>();
+            services.AddSingleton<GrayMoon.App.Services.Ui.LoadingOverlayUiSettingsService>();
             services.AddScoped<WorkspaceContextNavigationService>();
             services.AddScoped<IBackgroundJobService, BackgroundJobService>();
             services.AddSingleton<HostInfoCache>();

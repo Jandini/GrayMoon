@@ -221,6 +221,26 @@ public sealed class GitCliRepositoryGitChangesService(
         var fullPath = validation.FullPath!;
         var languageId = MonacoLanguageMapper.GetLanguageId(relativePath);
 
+        // The last commit has a file that was renamed in the index under its old path.
+        var headPath = relativePath;
+        if (request is { Comparison: GitDiffComparison.Staged, OriginalPath: not null })
+        {
+            var original = GitRepositoryPathValidator.Validate(repoPath, request.OriginalPath);
+            if (!original.IsValid)
+            {
+                return new GitDiffDocument
+                {
+                    Path = relativePath,
+                    Comparison = request.Comparison,
+                    State = GitDiffContentState.Error,
+                    ErrorMessage = original.ErrorMessage,
+                    LanguageId = languageId,
+                };
+            }
+
+            headPath = original.NormalizedRelativePath!;
+        }
+
         // Before git compares: it follows a junction as well. The staged side is only in the object database.
         if (request.Comparison == GitDiffComparison.Unstaged && RepositoryPathContainment.GetEscapeReason(repoPath, fullPath) is { } escape)
         {
@@ -248,7 +268,7 @@ public sealed class GitCliRepositoryGitChangesService(
 
         if (isBinary)
         {
-            var (originalSize, modifiedSize) = await GetBinarySizesAsync(repoPath, relativePath, request.Comparison, fullPath, cancellationToken);
+            var (originalSize, modifiedSize) = await GetBinarySizesAsync(repoPath, relativePath, headPath, request.Comparison, fullPath, cancellationToken);
             return new GitDiffDocument
             {
                 Path = relativePath,
@@ -270,7 +290,7 @@ public sealed class GitCliRepositoryGitChangesService(
         }
         else
         {
-            originalContent = await ShowRefContentAsync(repoPath, "HEAD", relativePath, cancellationToken);
+            originalContent = await ShowRefContentAsync(repoPath, "HEAD", headPath, cancellationToken);
             modifiedContent = await ShowIndexContentAsync(repoPath, relativePath, cancellationToken);
         }
 
@@ -1018,12 +1038,13 @@ public sealed class GitCliRepositoryGitChangesService(
     private async Task<(long? OriginalSize, long? ModifiedSize)> GetBinarySizesAsync(
         string repoPath,
         string relativePath,
+        string headPath,
         GitDiffComparison comparison,
         string fullPath,
         CancellationToken cancellationToken)
     {
         long? originalSize = comparison == GitDiffComparison.Staged
-            ? await GetBlobSizeAsync(repoPath, $"HEAD:{relativePath}", cancellationToken)
+            ? await GetBlobSizeAsync(repoPath, $"HEAD:{headPath}", cancellationToken)
             : await GetBlobSizeAsync(repoPath, $":0:{relativePath}", cancellationToken);
 
         long? modifiedSize = comparison == GitDiffComparison.Staged

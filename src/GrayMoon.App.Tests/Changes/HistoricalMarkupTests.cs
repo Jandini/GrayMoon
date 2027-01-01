@@ -79,7 +79,7 @@ public sealed class HistoricalMarkupTests
 
     /// <summary>The titles of the buttons at the end of the rows, one entry for each row that has some.</summary>
     private static List<string> ButtonsOf(string html) =>
-        Regex.Matches(html, "<span class=\"git-changes-tree__actions\">(.*?)</span>", RegexOptions.Singleline)
+        Regex.Matches(html, "<span class=\"git-changes-tree__actions\"[^>]*>(.*?)</span>", RegexOptions.Singleline)
             .Select(m => string.Join(", ", Regex.Matches(m.Groups[1].Value, "<button[^>]*\\stitle=\"([^\"]*)\"").Select(b => b.Groups[1].Value))).ToList();
 
     /// <summary>The rows have buttons, and each of them only copies.</summary>
@@ -149,16 +149,45 @@ public sealed class HistoricalMarkupTests
     }
 
     [Fact]
-    public async Task Only_files_and_sections_have_an_icon_and_a_folder_that_loads_turns_its_arrow()
+    public async Task Only_files_and_sections_have_an_icon_and_a_folder_that_loads_has_a_still_sign()
     {
         var html = await RenderAsync<GitChangesTree>(Tree(isReadOnly: false));
-        Assert.Equal(["bi-pencil-square", "bi-file-earmark", "bi-pencil", "bi-file-earmark"], Regex.Matches(html, "<span class=\"git-changes-tree__icon\"><i class=\"bi ([a-z-]+)\"").Select(m => m.Groups[1].Value));
+        Assert.Equal(["bi-pencil-square", "bi-file-earmark", "bi-pencil", "bi-file-earmark"], Regex.Matches(html, "<span class=\"git-changes-tree__icon\"[^>]*><i class=\"bi ([a-z-]+)\"").Select(m => m.Groups[1].Value));
         Assert.Equal(4, html.Split("git-changes-tree__icon").Length - 1);
 
-        // The spinner has the place of the arrow, so that the name does not move.
-        var loading = await RenderAsync<GitChangesTree>(new() { ["Rows"] = new List<GitChangesTreeRow> { Row(GitChangesTreeRowKind.Folder, "src") with { HasChildren = true, IsLoadingChildren = true } } });
-        Assert.Matches("<span class=\"git-changes-tree__toggle\">\\s*<span class=\"git-changes-tree__action-spinner\"", loading);
-        Assert.DoesNotMatch("git-changes-tree__icon|bi-chevron", loading);
+        // A still sign that the style lays over the arrow, so that the name does not move.
+        var loading = await RenderAsync<GitChangesTree>(new() { ["Rows"] = new List<GitChangesTreeRow> { Row(GitChangesTreeRowKind.Folder, "src") with { HasChildren = true, IsExpanded = false, IsLoadingChildren = true } } });
+        Assert.Matches("<span class=\"git-changes-tree__toggle\"[^>]*>\\s*<i class=\"bi bi-chevron-right\"[^>]*></i>\\s*<i class=\"bi bi-hourglass git-changes-tree__wait\"", loading);
+        Assert.DoesNotMatch("git-changes-tree__icon|spinner", loading);
+    }
+
+    [Fact]
+    public async Task What_could_not_be_read_has_try_again_in_its_row_also_the_next_page()
+    {
+        var retried = new List<GitChangesTreeRow>();
+        var html = await RenderAsync<GitChangesTree>(new()
+        {
+            ["OnRetry"] = Into(retried),
+            ["Rows"] = new List<GitChangesTreeRow>
+            {
+                Row(GitChangesTreeRowKind.Folder, "src") with { HasChildren = true, StateText = "Could not be read", CanRetry = true },
+                Row(GitChangesTreeRowKind.More, "More files") with { StateText = "Could not be read", CanRetry = true },
+            },
+        }, renderer => renderer.ClickLabelledAsync("Try again: More files"));
+
+        Assert.Equal("More files", Assert.Single(retried).Label);
+        Assert.Contains("aria-label=\"Try again: src\"", html);
+    }
+
+    [Fact]
+    public async Task Without_actions_what_is_selected_stays_marked_and_nothing_can_be_changed()
+    {
+        var tree = Tree(isReadOnly: false);
+        tree["Actions"] = GrayMoon.App.Components.Changes.ChangeListActions.None;
+        var html = await RenderAsync<GitChangesTree>(tree);
+
+        Assert.DoesNotContain("<button", html);
+        Assert.Equal(2, html.Split("git-changes-tree__row--multi-selected").Length - 1);
     }
 
     [Theory]

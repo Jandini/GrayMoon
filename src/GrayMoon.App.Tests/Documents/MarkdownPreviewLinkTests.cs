@@ -335,7 +335,7 @@ public sealed class MarkdownPreviewLinkTests
     public void A_heading_of_the_opened_file_is_scrolled_to_after_the_diagrams_are_drawn()
     {
         var set = Function("setHtml");
-        var render = set.IndexOf("await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry)]);", StringComparison.Ordinal);
+        var render = set.IndexOf("await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry, isIsolated)]);", StringComparison.Ordinal);
         var scroll = set.IndexOf("scrollToHeadingIn(entry, headingId);", StringComparison.Ordinal);
         Assert.True(render >= 0 && scroll > render);
         // A document that was replaced meanwhile is not scrolled.

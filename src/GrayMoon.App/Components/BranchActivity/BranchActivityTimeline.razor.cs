@@ -21,6 +21,10 @@ public sealed partial class BranchActivityTimeline
     [Parameter] public bool IsWaiting { get; set; }
     /// <summary>There is no map that a press could reach: it failed, or the context has none. Without commits the map is open, and Live is a choice.</summary>
     [Parameter] public bool IsUnavailable { get; set; }
+
+    /// <summary>Why <see cref="IsUnavailable"/>, for a person.</summary>
+    [Parameter] public string? UnavailableReason { get; set; }
+
     [Parameter] public EventCallback OnPlay { get; set; }
     [Parameter] public EventCallback OnPause { get; set; }
     [Parameter] public EventCallback OnFirst { get; set; }
@@ -32,6 +36,9 @@ public sealed partial class BranchActivityTimeline
 
     /// <summary>One of <see cref="Speeds"/>.</summary>
     [Parameter] public EventCallback<double> OnSpeedChanged { get; set; }
+
+    /// <summary>Stands at the right end of the row with the position, in the place of the note about new commits, with Live on and off. Null: the note.</summary>
+    [Parameter] public RenderFragment? Corner { get; set; }
 
     /// <summary>The element the script needs.</summary>
     public ElementReference Element { get; private set; }
@@ -51,6 +58,8 @@ public sealed partial class BranchActivityTimeline
 
     /// <summary>Everything was played, and the next commit appears by itself.</summary>
     private bool IsUpToDate => IsLive && Status.AtEnd && !IsEmpty;
+
+    private bool ShowsNote => IsUpToDate && Corner is null;
 
     /// <summary>The button "Play" is "Pause". Not in Live, which goes on by itself: the button would change with each new commit.</summary>
     private bool IsPause => Status.State == BranchActivityPlaybackState.Playing;

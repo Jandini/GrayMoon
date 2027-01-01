@@ -6,7 +6,7 @@ using Microsoft.JSInterop;
 namespace GrayMoon.App.Components.GitChanges;
 
 /// <summary>
-/// The rows of the read-only tree. The files of the repositories come one after the other, also above what the person looks at. The rows in view stay where they are
+/// The rows of the one tree of files. The files of the repositories come one after the other, also above what the person looks at. The rows in view stay where they are
 /// then: the rows, the empty place for those above, and the place of the list change in one render, which <c>virtual-scroll.js</c> does before the browser draws.
 /// <c>Virtualize</c> cannot do that, it asks the browser first and shows an empty list meanwhile.
 /// </summary>

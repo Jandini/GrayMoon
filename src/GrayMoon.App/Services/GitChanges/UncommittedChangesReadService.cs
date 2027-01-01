@@ -91,6 +91,8 @@ public sealed class UncommittedChangesReadService(
         return commit is null ? null : new(commit.Sha, commit.Path);
     }
 
+    internal const string ConflictNote = "In conflict. The text is that of the folder, with the marks of the conflict when Git wrote them.";
+
     private static GitRevisionFileChange ToChange(ActivityPendingEntry entry) => new()
     {
         Path = entry.Path,
@@ -108,7 +110,7 @@ public sealed class UncommittedChangesReadService(
 
     private static UncommittedFile ToFile(ActivityPendingEntry entry) => new(
         $"{entry.Kind}|{entry.IsConflicted}|{entry.Stamp}|{entry.OldPath}",
-        entry.IsConflicted ? "In conflict. The text is that of the folder, with the marks of the conflict when Git wrote them."
+        entry.IsConflicted ? ConflictNote
             : entry is { IsStaged: true, IsChanged: true } ? "A part of this is staged. This is everything since the last commit."
             : null);
 }

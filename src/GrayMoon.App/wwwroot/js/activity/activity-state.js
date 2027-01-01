@@ -72,8 +72,9 @@
             places: layout.repositories.map(function (r) {
                 const row = [r.id, r.x, r.y, r.commits, r.sha];
                 const kept = r.kept || [], earlier = r.earlier || [];
-                if (earlier.length + kept.length > 0) row.push(earlier.map(function (p) { return [p.path, p.x, p.y, p.since, p.until]; }));
-                if (kept.length > 0) row.push(kept.map(keptRow));
+                if (earlier.length + kept.length > 0 || r.whole) row.push(earlier.map(function (p) { return [p.path, p.x, p.y, p.since, p.until]; }));
+                if (kept.length > 0 || r.whole) row.push(kept.map(keptRow));
+                if (r.whole) row.push([r.whole.circles, r.whole.bubbles]);
                 return row;
             }),
             pins: layout.pins.map(function (p) { return [p.repositoryId, p.path, p.x, p.y, p.since]; }),
@@ -111,18 +112,21 @@
         if (v.length !== 5 || !isCount(v[4])) noteDamage();
         return { repositoryId: v[0], path: v[1], x: v[2], y: v[3], since: isCount(v[4]) ? v[4] : null };
     }
-    /** The basis (commits, sha, earlier pins, kept places) is only good as a whole. Without it the repository keeps its place and is arranged anew there. */
+    /** The basis (commits, sha, earlier pins, kept places, or the whole arrangement) is only good as a whole. Without it the repository keeps its place and is arranged anew there. */
     function readPlace(v, noteDamage) {
         if (!Array.isArray(v) || !isId(v[0]) || !isOnMap(v[1]) || !isOnMap(v[2])) return undefined;
         const place = { id: v[0], x: v[1], y: v[2], commits: null, sha: null }, earlier = v.length > 5 ? readEarlier(v[5]) : [], kept = v.length > 6 ? readKept(v[6]) : [];
         if (v[3] === null && v[4] === null && v.length === 5) return place; // it had none
-        if (v.length > 7 || !earlier || !kept || !isCount(v[3]) || !(v[3] === 0 ? v[4] === null : isSha(v[4]) && v[4] !== '')) { noteDamage(); return place; }
+        if (v.length > 8 || v.length === 8 && !isWhole(v[7]) || !earlier || !kept || !isCount(v[3]) || !(v[3] === 0 ? v[4] === null : isSha(v[4]) && v[4] !== '')) { noteDamage(); return place; }
         place.commits = v[3];
         place.sha = v[4];
         if (earlier.length > 0) place.earlier = earlier;
         if (kept.length > 0) place.kept = kept;
+        if (v.length === 8) place.whole = { circles: v[7][0], bubbles: v[7][1] };
         return place;
     }
+    /** The arrangement itself, in place of a basis to repeat. The layout reads its numbers. */
+    function isWhole(v) { return isRow(v, 2) && isRow(v[0], 6) && Array.isArray(v[1]) && v[1].every(function (b) { return Array.isArray(b) && isPath(b[0]); }); }
     function readEarlier(v) {
         const isWhole = Array.isArray(v) && v.length <= MOST_EARLIER &&
             v.every(function (p) { return isRow(p, 5) && isPath(p[0]) && isOnMap(p[1]) && isOnMap(p[2]) && isCount(p[3]) && isCount(p[4]); });

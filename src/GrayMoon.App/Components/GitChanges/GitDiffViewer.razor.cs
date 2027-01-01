@@ -29,23 +29,34 @@ public sealed partial class GitDiffViewer
     private readonly string _originalHeaderId = $"git-diff-header-original-{Guid.NewGuid():N}";
     private readonly string _headersRowId = $"git-diff-headers-{Guid.NewGuid():N}";
 
+    private DotNetObjectReference<GitDiffViewer>? _dotNetRef;
+
     protected override string ElementId => _elementId;
     protected override string ScriptPath => "./Components/GitChanges/GitDiffViewer.razor.js";
 
-    protected override ValueTask<bool> InitAsync(IJSObjectReference module) =>
-        module.InvokeAsync<bool>("init", CancellationToken.None, _elementId, new
+    protected override ValueTask<bool> InitAsync(IJSObjectReference module)
+    {
+        _dotNetRef = DotNetObjectReference.Create(this);
+        return module.InvokeAsync<bool>("init", CancellationToken.None, _elementId, new
         {
             renderSideBySide = true,
             originalHeaderId = _originalHeaderId,
             headersRowId = _headersRowId,
-        });
+        }, _dotNetRef);
+    }
+
+    protected override void OnDisposed()
+    {
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
+    }
 
     /// <summary>
     /// Shows the document. While Monaco loads this only notes it, and the last one that was asked for is shown when the
     /// editor is there: a caller does not wait for Monaco. When Monaco cannot be loaded the viewer says so itself.
     /// </summary>
     /// <param name="revealLast">Lands on the last change instead of the first once the diff is computed.</param>
-    /// <param name="keepPlace">The document is a newer text of the one on screen: it stays at the lines that are read, and no change is gone to.</param>
+    /// <param name="keepPlace">The document is another text of the file on screen: it stays at the lines that are read, and no change is gone to.</param>
     public Task SetDiffAsync(GitDiffDocument document, bool revealLast = false, bool keepPlace = false) =>
         AskForDocumentAsync(
             "setDiff",
@@ -55,6 +66,19 @@ public sealed partial class GitDiffViewer
             document.LanguageId ?? "plaintext",
             revealLast,
             keepPlace);
+
+    /// <summary>
+    /// Shows a newer text of the file on screen, at the lines that are read. While text is selected it is not shown, because the selection
+    /// would be lost: <see cref="ScriptViewer.OnUpdateWanted"/> follows when nothing is selected any more, and the text that is the newest by then is shown.
+    /// </summary>
+    /// <returns>False when the editor does not show this text.</returns>
+    public Task<bool> UpdateDiffAsync(GitDiffDocument document) =>
+        AskForUpdateAsync(
+            "updateDiff",
+            _elementId,
+            document.OriginalContent ?? string.Empty,
+            document.ModifiedContent ?? string.Empty,
+            document.LanguageId ?? "plaintext");
 
     public Task SetViewModeAsync(GitDiffViewMode mode) =>
         AskAsync("view mode", "setViewMode", _elementId, mode == GitDiffViewMode.SideBySide ? "side-by-side" : "inline");

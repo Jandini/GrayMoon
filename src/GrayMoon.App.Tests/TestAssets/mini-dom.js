@@ -36,6 +36,7 @@ class GmNode {
     }
     appendChild(node) { return this.insertBefore(node, null); }
     replaceWith(...nodes) {
+        if (!this.parentNode) return;
         for (const node of nodes) this.parentNode.insertBefore(node, this);
         this.remove();
     }

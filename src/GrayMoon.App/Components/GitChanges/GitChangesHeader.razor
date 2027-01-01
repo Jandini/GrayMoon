@@ -1,5 +1,6 @@
 @namespace GrayMoon.App.Components.GitChanges
 @using GrayMoon.App.Components.BranchActivity
+@using GrayMoon.App.Components.Changes
 @using GrayMoon.App.Components.Features
 @using GrayMoon.App.Components.Shared
 @using GrayMoon.App.Models
@@ -22,52 +23,29 @@
                     </span>
                 }
             </span>
-            @if (Moment is null && Now?.Label is { } notKnown)
-            {
-                <span class="git-changes-header__summary-item git-changes-header__not-known" title="@Now.Tooltip">@notKnown</span>
-            }
-            @if (Moment is null && RepoCount > 0)
-            {
-                @if (StagedCount > 0 || IsZeroKnown)
+            <ChangesStatus Now="@(Moment is null ? Now : null)" Stats="Stats">
+                @if (Moment is null && RepoCount > 0)
                 {
-                    <span class="git-changes-header__summary-item @(StagedCount > 0 ? "git-changes-header__summary-item--active" : null)">
-                        <i class="bi bi-pencil-square git-changes-header__summary-icon" aria-hidden="true"></i>
-                        @StagedCount staged
+                    @if (StagedCount > 0 || IsZeroKnown)
+                    {
+                        <span class="git-changes-header__summary-item @(StagedCount > 0 ? "git-changes-header__summary-item--active" : null)">
+                            <i class="bi bi-pencil-square git-changes-header__summary-icon" aria-hidden="true"></i>
+                            @StagedCount staged
+                        </span>
+                    }
+                    @if (ChangedCount > 0 || IsZeroKnown)
+                    {
+                        <span class="git-changes-header__summary-item @(ChangedCount > 0 ? "git-changes-header__summary-item--active" : null)">
+                            <i class="bi bi-pencil-fill git-changes-header__summary-icon" aria-hidden="true"></i>
+                            @ChangedCount changed
+                        </span>
+                    }
+                    <span class="git-changes-header__summary-item git-changes-header__branch" title="@BranchTooltip">
+                        <i class="bi bi-git git-changes-header__summary-icon" aria-hidden="true"></i>
+                        @BranchLabel
                     </span>
                 }
-                @if (ChangedCount > 0 || IsZeroKnown)
-                {
-                    <span class="git-changes-header__summary-item @(ChangedCount > 0 ? "git-changes-header__summary-item--active" : null)">
-                        <i class="bi bi-pencil-fill git-changes-header__summary-icon" aria-hidden="true"></i>
-                        @ChangedCount changed
-                    </span>
-                }
-                <span class="git-changes-header__summary-item git-changes-header__branch" title="@BranchTooltip">
-                    <i class="bi bi-git git-changes-header__summary-icon" aria-hidden="true"></i>
-                    @BranchLabel
-                </span>
-            }
-            @if (Stats is { } stats)
-            {
-                @foreach (var kind in stats.Kinds)
-                {
-                    <span class="git-changes-header__summary-item git-changes-header__summary-item--active" title="@kind.Label">
-                        <span class="git-changes-tree__status git-changes-tree__status--@kind.StatusClass">@kind.Letter</span>
-                        @kind.Count
-                    </span>
-                }
-                @if (stats.HasLineStats)
-                {
-                    <span class="git-changes-header__summary-item git-changes-header__summary-item--active" title="Lines added and deleted">
-                        <span class="git-changes-tree__status git-changes-tree__status--added">+@stats.Insertions</span>
-                        <span class="git-changes-tree__status git-changes-tree__status--deleted">-@stats.Deletions</span>
-                    </span>
-                }
-                else if (stats.LinesNote is { } note)
-                {
-                    <span class="git-changes-header__summary-item" title="@note.Title">@note.Text</span>
-                }
-            }
+            </ChangesStatus>
             @if (Moment is { } moment)
             {
                 <HistoricalMarker Moment="moment" />
@@ -76,17 +54,7 @@
         <span class="workspace-repos-title-spacer"></span>
         @if (IsScanStatusShown)
         {
-            <div class="git-changes-header__scan-indicator">
-                <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-                <span>@(ScanStatusText ?? "Refreshing repositories...")</span>
-                <button type="button"
-                        class="btn btn-link btn-sm git-changes-header__scan-abort"
-                        title="Abort refresh"
-                        aria-label="Abort refresh"
-                        @onclick="() => OnAbortScan.InvokeAsync()">
-                    <i class="bi bi-x-circle" aria-hidden="true"></i>
-                </button>
-            </div>
+            <ChangesScanStatus Text="@ScanStatusText" OnAbort="OnAbortScan" />
         }
     </div>
     <div class="d-flex gap-2 align-items-center workspace-repos-header-actions">
@@ -119,7 +87,7 @@
                     class="btn text-nowrap git-changes-header__segment"
                     title="Refresh - rescans every repository in this workspace"
                     aria-label="Refresh"
-                    disabled="@((IsScanRunning && !IsActivityShown) || SelectedContextId is null)"
+                    disabled="@((IsRefreshDisabled && !IsActivityShown) || SelectedContextId is null)"
                     @onclick="() => OnRefresh.InvokeAsync()">
                 <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
             </button>
@@ -208,9 +176,9 @@
     [Parameter] public bool IsNextDisabled { get; set; }
     [Parameter] public bool IsPreviousDisabled { get; set; }
 
-    /// <summary>True while a background Git Changes rescan (warm-up or manual Refresh) is running: disables the
-    /// Refresh button so it doesn't just relaunch an in-flight scan. Not in Activity, where Refresh checks the histories too.</summary>
-    [Parameter] public bool IsScanRunning { get; set; }
+    /// <summary>A scan or a job of the page runs, so the Refresh button would start nothing. Not in Activity, where it checks the histories too
+    /// and the scan follows the work.</summary>
+    [Parameter] public bool IsRefreshDisabled { get; set; }
 
     /// <summary>Shows the spinner, text and abort of that scan in the title row. Off while the empty body shows its own.</summary>
     [Parameter] public bool IsScanStatusShown { get; set; }
@@ -240,7 +208,7 @@
     private int ChangedCount => View?.Repositories.Sum(r => r.ChangedCount) ?? 0;
 
     private GitChangesSummaryStats? Stats => Moment is null
-        ? GitChangesSummaryStats.From(View, LineCount with { IsDoubtShown = Now is { Kind: BranchActivityNowKind.NotKnown } })
+        ? ChangesStatus.StatsAtNow(View, LineCount, Now)
         : MomentSummary?.Stats;
 
     private string BranchLabel

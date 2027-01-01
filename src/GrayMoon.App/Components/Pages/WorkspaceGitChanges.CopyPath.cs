@@ -1,3 +1,4 @@
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Services.Features;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
@@ -89,6 +90,11 @@ public sealed partial class WorkspaceGitChanges
         var text = string.Join('\n', entries.Select(e => BuildAbsoluteFilePath(root, folderName, e.RepositoryName, workspaceRepositoryName, e.Path)));
         await CopyToClipboardAsync(text, $"{entries.Count} path{(entries.Count == 1 ? string.Empty : "s")} copied to the clipboard");
     }
+
+    /// <summary>The copy button in the list of a commit: paths in the repository.</summary>
+    private Task CopyPathAsync(CommitListSource files, GitChangesTreeRow row) => files.PathsOf(row) is { Count: > 0 } paths
+        ? CopyToClipboardAsync(string.Join('\n', paths), paths.Count == 1 ? "Path copied to the clipboard" : $"{paths.Count} paths copied to the clipboard")
+        : Task.CompletedTask;
 
     private async Task CopyToClipboardAsync(string text, string successMessage)
     {

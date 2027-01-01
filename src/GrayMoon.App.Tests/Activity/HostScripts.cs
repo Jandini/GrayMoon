@@ -189,7 +189,7 @@ internal sealed class HostScripts
         // `lost` moves the page host away from where its style says. `missing`: the parts that this page does not have.
         var places = { stage: [10, 20], body: null, panel: [0, 0, 0, 0], main: [0, 0, 1200, 900], article: [0, 56, 1200, 844], lost: [0, 0] }, missing = [], article = gmElement('article'), main = gmElement('main'), pageSpace = gmElement();
         function gmBox(left, top, width, height) { return { left: left, top: top, width: width, height: height, right: left + width, bottom: top + height }; }
-        function gmPlace(name) { var stage = parts.stage, at = places[name === 'space' ? 'body' : name] || places.stage.concat(stage.clientWidth, stage.clientHeight); if (name === 'space') drawing.steps.push('boxes'); return gmBox.apply(null, at); }
+        function gmPlace(name) { var stage = parts.stage, at = places[name === 'space' && !places.space ? 'body' : name] || places.stage.concat(stage.clientWidth, stage.clientHeight); if (name === 'space') drawing.steps.push('boxes'); return gmBox.apply(null, at); }
         function gmPlaced(name) { return { getBoundingClientRect: function () { return gmPlace(name); } }; }
         Object.assign(main, gmPlaced('main'), { up: page });
         Object.assign(article, gmPlaced('article'), { up: main });
@@ -222,7 +222,9 @@ internal sealed class HostScripts
         /** `visit`: that of the page, which the map belongs to. */
         function gmMount(id, visit) {
             parts = {}; reports = []; calls = []; shown = []; world.down.clear();
-            host = window.grayMoonActivity.host.mount(root, { workspaceId: 1, contextId: id || 1, visit: visit || 'a visit', timelineElement: world.timeline = gmElement(), panelElement: root.querySelector('[data-activity="panel"]'), pageSpace: missing.indexOf('pageSpace') < 0 ? pageSpace : null,
+            // The panel can be beside the map in the page: the element around both has the space and the splitter then.
+            if (world.isPanelOutside) Object.assign(root.querySelector('[data-activity="panel"]'), { isOutside: true, up: article, parentElement: { querySelector: function (s) { world.around = true; return root.querySelector(s); } } });
+            host = window.grayMoonActivity.host.mount(root, { opensFiles: world.opensFiles === true, workspaceId: 1, contextId: id || 1, visit: visit || 'a visit', timelineElement: world.timeline = gmElement(), panelElement: root.querySelector('[data-activity="panel"]'), pageSpace: missing.indexOf('pageSpace') < 0 ? pageSpace : null,
                 calls: { invokeMethodAsync: function (name, number, value) { if (isCut) { world.cut = (world.cut || 0) + 1; return Promise.reject(new Error('no circuit')); } if (name === 'OnReport') { reports.push(gmCopy(value)); world.reportedAt = world.now; } else calls.push([name, value === undefined ? null : gmCopy(value)]); return Promise.resolve(); } },
                 timeline: { mount: function (_, handlers) { timelineCalls = handlers; return { setTrack: function (t) { shown.track = t; }, show: function (info, options) { shown.push([info.position, options.unseen, info.isNow]); }, cancel: function () { world.cutDrags = (world.cutDrags || 0) + 1; timelineCalls.cancel(); }, dispose: function () { timelineEnds++; } }; } } });
         }

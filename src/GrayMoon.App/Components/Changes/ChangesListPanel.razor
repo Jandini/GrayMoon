@@ -1,0 +1,134 @@
+@using GrayMoon.App.Components.BranchActivity
+@using GrayMoon.App.Components.GitChanges
+@using GrayMoon.App.Services.BranchActivity
+@using GrayMoon.App.Services.GitChanges
+@using GrayMoon.Application.Features
+@using GrayMoon.Application.GitChanges
+@* The left side of the one view, for Now and for a commit, beside the map and beside the viewer. It stays in the page when it is closed: the script of the map knows its element. *@
+<aside class="graymoon-splitter__left git-changes-splitter__left branch-activity-panel" data-activity="panel" aria-label="Changes" @ref="Element">
+    <div class="changes-list-panel" hidden="@(!IsOpen)">
+        <ChangesNowHead Stop="Stop" CommitBox="CommitBox" ShowsDetails="ShowsDetails" OnDetails="ToggleDetailsAsync" />
+        @if (!Stop.IsNow)
+        {
+            <ChangesCommitHead Moment="Moment" Commit="Report.Moment" Comparison="Comparison" ComparisonChanged="ComparisonChanged" ListsCommits="ListsCommits" ListsCommitsChanged="ListsCommitsChanged"
+                               CountText="@((Files as CommitListSource)?.CountText)" ShowsDetails="ShowsDetails" OnDetails="ToggleDetailsAsync" />
+        }
+        @if (ShowsDetails)
+        {
+            <div class="branch-activity-panel__content gm-thin-scrollbar">
+                @if (IsMapReady)
+                {
+                    @if (Report.Search is { } search)
+                    {
+                        <BranchActivitySearchResults Search="search" Script="Script!" ContextId="ContextId" />
+                    }
+                    <BranchActivityInspector Report="Report" IsClean="@(Status is { IsClean: true })" Script="Script!" Monitoring="Status?.Monitoring" OnRefresh="OnRefresh" />
+                }
+                else
+                {
+                    <p class="branch-activity-panel__quiet" role="status">@NoMapText</p>
+                }
+                @if (Report.StorageProblem is not null)
+                {
+                    <p class="branch-activity-panel__quiet">This browser does not keep the position and the layout for the next visit.</p>
+                }
+                @if (Report.ForgottenPins > 0)
+                {
+                    <p class="branch-activity-panel__quiet">Too many things were moved by hand. The ones moved longest ago went back: @Report.ForgottenPins.</p>
+                }
+            </div>
+        }
+        else if (!Stop.IsNow && ListsCommits)
+        {
+            <div class="branch-activity-panel__content gm-thin-scrollbar">
+                @if (IsMapReady)
+                {
+                    <BranchActivityOutline Script="Script!" Version="@Report.OutlineVersion" Follow="Report.OutlineFollow" ShowsCommits="true" Commit="@Report.OutlineCommit" Search="Report.Search" />
+                }
+                else
+                {
+                    <p class="branch-activity-panel__quiet" role="status">@NoMapText</p>
+                }
+            </div>
+        }
+        else
+        {
+            @if (Stop.IsNow)
+            {
+                <BranchActivityNowState Now="Now" HasFiles="@(Files is { State.Rows.Count: > 0 } || IsSearch)" HasCommits="HasCommits" IsMapReady="IsMapReady" NewestText="Show the newest commit"
+                                        OnReviewNewest="OnShowNewest" OnRetryHistory="OnRetryHistory" />
+            }
+            @if (!_isKept && Files is CommitListSource { Notes: { Count: > 0 } notes })
+            {
+                <div class="gm-strips">
+                    @foreach (var (title, text) in notes)
+                    {
+                        <Callout @key="title" Severity="MessageSeverity.Info" Title="@title" Text="@text" Strip="true" />
+                    }
+                </div>
+            }
+            @if (_shown is { } shown)
+            {
+                @if (HasNoMatch)
+                {
+                    <div class="branch-activity-panel__content gm-thin-scrollbar">
+                        <p class="branch-activity-panel__quiet" role="status">@(ShownSearch is { Total: 0 } ? "No file matches" : "No uncommitted file matches")</p>
+                        @if (IsMapReady && ShownSearch is { Total: > 0 } found)
+                        {
+                            <BranchActivitySearchResults Search="found" Script="Script!" ContextId="ContextId" Where="in the commits" />
+                        }
+                    </div>
+                }
+                else if (shown.Rows.Count > 0 || (!Stop.IsNow && shown is { Phase: ChangeListPhase.Ready, Error: null }))
+                {
+                    @* The rows of the stop before are only looked at until the new ones are there: a press would be about the wrong commit. *@
+                    <div class="changes-list-panel__list mx-2" inert="@_isKept" aria-busy="@(_isKept ? "true" : null)">
+                        <GitChangesTree @key="_shownFiles"
+                                        Actions="@(Stop.IsNow && !_isKept ? Actions : ChangeListActions.None)"
+                                        Rows="@([.. shown.Rows])"
+                                        Arrivals="shown.Arrivals"
+                                        StaysAtStart="@(SelectedRow is null && !_isTouched)"
+                                        Reveal="Reveal"
+                                        SelectedRow="SelectedRow"
+                                        OpenFileKey="@OpenFileKey"
+                                        IsFilterActive="IsSearch"
+                                        HasChanges="@(Files is not CommitListSource commit || commit.HasFiles)"
+                                        SearchSummary="@(Stop.IsNow ? SearchSummary : null)"
+                                        IsSearching="IsSearching"
+                                        IsMutating="IsMutating"
+                                        IsRowMutating="IsRowMutating"
+                                        IsMultiSelected="@(Stop.IsNow ? IsMultiSelected : _ => false)"
+                                        MultiSelectionCount="MultiSelectionCount"
+                                        OnToggleExpand="ToggleAsync"
+                                        OnLoadMore="row => Files?.LoadMoreAsync(row) ?? Task.CompletedTask"
+                                        OnRetry="RetryAsync"
+                                        OnSelectFile="OnSelectFile"
+                                        OnOpenFile="OnOpenFile"
+                                        OnShowOnMap="OnShowOnMap"
+                                        OnCopyPath="OnCopyPath"
+                                        OnStage="OnStage"
+                                        OnUnstage="OnUnstage"
+                                        OnDiscard="OnUndo"
+                                        OnStageSelected="OnStageSelected"
+                                        OnUnstageSelected="OnUnstageSelected"
+                                        OnDiscardSelected="OnUndoSelected"
+                                        OnStageAllChanged="OnStageAll"
+                                        OnUnstageAllStaged="OnUnstageAll"
+                                        OnDiscardAllChanged="OnUndoAll" />
+                    </div>
+                }
+                @* Below the files, where it moves none of them. *@
+                @if (!_isKept && shown.Error is { } error)
+                {
+                    <div class="p-2">
+                        <p class="branch-activity-panel__quiet" role="status">@error</p>
+                        @if (shown.Phase == ChangeListPhase.Failed)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="() => RetryAsync(null)">Try again</button>
+                        }
+                    </div>
+                }
+            }
+        }
+    </div>
+</aside>

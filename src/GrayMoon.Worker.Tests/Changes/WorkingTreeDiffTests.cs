@@ -77,8 +77,12 @@ public sealed class WorkingTreeDiffTests : IDisposable
         Assert.Equal((GitDiffContentState.Normal, "text\n", "text and more\n"), Texts(await DiffAsync("name.txt", from: "old.txt")));
         // Staged as new and deleted since.
         var neither = await DiffAsync("staged.txt");
-        Assert.Equal((GitDiffContentState.NewFile, "", ""), Texts(neither));
-        Assert.Contains("neither in the last commit nor in the folder", neither.Note);
+        Assert.Equal((GitDiffContentState.Error, GitRevisionErrorCodes.FileMissing), (neither.State, neither.ErrorCode));
+        Assert.Contains("neither in the last commit nor in the folder", neither.ErrorMessage);
+        // A folder took the place of a file of an older commit: there is no such file either.
+        Assert.Equal(GitRevisionErrorCodes.FileMissing, (await DiffAsync("dir")).ErrorCode);
+        // Every other failure is not "not there".
+        Assert.Null((await DiffAsync("../a.txt")).ErrorCode);
     }
 
     [Fact]

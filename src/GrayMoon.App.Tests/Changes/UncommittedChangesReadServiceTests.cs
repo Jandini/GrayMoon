@@ -158,6 +158,9 @@ public sealed class UncommittedChangesReadServiceTests : IAsyncLifetime
         Answer("GetGitFileDiff", _ => new { success = true, diff = new GitDiffDocument { Path = "a.cs", Comparison = GitDiffComparison.WorkingTree, State = GitDiffContentState.Error, ErrorMessage = "in use" } });
         Assert.Equal((HistoricalOutcome.Failed, "in use", null), (await Service.GetFileDiffAsync(moment, file)) is var held ? (held.Outcome, held.Error, held.Value) : default);
 
+        Answer("GetGitFileDiff", _ => new { success = false, errorMessage = "Neither.", diff = new GitDiffDocument { Path = "a.cs", Comparison = GitDiffComparison.WorkingTree, State = GitDiffContentState.Error, ErrorMessage = "Neither.", ErrorCode = "FileMissing" } });
+        Assert.Equal((HistoricalOutcome.FileMissing, "Neither."), (await Service.GetFileDiffAsync(moment, file)) is var missing ? (missing.Outcome, missing.Error) : default);
+
         _rig.Ctx.WorkerBridge.IsWorkerConnected = false;
         Assert.Equal(HistoricalOutcome.WorkerUnavailable, (await Service.GetFileDiffAsync(moment, file)).Outcome);
     }

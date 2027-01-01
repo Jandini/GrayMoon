@@ -18,7 +18,10 @@ public sealed class SplitterScriptTests
         }
         var shared = gmSplitter('other-splitter', {}), own = gmSplitter('activity-splitter', { minWidthPercent: '10', widthOf: 'activity' }), review = gmSplitter('review-splitter', { minWidthPercent: '10', widthOf: 'activity' });
         var document = { body: { style: {} }, addEventListener: function (t, h) { (onPage[t] = onPage[t] || []).push(h); }, removeEventListener: function (t, h) { onPage[t] = (onPage[t] || []).filter(function (x) { return x !== h; }); }, querySelectorAll: function (s) { return s === '.graymoon-splitter' ? [shared, own, review] : []; } };
-        function gmPage(type, event) { (onPage[type] || []).slice().forEach(function (h) { h(event); }); }
+        var atWindow = {};
+        window.addEventListener = function (t, h) { (atWindow[t] = atWindow[t] || []).push(h); };
+        window.removeEventListener = function (t, h) { atWindow[t] = (atWindow[t] || []).filter(function (x) { return x !== h; }); };
+        function gmPage(type, event) { [onPage, atWindow].forEach(function (at) { (at[type] || []).slice().forEach(function (h) { h(event); }); }); }
         function gmHeard() { return ['mousemove', 'mouseup'].reduce(function (n, t) { return n + (onPage[t] || []).length; }, 0); }
         function gmDrag(splitter, x) { splitter.handle.mousedown({ preventDefault: function () {} }); gmPage('mousemove', { clientX: x }); gmPage('mouseup'); return splitter.left.style.width; }
         """;
@@ -202,7 +205,26 @@ public sealed class SplitterScriptTests
     public void Escape_goes_back_from_a_review_wherever_the_focus_is()
     {
         var engine = Bound();
-        Assert.Equal("1 BackFromEscapeAsync 1 false", engine.Evaluate("gmKey() + ' ' + asked[0] + ' ' + used + ' ' + phases.keydown").AsString());
+        Assert.Equal("1 BackFromEscapeAsync 1", engine.Evaluate("gmKey() + ' ' + asked[0] + ' ' + used").AsString());
+    }
+
+    /// <summary>The map ends a drag with the key and marks it. It is heard at the document, and can be there after the page bound the key.</summary>
+    [Fact]
+    public void A_drag_in_the_map_has_the_key_first_also_when_the_map_came_later()
+    {
+        var engine = Bound();
+        engine.Execute("var isDragged = true; document.addEventListener('keydown', function (e) { if (isDragged) e.defaultPrevented = true; isDragged = false; });");
+        Assert.Equal("0 1", engine.Evaluate("gmKey() + ' ' + gmKey()").AsString());
+    }
+
+    /// <summary>The log of a job covers the list only, and the file beside it can be left meanwhile.</summary>
+    [Fact]
+    public void The_log_strip_of_a_job_does_not_keep_the_key()
+    {
+        var script = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "git-changes-splitter.js"));
+        var strip = FileTreeLookTests.Read(["Components", "Shared", "JobLogStrip.razor"]);
+        Assert.DoesNotContain("job-log-strip", script);
+        Assert.DoesNotMatch("aria-modal|role=\"(menu|dialog)\"|class=\"[^\"]*\\bloading-overlay ", strip);
     }
 
     /// <summary>The keyboard of the editor is a text field that marks every Escape as used. What one of its commands or widgets really used is stopped and never comes here.</summary>
@@ -304,7 +326,7 @@ public sealed class SplitterScriptTests
     public void There_is_one_listener_at_a_time_and_none_after_the_page()
     {
         var engine = Bound();
-        const string Listeners = "(onPage.keydown || []).length";
+        const string Listeners = "((onPage.keydown || []).length + (atWindow.keydown || []).length)";
         Assert.Equal(1, engine.Evaluate("graymoonGitChangesBindReviewEscape({ invokeMethodAsync: function (name) { asked.push(name); } }), " + Listeners).AsNumber());
         Assert.Equal("1 true", engine.Evaluate("graymoonGitChangesBindDiffReviewEscape({ invokeMethodAsync: function () {} }), " + Listeners + " + ' ' + phases.keydown").AsString());
         Assert.Equal(0, engine.Evaluate("graymoonGitChangesUnbindDiffReviewEscape(), " + Listeners).AsNumber());

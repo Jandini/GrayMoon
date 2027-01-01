@@ -8,6 +8,7 @@
 @using GrayMoon.App.Components.Features
 @using GrayMoon.App.Services.BranchActivity
 @using GrayMoon.App.Services.GitChanges
+@using GrayMoon.App.Services.Jobs
 @using GrayMoon.Common.Git
 
 <PageTitle>Changes - GrayMoon</PageTitle>
@@ -41,7 +42,7 @@
                            OnNextChange="GoToNextChangeAsync"
                            IsNextDisabled="@(IsActivityShown ? !_activityFileSteps.CanNext : !_mode.IsHistorical && !CanWalkChanges)"
                            IsPreviousDisabled="@(IsActivityShown ? !_activityFileSteps.CanPrevious : !_mode.IsHistorical && !CanWalkChanges)"
-                           IsScanRunning="@IsScanRunning"
+                           IsRefreshDisabled="@IsLocalGitChangesWorkRunning"
                            IsScanStatusShown="@(IsScanRunning && !IsEmptyBodyShown)"
                            ScanStatusText="@ScanStatus"
                            OnAbortScan="AbortScan" />
@@ -68,6 +69,7 @@
             </Callout>
         </div>
     }
+    <div class="changes-stage">
     @if (IsMapKept && _remembered is not null && _modeContext is { } activityContext)
     {
         <div class="git-changes-activity" style="@(IsActivityShown ? null : "display:none")">
@@ -117,22 +119,6 @@
                                            OnFileHidden="OpenFoldersOfAsync" />
                 </WorkingChanges>
             </BranchActivityView>
-            @* Outside of the map and below it, in the order of the keyboard too. Each map has controls of its own: the script of one that ends writes in no other. *@
-            <div class="changes-playback">
-                <BranchActivityTimeline @key="_timelineState.MapNumber" @ref="_timeline"
-                                        Status="_timelineState.Status"
-                                        IsWaiting="_timelineState.IsWaiting"
-                                        IsUnavailable="_timelineState.IsUnavailable"
-                                        OnPlay="@(() => RunOnMapAsync("play"))"
-                                        OnPause="@(() => RunOnMapAsync("pause"))"
-                                        OnFirst="@(() => RunOnMapAsync("first"))"
-                                        OnLast="@(() => RunOnMapAsync("last"))"
-                                        OnPrevious="@(() => RunOnMapAsync("previous"))"
-                                        OnNext="@(() => RunOnMapAsync("next"))"
-                                        OnReplay="@(() => RunOnMapAsync("replay"))"
-                                        OnGoLive="@(() => RunOnMapAsync("goLive"))"
-                                        OnSpeedChanged="@(speed => RunOnMapAsync("setSpeed", speed))" />
-            </div>
         </div>
     }
     @if (_moment is { } moment)
@@ -302,6 +288,40 @@
                                    OnGoBack="GoBackInPreviewAsync"
                                    OnOpenLink="OpenMarkdownLinkAsync" />
             </div>
+        </div>
+    }
+        @* Last, so that it lies over the map or the viewer. The playback is outside. *@
+        <JobLogStrip Look="@(IsActivityShown ? JobLogStripLook.Map : JobLogStripLook.Viewer)" />
+    </div>
+    @if (IsMapKept && _remembered is not null)
+    {
+        // In full page the numbers of the header are here.
+        RenderFragment? corner = null;
+        if (IsMapExpanded && _timelineState.Status.IsNow)
+        {
+            corner = @<ChangesCorner Now="@Now"
+                                     Stats="@ChangesStatus.StatsAtNow(_view, LineCount, Now)"
+                                     IsScanRunning="@IsScanRunning"
+                                     ScanText="@ScanStatus"
+                                     OnAbortScan="AbortScan"
+                                     IsLive="@_timelineState.Status.Live" />;
+        }
+        @* Outside of the map and below it, in the order of the keyboard too. Each map has controls of its own: the script of one that ends writes in no other. *@
+        <div class="changes-playback" style="@(IsActivityShown ? null : "display:none")">
+            <BranchActivityTimeline @key="_timelineState.MapNumber" @ref="_timeline"
+                                    Status="_timelineState.Status"
+                                    IsWaiting="_timelineState.IsWaiting"
+                                    IsUnavailable="_timelineState.IsUnavailable"
+                                    Corner="corner"
+                                    OnPlay="@(() => RunOnMapAsync("play"))"
+                                    OnPause="@(() => RunOnMapAsync("pause"))"
+                                    OnFirst="@(() => RunOnMapAsync("first"))"
+                                    OnLast="@(() => RunOnMapAsync("last"))"
+                                    OnPrevious="@(() => RunOnMapAsync("previous"))"
+                                    OnNext="@(() => RunOnMapAsync("next"))"
+                                    OnReplay="@(() => RunOnMapAsync("replay"))"
+                                    OnGoLive="@(() => RunOnMapAsync("goLive"))"
+                                    OnSpeedChanged="@(speed => RunOnMapAsync("setSpeed", speed))" />
         </div>
     }
     </div>

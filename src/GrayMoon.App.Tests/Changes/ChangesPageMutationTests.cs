@@ -211,10 +211,8 @@ public sealed class ChangesPageMutationTests
             "WorkspaceGitChanges.MultiRepo.cs PushAsync 1",
             "WorkspaceGitChanges.MultiRepo.cs StageAsync 1",
             "WorkspaceGitChanges.MultiRepo.cs UnstageAsync 1",
-            "WorkspaceGitChanges.MultiSelect.cs StageAsync 1",
-            "WorkspaceGitChanges.MultiSelect.cs UnstageAsync 1",
-            "WorkspaceGitChanges.Mutations.cs StageAsync 2",
-            "WorkspaceGitChanges.Mutations.cs UnstageAsync 2",
+            "WorkspaceGitChanges.Mutations.cs StageAsync 3",
+            "WorkspaceGitChanges.Mutations.cs UnstageAsync 3",
         ], calls);
     }
 

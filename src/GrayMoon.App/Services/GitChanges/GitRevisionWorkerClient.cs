@@ -94,12 +94,13 @@ public sealed class GitRevisionWorkerClient(
                 return new(HistoricalOutcome.Ok, value);
 
             var error = result?.ErrorMessage ?? response.Error ?? "The Worker could not read the commit.";
-            return new(
-                result?.ErrorCode == GitRevisionErrorCodes.CommitMissing ? HistoricalOutcome.CommitGone
-                    // It left after the check above: the bridge says so in words only.
-                    : MessageText.IsWorkerUnavailable(error) ? HistoricalOutcome.WorkerUnavailable
-                    : HistoricalOutcome.Failed,
-                Error: error);
+            return new(result?.ErrorCode switch
+            {
+                GitRevisionErrorCodes.CommitMissing => HistoricalOutcome.CommitGone,
+                GitRevisionErrorCodes.FileMissing => HistoricalOutcome.FileMissing,
+                // It left after the check above: the bridge says so in words only.
+                _ => MessageText.IsWorkerUnavailable(error) ? HistoricalOutcome.WorkerUnavailable : HistoricalOutcome.Failed,
+            }, Error: error);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {

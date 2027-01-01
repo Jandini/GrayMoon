@@ -1,0 +1,124 @@
+@using GrayMoon.App.Components.GitChanges
+@using GrayMoon.Common.Git
+@* The open file: its diff in Monaco, or a markdown document as it reads. It follows the stop that the page is at, and only the page closes it. *@
+<div class="changes-viewer" aria-busy="@(_wanted is not null && _failure is null && _missing is null ? "true" : "false")">
+    @if (File is null)
+    {
+        <div class="git-changes-diff-placeholder text-muted"><div>Select a file to view its diff</div></div>
+    }
+    else
+    {
+        @* One line of one height, whatever it says: the text below never moves. *@
+        <div class="changes-viewer__bar">
+            @if (HasText && IsMarkdown)
+            {
+                <div class="btn-group git-diff-chrome__group" role="group" aria-label="Markdown surface">
+                    <button type="button" class="btn btn-sm text-nowrap @Pressed(!IsPreview)" aria-pressed="@AriaPressed(!IsPreview)" @onclick="() => SetPreviewAsync(false)">Source</button>
+                    <button type="button" class="btn btn-sm text-nowrap @Pressed(IsPreview)" aria-pressed="@AriaPressed(IsPreview)" @onclick="() => SetPreviewAsync(true)">Preview</button>
+                </div>
+                @if (IsPreview && _screen!.Document.Label is null)
+                {
+                    <div class="btn-group git-diff-chrome__group" role="group" aria-label="Markdown preview mode">
+                        @foreach (var mode in Modes)
+                        {
+                            <button type="button" class="btn btn-sm text-nowrap @Pressed(_screen.Mode == mode)" aria-pressed="@AriaPressed(_screen.Mode == mode)" disabled="@(!IsAvailable(_screen.Document, mode))"
+                                    @onclick="() => SetModeAsync(mode)">@mode</button>
+                        }
+                    </div>
+                }
+            }
+            else
+            {
+                <span class="changes-viewer__path" title="@ShownPath">@ShownPath</span>
+            }
+            <span class="changes-viewer__said" role="status" title="@Said">@Said</span>
+            @if (_news is { Kind: ViewerNewsKind.Committed } committed)
+            {
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="() => OnShowCommit.InvokeAsync(committed)">Show the commit</button>
+            }
+            else if (_news is { Kind: ViewerNewsKind.NoChanges })
+            {
+                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="() => OnClose.InvokeAsync()">Close</button>
+            }
+            @if (ShowsPreview)
+            {
+                <button type="button" class="git-diff-expand-btn" title="Zoom in document (Ctrl+wheel)" aria-label="Zoom in document" @onclick="@(() => ZoomAsync("in"))">
+                    <i class="bi bi-zoom-in" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="git-diff-expand-btn" title="Zoom out document (Ctrl+wheel)" aria-label="Zoom out document" @onclick="@(() => ZoomAsync("out"))">
+                    <i class="bi bi-zoom-out" aria-hidden="true"></i>
+                </button>
+                <button type="button" class="git-diff-expand-btn" title="Reset document zoom to 100% (Ctrl+0)" aria-label="Reset document zoom" @onclick="@(() => ZoomAsync("reset"))">
+                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+                </button>
+            }
+        </div>
+        @if (_failure is { IsWorkerAway: true })
+        {
+            @* The Worker card says why, and the file is read when the Worker is back. *@
+            <div class="text-muted small px-2 py-1" role="status">The file was not read yet.</div>
+        }
+        else if (_failure is { } failure)
+        {
+            <Callout Severity="MessageSeverity.Error" Text="@failure.Text" Class="m-2">
+                <Actions>
+                    <button type="button" class="gm-callout__btn text-nowrap" @onclick="RetryAsync">Retry</button>
+                </Actions>
+            </Callout>
+        }
+        @if (_screen is null)
+        {
+            @if (_missing is not null)
+            {
+                <div class="git-changes-diff-placeholder text-muted"><div>@_missing</div></div>
+            }
+            else if (_failure is null)
+            {
+                @* Seen only when it takes a while. *@
+                <div class="git-diff-viewer-loading text-muted">Reading the file...</div>
+            }
+        }
+        else if (!HasText)
+        {
+            <div class="git-changes-diff-placeholder text-muted">
+                @switch (_screen.Document.Diff)
+                {
+                    case { State: GitDiffContentState.Binary } binary:
+                        <div>
+                            @(_screen.Document.Label is null ? "Binary file changed." : "Binary file.")
+                            <div>@(binary.OriginalSizeBytes ?? 0) bytes &rarr; @(binary.ModifiedSizeBytes ?? 0) bytes</div>
+                        </div>
+                        break;
+                    case { State: GitDiffContentState.TooLarge }:
+                        <div>File is too large to diff automatically.</div>
+                        break;
+                    case { State: GitDiffContentState.UnsupportedEncoding }:
+                        <div>File encoding is not supported for preview.</div>
+                        break;
+                    case var other:
+                        <div>@(other.ErrorMessage ?? "Unable to display this diff.")</div>
+                        break;
+                }
+            </div>
+        }
+    }
+
+    @* Both viewers stay in the page: they are created once and take a moment to start. *@
+    <div class="git-diff-viewer-container" style="display:@(ShowsSource ? "flex" : "none")">
+        <GitDiffViewer @ref="_editor"
+                       FileName="@FileNameOf(_screen?.Document.File.Path)"
+                       OriginalSideLabel="@(_screen?.Document.BeforeLabel ?? string.Empty)"
+                       ModifiedSideLabel="@(_screen?.Document.AfterLabel ?? string.Empty)"
+                       OnUpdateWanted="ShowAsync" />
+    </div>
+    <div class="git-diff-viewer-container git-diff-markdown-container" style="display:@(ShowsPreview ? "flex" : "none")">
+        <MarkdownDiffViewer @ref="_page"
+                            FileName="@FileNameOf(PreviewPath)"
+                            FilePath="@PreviewPath"
+                            SideLabel="@(_screen is { Mode: MarkdownProsePreviewMode.Before } ? _screen.Document.BeforeLabel : _screen?.Document.AfterLabel ?? string.Empty)"
+                            CanGoBack="@(_back.Count > 0)"
+                            OnGoBack="GoBackAsync"
+                            OnOpenLink="OpenLinkAsync"
+                            OnUpdateWanted="ShowAsync" />
+    </div>
+</div>

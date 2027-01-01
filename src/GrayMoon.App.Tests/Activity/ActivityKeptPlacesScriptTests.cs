@@ -376,19 +376,156 @@ public sealed class ActivityKeptPlacesScriptTests
 
     // 9
     [Fact]
-    public void Too_many_kept_places_cost_the_arrangement_after_a_reload_and_nothing_before() => Run("""
+    public void Too_many_kept_places_are_stored_as_the_arrangement_itself_and_nothing_moves() => Run(Whole + """
         var layout = L.create(map()), paths = [], more = [];
         for (var i = 0; i < 402; i++) paths.push('many/f' + i % 5 + '/n' + i + '.cs');
         L.keep(layout, 1, paths.slice(0, 300));
         var before = spots(layout);
-        if (files(layout).length !== 300 || L.snapshot(layout).repositories[0].commits !== 2) steps.push('300 are not too many');
+        if (files(layout).length !== 300 || L.snapshot(layout).repositories[0].whole) steps.push('300 are not too many');
         L.keep(layout, 1, paths);
         if (moved(before, spots(layout)) > 1e-6) steps.push('moved');
-        if (kept(layout) !== '[]' || L.snapshot(layout).repositories[0].commits !== null) steps.push('still a basis');
+        if (files(layout).length !== 400 || !L.snapshot(layout).repositories[0].whole) steps.push('not the arrangement itself');
         before = spots(layout); more.push(['A ' + paths[0], 'A src/core/x.cs']);
         layout = L.update(layout, map(more)); L.keep(layout, 1, paths.slice(1));
         if (moved(before, spots(layout)) > 1e-6) steps.push('moved by a commit');
-        if (moved(spots(L.create(map(more))), spots(reload(layout, more))) > 1e-6) steps.push('not arranged anew');
+        if (moved(spots(layout), spots(listed(reload(layout, more), paths.slice(1)))) > 1e-6) steps.push('moved by a reload');
+        """);
+
+    private const string Whole = """
+        function many(count, folder) { return Array.from({ length: count }, function (_, i) { return folder + '/n' + String(i).padStart(4, '0') + '.cs'; }); }
+        function listed(layout, paths, other) { L.keep(layout, 1, paths); if (other) L.keep(layout, 3, other); return layout; }
+        /** Everything on the map, with the circles: [x, y] or [x, y, r] by repository and path. */
+        function everything(layout) {
+            var model = layout.model, found = {};
+            layout.repositories.forEach(function (a) { found[a.id] = [a.x + a.cx, a.y + a.cy, a.r]; });
+            for (var id = model.repoCount; id < model.nodeCount; id++) if (layout.bubbleOf[id] >= 0) { var at = L.placeOf(layout, id); found[model.repoOf[id] + '/' + M.pathOf(model, id)] = [at.x, at.y, 0]; }
+            return found;
+        }
+        function farthest(before, after) { return Object.keys(before).reduce(function (most, name) { var a = before[name], b = after[name]; return Math.max(most, b ? Math.hypot(a[0] - b[0], a[1] - b[1]) + Math.abs(a[2] - b[2]) : 1e9); }, 0); }
+        """;
+
+    /// <summary>A person sees the same map after a reload: also the files of the commits before the list of the uncommitted ones is there, and all files with it.</summary>
+    [Theory]
+    [InlineData(401, "many")]
+    [InlineData(401, "src/core")]
+    [InlineData(1500, "many")]
+    [InlineData(1500, "src/core")]
+    public void After_a_reload_the_map_is_the_same_however_many_files_are_uncommitted(int count, string folder) => Run(Whole + $$"""
+        var paths = many({{count}}, '{{folder}}'), other = many(450, 'deep/er'), more = [['A src/core/later.cs', 'A plain.txt']];
+        var layout = listed(L.create(map()), paths.slice(0, 200), other);
+        layout = L.update(layout, map(more)); listed(layout, paths, other);
+        var committed = {}, before = everything(layout), again = reload(layout, more), early = everything(again);
+        Object.keys(before).forEach(function (name) { if (!/\/(many|deep)\/|\/n\d{4}/.test(name)) committed[name] = before[name]; });
+        if (Object.keys(committed).length < 20 || Object.keys(before).length < {{count}} + 450) steps.push('too little to compare');
+        if (farthest(committed, early) > 1e-6) steps.push('without the list ' + farthest(committed, early));
+        if (L.tighten(again, 1e6).changed || L.tighten(again, 1e7).changed || farthest(committed, everything(again)) > 1e-6) steps.push('a circle got smaller before the list was there');
+        listed(again, paths, other);
+        if (farthest(before, everything(again)) > 1e-6) steps.push('with the list ' + farthest(before, everything(again)));
+        if (gmOverlaps(again)) steps.push('covered');
+        // And once more, from what the reload made.
+        var third = listed(reload(again, more), paths, other);
+        if (farthest(before, everything(third)) > 1e-6) steps.push('the second time ' + farthest(before, everything(third)));
+        if (JSON.stringify(L.snapshot(layout)).length > 128 * 1024) steps.push('it needs ' + JSON.stringify(L.snapshot(layout)).length);
+        listed(again, [], []); L.tighten(again, 2e7); L.tighten(again, 3e7);
+        if (!(again.repositories[0].r < before[1][2] * 0.95)) steps.push('it never gets smaller');
+        """);
+
+    /// <summary>Nobody knows before the list whether the free places are needed, also when a commit was undone. With the list they are given back.</summary>
+    [Fact]
+    public void After_a_reload_a_circle_gets_smaller_only_with_the_list() => Run(Whole + """
+        var paths = many(1500, 'many'), more = [many(150, 'later').map(function (p) { return 'A ' + p; })], layout = listed(L.create(map()), paths);
+        layout = L.create(map(more), L.snapshot(L.update(layout, map(more))));
+        var r = layout.repositories[0].r;
+        layout = L.update(layout, map());
+        if (!layout.repositories[0].isLoose) steps.push('nothing is gone: this shows nothing');
+        if (L.tighten(layout, 1000).changed || L.tighten(layout, 1e6).changed || layout.repositories[0].r !== r) steps.push('smaller without the list');
+        // Exactly those that have a place already: nothing came and nothing went.
+        layout = reload(listed(L.create(map()), paths), []); r = layout.repositories[0].r;
+        if (!L.keep(layout, 1, paths.slice(0, 400))) steps.push('the map does not hear of it');
+        L.tighten(layout, 1000);
+        if (!L.tighten(layout, 11000).changed || !(layout.repositories[0].r < r * 0.9)) steps.push('it stays too large');
+        """);
+
+    /// <summary>Most people do not change one file between two visits, they go on working.</summary>
+    [Fact]
+    public void What_was_committed_while_the_page_was_closed_moves_nothing_of_a_large_list() => Run(Whole + """
+        var paths = many(900, 'many'), layout = listed(L.create(map()), paths), before = spots(layout);
+        var more = [['A many/n0003.cs', 'A many/n0850.cs', 'A src/core/other.cs', 'D docs/read.md']], again = listed(reload(layout, more), paths.filter(function (p) { return !/n0003|n0850/.test(p); }));
+        delete before['many/n0850.cs']; // it is none of those that the snapshot names
+        var kept = {}; Object.keys(before).forEach(function (p) { if (!/^many\//.test(p) || p <= 'many/n0399.cs') kept[p] = before[p]; });
+        if (Object.keys(kept).length < 400) steps.push('too little to compare');
+        if (moved(kept, spots(again)) > 1e-6) steps.push('moved ' + moved(kept, spots(again)));
+        if (gmOverlaps(again) || !spots(again)['src/core/other.cs'] || !spots(again)['many/n0850.cs']) steps.push('not all is there');
+        """);
+
+    /// <summary>The commit of the snapshot is gone: each folder whose files are the same ones stays, the others get new places.</summary>
+    [Fact]
+    public void An_amended_commit_keeps_the_folders_of_a_large_list_that_are_the_same() => Run(Whole + """
+        var paths = many(500, 'many'), layout = listed(L.create(map()), paths), before = spots(layout);
+        var amended = [first[0], { sha: 'c2b', at: 21, files: first[1].files.concat(['A src/ui/second.razor']) }], again = listed(reload(layout, [], amended), paths), after = spots(again);
+        ['src/core/a.cs', 'src/core/b.cs', 'docs/read.md', 'tools/run.ps1', 'many/n0001.cs'].forEach(function (p) { if (Math.hypot(before[p][0] - after[p][0], before[p][1] - after[p][1]) > 1e-6) steps.push(p + ' moved'); });
+        if (gmOverlaps(again) || !after['src/ui/page.razor'] || !after['src/ui/second.razor']) steps.push('not all is there');
+        """);
+
+    [Theory]
+    [InlineData("row.whole = 'x'")]
+    [InlineData("row.whole = null")]
+    [InlineData("row.whole.circles.pop()")]
+    [InlineData("row.whole.circles[2] = -1")]
+    [InlineData("row.whole.bubbles[0] = null")]
+    [InlineData("row.whole.bubbles[0][1] = 1e12")]
+    [InlineData("row.whole.bubbles[0][3] = 1e12")]
+    [InlineData("row.whole.bubbles[0][4] = 0")]
+    [InlineData("row.whole.bubbles[0][6][0] = -1")]
+    public void An_arrangement_that_cannot_be_read_is_made_anew(string damage) => Run(Whole + $$"""
+        var paths = many(401, 'many'), layout = listed(L.create(map()), paths);
+        L.move(layout, 0, 700, -300);
+        var stored = JSON.parse(JSON.stringify(L.snapshot(layout))), row = stored.repositories[0];
+        row.whole.bubbles.sort(function (a, b) { return b.length - a.length; }); // one with files of a commit
+        {{damage}};
+        var again = L.create(map(), stored), at = L.placeOf(again, 0);
+        if (at.x !== 700 || at.y !== -300) steps.push('the repository moved');
+        if (moved(spots(L.create(map())), spots(again)) > 1e-6) steps.push('not arranged anew');
+        if (!spots(listed(again, paths))['many/n0400.cs']) steps.push('no new place');
+        """);
+
+    /// <summary>Numbers that can be read and that do not fit each other: nothing is at two places, nothing is missing, nothing is in a folder that is gone.</summary>
+    [Theory]
+    [InlineData("b[6] = [0, 1, 0, 1]")]
+    [InlineData("b[6] = [5000, 2]")]
+    [InlineData("b[6] = [0, 1e15]")]
+    [InlineData("b[6] = []")]
+    [InlineData("b[0] = 'not/there'")]
+    [InlineData("b[3] = 1")]
+    [InlineData("row.whole.bubbles = []")]
+    [InlineData("row.kept[1].slot = row.kept[0].slot")]
+    [InlineData("row.kept[1].bubble = 99")]
+    public void An_arrangement_that_does_not_fit_gives_every_file_one_place(string damage) => Run(Whole + $$"""
+        var paths = many(401, 'many'), layout = listed(L.create(map()), paths), stored = JSON.parse(JSON.stringify(L.snapshot(layout))), row = stored.repositories[0];
+        row.whole.bubbles.filter(function (b) { return b[0] === 'src/core'; }).forEach(function (b) { {{damage}}; });
+        var again = listed(L.create(map(), stored), paths), seen = new Set(), wanted = Object.keys(spots(layout)), there = spots(again);
+        wanted.forEach(function (path) { if (!there[path] && /\.\w+$/.test(path)) steps.push(path + ' has no place'); });
+        for (var id = 0; id < again.model.nodeCount; id++) if (again.model.isFile[id] && again.bubbleOf[id] >= 0) {
+            var place = again.bubbleOf[id] + '/' + again.slot[id];
+            if (seen.has(place)) steps.push('two files at ' + place);
+            if (again.bubbles[again.bubbleOf[id]].files[again.slot[id]] !== id) steps.push('not in its bubble');
+            seen.add(place);
+        }
+        """);
+
+    /// <summary>Commits alone make no circle smaller, also not ten seconds later. Only files that are gone do.</summary>
+    [Fact]
+    public void A_commit_makes_no_circle_smaller() => Run(Whole + """
+        var paths = many(200, 'many'), layout = listed(L.create(map()), paths);
+        listed(layout, paths.slice(0, 20)); // much less, and nobody waited for it yet
+        layout.repositories[0].isLoose = false;
+        var r = layout.repositories[0].r;
+        layout = L.update(layout, map([['A src/core/x.cs']]));
+        if (layout.repositories[0].isLoose || L.tighten(layout, Infinity).changed || layout.repositories[0].r < r) steps.push('a commit made it smaller');
+        layout = L.update(layout, map([['A src/core/x.cs'], ['A ' + paths[0]]]));
+        if (layout.repositories[0].isLoose) steps.push('a file that was committed is not gone');
+        layout = L.update(layout, map());
+        if (!layout.repositories[0].isLoose || !L.tighten(layout, Infinity).changed) steps.push('a commit that is undone does');
         """);
 
     // 10
@@ -493,7 +630,7 @@ public sealed class ActivityKeptPlacesScriptTests
         var layout = L.create(map());
         L.keep(layout, 1, many(100));
         var r = layout.repositories[0].r, revision;
-        L.keep(layout, 1, many(85)); revision = layout.revision;
+        L.keep(layout, 1, many(80)); revision = layout.revision;
         if (L.tighten(layout, Infinity).changed || layout.repositories[0].r !== r || layout.revision !== revision) steps.push('it changed');
         """);
 

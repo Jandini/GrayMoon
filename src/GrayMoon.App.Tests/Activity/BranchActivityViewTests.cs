@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Text.Json.Serialization;
 using GrayMoon.App.Components.BranchActivity;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
@@ -66,6 +67,8 @@ public sealed class BranchActivityViewTests
         Assert.Equal((BranchActivityPhase.Open, "web2", BranchActivityNodeKind.Repository), (report.Phase, report.Moment!.Sha, report.Selection!.Kind));
         Read<BranchActivityCommit>("last().moment", ofAFile);
         Read<BranchActivitySelection>("last().selection");
+        Read<BranchActivityStop>("last().stop");
+        Read<BranchActivityReview>("last().stop.moment");
         Read<BranchActivityRepositoryInfo>("last().selection.about");
         Read<BranchActivityOverview>("last().overview");
         var quiet = new HostScripts().Run("server.data = gmData('n', [{ id: 1, name: 'none' }]);").Open();
@@ -78,7 +81,123 @@ public sealed class BranchActivityViewTests
         Read<BranchActivityFile>("host.files(1, 'api1', 0, 9).rows[0]");
         host.Run("calls = []; host.review(null, null);");
         Read<BranchActivityReview>("named('OnReview')[0]");
+        host.Run("host.visit(1, 'src/not/there.cs');").Go(1000);
+        Assert.Equal("src/not/there.cs", Read<BranchActivityMissingFile>("last().selection.missing").Path);
+        host.Run("calls = []; world.opensFiles = true; host.dispose(); gmMount();").Go(9000).Run("host.goLive();").Go(3000).Run("host.select(1, 'src/api.cs'); key('Enter');").Go();
+        Read<BranchActivityWorkingFile>("named('OnOpen')[0]");
         Read<BranchActivityLastSeen>("(host.goLive(), 1) && { repositoryId: 1, sha: 'a', time: 1 }");
+    }
+
+    /// <summary>The panel is in the page: it gets what it shows from there, and only the map is here. It is the element that the script gets.</summary>
+    [Fact]
+    public async Task With_a_panel_of_the_page_there_is_only_the_map_here()
+    {
+        const string Mount = "grayMoonActivity.host.mount";
+        ElementReference? panel = null;
+        var panels = new List<BranchActivityPanelState>();
+        var (fixture, _) = await StartAsync(more: new()
+        {
+            [nameof(BranchActivityView.PanelElement)] = (Func<ElementReference?>)(() => panel),
+            [nameof(BranchActivityView.OnPanelChanged)] = EventCallback.Factory.Create<BranchActivityPanelState>(panels, panels.Add),
+            [nameof(BranchActivityView.IsExpanded)] = true,
+        });
+        await using var _f = fixture;
+        Assert.Equal(0, fixture.Browser.Count(Mount)); // the panel is not in the page yet
+
+        panel = new ElementReference("the-panel");
+        await SetAsync(fixture, (nameof(BranchActivityView.IsExpanded), false));
+        var options = Assert.Single(fixture.Browser.Calls, c => c.Name == Mount).Args[1]!;
+        Assert.Equal(panel, options.GetType().GetProperty("panelElement")!.GetValue(options));
+
+        var html = await fixture.ReportAsync(Open);
+        foreach (var part in new[] { "data-activity=\"panel\"", "data-activity=\"space\"", "data-activity=\"handle\"", "git-changes-splitter", "aria-label=\"Details and outline\"", "Give the map the whole page" })
+            Assert.DoesNotContain(part, html, StringComparison.Ordinal);
+        Assert.Contains("data-activity=\"stage\"", html, StringComparison.Ordinal);
+        Assert.True(panels[^1] is { IsMapReady: true, HasCommits: true } && ReferenceEquals(panels[^1].Report.Moment, Open.Moment));
+
+        var count = panels.Count;
+        await fixture.ReportAsync(Open);
+        Assert.Equal(count, panels.Count); // nothing new
+    }
+
+    /// <summary>Without a timeline the stop is Now: the uncommitted files are all that there is.</summary>
+    [Fact]
+    public async Task The_page_hears_of_the_stop_once_for_each_change()
+    {
+        var stops = new List<ChangesStop>();
+        var (fixture, _) = await StartAsync(more: new()
+        {
+            [nameof(BranchActivityView.Remembered)] = BranchActivityRemembered.Nothing with { IsNow = false },
+            [nameof(BranchActivityView.OnStopChanged)] = EventCallback.Factory.Create<ChangesStop>(stops, stops.Add),
+        });
+        await using var _f = fixture;
+        Assert.Equal([new ChangesStop(false, false, false, null)], stops);
+
+        var moment = new BranchActivityReview { Generation = "g", StepIndex = 1, RepositoryId = 1, Sha = "a" };
+        await fixture.ReportAsync(Open with { Stop = new(false, false, false, moment) });
+        await fixture.ReportAsync(Open with { Stop = new(false, false, false, moment with { }), IsSoundOn = true });
+        await fixture.ReportAsync(Open with { Stop = new(true, true, false, null), IsNow = true });
+        Assert.Equal([new ChangesStop(false, false, false, moment), new ChangesStop(true, true, false, null)], stops.Skip(1));
+
+        await fixture.ReportAsync(Open with { Stop = new(false, false, false, moment) });
+        await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Failed, Error = "No." });
+        Assert.Equal(new ChangesStop(true, true, false, null), stops[^1]);
+    }
+
+    /// <summary>A page that starts another map while it hears of this one has the state of the other one afterwards.</summary>
+    [Fact]
+    public async Task What_a_map_that_ended_meanwhile_would_say_is_not_said()
+    {
+        var (stops, panels) = (new List<ChangesStop>(), new List<BranchActivityPanelState>());
+        MapFixture? shown = null;
+        var (fixture, _) = await StartAsync(more: new()
+        {
+            [nameof(BranchActivityView.OnStopChanged)] = EventCallback.Factory.Create<ChangesStop>(stops, stops.Add),
+            [nameof(BranchActivityView.OnPanelChanged)] = EventCallback.Factory.Create<BranchActivityPanelState>(panels, async state =>
+            {
+                panels.Add(state);
+                if (shown is not { } page || state.Report.Phase is not BranchActivityPhase.Open)
+                    return;
+                shown = null;
+                await page.View.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(BranchActivityView.IsHistoryFailed)] = true }));
+            }),
+        });
+        await using var _f = fixture;
+        shown = fixture;
+        await fixture.ReportAsync(Open with { Stop = new(false, false, false, new() { Sha = "a" }) });
+        Assert.DoesNotContain(stops, stop => stop.Moment is not null);
+        Assert.Equal((new ChangesStop(true, true, false, null), 1), (stops[^1], panels[^1].MapNumber));
+    }
+
+    [Fact]
+    public async Task A_covered_map_is_told_so_also_when_it_starts_covered_and_a_file_is_opened_in_the_page()
+    {
+        var opened = new List<BranchActivityWorkingFile>();
+        var (fixture, _) = await StartAsync(more: new()
+        {
+            [nameof(BranchActivityView.IsCovered)] = true,
+            [nameof(BranchActivityView.OnOpenFile)] = EventCallback.Factory.Create<BranchActivityWorkingFile>(opened, opened.Add),
+        });
+        await using var _f = fixture;
+        await SetAsync(fixture, (nameof(BranchActivityView.IsCovered), false));
+        await SetAsync(fixture, (nameof(BranchActivityView.IsCovered), false));
+        Assert.Equal(["setCovered(true)", "setCovered(false)"], fixture.Browser.Commands.Where(c => c.StartsWith("setCovered", StringComparison.Ordinal)));
+        Assert.DoesNotContain("setShown(false)", fixture.Browser.Commands);
+
+        var file = new BranchActivityWorkingFile(1, "a.cs");
+        await fixture.OnPageAsync(() => fixture.View.OnOpen(7, file)); // of another map
+        await fixture.OnPageAsync(() => fixture.View.OnOpen(0, file));
+        Assert.Equal([file], opened);
+    }
+
+    [Fact]
+    public async Task The_details_say_why_a_file_is_not_on_the_map()
+    {
+        var (fixture, _) = await StartAsync(more: new() { [nameof(BranchActivityView.Remembered)] = BranchActivityRemembered.Nothing with { ShowsOutline = false } });
+        await using var _f = fixture;
+        var selection = new BranchActivitySelection { Kind = BranchActivityNodeKind.Folder, RepositoryId = 1, Path = "docs", Title = "docs", Missing = new("docs/a.md", "docs/a.md", "TooMany") };
+        Assert.Matches("<bdi>docs/a\\.md</bdi> is in here\\. There are too many uncommitted files", await fixture.ReportAsync(Open with { Selection = selection }));
+        Assert.DoesNotContain("is in here", await fixture.ReportAsync(Open with { Selection = selection with { Missing = null } }), StringComparison.Ordinal);
     }
 
     /// <summary>It is one of the buttons of the map: the one before the last, and in nothing but its icon and words another one than its neighbor.</summary>
