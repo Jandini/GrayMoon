@@ -27,7 +27,9 @@ internal sealed class ConcurrencyProbe(int expected = 1)
         try
         {
             // Only a safety limit: when the others never come, no call waits any more and the test fails at its peak.
-            if (await Task.WhenAny(_allThere.Task, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken)) != _allThere.Task)
+            var limit = Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
+            await Task.WhenAny(_allThere.Task, limit);
+            if (limit.IsCompletedSuccessfully)
                 _allThere.TrySetResult();
             await Task.Delay(longer ?? TimeSpan.FromMilliseconds(75), cancellationToken);
         }

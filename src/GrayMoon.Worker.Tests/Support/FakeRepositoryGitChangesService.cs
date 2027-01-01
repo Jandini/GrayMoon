@@ -72,10 +72,14 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
         try
         {
             // Only a safety limit: when the others never come, no scan waits any more and the test fails at its count.
-            if (!_allActive.Task.IsCompleted
-                && await Task.WhenAny(_allActive.Task, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken)) != _allActive.Task)
+            if (!_allActive.Task.IsCompleted)
             {
-                _allActive.TrySetResult();
+                var limit = Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
+                await Task.WhenAny(_allActive.Task, limit);
+                if (limit.IsCompletedSuccessfully)
+                {
+                    _allActive.TrySetResult();
+                }
             }
 
             await Task.Delay(Delay, cancellationToken);

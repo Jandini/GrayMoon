@@ -45,9 +45,9 @@ internal sealed class ReservedPort : IDisposable
         {
             var place = new IPEndPoint(IPAddress.Loopback, First + Interlocked.Increment(ref _taken) % Count);
             // The TCP port too, on every address: another program can have it, and the listener of Windows takes it on all of them.
-            if (TryBind(new IPEndPoint(IPAddress.Any, place.Port), SocketType.Dgram, ProtocolType.Udp) is not { } claim)
+            if (TryBind(place, SocketType.Dgram, ProtocolType.Udp) is not { } claim)
                 continue;
-            if (TryBind(place, SocketType.Stream, ProtocolType.Tcp) is not { } free)
+            if (TryBind(new IPEndPoint(IPAddress.Any, place.Port), SocketType.Stream, ProtocolType.Tcp) is not { } free)
             {
                 claim.Dispose();
                 continue;
