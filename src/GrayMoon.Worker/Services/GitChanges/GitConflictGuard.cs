@@ -1,7 +1,7 @@
 namespace GrayMoon.Worker.Services.GitChanges;
 
 /// <summary>
-/// Asked before the git command that stages, unstages or commits. For Git <c>add</c> is the word that a conflict is solved, also when the
+/// Asked before the git command that stages, unstages, commits or undoes commits and keeps their changes. For Git <c>add</c> is the word that a conflict is solved, also when the
 /// markers are still in the file, and after it nothing stops a commit. GrayMoon takes only one thing for that word: a person stages
 /// that one file by itself. A folder, a selection or everything can hold a conflict that nobody thought of, so one file in conflict
 /// refuses the whole action.
@@ -16,6 +16,8 @@ internal sealed class GitConflictGuard(Func<IReadOnlyList<string>, CancellationT
     public const string FilesInConflict = "FilesInConflict";
 
     public const string NothingCommitted = "Nothing was committed.";
+    private const string StageByItself = "Solve the conflict, then stage this file by itself";
+    private const string StageEachByItself = "Solve the conflicts, then stage each of them by itself";
     private const int MostNamed = 5;
 
     /// <param name="paths">What is staged, files and folders; null for everything.</param>
@@ -26,7 +28,8 @@ internal sealed class GitConflictGuard(Func<IReadOnlyList<string>, CancellationT
         var (conflicts, failure) = await ListAsync(paths, failedCode, cancellationToken);
         if (failure is not null)
             return failure;
-        var byItself = paths is [var path] && conflicts is [var conflict] && string.Equals(path, conflict, StringComparison.OrdinalIgnoreCase);
+        // A caller can name the one file twice.
+        var byItself = paths?.Distinct(StringComparer.Ordinal).ToList() is [var path] && conflicts is [var conflict] && string.Equals(path, conflict, StringComparison.OrdinalIgnoreCase);
         return byItself ? null : Refusal(conflicts, "Nothing was staged.");
     }
 
@@ -52,13 +55,26 @@ internal sealed class GitConflictGuard(Func<IReadOnlyList<string>, CancellationT
         return failure ?? Refusal(conflicts, state);
     }
 
-    private static GitRefusal? Refusal(IReadOnlyList<string> conflicts, string state) => conflicts switch
+    /// <summary>
+    /// For <c>git reset --mixed</c>. It empties the index of every conflict and forgets the merge, and the files keep their markers. Not for
+    /// <c>--hard</c>: there the person gives up the changes, and no marker stays.
+    /// </summary>
+    /// <param name="failedCode">The code when Git could not say what is in conflict.</param>
+    /// <returns>Why nothing may be undone, or null.</returns>
+    public async Task<GitRefusal?> GetUndoKeepingChangesRefusalAsync(string failedCode, CancellationToken cancellationToken)
+    {
+        var (conflicts, failure) = await ListAsync(null, failedCode, cancellationToken);
+        return failure ?? Refusal(conflicts, "Nothing was undone.", ", or undo without \"Keep changes\"");
+    }
+
+    /// <param name="otherWay">What else the person can do, after the way that solves the conflict.</param>
+    private static GitRefusal? Refusal(IReadOnlyList<string> conflicts, string state, string otherWay = "") => conflicts switch
     {
         [] => null,
-        [var path] => new(FilesInConflict, $"{path}: This file has a conflict. {state} Solve the conflict, then stage this file by itself."),
+        [var path] => new(FilesInConflict, $"{path}: This file has a conflict. {state} {StageByItself}{otherWay}."),
         _ => new(FilesInConflict,
             $"{conflicts.Count} files have a conflict ({string.Join(", ", conflicts.Take(MostNamed))}{(conflicts.Count > MostNamed ? $" and {conflicts.Count - MostNamed} more" : "")}). "
-            + $"{state} Solve the conflicts, then stage each of them by itself."),
+            + $"{state} {StageEachByItself}{otherWay}."),
     };
 
     /// <summary>The files in conflict that are one of the paths or in one of them.</summary>

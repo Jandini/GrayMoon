@@ -73,6 +73,95 @@ public sealed class ConflictedFilesTests : IDisposable
     }
 
     [Fact]
+    public async Task One_file_that_is_named_twice_is_staged_by_itself()
+    {
+        StartConflict("merge");
+        _repo.WriteFile(Conflicted, "solved\n");
+
+        var result = await StageAsync(GitChangeOperationScope.ExplicitPaths, Conflicted, Conflicted.Replace('/', '\\'));
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("", Git("ls-files", "-u"));
+    }
+
+    // A rebase has no branch checked out, so the undo is refused for that.
+    [Theory]
+    [InlineData("merge")]
+    [InlineData("cherry-pick")]
+    [InlineData("stash pop")]
+    public async Task Undo_that_keeps_the_changes_does_not_take_the_conflict_away(string operation)
+    {
+        StartConflict(operation);
+        Git("update-ref", "refs/remotes/origin/main", "main~1");
+        var conflict = Git("ls-files", "-u");
+
+        var (success, error) = await _git.ResetToRemoteAsync(_repo.RepositoryPath, "main", keepChanges: true, TestContext.Current.CancellationToken);
+        await CommitAsync(stageAllFirst: true);
+
+        Assert.DoesNotContain("<<<<<<<", Git("show", $"HEAD:{Conflicted}"));
+        Assert.False(success);
+        Assert.Equal($"{Conflicted}: This file has a conflict. Nothing was undone. Solve the conflict, then stage this file by itself, or undo without \"Keep changes\".", error);
+        Assert.Equal(conflict, Git("ls-files", "-u"));
+        Assert.Equal(operation == "merge", _repo.RunGit("rev-parse", "--verify", "--quiet", "MERGE_HEAD").ExitCode == 0);
+        AssertNothingChanged();
+    }
+
+    // The person gives up the merge with all changes: no marker stays that a later commit could take.
+    [Theory]
+    [InlineData("merge")]
+    [InlineData("cherry-pick")]
+    [InlineData("stash pop")]
+    public async Task Undo_that_discards_the_changes_is_allowed_and_leaves_no_marker(string operation)
+    {
+        StartConflict(operation);
+        Git("update-ref", "refs/remotes/origin/main", "main~1");
+
+        var (success, error) = await _git.ResetToRemoteAsync(_repo.RepositoryPath, "main", keepChanges: false, TestContext.Current.CancellationToken);
+
+        Assert.True(success, error);
+        Assert.Equal(Git("rev-parse", "origin/main"), Git("rev-parse", "HEAD"));
+        Assert.Equal("base\n", _repo.ReadFile(Conflicted));
+        Assert.Equal("", Git("status", "--porcelain"));
+        Assert.NotEqual(0, _repo.RunGit("rev-parse", "--verify", "--quiet", "MERGE_HEAD").ExitCode);
+    }
+
+    // Git itself refuses these. This holds that no option of ours (-B, -b with a start) gets around it.
+    [Theory]
+    [InlineData("other branch")]
+    [InlineData("same branch")]
+    [InlineData("new branch")]
+    [InlineData("new branch that exists")]
+    [InlineData("tag")]
+    [InlineData("commit")]
+    [InlineData("branch at a commit")]
+    [InlineData("tracking branch")]
+    public async Task A_checkout_does_not_take_the_conflict_away(string what)
+    {
+        StartConflict("merge");
+        Git("update-ref", "refs/remotes/origin/remote", "side");
+        Git("tag", "v1");
+        var (path, head, ct) = (_repo.RepositoryPath, _head.Trim(), TestContext.Current.CancellationToken);
+        var conflict = Git("ls-files", "-u");
+
+        var success = what switch
+        {
+            "other branch" => (await _git.CheckoutBranchAsync(path, "side", ct)).Success,
+            "same branch" => (await _git.CheckoutBranchAsync(path, "main", ct)).Success,
+            "new branch" => (await _git.CreateBranchAsync(path, "new", "main", ct)).Success,
+            "new branch that exists" => (await _git.CreateBranchAsync(path, "side", "main", ct)).Success,
+            "tag" => (await _git.CheckoutTagAsync(path, "v1", ct)).Success,
+            "commit" => (await _git.CheckoutCommitAsync(path, head, ct)).Success,
+            "branch at a commit" => (await _git.CheckoutBranchAtCommitAsync(path, "main", head, ct)).Success,
+            _ => (await _git.CheckoutTrackingAsync(path, "remote", ct)).Success,
+        };
+
+        Assert.False(success);
+        Assert.Equal(conflict, Git("ls-files", "-u"));
+        Assert.Equal("main", Git("branch", "--show-current").Trim());
+        Git("rev-parse", "--verify", "MERGE_HEAD");
+    }
+
+    [Fact]
     public async Task Commit_staged_names_the_file_in_conflict()
     {
         StartConflict("merge");
