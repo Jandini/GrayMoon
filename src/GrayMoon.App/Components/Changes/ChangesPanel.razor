@@ -1,0 +1,115 @@
+@using GrayMoon.App.Components.BranchActivity
+@using GrayMoon.App.Services.BranchActivity
+@using GrayMoon.Application.Features
+@* The panel beside the map. It stays in the page when it is closed: the script knows its element and listens there. *@
+<aside class="graymoon-splitter__left git-changes-splitter__left branch-activity-panel" data-activity="panel" aria-label="Details and outline" @ref="Element">
+    @if (IsOpen)
+    {
+        <div class="branch-activity-panel__switches">
+            <BranchActivitySwitch Label="What the panel shows" First="Details" Second="Outline" IsSecond="ShowsOutline" IsSecondChanged="ShowsOutlineChanged" />
+            @if (ShowsOutline)
+            {
+                <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" IsSecond="ListsCommits" IsSecondChanged="ListsCommitsChanged" />
+            }
+            @* At Now there is no commit to review. The button of the map in the header leads to the working changes. *@
+            @if (!LeadsToChanges)
+            {
+                <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(!IsMapReady ? "The map is not ready" : Report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(!IsMapReady || Report.Moment is null)" @onclick="OnReview">Review</button>
+            }
+        </div>
+        @if (IsNow && WorkingChanges is not null)
+        {
+            <BranchActivityNowState Now="Now" HasFiles="@(WorkingFiles == BranchActivityWorkingFiles.Some)" HasCommits="@HasCommits" IsMapReady="IsMapReady"
+                                    OnReviewNewest="OnReviewNewest" OnRetryHistory="OnRetryHistory" />
+        }
+        <div class="branch-activity-panel__content gm-thin-scrollbar">
+            @if (ShowsFiles)
+            {
+                @* At Now the files of the commits are not listed here: they would look as if they were not committed. *@
+                @if (WorkingFiles == BranchActivityWorkingFiles.Some && !HasNoMatch)
+                {
+                    @WorkingChanges!(Selection)
+                }
+                else if (IsSearchWithoutFile)
+                {
+                    <p class="branch-activity-panel__quiet" role="status">@(ShownSearch is { Total: 0 } ? "No file matches" : "No uncommitted file matches")</p>
+                    @if (ShownSearch is { Total: > 0 } found)
+                    {
+                        <BranchActivitySearchResults Search="found" Script="Script!" ContextId="ContextId" Where="in the commits" />
+                    }
+                }
+            }
+            else if (!IsMapReady)
+            {
+                <p class="branch-activity-panel__quiet" role="status">@NoMapText</p>
+                @if (IsNow && WorkingChanges is not null)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="OnShowFiles">Show the files</button>
+                }
+            }
+            else if (ShowsOutline)
+            {
+                <BranchActivityOutline Script="Script!" Version="@Report.OutlineVersion" Follow="Report.OutlineFollow" ShowsCommits="ListsCommits" Commit="@Report.OutlineCommit" Search="Report.Search" />
+            }
+            else
+            {
+                @if (Report.Search is { } search)
+                {
+                    <BranchActivitySearchResults Search="search" Script="Script!" ContextId="ContextId" />
+                }
+                <BranchActivityInspector Report="Report" IsClean="@(Status is { IsClean: true })" Script="Script!" Monitoring="Status?.Monitoring" OnRefresh="OnRefresh" />
+            }
+            @if (Report.StorageProblem is not null)
+            {
+                <p class="branch-activity-panel__quiet">This browser does not keep the position and the layout for the next visit.</p>
+            }
+            @if (Report.ForgottenPins > 0)
+            {
+                <p class="branch-activity-panel__quiet">Too many things were moved by hand. The ones moved longest ago went back: @Report.ForgottenPins.</p>
+            }
+        </div>
+    }
+</aside>
+
+@code {
+    /// <summary>The element that <c>mount</c> of <c>activity-host.js</c> gets as <c>panelElement</c>.</summary>
+    public ElementReference Element { get; private set; }
+
+    [Parameter] public bool IsOpen { get; set; }
+
+    [Parameter] public bool ShowsOutline { get; set; }
+    [Parameter] public EventCallback<bool> ShowsOutlineChanged { get; set; }
+    [Parameter] public bool ListsCommits { get; set; }
+    [Parameter] public EventCallback<bool> ListsCommitsChanged { get; set; }
+
+    [Parameter, EditorRequired] public BranchActivityReport Report { get; set; } = null!;
+    [Parameter] public BranchActivityStatus? Status { get; set; }
+    [Parameter, EditorRequired] public WorkspaceFeatureContextId ContextId { get; set; }
+
+    /// <summary>The mounted map. It is there when <see cref="IsMapReady"/>.</summary>
+    [Parameter] public BranchActivityScript? Script { get; set; }
+    [Parameter] public bool IsMapReady { get; set; }
+    [Parameter] public string NoMapText { get; set; } = "";
+
+    [Parameter] public bool IsNow { get; set; }
+    [Parameter, EditorRequired] public BranchActivityNowText Now { get; set; } = null!;
+    [Parameter] public bool LeadsToChanges { get; set; }
+    [Parameter] public bool HasCommits { get; set; }
+
+    /// <summary>The list of the uncommitted files is what the panel shows.</summary>
+    [Parameter] public bool ShowsFiles { get; set; }
+    [Parameter] public RenderFragment<BranchActivitySelection?>? WorkingChanges { get; set; }
+    [Parameter] public BranchActivityWorkingFiles WorkingFiles { get; set; }
+    [Parameter] public BranchActivitySelection? Selection { get; set; }
+    [Parameter] public bool HasNoMatch { get; set; }
+    [Parameter] public bool IsSearchWithoutFile { get; set; }
+    [Parameter] public BranchActivitySearch? ShownSearch { get; set; }
+
+    [Parameter] public EventCallback OnReview { get; set; }
+    [Parameter] public EventCallback OnReviewNewest { get; set; }
+    [Parameter] public EventCallback OnRetryHistory { get; set; }
+    [Parameter] public EventCallback OnShowFiles { get; set; }
+
+    /// <summary>"Refresh" of one repository.</summary>
+    [Parameter] public EventCallback<int> OnRefresh { get; set; }
+}

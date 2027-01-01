@@ -15,13 +15,12 @@
     height: 100%;
 }
 
-/* All of the map view without the page messages: the body and the playback, with the measures that they had in the section itself. Its layers are its own, so what
-   is behind it here is still before the page. */
+/* The map view without the page messages. Its layers are its own, so what is behind it here is still before the page. */
 .branch-activity__view {
     position: relative;
     isolation: isolate;
     display: grid;
-    grid-template: minmax(0, 1fr) / minmax(0, 1fr); /* the body; the playback below it makes a row of its own, as high as it is */
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     gap: 0.5rem;
     flex: 1 1 auto;
     min-height: 0;
@@ -43,6 +42,15 @@
     position: fixed;
     overflow: hidden;
     pointer-events: none;
+}
+
+/* The timeline, which the page has below the map. It is as wide as the section, so its narrow layout begins at the same width. It is positioned to be over the canvas of
+   the full page, which is before it in the page, and as high as it is: the map gives way. */
+.changes-playback {
+    container: branch-activity / inline-size;
+    position: relative;
+    flex: 0 0 auto;
+    margin-top: 0.5rem;
 }
 
 /* The map. */
@@ -276,16 +284,16 @@
 /* A button keeps the focus after a click, and Bootstrap and app.css (.btn:focus, .btn:active:focus, .btn-secondary:focus) frame and color it for that.
    Here nothing stays after a click, and a line below says where the keyboard is, as in the search box (.git-changes-header__segment). For every button
    of the map, and of the line that the read-only Changes have too. As strong as those rules, so this stylesheet has to come after them. */
-:is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button):focus {
+:is(.branch-activity, .changes-playback, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button):focus {
     outline: none;
     box-shadow: none;
 }
 
-:is(.branch-activity, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn) {
+:is(.branch-activity, .changes-playback, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn) {
     box-shadow: inset 0 -2px 0 var(--focus-ring-outer);
 }
 
-:is(.branch-activity, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active) {
+:is(.branch-activity, .changes-playback, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active) {
     background-color: var(--bg-tertiary);
     border-color: var(--border-color);
 }

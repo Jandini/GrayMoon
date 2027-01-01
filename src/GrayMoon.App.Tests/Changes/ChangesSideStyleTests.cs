@@ -7,13 +7,14 @@ public sealed class ChangesSideStyleTests
 {
     private static readonly string Css = FileTreeLookTests.Css("git-changes.css");
     private static readonly string Changes = FileTreeLookTests.Read("Components", "Pages", "WorkspaceGitChanges.razor");
+    private static readonly string CommitBox = FileTreeLookTests.Read("Components", "Changes", "ChangesCommitBox.razor");
 
     private static string Rule(string selector) => FileTreeLookTests.Rule(Css, selector);
 
     [Fact]
     public void The_three_views_have_one_width_and_it_is_written_once()
     {
-        foreach (var markup in new[] { Changes, FileTreeLookTests.Read("Components", "BranchActivity", "BranchActivityView.razor"), FileTreeLookTests.Read("Components", "GitChanges", "HistoricalChangesView.razor") })
+        foreach (var markup in new[] { Changes, FileTreeLookTests.Read("Components", "BranchActivity", "BranchActivityView.razor") + FileTreeLookTests.Read("Components", "Changes", "ChangesPanel.razor"), FileTreeLookTests.Read("Components", "GitChanges", "HistoricalChangesView.razor") })
         {
             Assert.Matches("<div class=\"graymoon-splitter git-changes-splitter [^>]*data-width-of=\"activity\" data-min-width-percent=\"10\"", markup);
             Assert.Matches("class=\"graymoon-splitter__left git-changes-splitter__left[ \"]", markup);
@@ -79,7 +80,7 @@ public sealed class ChangesSideStyleTests
         Assert.Contains("display: flex;", Rule(".git-changes-workspace-commit__composer:not([data-message-long])"), StringComparison.Ordinal);
         Assert.Contains("container-type: inline-size;", Rule(".git-changes-workspace-commit"), StringComparison.Ordinal); // the width of the AI menu, 100cqw
         Assert.Contains("white-space: pre;", Rule(".git-changes-workspace-commit__composer:not([data-message-long]) .git-changes-workspace-commit__message"), StringComparison.Ordinal);
-        Assert.Contains("<div class=\"git-changes-workspace-commit__composer\">", Changes, StringComparison.Ordinal); // git-changes-splitter.js says when it is long
+        Assert.Contains("<div class=\"git-changes-workspace-commit__composer\">", CommitBox, StringComparison.Ordinal); // git-changes-splitter.js says when it is long
     }
 
     /// <summary>A message of more than one line moves the control below the box. Its right edge stays, and the AI menu opens from there in both places, so no style is left for a menu at the left edge.</summary>
@@ -89,7 +90,7 @@ public sealed class ChangesSideStyleTests
         Assert.Contains("justify-content: flex-end;", Rule(".git-changes-workspace-commit__actions"), StringComparison.Ordinal);
         Assert.Contains("right: 0;", FileTreeLookTests.Rule(FileTreeLookTests.Css("ai-generation.css"), ".gm-ai-menu"), StringComparison.Ordinal);
 
-        foreach (var source in new[] { Css, FileTreeLookTests.Css("ai-generation.css"), Changes, FileTreeLookTests.Read("Components", "Ai", "AiProviderControl.razor") })
+        foreach (var source in new[] { Css, FileTreeLookTests.Css("ai-generation.css"), Changes, CommitBox, FileTreeLookTests.Read("Components", "Ai", "AiProviderControl.razor") })
             Assert.DoesNotMatch("gm-ai-menu--start|MenuAlign", source);
     }
 

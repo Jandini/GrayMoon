@@ -107,7 +107,7 @@ public sealed class ChangesPageCommitsButtonTests
         page.Histories.Answers["RequestRefreshAsync"] = args => Task.Delay(Timeout.Infinite, read = (CancellationToken)args[2]!);
         await page.OpenListAsync();
         await page.ChooseAsync(feature);
-        await page.UntilAsync(() => Reads(page).Count == 1, "the read");
+        await page.UntilAsync(() => Reads(page).Count == 1 && read.CanBeCanceled, "the read");
         Assert.False(read.IsCancellationRequested);
 
         await page.ChooseAsync(page.Workspace);
@@ -132,7 +132,7 @@ public sealed class ChangesPageCommitsButtonTests
             await page.ScanAsync();
             page.Histories.Answers["RequestRefreshAsync"] = args => Task.Delay(Timeout.Infinite, read = (CancellationToken)args[2]!);
             await page.OpenListAsync();
-            await page.UntilAsync(() => Reads(page).Count == 1, "the read");
+            await page.UntilAsync(() => Reads(page).Count == 1 && read.CanBeCanceled, "the read");
             Assert.False(read.IsCancellationRequested);
         }
 

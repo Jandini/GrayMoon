@@ -1,7 +1,7 @@
 @page "/workspaces/{WorkspaceId:int}/changes"
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
-@using GrayMoon.App.Components.Ai
 @using GrayMoon.App.Components.BranchActivity
+@using GrayMoon.App.Components.Changes
 @using GrayMoon.App.Components.GitChanges
 @using GrayMoon.App.Components.Modals
 @using GrayMoon.App.Components.Shared
@@ -83,6 +83,8 @@
                                 WorkspaceId="activityContext.WorkspaceId"
                                 ContextId="activityContext.ContextId"
                                 IsShown="IsActivityShown"
+                                TimelineElement="TimelineElementOf"
+                                OnTimelineChanged="OnTimelineChanged"
                                 IsExpanded="IsMapExpanded"
                                 OnToggleExpanded="() => _isMapExpanded = !_isMapExpanded"
                                 SearchText="@_activitySearch"
@@ -115,6 +117,22 @@
                                            OnFileHidden="OpenFoldersOfAsync" />
                 </WorkingChanges>
             </BranchActivityView>
+            @* Outside of the map and below it, in the order of the keyboard too. Each map has controls of its own: the script of one that ends writes in no other. *@
+            <div class="changes-playback">
+                <BranchActivityTimeline @key="_timelineState.MapNumber" @ref="_timeline"
+                                        Status="_timelineState.Status"
+                                        IsWaiting="_timelineState.IsWaiting"
+                                        IsUnavailable="_timelineState.IsUnavailable"
+                                        OnPlay="@(() => RunOnMapAsync("play"))"
+                                        OnPause="@(() => RunOnMapAsync("pause"))"
+                                        OnFirst="@(() => RunOnMapAsync("first"))"
+                                        OnLast="@(() => RunOnMapAsync("last"))"
+                                        OnPrevious="@(() => RunOnMapAsync("previous"))"
+                                        OnNext="@(() => RunOnMapAsync("next"))"
+                                        OnReplay="@(() => RunOnMapAsync("replay"))"
+                                        OnGoLive="@(() => RunOnMapAsync("goLive"))"
+                                        OnSpeedChanged="@(speed => RunOnMapAsync("setSpeed", speed))" />
+            </div>
         </div>
     }
     @if (_moment is { } moment)
@@ -192,130 +210,33 @@
             <div class="graymoon-splitter__left git-changes-splitter__left">
                 @if (ChangedRepositoryCount > 0)
                 {
-                    <div class="git-changes-workspace-commit">
-                        @*
-                          Only a class changes between the attached and stacked layouts, never the element order, so
-                          the textarea keeps focus and caret when the first typed character moves the Commit control
-                          below it.
-                        *@
-                        <div class="git-changes-workspace-commit__composer">
-                        <form autocomplete="off" @onsubmit:preventDefault="true">
-                        <textarea id="git-changes-commit-message"
-                                  @key="_commitMessageBoxKey"
-                                  class="form-control git-changes-workspace-commit__message"
-                                  rows="1"
-                                  maxlength="10000"
-                                  placeholder="@CommitMessagePlaceholder"
-                                  title="Ctrl+Enter commits with the visible Commit button"
-                                  autocomplete="off"
-                                  autocorrect="off"
-                                  autocapitalize="off"
-                                  spellcheck="false"
-                                  value="@_workspaceCommitMessage"
-                                  @oninput="OnWorkspaceCommitMessageInput"></textarea>
-                        </form>
-                        <div class="git-changes-workspace-commit__actions">
-                            @{
-                                var generatesMessage = CommitGeneratesMessage;
-                                var primaryCommitClass = string.IsNullOrWhiteSpace(_workspaceCommitMessage) && !generatesMessage
-                                    ? "btn btn-sm btn-outline-primary text-nowrap"
-                                    : "btn btn-sm btn-primary text-nowrap";
-                                // Yellow with black text: files staged outside GrayMoon (git rm, an IDE, an agent) also turn
-                                // Commit All into Commit Staged, and in the same blue the change was easy to miss.
-                                var stagedCommitClass = primaryCommitClass.Replace("btn-primary", "btn-warning");
-                            }
-                            <div class="git-changes-workspace-commit__buttons gm-split-control" role="group" aria-label="Commit">
-                                @*
-                                  One visible primary Commit button, two mutually exclusive keyed alternatives, each
-                                  binding its own constant mode. Blazor reuses event-handler IDs across re-renders: if one
-                                  button morphed from Commit All to Commit Staged when a watcher refresh lands mid-click,
-                                  the in-flight click would run the other mode. A different @key makes the swap a new
-                                  element, so a click dispatched to the old one can never run the new mode.
-                                  data-primary-commit marks the only target of Ctrl/Cmd+Enter (never the AI segments).
-                                *@
-                                @if (OfferedCommitMode == WorkspaceCommitMode.Staged)
-                                {
-                                    <button type="button"
-                                            @key="@("commit-primary-staged")"
-                                            data-primary-commit
-                                            class="@stagedCommitClass"
-                                            disabled="@IsCommitButtonDisabled"
-                                            title="@PrimaryCommitTitle(WorkspaceCommitMode.Staged)"
-                                            aria-keyshortcuts="Control+Enter"
-                                            @onclick="() => CommitWorkspaceAsync(WorkspaceCommitMode.Staged, PushAfterCommit)">
-                                        @if (generatesMessage)
-                                        {
-                                            <i class="bi bi-stars" aria-hidden="true"></i>
-                                        }
-                                        Commit Staged
-                                    </button>
-                                }
-                                else
-                                {
-                                    <button type="button"
-                                            @key="@("commit-primary-all")"
-                                            data-primary-commit
-                                            class="@primaryCommitClass"
-                                            disabled="@IsCommitButtonDisabled"
-                                            title="@PrimaryCommitTitle(WorkspaceCommitMode.All)"
-                                            aria-keyshortcuts="Control+Enter"
-                                            @onclick="() => CommitWorkspaceAsync(WorkspaceCommitMode.All, PushAfterCommit)">
-                                        @if (generatesMessage)
-                                        {
-                                            <i class="bi bi-stars" aria-hidden="true"></i>
-                                        }
-                                        Commit All
-                                    </button>
-                                }
-                                <AiProviderControl Menu="_aiMenu"
-                                                   IsGenerating="_aiGenerating"
-                                                   IsDisabled="@IsAiControlDisabled"
-                                                   Subject="the commit message"
-                                                   ButtonClass="btn-outline-primary"
-                                                   OnGenerate="GenerateCommitMessageAsync"
-                                                   OnCancel="CancelAiGeneration"
-                                                   OnPin="OnAiPinAsync">
-                                    <Options>
-                                        <div class="gm-ai-menu__header">On Commit</div>
-                                        <AiMenuCheckItem Label="Generate commit message"
-                                                         Hint="@GenerateMessageOnCommitHint"
-                                                         Checked="@GenerateMessageOnCommit"
-                                                         IsDisabled="@(_aiMenu?.Pinned is not { IsAvailable: true })"
-                                                         CheckedChanged="OnGenerateMessageOnCommitChanged" />
-                                        <AiMenuCheckItem Label="Push committed"
-                                                         Hint="Successful commits only"
-                                                         Checked="@PushAfterCommit"
-                                                         CheckedChanged="OnPushAfterCommitChanged" />
-                                    </Options>
-                                </AiProviderControl>
-                            </div>
-                        </div>
-                        </div>
-                        @if (_aiError is not null)
-                        {
-                            <div class="gm-ai-error" role="alert">
-                                <span class="gm-ai-error__text">@_aiError</span>
-                                <button type="button" class="btn-close gm-ai-error__close" aria-label="Dismiss" @onclick="DismissAiError"></button>
-                            </div>
-                        }
-                        else if (_aiWarning is { } warning)
-                        {
-                            <div class="gm-ai-warning" role="status">
-                                <span class="gm-ai-warning__text">@warning.Message</span>
-                                <button type="button" class="btn-close gm-ai-warning__close" aria-label="Dismiss" @onclick="DismissAiWarning"></button>
-                            </div>
-                        }
-                        @if (_aiSuggestion is { } suggestion)
-                        {
-                            <AiSuggestionPanel ProviderLabel="@suggestion.ProviderLabel"
-                                               Reason="@suggestion.Reason"
-                                               CopyText="@suggestion.Text"
-                                               OnReplace="ReplaceWithAiSuggestion"
-                                               OnDismiss="DismissAiSuggestion">
-                                <pre class="gm-ai-suggestion__text">@suggestion.Text</pre>
-                            </AiSuggestionPanel>
-                        }
-                    </div>
+                    <ChangesCommitBox Message="@_workspaceCommitMessage"
+                                      MessageBoxKey="_commitMessageBoxKey"
+                                      Placeholder="@CommitMessagePlaceholder"
+                                      OnMessageInput="OnWorkspaceCommitMessageInput"
+                                      GeneratesMessage="@CommitGeneratesMessage"
+                                      OfferedMode="@OfferedCommitMode"
+                                      IsCommitDisabled="@IsCommitButtonDisabled"
+                                      TitleOf="PrimaryCommitTitle"
+                                      OnCommit="mode => CommitWorkspaceAsync(mode, PushAfterCommit)"
+                                      AiMenu="_aiMenu"
+                                      IsGenerating="_aiGenerating"
+                                      IsAiDisabled="@IsAiControlDisabled"
+                                      OnGenerate="GenerateCommitMessageAsync"
+                                      OnCancelGeneration="CancelAiGeneration"
+                                      OnPin="OnAiPinAsync"
+                                      GenerateMessageOnCommitHint="@GenerateMessageOnCommitHint"
+                                      GenerateMessageOnCommit="@GenerateMessageOnCommit"
+                                      GenerateMessageOnCommitChanged="OnGenerateMessageOnCommitChanged"
+                                      PushAfterCommit="@PushAfterCommit"
+                                      PushAfterCommitChanged="OnPushAfterCommitChanged"
+                                      AiError="@_aiError"
+                                      OnDismissError="DismissAiError"
+                                      AiWarning="_aiWarning"
+                                      OnDismissWarning="DismissAiWarning"
+                                      AiSuggestion="_aiSuggestion"
+                                      OnReplaceWithSuggestion="ReplaceWithAiSuggestion"
+                                      OnDismissSuggestion="DismissAiSuggestion" />
                 }
 
                 @if (Now is { Kind: not BranchActivityNowKind.HistoryFailed, Text: { } notKnown } said)
@@ -352,179 +273,34 @@
             <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
 
             <div class="graymoon-splitter__right git-changes-splitter__right">
-                @if (DiffNeedsWorker && !_hideTreePendingRestore)
-                {
-                    <div class="git-changes-diff-placeholder text-muted">
-                        <div>@DiffNeedsWorkerText</div>
-                    </div>
-                }
-                else if (_selectedRow is not { Kind: GitChangesTreeRowKind.File })
-                {
-                    <div class="git-changes-diff-placeholder text-muted">
-                        @if (_hideTreePendingRestore)
-                        {
-                            <div>Loading diff…</div>
-                        }
-                        else
-                        {
-                            <div>Select a file to view its diff</div>
-                        }
-                    </div>
-                }
-                else
-                {
-                    @if (IsDiffLoading)
-                    {
-                        <div class="git-changes-diff-placeholder text-muted">Loading diff…</div>
-                    }
-                    else if (_diffError != null)
-                    {
-                        <Callout Severity="MessageSeverity.Error" Text="@_diffError" Class="m-2" />
-                    }
-                    else if (_selectedDiff != null && !RendersInMonaco(_selectedDiff.State))
-                    {
-                        <div class="git-changes-diff-placeholder text-muted">
-                            @switch (_selectedDiff.State)
-                            {
-                                case GitDiffContentState.Binary:
-                                    <div>
-                                        Binary file changed.
-                                        @if (_selectedDiff.OriginalSizeBytes != null || _selectedDiff.ModifiedSizeBytes != null)
-                                        {
-                                            <div>@(_selectedDiff.OriginalSizeBytes ?? 0) bytes &rarr; @(_selectedDiff.ModifiedSizeBytes ?? 0) bytes</div>
-                                        }
-                                    </div>
-                                    break;
-                                case GitDiffContentState.TooLarge:
-                                    <div>File is too large to diff automatically.</div>
-                                    break;
-                                case GitDiffContentState.UnsupportedEncoding:
-                                    <div>File encoding is not supported for preview.</div>
-                                    break;
-                                default:
-                                    <div>@(_diffError ?? "Unable to display this diff.")</div>
-                                    break;
-                            }
-                        </div>
-                    }
-
-                    @if (_selectedDiff != null && RendersInMonaco(_selectedDiff.State))
-                    {
-                        @if (IsMarkdownFile)
-                        {
-                            <div class="git-diff-chrome">
-                                <div class="git-diff-chrome__tools">
-                                    @* A linked file that is not a change has no diff: only its Preview. *@
-                                    @if (_linkedDocument == null)
-                                    {
-                                    <div class="btn-group git-diff-chrome__group" role="group" aria-label="Markdown surface">
-                                        <button type="button"
-                                                class="btn btn-sm text-nowrap @(_mdSurface == MdSurface.Source ? "btn-secondary" : "btn-outline-secondary")"
-                                                title="Show Monaco source diff"
-                                                @onclick="() => SetMdSurfaceAsync(MdSurface.Source)">Source</button>
-                                        <button type="button"
-                                                class="btn btn-sm text-nowrap @(_mdSurface == MdSurface.Preview ? "btn-secondary" : "btn-outline-secondary")"
-                                                title="Show rendered markdown"
-                                                @onclick="() => SetMdSurfaceAsync(MdSurface.Preview)">Preview</button>
-                                    </div>
-                                    @if (_mdSurface == MdSurface.Preview)
-                                    {
-                                        <div class="btn-group git-diff-chrome__group" role="group" aria-label="Markdown preview mode">
-                                            <button type="button"
-                                                    class="btn btn-sm text-nowrap @(EffectiveMdPreviewMode == MarkdownProsePreviewMode.Changes ? "btn-secondary" : "btn-outline-secondary")"
-                                                    title="Rendered document with insertions and deletions highlighted"
-                                                    disabled="@IsMdChangesDisabled"
-                                                    @onclick="() => SetMdPreviewModeAsync(MarkdownProsePreviewMode.Changes)">Changes</button>
-                                            <button type="button"
-                                                    class="btn btn-sm text-nowrap @(EffectiveMdPreviewMode == MarkdownProsePreviewMode.After ? "btn-secondary" : "btn-outline-secondary")"
-                                                    title="Rendered result after changes"
-                                                    disabled="@IsMdAfterDisabled"
-                                                    @onclick="() => SetMdPreviewModeAsync(MarkdownProsePreviewMode.After)">After</button>
-                                            <button type="button"
-                                                    class="btn btn-sm text-nowrap @(EffectiveMdPreviewMode == MarkdownProsePreviewMode.Before ? "btn-secondary" : "btn-outline-secondary")"
-                                                    title="Rendered document before changes"
-                                                    disabled="@IsMdBeforeDisabled"
-                                                    @onclick="() => SetMdPreviewModeAsync(MarkdownProsePreviewMode.Before)">Before</button>
-                                        </div>
-                                    }
-                                    }
-                                </div>
-                                <div class="git-diff-chrome__actions">
-                                    @if (_mdSurface == MdSurface.Preview)
-                                    {
-                                        <button type="button"
-                                                class="git-diff-expand-btn text-nowrap"
-                                                title="Zoom in document (Ctrl+wheel)"
-                                                aria-label="Zoom in document"
-                                                @onclick="@(() => ZoomMarkdownPreviewAsync("in"))">
-                                            <i class="bi bi-zoom-in" aria-hidden="true"></i>
-                                        </button>
-                                        <button type="button"
-                                                class="git-diff-expand-btn text-nowrap"
-                                                title="Zoom out document (Ctrl+wheel)"
-                                                aria-label="Zoom out document"
-                                                @onclick="@(() => ZoomMarkdownPreviewAsync("out"))">
-                                            <i class="bi bi-zoom-out" aria-hidden="true"></i>
-                                        </button>
-                                        <button type="button"
-                                                class="git-diff-expand-btn text-nowrap"
-                                                title="Reset document zoom to 100% (Ctrl+0)"
-                                                aria-label="Reset document zoom"
-                                                @onclick="@(() => ZoomMarkdownPreviewAsync("reset"))">
-                                            <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
-                                        </button>
-                                    }
-                                    <button type="button"
-                                            class="git-diff-expand-btn text-nowrap flex-shrink-0"
-                                            title="@(_diffReviewExpanded ? "Show file tree" : "Hide file tree for wider review")"
-                                            aria-label="@(_diffReviewExpanded ? "Show file tree" : "Hide file tree for wider review")"
-                                            aria-pressed="@_diffReviewExpanded"
-                                            @onclick="ToggleDiffReviewExpandedAsync">
-                                        <i class="bi @(_diffReviewExpanded ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")" aria-hidden="true"></i>
-                                    </button>
-                                </div>
-                            </div>
-                        }
-                        else
-                        {
-                            <button type="button"
-                                    class="git-diff-expand-btn git-diff-expand-btn--float text-nowrap"
-                                    title="@(_diffReviewExpanded ? "Show file tree" : "Hide file tree for wider review")"
-                                    aria-label="@(_diffReviewExpanded ? "Show file tree" : "Hide file tree for wider review")"
-                                    aria-pressed="@_diffReviewExpanded"
-                                    @onclick="ToggleDiffReviewExpandedAsync">
-                                <i class="bi @(_diffReviewExpanded ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")" aria-hidden="true"></i>
-                            </button>
-                        }
-                    }
-
-                    @if (!string.IsNullOrEmpty(_markdownPreviewError) && ShowMarkdownPreview)
-                    {
-                        <Callout Severity="MessageSeverity.Error" Text="@_markdownPreviewError" Class="m-2" />
-                    }
-
-                    <div class="git-diff-viewer-container" style="display:@(ShowMonacoDiff ? "flex" : "none")">
-                        <GitDiffViewer @ref="_diffViewerRef"
-                                       FileName="@System.IO.Path.GetFileName(_selectedRow.FilePath)"
-                                       OriginalSideLabel="@(_selectedRow.IsStagedSection ? "(HEAD)" : "(Index)")"
-                                       ModifiedSideLabel="@(_selectedRow.IsStagedSection ? "(Index)" : "(Working Tree)")" />
-                    </div>
-
-                    <div class="git-diff-viewer-container git-diff-markdown-container" style="display:@(ShowMarkdownPreview ? "flex" : "none")">
-                        @if (_isMarkdownPreviewLoading)
-                        {
-                            <div class="git-diff-markdown-loading text-muted">Loading document…</div>
-                        }
-                        <MarkdownDiffViewer @ref="_markdownViewerRef"
-                                            IsolateDiagrams="false"
-                                            FileName="@System.IO.Path.GetFileName(MarkdownPreviewFilePath)"
-                                            FilePath="@MarkdownPreviewFilePath"
-                                            SideLabel="@MarkdownSideLabel"
-                                            CanGoBack="@CanGoBackInPreview"
-                                            OnGoBack="GoBackInPreviewAsync"
-                                            OnOpenLink="OpenMarkdownLinkAsync" />
-                    </div>
-                }
+                <ChangesFileViewer @ref="_fileViewer"
+                                   Row="_selectedRow"
+                                   Diff="_selectedDiff"
+                                   NeedsWorker="@DiffNeedsWorker"
+                                   IsRestorePending="_hideTreePendingRestore"
+                                   IsLoading="@IsDiffLoading"
+                                   Error="@_diffError"
+                                   IsMarkdownFile="@IsMarkdownFile"
+                                   IsLinkedDocument="@(_linkedDocument != null)"
+                                   Surface="_mdSurface"
+                                   OnSurfaceChosen="SetMdSurfaceAsync"
+                                   PreviewMode="@EffectiveMdPreviewMode"
+                                   OnPreviewModeChosen="SetMdPreviewModeAsync"
+                                   IsChangesDisabled="@IsMdChangesDisabled"
+                                   IsAfterDisabled="@IsMdAfterDisabled"
+                                   IsBeforeDisabled="@IsMdBeforeDisabled"
+                                   OnZoom="ZoomMarkdownPreviewAsync"
+                                   IsReviewExpanded="_diffReviewExpanded"
+                                   OnToggleReviewExpanded="ToggleDiffReviewExpandedAsync"
+                                   ShowsDiff="@ShowMonacoDiff"
+                                   ShowsPreview="@ShowMarkdownPreview"
+                                   IsPreviewLoading="_isMarkdownPreviewLoading"
+                                   PreviewError="@_markdownPreviewError"
+                                   PreviewFilePath="@MarkdownPreviewFilePath"
+                                   PreviewSideLabel="@MarkdownSideLabel"
+                                   CanGoBack="@CanGoBackInPreview"
+                                   OnGoBack="GoBackInPreviewAsync"
+                                   OnOpenLink="OpenMarkdownLinkAsync" />
             </div>
         </div>
     }

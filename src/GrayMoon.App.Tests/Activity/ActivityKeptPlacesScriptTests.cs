@@ -196,7 +196,7 @@ public sealed class ActivityKeptPlacesScriptTests
         L.keep(layout, 1, ['src/gone/1.cs', 'src/gone/2.cs', 'src/empty/3.cs']);
         layout = L.update(layout, map(more.slice(0, 1)));
         var count = layout.repositories[0].bubbles.length, before = spots(layout, ['src/later/x.cs', 'src/gone/deeper/y.cs', 'docs/read.md']);
-        L.keep(layout, 1, []);
+        L.keep(layout, 1, []); L.tighten(layout, Infinity);
         if (layout.repositories[0].bubbles.length !== count - 2) steps.push('the room is not free');
         same(before, layout, more.slice(0, 1), 'gone');
         var other = L.update(reload(layout, more.slice(0, 1)), map(more));
@@ -214,7 +214,7 @@ public sealed class ActivityKeptPlacesScriptTests
             L.keep(layout, 1, ['src/core/1.cs', 'src/core/2.cs', 'src/core/3.cs', 'src/core/4.cs', 'src/core/5.cs', 'src/core/6.cs', 'src/core/7.cs', 'src/brand/1.cs', 'src/other/2.cs', 'q/w/e.cs', 'q/r/t.cs']);
             L.keep(layout, 1, ['src/core/6.cs', 'q/r/t.cs']);
             if (round === 1) layout = reload(layout);
-            L.keep(layout, 1, []);
+            L.keep(layout, 1, []); L.tighten(layout, Infinity);
             if (kept(layout) !== before) steps.push(round + ' the list is ' + kept(layout));
             if (moved(all, spots(layout)) > 1e-6 || Object.keys(spots(layout)).some(function (p) { return !all[p]; })) steps.push(round + ' something is left');
         }
@@ -232,7 +232,7 @@ public sealed class ActivityKeptPlacesScriptTests
             L.keep(layout, 1, listed);
             shapes.push(JSON.stringify(spots(layout, listed)));
             L.keep(layout, 1, listed.slice(0, 50));
-            L.keep(layout, 1, []);
+            L.keep(layout, 1, []); L.tighten(layout, Infinity);
             counts.push(layout.bubbles.length);
         }
         if (counts[11] !== counts[1]) steps.push('bubbles ' + counts);
@@ -251,7 +251,7 @@ public sealed class ActivityKeptPlacesScriptTests
         var files1 = names('src/core/k', 45), files2 = names('b/x', 4).concat(names('docs/k', 12)), more = [['A b/later.cs', 'A src/core/later.cs', 'A c/d.cs']];
         var plain = L.create(map()), layout = L.create(map());
         L.keep(layout, 1, names('v/w/1', 3).concat(names('src/core/old', 40), names('t/2', 30), names('src/ui/3', 40)));
-        L.keep(layout, 1, names('t/2', 2)); L.keep(layout, 1, []);
+        L.keep(layout, 1, names('v/w/1', 3)); L.tighten(layout, Infinity); L.keep(layout, 1, []); L.tighten(layout, Infinity);
         [plain, layout].forEach(function (l) { L.keep(l, 1, files1); L.keep(l, 1, files1.concat(files2)); });
         function numbers(l) { return JSON.stringify(l.repositories[0].bubbles); }
         if (numbers(plain) === numbers(layout)) steps.push('the numbers are the same: this shows nothing');
@@ -274,7 +274,7 @@ public sealed class ActivityKeptPlacesScriptTests
         var layout = L.create(map()), scene = S.create(layout.model, layout), seen = new Map();
         S.resize(scene, 1000, 800);
         for (var round = 0; round < 4; round++) {
-            L.keep(layout, 1, ['f' + round + '/1.cs', 'f' + round + '/2.cs']);
+            L.keep(layout, 1, []); L.tighten(layout, Infinity); L.keep(layout, 1, ['f' + round + '/1.cs', 'f' + round + '/2.cs']);
             S.set(scene, { edits: new Map([[M.nodeAt(layout.model, 1, 'f' + round + '/1.cs'), 1]]) });
             var at = L.placeOf(layout, M.nodeAt(layout.model, 1, 'f' + round));
             S.update(scene, { k: 2, x: 500 - at.x * 2, y: 400 - at.y * 2 }, round * 5000);
@@ -293,7 +293,7 @@ public sealed class ActivityKeptPlacesScriptTests
         var view = { k: 2, x: 500 - layout.bubbles[number].x * 2, y: 400 - layout.bubbles[number].y * 2 };
         S.update(scene, view, 20100);
         if (scene.list.pulses.count !== 1) steps.push('no circle');
-        L.keep(layout, 1, []); L.keep(layout, 1, ['g/1.cs']);
+        L.keep(layout, 1, []); L.tighten(layout, Infinity); L.keep(layout, 1, ['g/1.cs']);
         if (layout.bubbleOf[M.nodeAt(layout.model, 1, 'g/1.cs')] !== number) steps.push('the number is not used again');
         S.update(scene, view, 20200);
         if (scene.list.pulses.count !== 0) steps.push('the circle goes on');
@@ -393,16 +393,108 @@ public sealed class ActivityKeptPlacesScriptTests
 
     // 10
     [Fact]
-    public void A_folder_has_at_most_two_hundred_new_files() => Run("""
+    public void Every_listed_file_of_a_folder_has_a_place() => Run("""
         var layout = L.create(map()), paths = [];
-        for (var i = 0; i < 201; i++) paths.push('many/n' + String(i).padStart(3, '0') + '.cs');
-        var nodes = layout.model.nodeCount, result = L.keep(layout, 1, paths.concat(['src/core/one.cs']));
-        if (files(layout).length !== 201 || layout.model.nodeCount !== nodes + 202) steps.push(files(layout).length + ' files, ' + (layout.model.nodeCount - nodes) + ' nodes');
-        if (JSON.stringify(Array.from(result.left)) !== '[["many",1]]') steps.push('left ' + JSON.stringify(Array.from(result.left)));
-        if (spots(layout)['many/n200.cs']) steps.push('the last one has a place');
-        // One goes, and there is room for the one that had none. Those that have a place keep it.
-        L.keep(layout, 1, paths.slice(1).concat(['many/a.cs']));
-        if (!spots(layout)['many/a.cs'] || spots(layout)['many/n200.cs']) steps.push('the next one');
+        for (var i = 0; i < 1500; i++) paths.push('many/n' + String(i).padStart(4, '0') + '.cs'); // as many as a list can have
+        L.keep(layout, 1, paths);
+        var there = spots(layout);
+        if (paths.some(function (p) { return !there[p]; })) steps.push('one has no place');
+        if (gmOverlaps(layout)) steps.push('covered');
+        """);
+
+    // The size of a circle follows the number of the files.
+
+    [Fact]
+    public void A_circle_grows_at_once_and_gets_smaller_with_the_files()
+    {
+        var scripts = Run("""
+            function many(count) { return Array.from({ length: count }, function (_, i) { return 'many/n' + String(i).padStart(4, '0') + '.cs'; }); }
+            var layout = L.create(map()), sizes = [layout.repositories[0].r], keptAt = [];
+            [300, 40, 5, 0].forEach(function (count) {
+                var before = spots(layout, ['src/core/a.cs', 'docs/read.md', 'tools/run.ps1']);
+                L.keep(layout, 1, many(count));
+                L.tighten(layout, Infinity);
+                sizes.push(layout.repositories[0].r);
+                same(before, layout, [], 'with ' + count);
+            });
+            """);
+        var sizes = scripts.Get<double[]>("sizes");
+        Assert.True(sizes[1] > sizes[2] * 1.15 && sizes[2] > sizes[3] * 1.15 && sizes[3] > sizes[4], string.Join(" ", sizes));
+        Assert.Equal(sizes[0], sizes[4], 6);
+    }
+
+    /// <summary>What was there before makes hardly a difference (the order in which files come does): a new folder that stood behind a large one goes further in.</summary>
+    [Fact]
+    public void The_size_is_that_of_the_files_that_are_there() => Run("""
+        function many(folder, count) { return Array.from({ length: count }, function (_, i) { return folder + '/n' + i + '.cs'; }); }
+        var plain = L.create(map()), layout = L.create(map()), few = many('few', 3).concat(many('src/core', 2));
+        L.keep(plain, 1, few);
+        L.keep(layout, 1, many('large', 300)); L.keep(layout, 1, many('large', 300).concat(few));
+        var r = layout.repositories[0].r;
+        L.keep(layout, 1, few); L.tighten(layout, Infinity);
+        if (!(r > plain.repositories[0].r * 1.3) || Math.abs(layout.repositories[0].r / plain.repositories[0].r - 1) > 0.03) steps.push([r, layout.repositories[0].r, plain.repositories[0].r].join());
+        same(spots(layout), layout, [], 'afterwards');
+        """);
+
+    /// <summary>Also where too many files were there to keep their places.</summary>
+    [Fact]
+    public void A_circle_gets_smaller_after_more_files_than_are_kept() => Run("""
+        function many(count) { return Array.from({ length: count }, function (_, i) { return 'src/core/n' + i + '.cs'; }); }
+        var layout = L.create(map()), r = layout.repositories[0].r, before = spots(layout);
+        L.keep(layout, 1, many(900));
+        if (layout.repositories[0].r < r * 1.5) steps.push('it did not grow');
+        L.keep(layout, 1, many(4)); L.tighten(layout, Infinity);
+        if (layout.repositories[0].r > r * 1.25) steps.push('with 4 files it is ' + layout.repositories[0].r + ' and was ' + r);
+        // An empty folder that waits is known in newer data too.
+        L.keep(layout, 1, many(4).concat(Array.from({ length: 500 }, function (_, i) { return 'brand/n' + i; }))); L.keep(layout, 1, many(4));
+        layout = L.update(layout, map([['A src/ui/other.cs']]));
+        if (layout.repositories[0].bubbles.some(function (n) { return layout.bubbles[n].folder < 0; })) steps.push('a folder that nobody knows');
+        L.keep(layout, 1, []); L.tighten(layout, Infinity);
+        if (moved(before, spots(layout)) > 1e-6) steps.push('a file of a commit moved');
+        """);
+
+    [Fact]
+    public void A_circle_gets_smaller_when_a_commit_is_undone() => Run("""
+        var layout = L.create(map()), r = layout.repositories[0].r, before = spots(layout), large = [Array.from({ length: 300 }, function (_, i) { return 'A deep/n' + i + '.cs'; })];
+        layout = L.update(layout, map(large));
+        var grown = layout.repositories[0].r;
+        layout = L.update(layout, map());
+        if (!(grown > r * 1.2) || layout.repositories[0].r !== grown) steps.push('at once: ' + [r, grown, layout.repositories[0].r]);
+        if (!L.tighten(layout, Infinity).changed || Math.abs(layout.repositories[0].r - r) > 1e-6) steps.push('afterwards ' + layout.repositories[0].r);
+        same(before, layout, [], 'undone');
+        """);
+
+    /// <summary>An agent that writes and deletes files all the time does not make the map go in and out.</summary>
+    [Fact]
+    public void A_circle_gets_smaller_after_ten_seconds_without_a_new_file_and_after_a_minute_in_any_case() => Run("""
+        function many(from, count) { return Array.from({ length: count }, function (_, i) { return 'many/n' + (from + i) + '.cs'; }); }
+        var layout = L.create(map()), small = layout.repositories[0].r, next;
+        L.keep(layout, 1, many(0, 200)); L.tighten(layout, 1000);
+        var large = layout.repositories[0].r, others = JSON.stringify(layout.repositories.slice(1).map(function (a) { return [a.x, a.y]; }));
+        L.tighten(layout, 20000); // it has the size that it needs: nothing waits
+        function size() { return layout.repositories[0].r; }
+        L.keep(layout, 1, []); next = L.tighten(layout, 30000);
+        if (next.changed || next.next !== 40000) steps.push('it waits until ' + next.next);
+        if (L.tighten(layout, 39999).changed || size() !== large) steps.push('too early');
+        // A new file: it waits again.
+        L.keep(layout, 1, many(0, 1)); next = L.tighten(layout, 39999);
+        if (next.next !== 49999) steps.push('then until ' + next.next);
+        for (var now = 45000, round = 0; now < 90000; now += 5000) { L.keep(layout, 1, many(++round, 1)); if (L.tighten(layout, now).changed) steps.push('unrest at ' + now); }
+        L.keep(layout, 1, many(500, 1));
+        if (L.tighten(layout, 89999).changed || !L.tighten(layout, 90000).changed || !(size() < large)) steps.push('not after a minute');
+        L.keep(layout, 1, []); L.tighten(layout, 100000); next = L.tighten(layout, 110000);
+        if (!next.changed || next.next !== Infinity || Math.abs(size() - small) > 1e-6) steps.push('at the end ' + size());
+        if (JSON.stringify(layout.repositories.slice(1).map(function (a) { return [a.x, a.y]; })) !== others) steps.push('a neighbour moved for a smaller circle');
+        """);
+
+    [Fact]
+    public void A_few_files_less_change_nothing() => Run("""
+        function many(count) { return Array.from({ length: count }, function (_, i) { return 'many/n' + i + '.cs'; }); }
+        var layout = L.create(map());
+        L.keep(layout, 1, many(100));
+        var r = layout.repositories[0].r, revision;
+        L.keep(layout, 1, many(85)); revision = layout.revision;
+        if (L.tighten(layout, Infinity).changed || layout.repositories[0].r !== r || layout.revision !== revision) steps.push('it changed');
         """);
 
     // 11
@@ -445,7 +537,7 @@ public sealed class ActivityKeptPlacesScriptTests
     public void Many_saves_commits_and_reloads_never_move_anything()
     {
         var scripts = Run("""
-            var random = gmRandom(11), layout = L.create(map()), more = [], open = [], reloads = 0;
+            var random = gmRandom(11), layout = L.create(map()), more = [], open = [], reloads = 0, tightened = 0;
             function pick(n) { return Math.floor(random() * n); }
             for (var round = 0; round < 60; round++) {
                 var before = spots(layout), kind = pick(4), gone = [];
@@ -455,11 +547,16 @@ public sealed class ActivityKeptPlacesScriptTests
                 if (kind === 3) { layout = reload(layout, more); reloads++; }
                 L.keep(layout, 1, open);
                 gone.forEach(function (p) { delete before[p]; for (var f = p; (f = f.slice(0, Math.max(0, f.lastIndexOf('/')))) !== '';) delete before[f]; });
+                if (round % 3 === 0 && moved(before, spots(layout)) < 1e-6 && L.tighten(layout, Infinity).changed) {
+                    // That can move what no commit has.
+                    tightened++;
+                    Object.keys(before).forEach(function (p) { var node = M.nodeAt(layout.model, 1, p); if (node < 0 || node >= layout.model.rowEnd || !layout.model.isFile[node]) delete before[p]; });
+                }
                 same(before, layout, more, round + ' ' + kind);
                 if (steps.length) break;
             }
             """);
-        Assert.True(scripts.Is("more.length > 5 && reloads > 5 && files(layout).length > 15"));
+        Assert.True(scripts.Is("more.length > 5 && reloads > 5 && tightened > 2 && files(layout).length > 15"));
     }
 
     [Fact]
@@ -514,6 +611,6 @@ public sealed class ActivityKeptPlacesScriptTests
     public void The_same_list_again_changes_nothing()
     {
         var scripts = Run("var layout = L.create(map()); L.keep(layout, 1, ['src/core/1.cs']); var revision = layout.revision, filled = layout.filled, again = L.keep(layout, 1, ['src/core/1.cs']);");
-        Assert.True(scripts.Is("revision === layout.revision && filled === layout.filled && again.changed === false"));
+        Assert.True(scripts.Is("revision === layout.revision && filled === layout.filled && again === false"));
     }
 }

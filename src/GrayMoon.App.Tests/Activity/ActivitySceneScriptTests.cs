@@ -1198,7 +1198,7 @@ public sealed class ActivitySceneScriptTests
             """ + Reach + FormattableString.Invariant($"var b = both(0.5, {left});") + """
             // The picture is built with 288 pixels more on this side.
             function isOnlyInReach(o) { return (o.x + o.reach) * b.view.k + b.view.x < -288; }
-            function shown(scene, isReach) { return Array.from(scene.shows).filter(function (o) { return o.files.length > 0 && isOnlyInReach(o) === isReach; }).map(function (o) { return o.id; }).sort(function (a, b) { return a - b; }); }
+            function shown(scene, isReach) { return layout.bubbles.filter(function (o) { return scene.shows.has(o.id) && o.files.length > 0 && isOnlyInReach(o) === isReach; }).map(function (o) { return o.id; }).sort(function (a, b) { return a - b; }); }
             var inReach = layout.bubbles.filter(function (o) { return o.files.length > 0 && isOnlyInReach(o) && (o.x + o.reach) * b.view.k + b.view.x >= -288 - REACH; }).length, picture = shown(b.reaching, false).length, reach = shown(b.reaching, true).length;
             """);
 

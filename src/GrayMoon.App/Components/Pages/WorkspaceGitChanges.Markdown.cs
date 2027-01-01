@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.GitChanges;
@@ -12,13 +13,7 @@ public sealed partial class WorkspaceGitChanges
 {
     private const string MdViewStorageKey = "graymoon.git-changes.md-view";
 
-    private enum MdSurface
-    {
-        Source,
-        Preview,
-    }
-
-    private MarkdownDiffViewer? _markdownViewerRef;
+    private MarkdownDiffViewer? _markdownViewerRef => _fileViewer?.DocumentViewer;
 
     private MdSurface _mdSurface = MdSurface.Preview;
     private MarkdownProsePreviewMode _mdPreviewMode = MarkdownProsePreviewMode.Changes;

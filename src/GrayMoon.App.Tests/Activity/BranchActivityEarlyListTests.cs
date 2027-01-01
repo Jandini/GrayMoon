@@ -27,7 +27,7 @@ public sealed class BranchActivityEarlyListTests
         prepare?.Invoke(fixture);
         var raised = new List<string>();
         RenderFragment<BranchActivitySelection?> tree = selected => builder => builder.AddContent(0, $"{Tree}, {selected?.Path ?? "nothing"}");
-        await fixture.Page.RenderAsync<BranchActivityView>(new()
+        await fixture.ShowAsync(new()
         {
             [nameof(BranchActivityView.WorkspaceId)] = fixture.Rig.Ctx.WorkspaceId,
             [nameof(BranchActivityView.ContextId)] = fixture.Rig.Workspace,
@@ -57,7 +57,7 @@ public sealed class BranchActivityEarlyListTests
         await using var _f = fixture;
         fixture.Browser.HeldMount = held;
         RenderFragment<BranchActivitySelection?> tree = _ => builder => builder.AddContent(0, Tree);
-        var rendering = fixture.Page.RenderAsync<BranchActivityView>(new()
+        var rendering = fixture.ShowAsync(new()
         {
             ["WorkspaceId"] = fixture.Rig.Ctx.WorkspaceId, ["ContextId"] = fixture.Rig.Workspace, ["WorkingChanges"] = tree, ["Remembered"] = Files, ["WorkingFiles"] = BranchActivityWorkingFiles.Some,
         });
@@ -189,7 +189,7 @@ public sealed class BranchActivityEarlyListTests
         await using var _f = fixture;
         fixture.Browser.HeldMount = held;
         RenderFragment<BranchActivitySelection?> tree = _ => builder => builder.AddContent(0, Tree);
-        var rendering = fixture.Page.RenderAsync<BranchActivityView>(new()
+        var rendering = fixture.ShowAsync(new()
         {
             ["WorkspaceId"] = fixture.Rig.Ctx.WorkspaceId, ["ContextId"] = fixture.Rig.Workspace, ["WorkingChanges"] = tree, ["Remembered"] = BranchActivityRemembered.Nothing, ["WorkingFiles"] = BranchActivityWorkingFiles.Some,
         });
@@ -235,7 +235,7 @@ public sealed class BranchActivityEarlyListTests
         await fixture.ClickAsync("Try again");
         Assert.Equal(["retry"], raised);
 
-        await fixture.OnPageAsync(() => fixture.View.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["IsHistoryFailed"] = false })));
+        await fixture.SetAsync(new() { ["IsHistoryFailed"] = false });
 
         await fixture.UntilAsync(() => fixture.Browser.Count("grayMoonActivity.host.mount") == 1);
         Assert.DoesNotContain("could not be opened", await fixture.Page.HtmlAsync());
@@ -247,7 +247,7 @@ public sealed class BranchActivityEarlyListTests
         var (fixture, _) = await StartAsync(Files);
         await using var _f = fixture;
         await fixture.ReportAsync(Open);
-        await fixture.OnPageAsync(() => fixture.View.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?> { ["IsHistoryFailed"] = true })));
+        await fixture.SetAsync(new() { ["IsHistoryFailed"] = true });
         Assert.Equal(1, fixture.Browser.Count("dispose"));
         Assert.Contains("could not be opened", await fixture.Page.HtmlAsync());
     }

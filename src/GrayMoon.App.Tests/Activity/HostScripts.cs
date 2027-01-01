@@ -102,6 +102,8 @@ internal sealed class HostScripts
             ratios.push(ratio);
             return ratio;
         };
+        /** These elements are on the screen or scrolled away, as far as the host asked for them. */
+        function gmSights(isThere, parts) { var heard = parts.filter(function (e) { return world.sights.seen.indexOf(e) >= 0; }); if (heard.length > 0) world.sights.act(heard.map(function (e) { return { target: e, isIntersecting: isThere }; })); }
         function gmRatio(value) { window.devicePixelRatio = value; ratios.slice().forEach(function (r) { var now = r.query === '(resolution: ' + value + 'dppx)'; if (now !== r.matches) { r.matches = now; r.fire('change'); } }); }
         function Observer(act) { this.act = act; world.observers++; world.last = world.last || {}; }
         Observer.prototype = { observe: function (e) { (this.seen = this.seen || []).push(e); }, disconnect: function () { world.observers--; } };
@@ -204,12 +206,12 @@ internal sealed class HostScripts
         function isTheatre() { return 'data-activity-theatre' in root.attributes; }
         function isUsed() { return 'data-activity-panel-used' in root.attributes; }
 
-        var root = Object.assign(gmElement('section'), { ownerDocument: page, up: article, querySelector: function (s) { if (s === '[data-activity-outline]') return world.outline || null; var name = /"(\w+)"/.exec(s)[1]; if (missing.indexOf(name) >= 0) return null; if (parts[name]) return parts[name];
+        var root = Object.assign(gmElement('section'), { ownerDocument: page, up: article, querySelector: function (s) { var name = /"(\w+)"/.exec(s)[1]; if (missing.indexOf(name) >= 0) return null; if (parts[name]) return parts[name];
             parts[name] = Object.assign(gmElement(name === 'minimap' || name === 'tools' ? 'data-activity="' + name + '"' : undefined), { clientWidth: world.isNotShown ? 0 : 1000, clientHeight: world.isNotShown ? 0 : 700, parentNode: gmElement() });
             // The stage lies in the root, and the root in the page: what happens on the map is heard there too.
             if (name === 'stage') Object.assign(parts.stage, { up: root, parentElement: Object.assign(gmElement(), gmPlaced('body'), { up: root }), getBoundingClientRect: function () { return gmBox(places.stage[0], places.stage[1], this.clientWidth, this.clientHeight); } });
             if (name === 'space') Object.assign(parts.space, gmPlaced('space'), { up: root });
-            if (name === 'panel') Object.assign(parts.panel, gmPlaced('panel'), { up: root });
+            if (name === 'panel') Object.assign(parts.panel, gmPlaced('panel'), { up: root, querySelector: function (s) { return s === '[data-activity-outline]' && world.outline || null; } });
             if (name === 'handle') parts.handle.up = root;
             // The buttons of the map and the minimap lie in the stage, and one pixel of the minimap is two units of the map.
             if (name === 'tools') parts.tools.up = parts.stage;
@@ -220,7 +222,7 @@ internal sealed class HostScripts
         /** `visit`: that of the page, which the map belongs to. */
         function gmMount(id, visit) {
             parts = {}; reports = []; calls = []; shown = []; world.down.clear();
-            host = window.grayMoonActivity.host.mount(root, { workspaceId: 1, contextId: id || 1, visit: visit || 'a visit', timelineElement: gmElement(), pageSpace: missing.indexOf('pageSpace') < 0 ? pageSpace : null,
+            host = window.grayMoonActivity.host.mount(root, { workspaceId: 1, contextId: id || 1, visit: visit || 'a visit', timelineElement: world.timeline = gmElement(), panelElement: root.querySelector('[data-activity="panel"]'), pageSpace: missing.indexOf('pageSpace') < 0 ? pageSpace : null,
                 calls: { invokeMethodAsync: function (name, number, value) { if (isCut) { world.cut = (world.cut || 0) + 1; return Promise.reject(new Error('no circuit')); } if (name === 'OnReport') { reports.push(gmCopy(value)); world.reportedAt = world.now; } else calls.push([name, value === undefined ? null : gmCopy(value)]); return Promise.resolve(); } },
                 timeline: { mount: function (_, handlers) { timelineCalls = handlers; return { setTrack: function (t) { shown.track = t; }, show: function (info, options) { shown.push([info.position, options.unseen, info.isNow]); }, cancel: function () { world.cutDrags = (world.cutDrags || 0) + 1; timelineCalls.cancel(); }, dispose: function () { timelineEnds++; } }; } } });
         }

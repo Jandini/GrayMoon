@@ -1,5 +1,6 @@
 using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.GitChanges;
@@ -13,7 +14,8 @@ public sealed partial class WorkspaceGitChanges
 {
     private const string DiffReviewExpandedStorageKey = "graymoon.git-changes.diff-review-expanded";
 
-    private GitDiffViewer? _diffViewerRef;
+    private ChangesFileViewer? _fileViewer;
+    private GitDiffViewer? _diffViewerRef => _fileViewer?.DiffViewer;
     private GitDiffDocument? _selectedDiff;
     private bool _isDiffReading;
 
@@ -46,7 +48,7 @@ public sealed partial class WorkspaceGitChanges
     // Normal/NewFile/DeletedFile all have valid Original/Modified content (one side may simply be
     // empty) and render in Monaco. Binary/TooLarge/UnsupportedEncoding/Error never send content and
     // must show a placeholder instead of attempting to diff nothing.
-    private static bool RendersInMonaco(GitDiffContentState state) =>
+    internal static bool RendersInMonaco(GitDiffContentState state) =>
         state is GitDiffContentState.Normal or GitDiffContentState.NewFile or GitDiffContentState.DeletedFile;
 
     private int _diffRequestVersion;

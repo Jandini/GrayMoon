@@ -129,7 +129,7 @@ window.live = {
         root.addEventListener('pointermove', () => moves++, { capture: true, passive: true });
         for (let i = 0; i < 400; i++) outline.insertAdjacentHTML('beforeend', `<div class="git-changes-tree__row" role="treeitem" style="padding-left: ${6 + i % 5 * 16}px"><span class="git-changes-tree__label"><bdi>Row ${i + 1}</bdi></span></div>`);
         localStorage.setItem('graymoon.activity.v1.sky', look === 'theatre' ? '1' : '0'); // the choice of Theatre (activity-state.js)
-        api = activity.host.mount(root, { workspaceId: 1, contextId: 1, visit: 'benchmark', calls, number: 1, timeline, timelineElement: document.getElementById('timeline') });
+        api = activity.host.mount(root, { workspaceId: 1, contextId: 1, visit: 'benchmark', calls, number: 1, timeline, timelineElement: document.getElementById('timeline'), panelElement: root.querySelector('[data-activity="panel"]') });
         await until(() => report?.phase === 'open' && draws > 0, 'The map');
         if (report.rendererError) throw new Error(report.rendererError);
         api.setInspectorOpen(true);

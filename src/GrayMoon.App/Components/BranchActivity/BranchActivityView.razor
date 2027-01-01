@@ -1,5 +1,6 @@
+@using GrayMoon.App.Components.Changes
 @using GrayMoon.App.Services.BranchActivity
-@* The map of one context with its controls, details and outline. What is marked with data-activity belongs to activity-host.js: the map, the minimap,
+@* The map of one context with its tools, and the panel beside it. The page has the playback, outside of this. What is marked with data-activity belongs to activity-host.js: the map, the minimap,
    the progress and the author are written there, so nothing in these elements is rendered from a value. The tools, the panel and the handle are the exception:
    the script only reads and hears them. *@
 @* Holds the map on the full page in theatre mode. It is before the section and not in its @key: it stays when a new map replaces the old one, and two maps can have their picture in it for a moment. *@
@@ -55,79 +56,39 @@
             }
         </div>
     }
-    @* All that is in the space on the full page. On the usual page the space is behind the splitter only, and not behind the playback. The page messages are in neither. *@
+    @* All that is in the space on the full page. On the usual page the space is behind the splitter only. The page messages are in neither, and the playback is below all of this. *@
     <div class="branch-activity__view">
         <div class="branch-activity__space" data-activity="space" aria-hidden="true"></div>
         @* The splitter of Changes (git-changes-splitter.js), with a width that Changes and the review share (data-width-of). The panel stays in the page when it is hidden: the script knows its element. *@
         <div class="graymoon-splitter git-changes-splitter branch-activity__body @(HasPanel ? "" : "git-changes-splitter--review-expanded")" id="activity-splitter" data-workspace-id="@WorkspaceId" data-width-of="activity" data-min-width-percent="10">
-            <aside class="graymoon-splitter__left git-changes-splitter__left branch-activity-panel" data-activity="panel" aria-label="Details and outline">
-                @if (HasPanel)
-                {
-                    <div class="branch-activity-panel__switches">
-                        <BranchActivitySwitch Label="What the panel shows" First="Details" Second="Outline" @bind-IsSecond="_showsOutline" @bind-IsSecond:after="ChoosePanelAsync" />
-                        @if (_showsOutline)
-                        {
-                            <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" @bind-IsSecond="_listsCommits" @bind-IsSecond:after="ChoosePanelAsync" />
-                        }
-                        @* At Now there is no commit to review. The button of the map in the header leads to the working changes. *@
-                        @if (!LeadsToChanges)
-                        {
-                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(!IsMapReady ? "The map is not ready" : _report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(!IsMapReady || _report.Moment is null)" @onclick="ReviewAsync">Review</button>
-                        }
-                    </div>
-                    @if (IsNow && WorkingChanges is not null)
-                    {
-                        <BranchActivityNowState Now="Now" HasFiles="@(WorkingFiles == BranchActivityWorkingFiles.Some)" HasCommits="@(IsOpen ? _report.StepCount > 0 : _status is { HasCommits: true })" IsMapReady="IsMapReady"
-                                                OnReviewNewest="@(() => RunAsync("reviewNewest"))" OnRetryHistory="OnRetryHistory" />
-                    }
-                    <div class="branch-activity-panel__content gm-thin-scrollbar">
-                        @if (ShowsFiles)
-                        {
-                            @* At Now the files of the commits are not listed here: they would look as if they were not committed. *@
-                            @if (WorkingFiles == BranchActivityWorkingFiles.Some && !HasNoMatch)
-                            {
-                                @WorkingChanges!(Selection)
-                            }
-                            else if (IsSearchWithoutFile)
-                            {
-                                <p class="branch-activity-panel__quiet" role="status">@(ShownSearch is { Total: 0 } ? "No file matches" : "No uncommitted file matches")</p>
-                                @if (ShownSearch is { Total: > 0 } found)
-                                {
-                                    <BranchActivitySearchResults Search="found" Script="_script!" ContextId="ContextId" Where="in the commits" />
-                                }
-                            }
-                        }
-                        else if (!IsMapReady)
-                        {
-                            <p class="branch-activity-panel__quiet" role="status">@NoMapText</p>
-                            @if (IsNow && WorkingChanges is not null)
-                            {
-                                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="ShowFilesAsync">Show the files</button>
-                            }
-                        }
-                        else if (_showsOutline)
-                        {
-                            <BranchActivityOutline Script="_script!" Version="@_report.OutlineVersion" Follow="_report.OutlineFollow" ShowsCommits="_listsCommits" Commit="@_report.OutlineCommit" Search="_report.Search" />
-                        }
-                        else
-                        {
-                            @if (_report.Search is { } search)
-                            {
-                                <BranchActivitySearchResults Search="search" Script="_script!" ContextId="ContextId" />
-                            }
-                            <BranchActivityInspector Report="_report" IsClean="@(_status is { IsClean: true })" Script="_script!" Monitoring="_status?.Monitoring" OnRefresh="id => RefreshAsync(id)" />
-                        }
-                        @if (_report.StorageProblem is not null)
-                        {
-                            <p class="branch-activity-panel__quiet">This browser does not keep the position and the layout for the next visit.</p>
-                        }
-                        @if (_report.ForgottenPins > 0)
-                        {
-                            <p class="branch-activity-panel__quiet">Too many things were moved by hand. The ones moved longest ago went back: @_report.ForgottenPins.</p>
-                        }
-                    </div>
-                }
-            </aside>
+            <ChangesPanel @ref="_panel"
+                          IsOpen="HasPanel"
+                          ShowsOutline="_showsOutline"
+                          ShowsOutlineChanged="ChooseOutlineAsync"
+                          ListsCommits="_listsCommits"
+                          ListsCommitsChanged="ChooseCommitsAsync"
+                          Report="_report"
+                          Status="_status"
+                          ContextId="ContextId"
+                          Script="_script"
+                          IsMapReady="IsMapReady"
+                          NoMapText="@NoMapText"
+                          IsNow="IsNow"
+                          Now="Now"
+                          LeadsToChanges="LeadsToChanges"
+                          HasCommits="@(IsOpen ? _report.StepCount > 0 : _status is { HasCommits: true })"
+                          ShowsFiles="ShowsFiles"
+                          WorkingChanges="WorkingChanges"
+                          WorkingFiles="WorkingFiles"
+                          Selection="Selection"
+                          HasNoMatch="HasNoMatch"
+                          IsSearchWithoutFile="IsSearchWithoutFile"
+                          ShownSearch="ShownSearch"
+                          OnReview="ReviewAsync"
+                          OnReviewNewest="@(() => RunAsync("reviewNewest"))"
+                          OnRetryHistory="OnRetryHistory"
+                          OnShowFiles="ShowFilesAsync"
+                          OnRefresh="id => RefreshAsync(id)" />
             <div class="graymoon-splitter__handle git-changes-splitter__handle" data-activity="handle" aria-hidden="true"></div>
             <div class="graymoon-splitter__right branch-activity__stage" data-activity="stage" tabindex="0" role="application" aria-label="Map of the repositories and their files" aria-describedby="@_helpId">
                 <span id="@_helpId" class="visually-hidden">Arrows move the map, plus and minus zoom, 0 shows all of it. Space plays or pauses, the brackets go one commit back or on, Home goes to the start, and End to Now, which comes after the newest commit and shows what is not committed. At Now Space switches Live on and off. F follows the changes, L goes to Now with Live on, M switches the sound, Enter reviews the moment, or opens Changes at Now. Slash searches. The map tools appear with the keyboard focus. The outline has all data as text.</span>
@@ -195,8 +156,6 @@
                 }
             </div>
         </div>
-        <BranchActivityTimeline @ref="_timeline" Status="_report.Playback" IsWaiting="IsWaiting" IsUnavailable="!IsOpen && !IsWaiting" OnPlay="@(() => RunAsync("play"))" OnPause="@(() => RunAsync("pause"))" OnFirst="@(() => RunAsync("first"))" OnLast="@(() => RunAsync("last"))" OnPrevious="@(() => RunAsync("previous"))" OnNext="@(() => RunAsync("next"))"
-                                OnReplay="@(() => RunAsync("replay"))" OnGoLive="@(() => RunAsync("goLive"))" OnSpeedChanged="@(speed => RunAsync("setSpeed", speed))" />
     </div>
 </section>
 

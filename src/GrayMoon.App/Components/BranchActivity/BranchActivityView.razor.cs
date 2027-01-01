@@ -1,3 +1,4 @@
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.Features;
@@ -24,6 +25,15 @@ public sealed partial class BranchActivityView(
     /// everything is as it was afterwards. The page hides the element around this component.
     /// </summary>
     [Parameter] public bool IsShown { get; set; } = true;
+
+    /// <summary>
+    /// The element of the timeline for the map with this number, which the page renders outside of this component. Null while it is not in the page; no map
+    /// starts then. It is a question and not a value: the element is known only after the render that gives this parameter.
+    /// </summary>
+    [Parameter, EditorRequired] public Func<int, ElementReference?> TimelineElement { get; set; } = null!;
+
+    /// <summary>What the timeline shows. Raised in the same turn as the change, so both are in one render.</summary>
+    [Parameter] public EventCallback<BranchActivityTimelineState> OnTimelineChanged { get; set; }
 
     /// <summary>The map has the whole page, without the page header.</summary>
     [Parameter] public bool IsExpanded { get; set; }
@@ -83,7 +93,8 @@ public sealed partial class BranchActivityView(
     private readonly string _visit = Guid.NewGuid().ToString("N"); // the maps of one visit share what they know about the speed of the machine
     private ElementReference _root;
     private ElementReference _pageSpace; // one for all maps: it is outside the element that a new map replaces
-    private BranchActivityTimeline? _timeline;
+    private ChangesPanel? _panel;
+    private BranchActivityTimelineState? _timelineThere; // what the page has
     private BranchActivityReport _report = new();
     private BranchActivityStatus? _status;
     private BranchActivityStatus? _latest; // of whatever context the bridge spoke last
@@ -190,12 +201,15 @@ public sealed partial class BranchActivityView(
             var before = _context;
             _context = context;
             _isPanelChosen = _staysAtFiles = false;
-            var ending = before is { } old ? EndMapAsync(old.Item2) : Task.CompletedTask;
             // The bridge can have been told of the context before this component was.
-            _status = _latest is not null && IsOfThisContext(_latest) ? _latest : null;
-            await ending;
+            var status = _latest is not null && IsOfThisContext(_latest) ? _latest : null;
+            if (before is { } old)
+                await EndMapAsync(old.Item2, status);
+            else
+                _status = status;
         }
 
+        await TellTimelineAsync();
         if (!ReferenceEquals(_rememberedTaken, Remembered))
         {
             _rememberedTaken = Remembered;
@@ -210,13 +224,13 @@ public sealed partial class BranchActivityView(
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_startedNumber == _mapNumber || _isDisposed || IsHistoryFailed)
+        if (_startedNumber == _mapNumber || _isDisposed || IsHistoryFailed || TimelineElement(_mapNumber) is not { } timeline)
             return;
         _startedNumber = _mapNumber;
-        await StartMapAsync(_mapNumber);
+        await StartMapAsync(_mapNumber, timeline);
     }
 
-    private async Task StartMapAsync(int number)
+    private async Task StartMapAsync(int number, ElementReference timeline)
     {
         BranchActivityScript? script = null;
         try
@@ -240,7 +254,8 @@ public sealed partial class BranchActivityView(
                     calls = _self,
                     number,
                     timeline = _timelineModule,
-                    timelineElement = _timeline!.Element,
+                    timelineElement = timeline,
+                    panelElement = _panel!.Element,
                     pageSpace = _pageSpace,
                 }),
                 logger);
@@ -258,6 +273,7 @@ public sealed partial class BranchActivityView(
             _startError = "A script of this page is missing or failed. Reload the page if it happens again.";
             TakeTabs();
             StateHasChanged();
+            await TellTimelineAsync();
             return;
         }
 
@@ -279,18 +295,28 @@ public sealed partial class BranchActivityView(
         StateHasChanged();
     }
 
-    /// <summary>Ends this map. The next render has new elements, and another map starts in them.</summary>
-    private async Task EndMapAsync(WorkspaceFeatureContextId contextId)
+    /// <summary>Ends this map. The next render has new elements, and another map starts in them. That can be before this returns, so all that it starts with is set before the page is told.</summary>
+    private async Task EndMapAsync(WorkspaceFeatureContextId contextId, BranchActivityStatus? status = null)
     {
         var (script, number, last) = (_script, _mapNumber, _report);
         _script = null;
         _mapNumber++;
         _tabsOfMap = null;
         _report = new BranchActivityReport();
-        _status = null;
+        _status = status;
         _startError = _refreshError = null;
         _hasNews = false;
-        await EndScriptAsync(script, number, contextId, last);
+        await Task.WhenAll(EndScriptAsync(script, number, contextId, last), TellTimelineAsync());
+    }
+
+    /// <summary>The page shows the timeline of this map, as it is now.</summary>
+    private Task TellTimelineAsync()
+    {
+        var state = new BranchActivityTimelineState(_mapNumber, _report.Playback, IsWaiting, IsUnavailable: !IsOpen && !IsWaiting);
+        if (_timelineThere == state)
+            return Task.CompletedTask;
+        _timelineThere = state;
+        return OnTimelineChanged.InvokeAsync(state);
     }
 
     /// <summary>What was found belongs to the map that ends, and so does the last word about what was seen.</summary>
@@ -311,11 +337,8 @@ public sealed partial class BranchActivityView(
 
     private async Task RestartAsync()
     {
-        var status = _status;
-        var ending = EndMapAsync(ContextId);
-        _status = status;
         _fileTaken = null; // one that the page still waits for is shown on the new map
-        await ending;
+        await EndMapAsync(ContextId, _status);
     }
 
     private bool IsOfThisContext(BranchActivityStatus status) => status.WorkspaceId == WorkspaceId && status.ContextId == ContextId.Value;
@@ -375,7 +398,8 @@ public sealed partial class BranchActivityView(
     private bool Shows((BranchActivityScript Script, BranchActivityFileToShow File) wanted) =>
         !_isDisposed && ReferenceEquals(wanted.Script, _script) && ReferenceEquals(wanted.File, FileToShow);
 
-    private Task RunAsync(string command, params object?[] arguments) => _script?.RunAsync(command, arguments) ?? Task.CompletedTask;
+    /// <summary>Runs a command of the map, by its name in <c>activity-host.js</c>. Nothing without a map.</summary>
+    public Task RunAsync(string command, params object?[] arguments) => _script?.RunAsync(command, arguments) ?? Task.CompletedTask;
 
     private Task TryAgainAsync() => RunAsync("tryAgain");
 
@@ -399,6 +423,18 @@ public sealed partial class BranchActivityView(
         _staysAtFiles = !IsOpen && (HasFailed || _staysAtFiles);
         if (!_isPanelChosen)
             (_showsOutline, _listsCommits) = _staysAtFiles ? (true, false) : _tabsOfMap is { } tabs ? (tabs.ShowsOutline, tabs.ListsCommits) : (Stored.ShowsOutline, Stored.ListsCommits);
+    }
+
+    private Task ChooseOutlineAsync(bool showsOutline)
+    {
+        _showsOutline = showsOutline;
+        return ChoosePanelAsync();
+    }
+
+    private Task ChooseCommitsAsync(bool listsCommits)
+    {
+        _listsCommits = listsCommits;
+        return ChoosePanelAsync();
     }
 
     private Task ChoosePanelAsync()
@@ -484,6 +520,7 @@ public sealed partial class BranchActivityView(
             : (before.Text, before.Total, before.Index) == (report.Search.Text, report.Search.Total, report.Search.Index);
         // Both before a wait: after it another map or a newer report can be here.
         await Task.WhenAll(
+            TellTimelineAsync(),
             StepsOf(report) == steps ? Task.CompletedTask : OnFileStepsChanged.InvokeAsync(StepsOf(report)),
             isSame ? Task.CompletedTask : OnSearchChanged.InvokeAsync(report.Search));
         ShowWantedFile();

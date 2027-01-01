@@ -86,13 +86,12 @@ public sealed class ActivityUncommittedListScriptTests
         Assert.False(host.Is("last().outlineVersion === v"));
     }
 
-    /// <summary>A folder shows at most two hundred new files on the map. The others have no place there, and the details list them.</summary>
     [Fact]
-    public void Files_without_a_place_are_counted_and_listed()
+    public void Every_new_file_of_a_large_folder_is_listed_and_on_the_map()
     {
         var host = Host().Run("host.setPending([list(1, 3, Array.from({ length: 230 }, function (_, i) { return 'A brand/n' + (1000 + i) + '.cs'; }))]);").Go(2000);
         Assert.Equal(230, host.Number("host.uncommitted(1, 0, 9, 'brand').total"));
-        Assert.Equal("200 30", host.Text("(function (r) { var there = r.filter(function (f) { return f.isOnMap; }).length; return there + ' ' + (r.length - there); })(host.uncommitted(1, 0, 200).rows.concat(host.uncommitted(1, 200, 200).rows))"));
+        Assert.Equal("230 0", host.Text("(function (r) { var there = r.filter(function (f) { return f.isOnMap; }).length; return there + ' ' + (r.length - there); })(host.uncommitted(1, 0, 200).rows.concat(host.uncommitted(1, 200, 200).rows))"));
     }
 
     [Fact]

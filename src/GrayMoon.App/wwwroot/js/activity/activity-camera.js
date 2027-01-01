@@ -437,6 +437,23 @@
         return true;
     }
 
+    function shifted(bounds, dx, dy) { return { left: bounds.left + dx, top: bounds.top + dy, right: bounds.right + dx, bottom: bounds.bottom + dy }; }
+
+    /** What the camera shows has gone so far in the world. It goes with it at once, with everything it was told about places, and the person sees no difference. */
+    function carry(c, dx, dy) {
+        function view(v) { return { cx: v.cx + dx, cy: v.cy + dy, k: v.k }; }
+        function bounds(b) { return areBounds(b) ? shifted(b, dx, dy) : b; }
+        c.view = view(c.view);
+        if (c.travel) {
+            c.travel.from = view(c.travel.from);
+            c.travel.to = view(c.travel.to);
+            if (c.travel.aim && c.travel.aim.bounds) c.travel.aim = { bounds: bounds(c.travel.aim.bounds), most: c.travel.aim.most };
+        }
+        c.wanted = bounds(c.wanted);
+        c.looked = bounds(c.looked);
+        c.recent = c.recent.map(function (r) { return { bounds: bounds(r.bounds), at: r.at }; });
+    }
+
     /**
      * A new size or new insets. The point in the middle and the zoom stay. A movement goes on to what it was for, as it looks in the new size; a camera at
      * rest that follows makes sure that its target is in view.
@@ -479,7 +496,7 @@
     }
 
     activity.camera = {
-        create: create, setWorld: setWorld, resize: resize, restore: restore, setReducedMotion: setReducedMotion, target: target, overview: overview, follow: follow, setFollowing: setFollowing,
+        create: create, setWorld: setWorld, carry: carry, shifted: shifted, resize: resize, restore: restore, setReducedMotion: setReducedMotion, target: target, overview: overview, follow: follow, setFollowing: setFollowing,
         panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, lookAtWhole: lookAtWhole, stay: stay, expect: expect, resume: resume, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, isClose: isClose, shows: shows, boundsFor: boundsFor, boundsForSaves: boundsForSaves, join: join, isWithin: isWithin, isWholeMap: isWholeMap, limits: limits,
         PAN_LIMIT: PAN_LIMIT, ZOOM_LIMIT: ZOOM_LIMIT
     };

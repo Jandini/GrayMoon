@@ -183,7 +183,8 @@ public sealed class MarkdownViewerUpdateTests
         Assert.DoesNotContain("closeMermaidLightbox", update);
         Assert.DoesNotContain("scrollIntoView", update);
 
-        var changesPage = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor"));
+        var changesPage = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor"))
+            + File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Changes", "ChangesFileViewer.razor"));
         Assert.DoesNotContain("OnUpdateWanted", changesPage);
     }
 

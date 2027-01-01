@@ -185,7 +185,7 @@ public sealed class HistoricalChangesIsolationConventionTests
         Assert.True(new MarkdownDiffViewer().IsolateDiagrams);
         Assert.Contains("isolateDiagrams: isolateDiagrams !== false,", viewer);
         Assert.Equal(
-            ["Components/Pages/WorkspaceDocuments.razor", "Components/Pages/WorkspaceGitChanges.razor"],
+            ["Components/Changes/ChangesFileViewer.razor", "Components/Pages/WorkspaceDocuments.razor"],
             ConventionSource.Files(ConventionSource.AppDirectory, ".razor", ".cs").Where(f => Regex.IsMatch(File.ReadAllText(f), @"\bIsolateDiagrams\s*=\s*(?!""?true)"))
                 .Select(ConventionSource.Relative).Order(StringComparer.Ordinal));
         // Mermaid is loaded into the page in the other branch only, and drawInPage needs it.

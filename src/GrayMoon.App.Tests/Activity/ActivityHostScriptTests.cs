@@ -350,7 +350,7 @@ public sealed class ActivityHostScriptTests
 
     [Theory]
     [InlineData("page.hidden = true; page.fire('visibilitychange');", "page.hidden = false; page.fire('visibilitychange');")]
-    [InlineData("world.sights.act([{ isIntersecting: false }]);", "world.sights.act([{ isIntersecting: true }]);")]
+    [InlineData("gmSights(false, [root, world.timeline]);", "gmSights(true, [root, world.timeline]);")]
     [InlineData("host.setShown(false);", "host.setShown(true);")]
     public void Out_of_view_nothing_moves_and_nothing_is_loaded(string hide, string show)
     {
@@ -368,15 +368,78 @@ public sealed class ActivityHostScriptTests
     public void The_playback_and_the_keys_go_on_while_only_the_map_is_scrolled_away()
     {
         var host = Rested().Run("""
-            function scrollAway(e) { if (world.sights.seen.indexOf(e) >= 0) world.sights.act([{ isIntersecting: false }]); }
-            host.goTo(1, 'api0'); scrollAway(parts.stage); var from = shown.length; host.play();
+            host.goTo(1, 'api0'); gmSights(false, [parts.stage, root]); var from = shown.length; host.play();
             """).Go(3000);
         Assert.True(host.Is("shown.length > from + 1"));
         host.Run("host.pause(); key('Home');").Go();
         Assert.Equal(0, host.Number("shown[shown.length - 1][0]"));
 
-        host.Run("host.play(); scrollAway(root); from = shown.length;").Go(3000);
+        host.Run("host.play(); gmSights(false, [world.timeline]); from = shown.length;").Go(3000);
         Assert.Equal([0, 0], host.Get<int[]>("[shown.length - from, world.frames.size]"));
+    }
+
+    /// <summary>The file viewer lies over the map. The timeline is beside it and goes on, and with it the reports for the list of the files.</summary>
+    [Fact]
+    public void A_covered_map_is_not_drawn_and_its_playback_goes_on()
+    {
+        var host = Rested().Run("host.goTo(1, 'api0'); host.setCovered(true);").Go().Run("var draws = drawing.draws, at = JSON.stringify(drawing.at), from = shown.length, told = reports.length; host.play();").Go(3000);
+        Assert.True(host.Is("parts.stage.inert && shown.length > from + 1 && reports.length > told && last().moment.sha !== 'api0'"));
+        Assert.Equal(0, host.Number("drawing.draws - draws"));
+
+        host.Run("host.pause(); host.goTo(2, 'web2'); host.select(1, ''); var steps = last().stepCount; server.data = gmThree('g2', 7); host.load();").Go(3000);
+        Assert.Equal(0, host.Number("drawing.draws - draws"));
+        Assert.True(host.Is("last().stepCount > steps && last().selection.repositoryId === 1"));
+        Assert.Equal(0, host.Number("world.frames.size")); // nothing plays, so it asks for no frame
+
+        host.Run("host.setCovered(false);").Go(2000);
+        Assert.True(host.Is("!parts.stage.inert && drawing.draws > draws"));
+    }
+
+    /// <summary>The camera goes to what the playback showed meanwhile, and not before the map is seen again.</summary>
+    [Theory]
+    [InlineData("host.goTo(1, 'api0');")]
+    [InlineData("key('End');")] // the whole map, where the next commit is in the picture already, only too small
+    public void The_camera_of_a_covered_map_stays_and_follows_afterwards(string from)
+    {
+        const string Camera = "JSON.stringify([drawing.at.k, drawing.at.x, drawing.at.y].map(Math.round))";
+        HostScripts Shown() => Rested().Run("host.setFollowing(true); " + from).Go(3000);
+        var open = Shown().Go(3000).Run("host.goTo(2, 'web2');").Go(3000); // as long after the last target as below
+        var host = Shown().Run($"var before = {Camera}; host.setCovered(true); host.goTo(2, 'web2');").Go(3000);
+        Assert.True(host.Is($"{Camera} === before"));
+        Assert.NotEqual(host.Text("before"), open.Text(Camera));
+
+        host.Run("host.setCovered(false);").Go(3000);
+        Assert.Equal(open.Text(Camera), host.Text(Camera));
+    }
+
+    [Fact]
+    public void Only_the_keys_of_the_timeline_reach_a_covered_map()
+    {
+        var host = Rested().Run("host.goTo(2, 'web2'); host.select(1, 'src/api.cs'); host.setCovered(true);").Go().Run("""
+            calls = [];
+            function told() { return [last().isFollowing, last().isSoundOn, last().selection && last().selection.path].join(); }
+            var before = told(), taken = ['ArrowLeft', '+', '-', '0', 'f', 'm', 'Enter', '/'].filter(function (k) { return key(k).defaultPrevented; });
+            if (key('ArrowDown', null, { altKey: true }).defaultPrevented) taken.push('the next file');
+            """).Go();
+        Assert.Equal("", host.Text("taken.join()"));
+        Assert.True(host.Is("told() === before && named('OnReview').length + calls.filter(function (c) { return c[0] === 'OnFocusSearch'; }).length === 0"));
+
+        Assert.True(host.Is("[' ', ' ', '[', ']', 'End', 'l', 'Home'].every(function (k) { return key(k).defaultPrevented; })"));
+        Assert.Equal(0, host.Go().Number("shown[shown.length - 1][0]"));
+
+        host.Run("host.setCovered(false);").Go();
+        Assert.True(host.Is("key('f').defaultPrevented"));
+    }
+
+    /// <summary>The timeline and the panel are beside the map in the page. Their buttons take the keys of the map as they did inside of it, and anything else does not.</summary>
+    [Fact]
+    public void The_keys_work_from_the_timeline_and_the_panel_outside_of_the_map()
+    {
+        var host = Rested().Run("""
+            root.contains = world.timeline.contains = parts.panel.contains = function (e) { return e.place === this; };
+            function from(place) { return Object.assign(gmElement('button'), { place: place }); }
+            """);
+        Assert.Equal([true, true, true, false], host.Get<bool[]>("[root, world.timeline, parts.panel, null].map(function (place) { return key('f', from(place)).defaultPrevented; })"));
     }
 
     /// <summary>After a click on a button it has the focus. It needs Space, Enter and the arrows, and no letter.</summary>

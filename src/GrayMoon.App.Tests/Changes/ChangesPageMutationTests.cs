@@ -213,8 +213,8 @@ public sealed class ChangesPageMutationTests
             "WorkspaceGitChanges.MultiRepo.cs UnstageAsync 1",
             "WorkspaceGitChanges.MultiSelect.cs StageAsync 1",
             "WorkspaceGitChanges.MultiSelect.cs UnstageAsync 1",
-            "WorkspaceGitChanges.razor.cs StageAsync 2",
-            "WorkspaceGitChanges.razor.cs UnstageAsync 2",
+            "WorkspaceGitChanges.Mutations.cs StageAsync 2",
+            "WorkspaceGitChanges.Mutations.cs UnstageAsync 2",
         ], calls);
     }
 

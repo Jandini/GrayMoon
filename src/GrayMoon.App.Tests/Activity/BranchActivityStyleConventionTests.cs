@@ -10,7 +10,9 @@ public sealed class BranchActivityStyleConventionTests
     private static readonly string Components = Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity");
     private static readonly string Css = Regex.Replace(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "branch-activity.css")), "/\\*.*?\\*/", "", RegexOptions.Singleline);
 
-    private static string Markup() => string.Join('\n', Directory.EnumerateFiles(Components).Where(f => f.EndsWith(".razor", StringComparison.Ordinal) || f.EndsWith(".cs", StringComparison.Ordinal)).Select(File.ReadAllText));
+    private static readonly string Panel = Path.Combine(ConventionSource.AppDirectory, "Components", "Changes", "ChangesPanel.razor");
+
+    private static string Markup() => string.Join('\n', Directory.EnumerateFiles(Components).Append(Panel).Where(f => f.EndsWith(".razor", StringComparison.Ordinal) || f.EndsWith(".cs", StringComparison.Ordinal)).Select(File.ReadAllText));
 
     [Fact]
     public void Every_color_is_a_variable_of_the_theme()
@@ -115,7 +117,7 @@ public sealed class BranchActivityStyleConventionTests
     public void Every_part_that_opens_has_the_chevron_of_the_Changes_tree()
     {
         // The triangle of the browser is away, and only one component has the element at all.
-        Assert.Equal(["BranchActivityDetails.razor"], Directory.EnumerateFiles(Components, "*.razor").Where(f => File.ReadAllText(f).Contains("<details", StringComparison.Ordinal)).Select(Path.GetFileName));
+        Assert.Equal(["BranchActivityDetails.razor"], Directory.EnumerateFiles(Components, "*.razor").Append(Panel).Where(f => File.ReadAllText(f).Contains("<details", StringComparison.Ordinal)).Select(Path.GetFileName));
         Assert.Contains("list-style: none;", Rule(".branch-activity-details__summary"), StringComparison.Ordinal);
         Assert.Contains("display: none;", Rule(".branch-activity-details__summary::-webkit-details-marker"), StringComparison.Ordinal); // Safari
         Assert.Contains("rotate(90deg)", Rule("details[open] > .branch-activity-details__summary > .branch-activity-details__chevron"), StringComparison.Ordinal);
@@ -135,13 +137,13 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void No_button_keeps_a_frame_after_a_click_and_the_keyboard_has_a_line()
     {
-        const string All = ":is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button)";
+        const string All = ":is(.branch-activity, .changes-playback, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button)";
         // What looks like two buttons and is one has the line in both parts.
-        const string Line = ":is(.branch-activity, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn)";
+        const string Line = ":is(.branch-activity, .changes-playback, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn)";
         Assert.Contains("box-shadow: none;", Rule(All + ":focus"), StringComparison.Ordinal);
         Assert.Contains("box-shadow: inset 0 -2px 0 var(--focus-ring-outer);", Rule(Line), StringComparison.Ordinal);
         Assert.True(Css.IndexOf(All + ":focus {", StringComparison.Ordinal) < Css.IndexOf(Line + " {", StringComparison.Ordinal)); // as strong, so the later one wins
-        Assert.Contains("background-color: var(--bg-tertiary);", Rule(":is(.branch-activity, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active)"), StringComparison.Ordinal);
+        Assert.Contains("background-color: var(--bg-tertiary);", Rule(":is(.branch-activity, .changes-playback, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active)"), StringComparison.Ordinal);
         Assert.Single(Regex.Matches(Css, "focus-visible[^{}]*\\{[^}]*box-shadow")); // none for a single button
 
         // It is as strong as the rules it must win over, so it has to come after them.
@@ -220,7 +222,7 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void The_line_of_the_panel_and_the_one_of_the_review_are_the_same()
     {
-        var (map, review) = (File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")), File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "GitChanges", "HistoricalChangesView.razor")));
+        var (map, review) = (File.ReadAllText(Panel), File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "GitChanges", "HistoricalChangesView.razor")));
         foreach (var markup in new[] { map, review })
         {
             Assert.Single(Regex.Matches(markup, "<div class=\"branch-activity-panel__switches\">"));
@@ -280,7 +282,7 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void What_the_browser_writes_is_never_rendered_from_a_value()
     {
-        var elements = Regex.Matches(File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")), "<[^>]*data-activity=\"(?<name>\\w+)\"[^>]*>(?<content>[^<]*)").ToDictionary(m => m.Groups["name"].Value);
+        var elements = Regex.Matches(File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")) + File.ReadAllText(Panel), "<[^>]*data-activity=\"(?<name>\\w+)\"[^>]*>(?<content>[^<]*)").ToDictionary(m => m.Groups["name"].Value);
 
         // In "tools", the buttons, and in "panel" it writes nothing: it reads how much of the picture they cover, and hears when the panel is used.
         Assert.Equal(["author", "canvas", "handle", "map", "minimap", "pageSpace", "panel", "progress", "progressText", "space", "stage", "tools", "window"], elements.Keys.Order(StringComparer.Ordinal));
@@ -493,14 +495,15 @@ public sealed class BranchActivityStyleConventionTests
 
     /// <summary>
     /// On the usual page the controls, the timeline and its text have the background of the page: the space is as high as the body. Its element is positioned in the row of the body, and
-    /// both ends of that row are named: without the end it would go down to the edge of the view, behind the playback. The playback gets the next row by itself. A row for it in the
-    /// template would keep its gap in a view without a playback (dev/activity-benchmark/page/live.html).
+    /// both ends of that row are named. The playback is below the view, in the page: it is as high as it is, over the canvas of the full page, and as wide as the map for the narrow layout.
     /// </summary>
     [Fact]
     public void The_space_ends_with_the_body_and_is_not_behind_the_playback()
     {
         Assert.Contains("position: relative; isolation: isolate; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); gap: 0.5rem;", Only(".branch-activity__view"), StringComparison.Ordinal);
         Assert.StartsWith("position: absolute; grid-area: 1 / 1 / 2 / 2; inset: 0;", Only(".branch-activity__space"), StringComparison.Ordinal);
+
+        Assert.Equal("container: branch-activity / inline-size; position: relative; flex: 0 0 auto; margin-top: 0.5rem;", Only(".changes-playback"));
 
         // In no other rule, and nothing else in the view has a place of its own.
         Assert.Equal([".branch-activity__space", ".branch-activity__view"], Rules.Where(r => Regex.IsMatch(r.Selector, "branch-activity__(space|view)(?![\\w-])")).Select(r => r.Selector).Order(StringComparer.Ordinal));

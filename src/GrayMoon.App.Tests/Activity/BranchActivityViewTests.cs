@@ -37,13 +37,13 @@ public sealed class BranchActivityViewTests
         };
         foreach (var (name, value) in more ?? [])
             parameters[name] = value;
-        await fixture.Page.RenderAsync<BranchActivityView>(parameters);
+        await fixture.ShowAsync(parameters);
         return (fixture, raised);
     }
 
     /// <summary>Other parameters, as from the page around it.</summary>
     private static Task SetAsync(MapFixture fixture, params (string Name, object? Value)[] parameters) =>
-        fixture.OnPageAsync(() => fixture.View.SetParametersAsync(ParameterView.FromDictionary(parameters.ToDictionary(p => p.Name, p => p.Value))));
+        fixture.SetAsync(parameters.ToDictionary(p => p.Name, p => p.Value));
 
     [Fact]
     public async Task Everything_the_script_reports_has_a_place_in_dotnet_and_the_other_way_round()
@@ -207,7 +207,7 @@ public sealed class BranchActivityViewTests
         throw new InvalidOperationException("It has no end: " + mark);
     }
 
-    /// <summary>One space can be behind the panel and the map, and the one of the full page behind the playback bar too. The page messages are in neither. The body comes first in the view and the playback second: the first row is the space. The panel is beside the stage, so the map hears nothing of it.</summary>
+    /// <summary>One space can be behind the panel and the map, and the one of the full page behind the playback bar too. The page messages are in neither. The body is all of the view, and the playback comes after the section. The panel is beside the stage, so the map hears nothing of it.</summary>
     [Fact]
     public async Task The_space_is_behind_the_panel_and_the_map_and_that_of_the_full_page_behind_all_of_it()
     {
@@ -225,7 +225,8 @@ public sealed class BranchActivityViewTests
 
         var body = ElementWith(view, "id=\"activity-splitter\"");
         Assert.Matches("^<div class=\"branch-activity__view\">\\s*<div class=\"branch-activity__space\" data-activity=\"space\" aria-hidden=\"true\"></div>\\s*$", view[..view.IndexOf(body, StringComparison.Ordinal)]);
-        Assert.Matches("^\\s*<div class=\"branch-activity-timeline\"", view[(view.IndexOf(body, StringComparison.Ordinal) + body.Length)..]);
+        Assert.Matches("^\\s*</div>$", view[(view.IndexOf(body, StringComparison.Ordinal) + body.Length)..]);
+        Assert.Matches("^\\s*<div class=\"branch-activity-timeline\"", html[(html.IndexOf(section, StringComparison.Ordinal) + section.Length)..]); // the page has it, outside of the map
 
         var stage = ElementWith(body, "data-activity=\"stage\"");
         Assert.Contains("branch-activity-panel__content", ElementWith(body, "data-activity=\"panel\""), StringComparison.Ordinal);
@@ -372,7 +373,7 @@ public sealed class BranchActivityViewTests
         var fixture = await MapFixture.CreateAsync();
         await using var _f = fixture;
         fixture.Browser.HeldMount = held;
-        var rendering = fixture.Page.RenderAsync<BranchActivityView>(new() { ["WorkspaceId"] = fixture.Rig.Ctx.WorkspaceId, ["ContextId"] = fixture.Rig.Workspace });
+        var rendering = fixture.ShowAsync(new() { ["WorkspaceId"] = fixture.Rig.Ctx.WorkspaceId, ["ContextId"] = fixture.Rig.Workspace });
         await fixture.UntilAsync(() => fixture.Browser.Count("grayMoonActivity.host.mount") == 1);
 
         async Task PressAsync(bool isGrey)
@@ -464,7 +465,7 @@ public sealed class BranchActivityViewTests
         var fixture = await MapFixture.CreateAsync();
         await using var _f = fixture;
         fixture.Browser.HeldMount = held;
-        var rendering = fixture.Page.RenderAsync<BranchActivityView>(new() { ["WorkspaceId"] = fixture.Rig.Ctx.WorkspaceId, ["ContextId"] = fixture.Rig.Workspace });
+        var rendering = fixture.ShowAsync(new() { ["WorkspaceId"] = fixture.Rig.Ctx.WorkspaceId, ["ContextId"] = fixture.Rig.Workspace });
         await fixture.UntilAsync(() => fixture.Browser.Count("grayMoonActivity.host.mount") == 1);
 
         await fixture.OnPageAsync(async () => await fixture.View.DisposeAsync());

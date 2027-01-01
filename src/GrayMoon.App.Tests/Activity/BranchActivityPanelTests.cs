@@ -71,7 +71,7 @@ public sealed class BranchActivityPanelTests
     public void Text_from_git_is_never_markup()
     {
         // The renderer of the tests decodes the HTML, so the rule is held where it can be broken.
-        var offenders = Directory.EnumerateFiles(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity"))
+        var offenders = Directory.EnumerateFiles(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity")).Concat(Directory.EnumerateFiles(Path.Combine(ConventionSource.AppDirectory, "Components", "Changes")))
             .Where(f => Regex.IsMatch(System.IO.File.ReadAllText(f), "MarkupString|AddMarkupContent|innerHTML|insertAdjacentHTML|outerHTML")).Select(Path.GetFileName);
         Assert.Empty(offenders);
         Assert.DoesNotMatch("innerHTML|insertAdjacentHTML|outerHTML|document\\.write", System.IO.File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "activity", "activity-host.js")));

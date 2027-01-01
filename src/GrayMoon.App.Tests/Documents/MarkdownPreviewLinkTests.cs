@@ -24,6 +24,9 @@ public sealed class MarkdownPreviewLinkTests
     private static readonly string PageMarkup = File.ReadAllText(Path.Combine(
         ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor"));
 
+    private static readonly string FileViewerMarkup = File.ReadAllText(Path.Combine(
+        ConventionSource.AppDirectory, "Components", "Changes", "ChangesFileViewer.razor"));
+
     private static string Function(string name)
     {
         var start = Script.IndexOf("function " + name + "(", StringComparison.Ordinal);
@@ -348,7 +351,11 @@ public sealed class MarkdownPreviewLinkTests
         Assert.Contains("@onclick=\"OnGoBack\"", ViewerMarkup);
         Assert.Contains("title=\"@FilePath\">@FileName</strong>", ViewerMarkup);
 
-        Assert.Contains("FileName=\"@System.IO.Path.GetFileName(MarkdownPreviewFilePath)\"", PageMarkup);
+        Assert.Contains("FileName=\"@System.IO.Path.GetFileName(PreviewFilePath)\"", FileViewerMarkup);
+        Assert.Contains("CanGoBack=\"@CanGoBack\"", FileViewerMarkup);
+        Assert.Contains("OnGoBack=\"OnGoBack\"", FileViewerMarkup);
+        Assert.Contains("OnOpenLink=\"OnOpenLink\"", FileViewerMarkup);
+        Assert.Contains("PreviewFilePath=\"@MarkdownPreviewFilePath\"", PageMarkup);
         Assert.Contains("CanGoBack=\"@CanGoBackInPreview\"", PageMarkup);
         Assert.Contains("OnGoBack=\"GoBackInPreviewAsync\"", PageMarkup);
         Assert.Contains("OnOpenLink=\"OpenMarkdownLinkAsync\"", PageMarkup);
@@ -397,9 +404,10 @@ public sealed class MarkdownPreviewLinkTests
     [Fact]
     public void A_linked_file_that_is_not_a_change_has_no_diff_controls()
     {
-        var guard = PageMarkup.IndexOf("@if (_linkedDocument == null)", StringComparison.Ordinal);
-        var surface = PageMarkup.IndexOf("aria-label=\"Markdown surface\"", StringComparison.Ordinal);
-        var actions = PageMarkup.IndexOf("git-diff-chrome__actions", StringComparison.Ordinal);
+        var guard = FileViewerMarkup.IndexOf("@if (!IsLinkedDocument)", StringComparison.Ordinal);
+        var surface = FileViewerMarkup.IndexOf("aria-label=\"Markdown surface\"", StringComparison.Ordinal);
+        var actions = FileViewerMarkup.IndexOf("git-diff-chrome__actions", StringComparison.Ordinal);
+        Assert.Contains("IsLinkedDocument=\"@(_linkedDocument != null)\"", PageMarkup);
         Assert.True(guard >= 0 && surface > guard && actions > surface);
     }
 }
