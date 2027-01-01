@@ -3,6 +3,7 @@ using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.GitChanges;
+using GrayMoon.Common.Git;
 using Microsoft.Extensions.Logging.Abstractions;
 using static GrayMoon.App.Tests.Changes.FakeHistory;
 
@@ -147,7 +148,7 @@ public sealed class CommitListSourceTests
     [Fact]
     public async Task Closed_folders_stay_closed_at_the_next_commit_and_a_file_in_them_is_found()
     {
-        _history.Changed(ApiRange, Change("src/a.cs"), Change("new.cs", GrayMoon.Common.Git.GitChangeKind.Renamed, from: "old.cs"));
+        _history.Changed(ApiRange, Change("src/a.cs"), Change("new.cs", GitChangeKind.Renamed, from: "old.cs"));
         IReadOnlyCollection<string>? closed = null;
         using (var first = Open())
         {
@@ -169,6 +170,69 @@ public sealed class CommitListSourceTests
         Assert.Null(await list.FindAsync(WebId, "src/a.cs", null));
     }
 
+    /// <summary>A comparison can have tens of thousands of files, and each step and each click looks for one.</summary>
+    [Fact]
+    public async Task The_files_are_gone_through_once_for_all_that_are_looked_for()
+    {
+        var files = new CountedFiles([.. Enumerable.Range(0, 29).Select(i => Change($"src/{i:00}.cs")), Change("new.cs", GitChangeKind.Renamed, from: "old.cs")]);
+        _history.Changes.Add(new(ApiRange, HistoricalOutcome.Ok, files));
+        using var list = Open();
+        await UntilAsync(() => list.State.Arrivals == 1);
+        files.Passes = 0;
+
+        var found = new List<string?>();
+        foreach (var path in new[] { "src/05.cs", "new.cs", "old.cs", "nowhere.cs", "src/28.cs" })
+            found.Add((await list.FindAsync(ApiId, path, null))?.FilePath);
+
+        Assert.Equal(["src/05.cs", "new.cs", "new.cs", null, "src/28.cs"], found);
+        Assert.InRange(files.Passes, 0, 1);
+    }
+
+    /// <summary>A path that is there now is that file, also when another one was renamed or copied from it. The first of several copies is the one.</summary>
+    [Fact]
+    public async Task An_old_path_counts_only_when_no_file_has_it_now()
+    {
+        _history.Changed(
+            ApiRange, Change("z.cs", GitChangeKind.Copied, from: "a.cs"), Change("b.cs", GitChangeKind.Renamed, from: "a.cs"),
+            Change("c.cs", GitChangeKind.Renamed, from: "d.cs"), Change("d.cs"));
+        using var list = Open();
+        await UntilAsync(() => list.State.Arrivals == 1);
+
+        Assert.Equal("d.cs", (await list.FindAsync(ApiId, "d.cs", null))?.FilePath);
+        Assert.Equal("z.cs", (await list.FindAsync(ApiId, "a.cs", null))?.FilePath);
+    }
+
+    [Fact]
+    public async Task A_file_is_found_in_the_answer_that_came_after_a_failure()
+    {
+        _history.Changes.Add(new(ApiRange, HistoricalOutcome.Failed, [], "no"));
+        using var list = Open();
+        await UntilAsync(() => list.State.Arrivals == 1);
+        Assert.Null(await list.FindAsync(ApiId, "src/a.cs", null));
+
+        _history.Changes.Clear();
+        _history.Changed(ApiRange, Change("src/a.cs"));
+        await list.RetryAsync(null);
+
+        Assert.Equal("src/a.cs", (await list.FindAsync(ApiId, "src/a.cs", null))?.FilePath);
+    }
+
+    /// <summary>Counts each time that somebody begins to go through the files, also when it ends at the first one.</summary>
+    private sealed class CountedFiles(List<GitRevisionFileChange> files) : IReadOnlyList<GitRevisionFileChange>
+    {
+        public int Passes { get; set; }
+        public int Count => files.Count;
+        public GitRevisionFileChange this[int index] => files[index];
+
+        public IEnumerator<GitRevisionFileChange> GetEnumerator()
+        {
+            Passes++;
+            return files.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     /// <summary>The ids are of two kinds: the number of a repository can be that of another one in the Workspace.</summary>
     [Fact]
     public async Task No_row_has_the_key_or_the_number_of_a_repository_of_the_working_changes()
@@ -181,7 +245,7 @@ public sealed class CommitListSourceTests
             WorkspaceId = 1,
             Repositories =
             [
-                new WorkspaceGitChangesRepositoryView { WorkspaceRepositoryId = ApiId, RepositoryId = 1, RepositoryName = "other", Changes = [.. new[] { "src/a.cs", "b.cs" }.Select(p => new WorkspaceGitChangeEntryView { Path = p, WorktreeChange = GrayMoon.Common.Git.GitChangeKind.Modified })] },
+                new WorkspaceGitChangesRepositoryView { WorkspaceRepositoryId = ApiId, RepositoryId = 1, RepositoryName = "other", Changes = [.. new[] { "src/a.cs", "b.cs" }.Select(p => new WorkspaceGitChangeEntryView { Path = p, WorktreeChange = GitChangeKind.Modified })] },
             ],
         }, filterQuery: null);
 

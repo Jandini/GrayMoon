@@ -1,6 +1,7 @@
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.GitChanges;
+using GrayMoon.Common.Git;
 
 namespace GrayMoon.App.Components.Changes;
 
@@ -26,6 +27,9 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
     private readonly Dictionary<int, HistoricalRepositoryChanges> _known = [];
     private readonly Dictionary<int, List<GitChangesTreeRow>> _rowsOf = [];
     private readonly HashSet<int> _readAgain = [];
+
+    /// <summary>The rows of all files by path, with the answer that they are of. Made when the first file is looked for: each step and each click looks for one.</summary>
+    private readonly Dictionary<int, (HistoricalRepositoryChanges Answer, Dictionary<string, GitChangesTreeRow> Rows)> _rowByPath = [];
 
     // For the steps from file to file, which a held key asks for each time.
     private List<GitChangesTreeRow>? _files;
@@ -148,18 +152,37 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
 
         if (_isDisposed)
             return null;
-        var file = answer?.Files.FirstOrDefault(f => f.Path == path) ?? answer?.Files.FirstOrDefault(f => f.OriginalPath == path);
-        if (file is null)
+        if (answer is null || !RowByPathOf(answer).TryGetValue(path, out var row))
             return null;
         var before = _closed.Count;
-        _closed.ExceptWith(GitChangesTreeBuilder.AncestorKeysOfCommit(file.Path, repositoryId));
+        _closed.ExceptWith(GitChangesTreeBuilder.AncestorKeysOfCommit(row.FilePath!, repositoryId));
         if (_closed.Count != before)
         {
             _rowsOf.Remove(repositoryId);
             Show();
         }
 
-        return RowsOf(answer!, NothingClosed, search: null).FirstOrDefault(r => r.Kind == GitChangesTreeRowKind.File && r.FilePath == file.Path);
+        return row;
+    }
+
+    /// <summary>Under the old path too, unless a file has that path now.</summary>
+    private Dictionary<string, GitChangesTreeRow> RowByPathOf(HistoricalRepositoryChanges answer)
+    {
+        var id = answer.Range.RepositoryId;
+        if (_rowByPath.TryGetValue(id, out var known) && ReferenceEquals(known.Answer, answer))
+            return known.Rows;
+        List<GitRevisionFileChange> files = [.. answer.Files];
+        var rows = new Dictionary<string, GitChangesTreeRow>(files.Count, StringComparer.Ordinal);
+        foreach (var row in RowsOf(answer with { Files = files }, NothingClosed, search: null).Where(r => r.Kind == GitChangesTreeRowKind.File))
+            rows.TryAdd(row.FilePath!, row);
+        foreach (var file in files.Where(f => f.OriginalPath is not null))
+        {
+            if (rows.TryGetValue(file.Path, out var row))
+                rows.TryAdd(file.OriginalPath!, row);
+        }
+
+        _rowByPath[id] = (answer, rows);
+        return rows;
     }
 
     /// <summary>Of the repositories that are read by now; the others can take minutes.</summary>
