@@ -284,6 +284,8 @@ public sealed partial class WorkspaceGitChanges
         ActivityBridge.Close();
         _isBridgeOpen = _areHistoriesShown = false; // it failed until it is open: a map would start else
         _openedContext = null;
+        _activityStatus = _latestActivityStatus = null; // told before the failure, and maybe not true any more
+        _now = null;
         await OpenActivityAsync();
         // The button that was pressed is gone. When it failed again there is a new one.
         if (!_disposed)

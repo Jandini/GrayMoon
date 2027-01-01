@@ -10,6 +10,9 @@ public enum BranchActivityNowKind
     /// <summary>There are files, and the state of every repository is known.</summary>
     Files,
 
+    /// <summary>The page has no file any more and the bridge has not answered since: it still counts some. Nothing is said, and no zero is a fact.</summary>
+    Between,
+
     /// <summary>There are files that only the bridge knows. The list follows.</summary>
     FilesToCome,
 
@@ -35,6 +38,7 @@ public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? T
 {
     public const string HistoryNotOpened = "Branch Activity could not be opened.";
     private const string TitleNotKnown = "It is not known what is uncommitted";
+    private const string NoCheckout = "No repository has a checkout here";
     private const int MostNames = 3;
     private const int LongestError = 160;
 
@@ -42,6 +46,9 @@ public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? T
 
     /// <summary>A count of 0 is a fact.</summary>
     public bool IsZeroKnown => Kind is BranchActivityNowKind.Files or BranchActivityNowKind.Clean;
+
+    /// <summary>The answer of the bridge that this is from. <see cref="BranchActivityNowKind.Between"/> ends with the next one.</summary>
+    private BranchActivityStatus? Status { get; init; }
 
     /// <summary>For a header: null when nothing is in doubt.</summary>
     public string? Label => Kind is not (BranchActivityNowKind.NotKnown or BranchActivityNowKind.HistoryFailed) ? null : Unknown > 0 ? $"{Unknown} not known" : "Not known";
@@ -51,33 +58,47 @@ public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? T
 
     /// <param name="status">What the bridge knows; null until it has read the context.</param>
     /// <param name="files">What the page has.</param>
-    /// <param name="before">What was said last in this context. The page and the bridge hear of a commit one after the other, and between the two it stays.</param>
+    /// <param name="before">What was said last in this context. The page and the bridge hear of a commit one after the other. Between the two nothing new is claimed.</param>
     public static BranchActivityNowText Of(BranchActivityStatus? status, BranchActivityWorkingFiles files, bool isHistoryFailed, BranchActivityNowText? before = null)
     {
-        var earlier = before is { Kind: not (BranchActivityNowKind.Reading or BranchActivityNowKind.HistoryFailed) } ? before : null;
-        if (files == BranchActivityWorkingFiles.Reading)
-            return earlier ?? Reading;
         if (isHistoryFailed)
             return new(BranchActivityNowKind.HistoryFailed, TitleNotKnown, HistoryNotOpened);
         if (files == BranchActivityWorkingFiles.Failed)
             return new(BranchActivityNowKind.NotKnown, TitleNotKnown, "The working changes could not be loaded.");
+        var known = status is { WasRead: true } or { IsReadFailed: true } ? status : null;
         var hasFiles = files == BranchActivityWorkingFiles.Some;
-        if (status is not { WasRead: true } and not { IsReadFailed: true })
-            return hasFiles ? new(BranchActivityNowKind.Files) : earlier ?? Reading;
-        if (DoubtOf(status) is { } doubt)
+        if (known is not null && DoubtOf(known) is { } doubt)
             return doubt;
-        if (status.Repositories.Count == 0)
-            return hasFiles ? new(BranchActivityNowKind.Files) : new(BranchActivityNowKind.NoCheckout, "No repositories here", "So there are no uncommitted files.");
-        if (!status.HasCheckout)
-            return new(BranchActivityNowKind.NoCheckout, "No repository has a checkout here", hasFiles ? "No repository has a checkout here." : "So there are no uncommitted files.");
         if (hasFiles)
-            return new(BranchActivityNowKind.Files);
-        if (status.IsClean)
+            return OldFilesOf(known) ?? new(BranchActivityNowKind.Files) { Status = known };
+        if (known is null || files == BranchActivityWorkingFiles.Reading)
+            return before is { Kind: BranchActivityNowKind.Clean } && known is not { IsClean: false } ? before : Reading;
+        if (known.Repositories.Count == 0)
+            return new(BranchActivityNowKind.NoCheckout, "No repositories here", "So there are no uncommitted files.");
+        if (!known.HasCheckout)
+            return new(BranchActivityNowKind.NoCheckout, NoCheckout, "So there are no uncommitted files.");
+        if (known.IsClean)
             return new(BranchActivityNowKind.Clean);
-        // The page had files a moment ago: it knows of the commit, and the bridge will.
-        if (earlier is { Kind: BranchActivityNowKind.Files })
-            return earlier;
-        return new(BranchActivityNowKind.FilesToCome, Text: status.UncommittedFiles == 1 ? "1 uncommitted file is not shown yet" : $"{status.UncommittedFiles} uncommitted files are not shown yet");
+        // The page had files a moment ago: it knows of the commit, and the next answer of the bridge will.
+        if (before is { Kind: BranchActivityNowKind.Files or BranchActivityNowKind.Between } && ReferenceEquals(before.Status, known))
+            return new(BranchActivityNowKind.Between) { Status = known };
+        return new(BranchActivityNowKind.FilesToCome, Text: known.UncommittedFiles == 1 ? "1 uncommitted file is not shown yet" : $"{known.UncommittedFiles} uncommitted files are not shown yet");
+    }
+
+    /// <summary>The files of a repository stay stored when it has no checkout any more.</summary>
+    private static BranchActivityNowText? OldFilesOf(BranchActivityStatus? status)
+    {
+        if (status is { HasCheckout: false, Repositories.Count: > 0 })
+            return new(BranchActivityNowKind.NoCheckout, NoCheckout, NoCheckout + ".");
+        return status?.Repositories.Where(r => r.HasOldFiles).Select(r => r.Name).ToList() is { Count: > 0 } names
+            ? new(BranchActivityNowKind.NotKnown, TitleNotKnown, $"No checkout any more, so its files are old: {NamesOf(names)}.", Unknown: names.Count)
+            : null;
+    }
+
+    private static string NamesOf(IReadOnlyList<string> names)
+    {
+        var others = names.Count - MostNames;
+        return string.Join(", ", names.Take(MostNames)) + (others > 0 ? $" and {others} {(others == 1 ? "other" : "others")}" : "");
     }
 
     /// <summary>Why the state of some or all repositories is not known; null when each one is.</summary>
@@ -92,11 +113,9 @@ public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? T
         if (unknown.Count == 0)
             return status.IsReadFailed ? NotKnown("The state of the repositories could not be read.") : null;
 
-        var others = unknown.Count - MostNames;
-        var names = string.Join(", ", unknown.Take(MostNames).Select(r => r.Name)) + (others > 0 ? $" and {others} {(others == 1 ? "other" : "others")}" : "");
         var failed = unknown.Count(r => r.Reason == BranchActivityUnknownReason.ReadFailed);
         var reason = failed == unknown.Count ? "Could not be read" : failed == 0 ? "No read since the last interruption" : "Could not be read, or not since the last interruption";
-        return NotKnown($"{reason}: {names}." + (unknown is [{ Error: { } error }] ? " " + FirstLineOf(error) : ""));
+        return NotKnown($"{reason}: {NamesOf([.. unknown.Select(r => r.Name)])}." + (unknown is [{ Error: { } error }] ? " " + FirstLineOf(error) : ""));
 
         BranchActivityNowText NotKnown(string text)
         {

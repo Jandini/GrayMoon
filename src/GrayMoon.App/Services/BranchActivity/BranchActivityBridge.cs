@@ -56,6 +56,9 @@ public sealed record BranchActivityRepositoryStatus(int Id, string State, string
     /// <summary>Whether <c>.../pending/{repositoryId}</c> has the list of them. Unknown or NoCheckout exactly when <see cref="PendingCount"/> is null.</summary>
     public BranchActivityPendingState PendingState { get; init; }
 
+    /// <summary>It has no checkout here any more, and the files of its last good read are still stored. Changes lists them.</summary>
+    public bool HasOldFiles { get; init; }
+
     /// <summary>
     /// <see cref="GrayMoon.Application.BranchActivity.ActivityPendingFiles.Version"/>, the same text of digits: load the list again when it is higher than
     /// the one of the list that is shown. Null when the repository was never scanned or has no checkout. It stays while nobody can scan.
@@ -745,6 +748,7 @@ public sealed class BranchActivityBridge(
                     Name = r.RepositoryName,
                     ReadError = hasCheckout && r.Scan is { LastErrorCode: { } code } ? r.Scan.LastErrorMessage ?? code : null,
                     PendingState = hasCheckout ? pendingStates[r.RepositoryId] : BranchActivityPendingState.NoCheckout,
+                    HasOldFiles = !hasCheckout && r.Scan is { PathCount: > 0 },
                     PendingVersion = hasCheckout ? PendingFiles.ToBrowserVersion(r.Scan?.ContentVersion) : null,
                     Gap = hasCheckout ? listening.GapOf(contextId, r.RepositoryId, r.Scan?.SnapshotVersion) : null,
                     TipSha = history?.TipSha,

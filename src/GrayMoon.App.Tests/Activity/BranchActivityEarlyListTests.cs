@@ -301,7 +301,7 @@ public sealed class BranchActivityEarlyListTests
 
     /// <summary>The page and the bridge hear of a commit or a save one after the other.</summary>
     [Fact]
-    public void Between_two_answers_the_earlier_text_stays_and_reading_is_not_said_again()
+    public void Between_two_answers_nothing_is_claimed_and_reading_is_not_said_again()
     {
         var clean = Status(Repository(1, "api"));
         var two = Status(Repository(1, "api") with { PendingCount = 2 }) with { UncommittedFiles = 2 };
@@ -310,8 +310,13 @@ public sealed class BranchActivityEarlyListTests
         // A commit: the page has no file any more, and the bridge still counts two.
         var files = Say(two, BranchActivityWorkingFiles.Some, null);
         Assert.Equal((BranchActivityNowKind.Files, null), (files.Kind, files.Text));
-        Assert.Same(files, Say(two, BranchActivityWorkingFiles.None, files));
-        var nothing = Say(clean, BranchActivityWorkingFiles.None, files);
+        Assert.True(files.IsZeroKnown);
+        var between = Say(two, BranchActivityWorkingFiles.None, files);
+        Assert.Equal((null, null, false, null), (between.Title, between.Text, between.IsZeroKnown, between.Label));
+        Assert.Equal(between, Say(two, BranchActivityWorkingFiles.None, between)); // a render in between
+        // The next answer of the bridge ends it, whatever it is.
+        Assert.Equal("2 uncommitted files are not shown yet", Say(two with { UnseenCommits = 1 }, BranchActivityWorkingFiles.None, between).Text);
+        var nothing = Say(clean, BranchActivityWorkingFiles.None, between);
         Assert.Equal(BranchActivityNowKind.Clean, nothing.Kind);
 
         // A save: the bridge knows it first, or for good when the news for the page was lost. Then "clean" is wrong.
@@ -323,6 +328,11 @@ public sealed class BranchActivityEarlyListTests
         // A load of the page, and another look at the same context.
         Assert.Same(nothing, Say(clean, BranchActivityWorkingFiles.Reading, nothing));
         Assert.Same(nothing, Say(null, BranchActivityWorkingFiles.None, nothing));
+        // A doubt counts more than what was said before.
+        Assert.Equal(BranchActivityNowKind.NotKnown, Say(clean with { Monitoring = BranchActivityMonitoring.Paused }, BranchActivityWorkingFiles.Reading, nothing).Kind);
+        Assert.Equal(BranchActivityNowKind.NotKnown, Say(clean with { Monitoring = BranchActivityMonitoring.WorkerAway }, BranchActivityWorkingFiles.Reading, nothing).Kind);
+        Assert.Equal(BranchActivityNowKind.HistoryFailed, BranchActivityNowText.Of(clean, BranchActivityWorkingFiles.Reading, true, nothing).Kind);
+        Assert.Equal(BranchActivityNowKind.Reading, Say(two, BranchActivityWorkingFiles.Reading, nothing).Kind); // clean is not true any more
         // After a failure there is nothing to keep.
         Assert.Equal(BranchActivityNowKind.Reading, Say(null, BranchActivityWorkingFiles.None, BranchActivityNowText.Of(clean, BranchActivityWorkingFiles.None, true, nothing)).Kind);
     }

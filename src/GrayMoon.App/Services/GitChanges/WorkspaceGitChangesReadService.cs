@@ -13,6 +13,9 @@ using Microsoft.Extensions.Options;
 
 namespace GrayMoon.App.Services.GitChanges;
 
+/// <summary>The digest is of the files and the state (<see cref="GitChangesContentDigest"/>). The error is not in it.</summary>
+public sealed record GitChangesRepositoryStamp(int RepositoryId, string? ContentDigest, string? LastErrorCode, string? LastErrorMessage);
+
 /// <summary>
 /// Read-only access to the persisted Git Changes projection. Never contacts the Worker - opening or
 /// reloading the Git Changes page must read SQLite only, per the feature's architecture.
@@ -28,6 +31,12 @@ public interface IWorkspaceGitChangesReadService
 
     /// <summary>Layer A: repositories and counts with no entry lists, plus distinct path count.</summary>
     Task<WorkspaceGitChangesSummariesView> GetContextSummariesAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        CancellationToken cancellationToken);
+
+    /// <summary>What says for each repository of <see cref="GetContextSummariesAsync"/> whether a page that has it shows what is stored. One small query.</summary>
+    Task<IReadOnlyList<GitChangesRepositoryStamp>> GetContextStampsAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         CancellationToken cancellationToken);
@@ -167,6 +176,20 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
         return await LoadContextAsync(db, workspaceId, contextId.Value, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<GitChangesRepositoryStamp>> GetContextStampsAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await (
+            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
+            join wr in FeatureMembership.Members(db, contextId)
+                on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
+            where s.WorkspaceFeatureContextId == contextId.Value && wr.WorkspaceId == workspaceId
+            select new GitChangesRepositoryStamp(wr.RepositoryId, s.ContentDigest, s.LastErrorCode, s.LastErrorMessage)).ToListAsync(cancellationToken);
     }
 
     public async Task<WorkspaceGitChangesSummariesView> GetContextSummariesAsync(

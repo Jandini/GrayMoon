@@ -4,6 +4,7 @@ using GrayMoon.App.Models;
 using GrayMoon.App.Components.BranchActivity;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.GitChanges;
+using GrayMoon.Application.Features;
 using GrayMoon.Application.GitChanges;
 using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
@@ -227,7 +228,7 @@ public sealed class ChangesPageNotKnownTests
         await page.WhenAsync(h => h.Contains("a.cs") && !h.Contains("could not be opened"));
     }
 
-    /// <summary>Everything is committed: the page knows it first. What was said before stays, and nothing is claimed.</summary>
+    /// <summary>Everything is committed: the page knows it first. Nothing is claimed, no zero either, for as long as the bridge has not answered.</summary>
     [Fact]
     public async Task While_only_the_page_knows_of_a_commit_nothing_new_is_said()
     {
@@ -244,25 +245,35 @@ public sealed class ChangesPageNotKnownTests
         var html = await page.WhenAsync(h => !h.Contains("git-changes-commit-message"));
         Assert.DoesNotContain("Reading", html);
         Assert.DoesNotContain("not shown yet", html);
-        Assert.DoesNotContain(NoChanges, html);
+        AssertNotClean(html);
+        // It never answers: another render changes nothing.
+        await page.CallAsync("LoadAsync");
+        AssertNotClean(await page.Renderer.HtmlAsync());
         bridge.Next = null;
         held.SetResult();
         await page.WhenAsync(h => h.Contains(NoChanges));
     }
 
-    /// <summary>The news for the files of the page can be lost (the test has none): then it does not stay at "No changes", and not at "Reading".</summary>
+    /// <summary>The bridge was faster than the page: that is not "No changes" any more, and not "Reading".</summary>
     [Fact]
     public async Task Files_that_only_the_bridge_knows_are_counted()
     {
         await using var page = await OpenScannedAsync();
         await page.WhenAsync(h => h.Contains(NoChanges));
+        var held = page.Hold();
+        page.Reads.Answers["GetContextStampsAsync"] = args => AnswerAsync(args);
+        async Task<IReadOnlyList<GitChangesRepositoryStamp>> AnswerAsync(object?[] args)
+        {
+            await held.Task;
+            return await page.Get<WorkspaceGitChangesReadService>().GetContextStampsAsync((int)args[0]!, (WorkspaceFeatureContextId)args[1]!, CancellationToken.None);
+        }
 
         await page.ScanAsync(files: [Changed("src/a.cs"), Changed("src/b.cs")]);
 
         var html = await page.WhenAsync(h => h.Contains("2 uncommitted files are not shown yet"));
         AssertNotClean(html);
         Assert.DoesNotContain("Reading", html);
-        await page.CallAsync("LoadAsync");
+        held.SetResult();
         await page.WhenAsync(h => h.Contains("a.cs") && !h.Contains("not shown yet"));
     }
 
@@ -280,6 +291,90 @@ public sealed class ChangesPageNotKnownTests
         Assert.EndsWith("...", said);
         Assert.DoesNotContain("second line", said);
         Assert.Matches("title=\"[^\"]*second line", html);
+    }
+
+    /// <summary>The pause begins while the page reads its files, and neither the page nor the bridge has an answer.</summary>
+    [Fact]
+    public async Task A_pause_that_begins_while_the_page_reads_is_never_called_clean()
+    {
+        var bridge = new ChangesPageCommitsButtonTests.HeldHistories();
+        await using var page = await CreateAsync(o => o.AddInterceptors(bridge));
+        var feature = await page.AddFeatureAsync("other");
+        await page.ScanAsync();
+        await page.ScanAsync(feature);
+        await page.OpenListAsync();
+        await page.ChooseAsync(feature);
+        await page.WhenAsync(h => h.Contains(NoChanges));
+        var (heldPage, heldBridge) = (page.Hold(), bridge.Next = page.Hold());
+        page.Reads.Answers["GetContextSummariesAsync"] = args => AnswerAsync(args);
+        async Task<WorkspaceGitChangesSummariesView> AnswerAsync(object?[] args)
+        {
+            await heldPage.Task;
+            return await page.Get<WorkspaceGitChangesReadService>().GetContextSummariesAsync((int)args[0]!, (WorkspaceFeatureContextId)args[1]!, CancellationToken.None);
+        }
+        var load = page.CallAsync("LoadAsync");
+
+        using var pause = page.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(page.Ctx.WorkspaceId, feature.Value);
+
+        AssertNotClean(await page.WhenAsync(h => h.Contains("Monitoring is paused")));
+        heldPage.SetResult();
+        await load;
+        AssertNotClean(await page.Renderer.HtmlAsync());
+        bridge.Next = null;
+        heldBridge!.SetResult();
+        await page.WhenKnownAsync(s => s.Monitoring == BranchActivityMonitoring.Paused, "the pause");
+        AssertNotClean(await page.Renderer.HtmlAsync());
+    }
+
+    /// <summary>The bridge opened halfway, and told its state before it failed. That state is old when the person tries again.</summary>
+    [Fact]
+    public async Task After_try_again_the_state_from_before_the_failure_says_nothing()
+    {
+        var bridge = new ChangesPageCommitsButtonTests.HeldHistories();
+        await using var page = await CreateAsync(o => o.AddInterceptors(bridge));
+        await page.ScanAsync();
+        page.Histories.Answers["add_UnstoredReadsChanged"] = _ => throw new InvalidOperationException("no");
+        await page.OpenListAsync();
+        await page.WhenAsync(h => h.Contains(NotKnown));
+        await page.StoreCommitsAsync(3);
+        await page.WhenKnownAsync(s => s.IsClean, "the state");
+        page.Histories.Answers.Remove("add_UnstoredReadsChanged");
+        var held = bridge.Next = page.Hold();
+
+        await page.Renderer.ClickAsync("Try again");
+
+        var html = await page.WhenAsync(h => !h.Contains("Try again"));
+        AssertNotClean(html);
+        Assert.Contains("Reading the uncommitted files", html);
+        bridge.Next = null;
+        held.SetResult();
+        await page.WhenAsync(h => h.Contains(NoChanges));
+    }
+
+    /// <summary>Its files stay stored when its folder is gone and it is not cloned any more.</summary>
+    [Fact]
+    public async Task Files_of_a_repository_without_a_checkout_have_a_line_that_names_it()
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: Changed("src/a.cs"));
+        await page.AddRepositoryAsync("second", page.Workspace);
+        await using (var db = await page.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+        {
+            await db.WorkspaceRepositoryContextStates.Where(s => s.WorkspaceRepositoryId == page.Ctx.WorkspaceRepositoryId).ExecuteDeleteAsync();
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = page.Workspace.Value, WorkspaceRepositoryId = page.Ctx.WorkspaceRepositoryId, SyncStatus = RepoSyncStatus.NotCloned,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await page.FailAsync("The repository is not on this computer.", GitChangesScanErrorCodes.RepositoryNotFound);
+        await page.OpenListAsync();
+
+        var html = await page.WhenAsync(h => h.Contains("git-changes-not-known"));
+        Assert.Contains("a.cs", html);
+        Assert.Contains("No checkout any more, so its files are old: graymoon-api.", html);
+        Assert.Contains("1 not known", Summary(html));
     }
 
     /// <summary>A failed load with no file on the page: what the page has is old.</summary>

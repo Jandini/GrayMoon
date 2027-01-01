@@ -984,7 +984,7 @@ Of the snapshots waiting in the queue for one checkout (Workspace, repository an
 
 The queue's reader (`WorkspaceGitChangesWriteQueue.ExecuteAsync`) ends only when the host stopping token is cancelled. An `OperationCanceledException` from anything else while one snapshot is handled (a timeout inside the handler, for example) cancels that snapshot's `EnqueueAndWaitAsync` caller, is logged as a warning, and the reader goes on with the next snapshot.
 
-After a snapshot commits, `GitChangesSnapshotPushHandler` publishes to `IWorkspaceGitChangesNotifier`, the in-process singleton fan-out for persisted snapshot changes, next to the `ContextGitChangesUpdated` SignalR broadcast. Unlinking repositories from a Workspace publishes too, with the all-contexts sentinel. Circuit-side consumers such as the Changes nav dot subscribe to it instead of opening their own hub connection.
+After a snapshot commits, `GitChangesSnapshotPushHandler` publishes to `IWorkspaceGitChangesNotifier`, the in-process singleton fan-out for persisted snapshot changes, next to the `ContextGitChangesUpdated` SignalR broadcast. Unlinking repositories from a Workspace publishes too, with the all-contexts sentinel. Circuit-side consumers (the Changes page, its Branch Activity bridge and the Changes nav dot) subscribe to it instead of opening their own hub connection.
 
 ### 9A. Refresh suppression and monitoring pause
 
@@ -1315,7 +1315,7 @@ The boundary does not stop a program that goes to another folder on purpose. The
 
 WorkspaceSyncHub events are invalidation signals.
 
-A page connects to the hub through `WorkspaceSyncHubConnectionHelper`. `TryStartAsync` never throws and is not awaited by the Repositories, Actions and Git Changes pages. A failed first start is retried after 0.5 s, 2 s and 5 s (`StartRetryDelays`; automatic reconnect only covers a connection that was up once); the retries end when the page disposes the connection or cancels the token. One debug line records the outcome (`started`, `cancelled by dispose` or `failed`) with the attempt count and elapsed time. After the last failed attempt the page works without live updates until it is reloaded. Test anchor: `WorkspaceSyncHubStartTests`.
+A page connects to the hub through `WorkspaceSyncHubConnectionHelper`. `TryStartAsync` never throws and is not awaited by the Repositories and Actions pages. The Git Changes page does not use the hub. A failed first start is retried after 0.5 s, 2 s and 5 s (`StartRetryDelays`; automatic reconnect only covers a connection that was up once); the retries end when the page disposes the connection or cancels the token. One debug line records the outcome (`started`, `cancelled by dispose` or `failed`) with the attempt count and elapsed time. After the last failed attempt the page works without live updates until it is reloaded. Test anchor: `WorkspaceSyncHubStartTests`.
 
 A browser handler generally:
 

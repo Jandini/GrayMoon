@@ -493,6 +493,7 @@ public sealed class ChangesPageContextTests
         await using var page = await OpenFeatureAsync("stage file", isLarge: true);
         var feature = page.Field<WorkspaceFeatureContextId?>("_selectedContextId")!.Value;
         await page.CallAsync("GoToNextChangeAsync");
+        HoldNews(page);
         await page.ScanAsync(feature, files: [.. Enumerable.Range(0, 9).SelectMany(i => new[] { Changed($"other/{i}.cs"), Staged($"more/{i}.cs") })]);
         if (question == "SearchEntriesAsync")
             ChangesPageMutationTests.SetField(page, "_filterQuery", "cs");
@@ -599,23 +600,23 @@ public sealed class ChangesPageContextTests
         }
     }
 
-    /// <summary>The same repository can have the same digest in both contexts. That says nothing about the files of the chosen one.</summary>
+    /// <summary>The tree still shows the files of the context before. They say nothing about those of the chosen one.</summary>
     [Fact]
     public async Task An_update_is_compared_only_with_the_files_of_its_own_context()
     {
         await using var page = await OpenFeatureAsync("stage file");
         var slow = page.Hold();
         page.Reads.Answers["GetContextSummariesAsync"] = args => ReadAsync(page, slow.Task, args);
-        var digest = page.Field<WorkspaceGitChangesView?>("_view")!.Repositories.Single().ContentDigest;
-        Assert.True(await IsUnchangedAsync());
-
         await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(page.Workspace));
+        var patches = page.Reads.Named("GetRepositoryAsync").Count;
 
-        Assert.False(await IsUnchangedAsync());
+        await page.ScanAsync(page.Workspace, files: Changed("src/workspace.cs"));
+        await page.OnPageAsync(() => Task.CompletedTask);
+
+        Assert.Equal(patches, page.Reads.Named("GetRepositoryAsync").Count);
+        Assert.DoesNotContain(page.Tree.Rows, r => r.FilePath == "src/workspace.cs");
         slow.SetResult();
-
-        Task<bool> IsUnchangedAsync() => page.Renderer.Dispatcher.InvokeAsync(() => (bool)typeof(WorkspaceGitChanges)
-            .GetMethod("IsLiveUpdateDigestUnchanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page.Page, [page.Ctx.RepositoryId, digest])!);
+        await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "src/workspace.cs"), "the files of the Workspace");
     }
 
     // ---- the address
@@ -1069,6 +1070,7 @@ public sealed class ChangesPageContextTests
         var feature = page.Field<WorkspaceFeatureContextId?>("_selectedContextId")!.Value;
         await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "src/a.cs"), false, false)));
         await page.UntilAsync(() => page.Browser.Count("setDiff") == 1, "the difference in the Feature");
+        HoldNews(page);
         await page.ScanAsync(feature, files: Changed("src/feature.cs"));
         var browser = page.Hold();
         page.Browser.Wait = name => name == "clear" ? browser.Task : Task.CompletedTask;
@@ -1076,6 +1078,19 @@ public sealed class ChangesPageContextTests
         var late = page.CallAsync("LoadAsync");
         await page.UntilAsync(() => page.Browser.Count("clear") > asked, "the load waits for the browser");
         return (browser, late);
+    }
+
+    /// <summary>The page does not follow the next scan by itself, so that the load of the test is what finds it.</summary>
+    private static void HoldNews(ChangesPageFixture page)
+    {
+        var news = page.Hold();
+        page.Reads.Answers["GetContextStampsAsync"] = _ => NeverAsync();
+
+        async Task<IReadOnlyList<GitChangesRepositoryStamp>> NeverAsync()
+        {
+            await news.Task;
+            return [];
+        }
     }
 
     private static async Task<WorkspaceGitChangesSummariesView> ReadAsync(ChangesPageFixture page, Task gate, object?[] args)
