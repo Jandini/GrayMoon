@@ -11,6 +11,11 @@ public interface IRepositoryGitChangesService
 {
     Task<GitChangeStatusResult> GetStatusAsync(string repoPath, long snapshotVersion, CancellationToken cancellationToken, bool includeLineStats = false);
 
+    /// <summary>Drops what is kept for a repository that nobody reads any more. For one that keeps nothing there is nothing to do.</summary>
+    void Forget(string repoPath)
+    {
+    }
+
     Task<GitDiffDocument> GetDiffAsync(string repoPath, GitDiffRequest request, CancellationToken cancellationToken);
 
     Task<GitMutationResult> StageAsync(string repoPath, GitStageOperationRequest request, long nextSnapshotVersion, CancellationToken cancellationToken);

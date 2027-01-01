@@ -73,6 +73,28 @@ public sealed record GitChangeSnapshot
 
     /// <summary>Staged line deletions from <c>git diff --cached --numstat</c>. Null when not computed.</summary>
     public int? StagedDeletions { get; init; }
+
+    /// <summary>
+    /// Why this scan could not count the lines that are not staged, one of <see cref="GitLineStatsReasons"/>; the two numbers are null then. Null with
+    /// numbers, and for a scan that did not count. Nothing counts again by itself.
+    /// </summary>
+    public string? LineStatsReason { get; init; }
+
+    /// <summary>The same for the staged lines. Each pair of numbers fails alone.</summary>
+    public string? StagedLineStatsReason { get; init; }
+}
+
+/// <summary>Why the lines of a repository could not be counted. Its files are known all the same.</summary>
+public static class GitLineStatsReasons
+{
+    /// <summary><c>git diff --numstat</c> failed.</summary>
+    public const string NumstatFailed = "NumstatFailed";
+
+    /// <summary>A new file is gone again or cannot be read, for example because another program has locked it.</summary>
+    public const string NewFileNotRead = "NewFileNotRead";
+
+    /// <summary>The count of the new files took longer than its limit.</summary>
+    public const string LineCountTimedOut = "LineCountTimedOut";
 }
 
 /// <summary>Explicit scope for a stage/unstage mutation - never inferred from currently rendered UI state.</summary>

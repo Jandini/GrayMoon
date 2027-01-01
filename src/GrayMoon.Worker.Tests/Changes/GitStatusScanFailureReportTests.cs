@@ -82,6 +82,25 @@ public sealed class GitStatusScanFailureReportTests : IDisposable
         Assert.Equal(new GitChangesScanFailure(Repo, _service.ObservedVersions.Last(), "Simulated", "Simulated failure."), Assert.Single(Failures));
     }
 
+    /// <summary>The scan of the watcher counts no lines. The one after it is for the caller, so it does, and its failure is no less a failure.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_caller_that_wants_line_counts_and_waited_for_another_scan_gets_one_that_counts(bool fails)
+    {
+        _service.FailsWithLineStats = fails;
+        var hold = _service.Hold();
+        _coordinator.MarkDirty(Repo);
+        _time.Advance(TimeSpan.FromMilliseconds(400));
+        var asked = _coordinator.RefreshNowAsync(Repo, CancellationToken.None, includeLineStats: true);
+        hold.Dispose();
+
+        Assert.Equal(!fails, (await asked).Success);
+        await WaitForWatcherScansAsync();
+        Assert.Equal([false, true], _service.CountedLines);
+        Assert.Equal(fails ? [_service.ObservedVersions.Last()] : [], Failures.Select(f => f.Version));
+    }
+
     /// <summary>A build that writes all the time: an event comes during each scan, so there is no last retry.</summary>
     private async Task ScanWithAnEventAsync()
     {
@@ -329,9 +348,9 @@ public sealed class GitStatusScanFailureReportTests : IDisposable
     public void A_scan_of_a_folder_that_is_no_longer_watched_is_not_given_up_and_so_not_reported()
     {
         using var tracker = new RepositoryRefreshTracker(_time, TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(2), _ => { });
-        Assert.True(tracker.TryBeginRefresh(out _));
+        Assert.True(tracker.TryBeginRefresh(false, out _));
         tracker.Dispose();
-        tracker.EndRefresh(ScanOutcome.Failed, out _);
+        tracker.EndRefresh(ScanOutcome.Failed, out _, out _);
 
         Assert.Equal(AfterFailure.AnotherScan, tracker.ScheduleRetry([]).Next);
     }
@@ -341,9 +360,9 @@ public sealed class GitStatusScanFailureReportTests : IDisposable
     public void A_retry_waits_on_when_the_scan_of_a_caller_that_took_its_place_is_cancelled()
     {
         using var tracker = new RepositoryRefreshTracker(_time, TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(2), _ => { });
-        Assert.True(tracker.TryBeginRefresh(out _));
-        tracker.EndRefresh(ScanOutcome.Failed, out _);
-        Assert.True(tracker.TryBeginRefresh(out _));
+        Assert.True(tracker.TryBeginRefresh(false, out _));
+        tracker.EndRefresh(ScanOutcome.Failed, out _, out _);
+        Assert.True(tracker.TryBeginRefresh(false, out _));
         Assert.Equal(AfterFailure.AnotherScan, tracker.ScheduleRetry([5]).Next);
         tracker.AbortRefresh(ScanOutcome.Abandoned, out _);
 

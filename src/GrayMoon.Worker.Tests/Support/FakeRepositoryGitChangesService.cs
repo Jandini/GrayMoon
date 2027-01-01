@@ -21,6 +21,17 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
 
     public string ErrorCode = "Simulated";
 
+    /// <summary>Like <see cref="Fails"/>, but only a scan that counts lines.</summary>
+    public bool FailsWithLineStats;
+
+    /// <summary>For each scan, in call order, whether it was asked to count lines.</summary>
+    public readonly ConcurrentQueue<bool> CountedLines = new();
+
+    /// <summary>The repositories that were forgotten, in call order.</summary>
+    public readonly ConcurrentQueue<string> Forgotten = new();
+
+    public void Forget(string repoPath) => Forgotten.Enqueue(repoPath);
+
     /// <summary>Every scan throws it; null for none.</summary>
     public Exception? Throws;
 
@@ -62,6 +73,7 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
     {
         Interlocked.Increment(ref CallCount);
         ObservedVersions.Enqueue(snapshotVersion);
+        CountedLines.Enqueue(includeLineStats);
         _callsPerRepo.AddOrUpdate(repoPath, 1, (_, c) => c + 1);
 
         var globalActive = Interlocked.Increment(ref _activeCalls);
@@ -104,7 +116,7 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
             throw error;
         }
 
-        if (Fails)
+        if (Fails || (FailsWithLineStats && includeLineStats))
         {
             return new GitChangeStatusResult { Success = false, ErrorCode = ErrorCode, ErrorMessage = "Simulated failure." };
         }

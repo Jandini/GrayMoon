@@ -901,7 +901,7 @@ A linked worktree (every Feature checkout) has a `.git` file instead of a direct
 Scan scheduling (`GitStatusRefreshCoordinator`):
 
 - Events are debounced by `WatcherDebounceMilliseconds` (400), but a scan is due at the latest `WatcherLongestWaitMilliseconds` (2000) after the first event no scan has seen.
-- Events during a scan cause one more scan in a window of its own. Events never start a scan sooner than one debounce window after the last one ended. A caller that asks during a scan gets one follow-up right after it.
+- Events during a scan cause one more scan in a window of its own. Events never start a scan sooner than one debounce window after the last one ended. A caller that asks during a scan gets one follow-up right after it, which counts lines when one of its callers wants that; its failure is reported like that of any scan somebody asked for.
 - A failed or timed-out watcher scan (limit 120 s) is retried after 5, 30 and 120 s (`WatcherScanRetryDelaysSeconds`), then stops until the next event or App scan. A new event replaces a pending retry.
 - While scans fail and events keep coming, scans are at least 1, 2, 4, 8, then 10 s apart, or as long as the failed scan took if that is longer (at most 30 s), until a scan answers or the watcher reports `Recovered`.
 - `PathUnderRemoval` and `TooManyChanges` count as answers and are not retried. A scan the caller cancelled is not a failure.
@@ -992,6 +992,7 @@ Worker: `IGitChangesRefreshSuppressor.BeginExternalRepositoryMutation(repoPath)`
 
 - The open-scope count is per repository (`RepositoryRefreshTracker`). While it is above zero a watcher event only sets a flag, and debounce timers armed earlier are neutralized.
 - Closing the last scope schedules exactly one debounced refresh, and only if a watcher event was seen.
+- A scope can open while the end of the last read of the path ends its tracker (section 9): it then takes a new tracker, so no scope holds back one that nobody uses.
 - Not suppressed: manual `RefreshNowAsync`, stage, unstage and commit.
 
 App: `IWorkspaceGitChangesMonitoringPause` holds the contexts whose folders GrayMoon is creating or removing. A watcher that starts during a checkout overflows, and its status scan reads a half-written tree whose result is thrown away. The holders:

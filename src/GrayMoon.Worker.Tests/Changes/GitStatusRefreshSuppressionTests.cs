@@ -256,6 +256,66 @@ public sealed class GitStatusRefreshSuppressionTests
         Assert.True(await WaitForAsync(() => fake.CallCount >= 1));
     }
 
+    /// <summary>The last read of a missing folder ends its tracker and then takes it out. A clone can begin between the two.</summary>
+    [Fact]
+    public async Task An_operation_that_begins_while_a_read_ends_the_tracker_still_holds_the_scans_back()
+    {
+        var fake = NewFake(delayMs: 0);
+        var time = new ManualTime();
+        using var coordinator = new GitStatusRefreshCoordinator(
+            fake, new GitChangesSnapshotCache(), Options.Create(new GitChangesOptions()), NullLogger<GitStatusRefreshCoordinator>.Instance, time);
+        const string repo = @"C:\repo-clone";
+        Assert.True(coordinator.FollowFolder(repo, () => false).TryDisposeIdle());
+
+        using (coordinator.BeginExternalRepositoryMutation(repo))
+        {
+            Assert.False(coordinator.TryRemoveIdleTracker(repo));
+            coordinator.MarkDirty(repo);
+            time.Advance(TimeSpan.FromMinutes(1));
+            Assert.Equal(RepositoryRefreshState.Clean, coordinator.GetState(repo));
+            Assert.Equal(0, fake.CallCount);
+        }
+
+        time.Advance(TimeSpan.FromMinutes(1));
+        Assert.True(await WaitForAsync(() => fake.CallCount == 1));
+    }
+
+    /// <summary>The same moment for somebody who asks: the folder is read, and not refused because another read has ended.</summary>
+    [Fact]
+    public async Task A_read_that_begins_while_the_tracker_ends_gets_its_answer()
+    {
+        var fake = NewFake(delayMs: 0);
+        using var coordinator = CreateCoordinator(fake);
+        const string repo = @"C:\repo-read";
+        Assert.True(coordinator.FollowFolder(repo, () => false).TryDisposeIdle());
+
+        Assert.True((await coordinator.RefreshNowAsync(repo, CancellationToken.None)).Success);
+    }
+
+    [Fact]
+    public async Task What_was_kept_of_a_repository_goes_with_its_tracker()
+    {
+        var fake = NewFake(delayMs: 0);
+        using var coordinator = CreateCoordinator(fake);
+        await coordinator.RefreshNowAsync(@"C:\repo-idle", CancellationToken.None);
+        await coordinator.RefreshNowAsync(@"C:\repo-expired", CancellationToken.None);
+
+        Assert.True(coordinator.TryRemoveIdleTracker(@"C:\repo-idle"));
+        coordinator.RemoveTracker(@"C:\repo-expired");
+
+        Assert.Equal([@"C:\repo-idle", @"C:\repo-expired"], fake.Forgotten);
+    }
+
+    [Fact]
+    public async Task A_read_after_the_coordinator_ended_is_refused()
+    {
+        var coordinator = CreateCoordinator(NewFake());
+        coordinator.GetState(@"C:\repo-late");
+        coordinator.Dispose();
+
+        Assert.Equal("RepositoryDisposed", (await coordinator.RefreshNowAsync(@"C:\repo-late", CancellationToken.None)).ErrorCode);
+    }
+
     [Fact]
     public async Task Sync_releases_its_scope_when_the_fetch_fails()
     {

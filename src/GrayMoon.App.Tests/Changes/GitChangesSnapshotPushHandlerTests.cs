@@ -566,6 +566,24 @@ public class GitChangesSnapshotPushHandlerTests
         Assert.Equal(0, refresh.RepositoryCalls);
     }
 
+    /// <summary>The count failed a moment ago. Asking again for each answer would never end while the cause stays.</summary>
+    [Fact]
+    public async Task Snapshot_whose_lines_could_not_be_counted_does_not_request_another_fill()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var refresh = new RecordingLineStatsRefresh();
+        var handler = GitChangesPushHandlerTestFactory.Create(ctx, new FakeHubContext<WorkspaceSyncHub>(), refresh);
+
+        await handler.HandleAsync(new GitChangesSnapshotNotification
+        {
+            WorkspaceId = ctx.WorkspaceId,
+            RepositoryId = ctx.RepositoryId,
+            Snapshot = MakeSnapshot(1, MakeEntry("file.txt")) with { LineStatsReason = GitLineStatsReasons.NewFileNotRead, StagedInsertions = 0, StagedDeletions = 0 },
+        }, CancellationToken.None);
+
+        Assert.Equal(0, refresh.RepositoryCalls);
+    }
+
     [Fact]
     public async Task Clean_porcelain_snapshot_does_not_request_line_stats()
     {

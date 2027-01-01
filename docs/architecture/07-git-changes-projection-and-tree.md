@@ -71,7 +71,16 @@ git --no-optional-locks diff --numstat -z
 git --no-optional-locks diff --cached --numstat
 ```
 
-plus line counts for untracked text files under a soft 5 MiB per-file cap (`SoftSizeLimitBytes`). Files that a link leads to outside of the repository are not counted; `-z` gives their paths unquoted. Watcher and audit scans leave `includeLineStats` false; the App's `GitChangesLineStatsRefresh` later requests a stats-bearing scan when counts are missing. Requests for one repository and context are debounced into one scan; a new request replaces the pending one in a single atomic swap that cancels it, so concurrent snapshots never leave two scans running.
+They run after the status and after the write times of the files are read, so a file saved meanwhile has a newer time in the next scan and its older count is not taken for the new one. Git leaves new files out, so `NewFileLineCounts` adds their lines, as Git counts them once they are staged:
+
+- A file is read in blocks to its end, whatever its size. A zero byte among the first 8,000 bytes makes it binary, and it adds none. `.gitattributes` and `core.bigFileThreshold` are not looked at.
+- A link is one line, as in Git. A file that a link leads to outside of the repository adds none, and so does a repository in the repository. `-z` gives the paths of Git unquoted for the same check.
+- The counts stay in memory with the size and the write time of their files, so a save of one file does not read the others again. A file saved less than 2 seconds before a count is read again the next time. The counts go with the file, or with the refresh tracker of the repository.
+- The count may take 30 seconds in one scan. It runs under a read-only access lease, which a removal of the folder ends at once.
+
+When lines cannot be counted, the snapshot is good all the same: its files stay, the numbers are null, and a reason (`GitLineStatsReasons`) says why. `LineStatsReason` is for the lines that are not staged, `StagedLineStatsReason` for the staged ones, and each pair fails alone. The reasons are `NumstatFailed`, `NewFileNotRead` (gone again, or locked) and `LineCountTimedOut`; what was counted until the time limit is kept, so the next count goes on from there. The Worker logs one warning with the repository and the reason. Nothing counts again by itself.
+
+Watcher and audit scans leave `includeLineStats` false; the App's `GitChangesLineStatsRefresh` later requests a stats-bearing scan when counts are missing and there is no reason. Requests for one repository and context are debounced into one scan; a new request replaces the pending one in a single atomic swap that cancels it, so concurrent snapshots never leave two scans running.
 
 `GitPorcelainV2Parser.Parse` turns the porcelain output into `IReadOnlyList<GitChangeEntry>`. There is **no path pagination** and **no path truncation** on the Worker; the only cap is `GitChangesOptions.MaxChangesPerSnapshot` (default 15,000), above which the scan fails with `TooManyChanges` instead of producing a snapshot. Nested ignored directories are not listed as individual files; an untracked nested git repository appears as one directory entry ending in `/` (`--untracked-files=all`).
 
@@ -83,6 +92,7 @@ GitChangeSnapshot
   Changes: IReadOnlyList<GitChangeEntry>   // every path
   ScannedAt
   Insertions / Deletions / StagedInsertions / StagedDeletions  // nullable
+  LineStatsReason / StagedLineStatsReason                      // why they could not be counted
 
 GitChangeEntry
   Path, OriginalPath

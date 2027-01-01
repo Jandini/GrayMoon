@@ -30,6 +30,8 @@ public sealed class GitCliRepositoryGitChangesService(
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
+    private readonly NewFileLineCounts _newFileLines = new(timeProvider ?? TimeProvider.System, access);
+
     // The .git directory for a given working-directory path is static for the lifetime of this process -
     // it only changes if the repo itself is deleted/recreated or its submodule-ness changes, neither of
     // which happens without the Worker restarting (a new clone gets a fresh path). Caching it here removes
@@ -38,6 +40,9 @@ public sealed class GitCliRepositoryGitChangesService(
     // beyond what the git-changes watcher lifecycle already provides is needed: a repo path that stops
     // being watched simply stops being queried, so this cache's cardinality tracks watched-repo cardinality.
     private static readonly ConcurrentDictionary<string, string> GitDirCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <inheritdoc />
+    public void Forget(string repoPath) => _newFileLines.Forget(repoPath);
 
     public async Task<GitChangeStatusResult> GetStatusAsync(string repoPath, long snapshotVersion, CancellationToken cancellationToken, bool includeLineStats = false)
     {
@@ -52,36 +57,13 @@ public sealed class GitCliRepositoryGitChangesService(
             return new GitChangeStatusResult { Success = false, ErrorCode = "RepositoryNotFound", ErrorMessage = "Repository not found." };
         }
 
-        var statusTask = runner.RunAsync(
+        var (exitCode, stdout, stderr) = await runner.RunAsync(
             "git",
             ["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"],
             repoPath,
             null,
             cancellationToken,
             GitLockIntent.Read);
-
-        var unstagedNumstatTask = includeLineStats
-            ? runner.RunAsync(
-                "git",
-                ["--no-optional-locks", "diff", "--numstat", "-z"],
-                repoPath,
-                null,
-                cancellationToken,
-                GitLockIntent.Read)
-            : null;
-        var stagedNumstatTask = includeLineStats
-            ? runner.RunAsync(
-                "git",
-                ["--no-optional-locks", "diff", "--cached", "--numstat"],
-                repoPath,
-                null,
-                cancellationToken,
-                GitLockIntent.Read)
-            : null;
-
-        // All of them, also when one fails: no git process of a scan runs on after its answer.
-        await Task.WhenAll([statusTask, .. new[] { unstagedNumstatTask, stagedNumstatTask }.OfType<Task>()]);
-        var (exitCode, stdout, stderr) = await statusTask;
         if (exitCode != 0)
         {
             var error = (stderr ?? stdout ?? "git status failed").Trim();
@@ -94,21 +76,17 @@ public sealed class GitCliRepositoryGitChangesService(
         // For everything that this scan says about files, so each folder is asked about once. Git for Windows counts the lines behind a
         // junction; on Linux the files of a folder that is a link now are deleted, and those lines are of the last commit.
         var containment = new RepositoryPathContainment(repoPath);
-        var (insertions, deletions) = await ResolveLineStatsAsync(unstagedNumstatTask, output => GitNumstatParser.ParseNulTerminated(
-            output, path => !OperatingSystem.IsWindows() || containment.GetFolderEscapeReason(Path.Combine(repoPath, path)) is null));
-        var (stagedInsertions, stagedDeletions) = await ResolveLineStatsAsync(stagedNumstatTask, GitNumstatParser.Parse);
-        if (includeLineStats)
-        {
-            insertions = (insertions ?? 0) + CountUntrackedInsertions(repoPath, parsed.Changes, containment);
-            deletions ??= 0;
-        }
-
-        // After the status: a file saved in between has the newer stamp now, and the next scan finds the same one.
+        // After the status: a file saved in between has the newer stamp now, and the next scan finds the same one. Before the lines are
+        // counted: a file saved in between has the older stamp here, so nobody takes its count for that of the next scan.
         var (changes, refused) = GitFileStamps.Add(repoPath, parsed.Changes, access, containment, cancellationToken);
         if (refused > 0)
         {
             logger.LogDebug("The time and size of {Refused} of {Count} changed files could not be read", refused, changes.Count);
         }
+
+        var (unstaged, staged) = includeLineStats
+            ? await CountLinesAsync(repoPath, parsed.Changes, containment, cancellationToken)
+            : default;
 
         var snapshot = new GitChangeSnapshot
         {
@@ -122,104 +100,66 @@ public sealed class GitCliRepositoryGitChangesService(
             IsCherryPicking = isCherryPicking,
             Changes = changes,
             ScannedAt = DateTimeOffset.UtcNow,
-            Insertions = insertions,
-            Deletions = deletions,
-            StagedInsertions = stagedInsertions,
-            StagedDeletions = stagedDeletions,
+            Insertions = unstaged.Insertions,
+            Deletions = unstaged.Deletions,
+            LineStatsReason = unstaged.Reason,
+            StagedInsertions = staged.Insertions,
+            StagedDeletions = staged.Deletions,
+            StagedLineStatsReason = staged.Reason,
         };
 
         return new GitChangeStatusResult { Success = true, Snapshot = snapshot };
     }
 
-    private static async Task<(int? Insertions, int? Deletions)> ResolveLineStatsAsync(
-        Task<(int ExitCode, string? Stdout, string? Stderr)>? numstatTask, Func<string?, GitNumstatTotals> parse)
-    {
-        if (numstatTask == null)
-        {
-            return (null, null);
-        }
-
-        var (exitCode, stdout, _) = await numstatTask;
-        if (exitCode != 0)
-        {
-            return (0, 0);
-        }
-
-        var totals = parse(stdout);
-        return (totals.Insertions, totals.Deletions);
-    }
+    /// <param name="Reason">Why there are no numbers, one of <see cref="GitLineStatsReasons"/>.</param>
+    /// <param name="Detail">More about the reason, for the log.</param>
+    private readonly record struct LineStats(int? Insertions, int? Deletions, string? Reason, string? Detail);
 
     /// <summary>
-    /// <c>git diff --numstat</c> ignores untracked paths. Count text lines in those files so a
-    /// newly copied file shows on <c>+</c> the same way a tracked addition would. A file that a link leads to
-    /// outside of the repository is not opened and adds none.
+    /// The lines that are not staged, with those of the new files, and the staged ones. Each of the two has its numbers or a reason; what fails here
+    /// does not fail the scan.
     /// </summary>
-    private static int CountUntrackedInsertions(string repoPath, IReadOnlyList<GitChangeEntry> changes, RepositoryPathContainment containment)
+    private async Task<(LineStats Unstaged, LineStats Staged)> CountLinesAsync(
+        string repoPath, IReadOnlyList<GitChangeEntry> changes, RepositoryPathContainment containment, CancellationToken cancellationToken)
     {
-        var insertions = 0;
-        foreach (var entry in changes)
+        var unstagedTask = runner.RunAsync(
+            "git", ["--no-optional-locks", "diff", "--numstat", "-z"], repoPath, null, cancellationToken, GitLockIntent.Read);
+        var stagedTask = runner.RunAsync(
+            "git", ["--no-optional-locks", "diff", "--cached", "--numstat"], repoPath, null, cancellationToken, GitLockIntent.Read);
+        // Both, also when one throws: no git process of a scan runs on after its answer.
+        await Task.WhenAll(unstagedTask, stagedTask);
+
+        var unstaged = LineStatsOf(await unstagedTask, output => GitNumstatParser.ParseNulTerminated(
+            output, path => !OperatingSystem.IsWindows() || containment.GetFolderEscapeReason(Path.Combine(repoPath, path)) is null));
+        var staged = LineStatsOf(await stagedTask, GitNumstatParser.Parse);
+        // Git leaves new files out. They count like files that are added, and not at all when the rest has no number.
+        if (unstaged.Reason is null)
         {
-            if (entry.IsTracked || entry.WorktreeChange != GitChangeKind.Untracked)
-            {
-                continue;
-            }
-
-            var validation = GitRepositoryPathValidator.Validate(repoPath, entry.Path);
-            if (!validation.IsValid || validation.FullPath == null || containment.GetEscapeReason(validation.FullPath) is not null)
-            {
-                continue;
-            }
-
-            insertions += CountWorkingTreeLines(validation.FullPath);
+            var added = _newFileLines.Count(repoPath, changes, containment, cancellationToken);
+            unstaged = added.Lines is { } lines
+                ? unstaged with { Insertions = unstaged.Insertions + lines }
+                : new LineStats(null, null, added.Reason, added.Detail);
         }
 
-        return insertions;
+        if (unstaged.Reason is not null || staged.Reason is not null)
+        {
+            logger.LogWarning(
+                "The changed lines of {RepoPath} could not be counted. Not staged: {Reason} ({Detail}). Staged: {StagedReason} ({StagedDetail})",
+                repoPath, unstaged.Reason ?? "counted", unstaged.Detail, staged.Reason ?? "counted", staged.Detail);
+        }
+
+        return (unstaged, staged);
     }
 
-    private static int CountWorkingTreeLines(string fullPath)
+    private static LineStats LineStatsOf((int ExitCode, string? Stdout, string? Stderr) numstat, Func<string?, GitNumstatTotals> parse)
     {
-        try
+        if (numstat.ExitCode != 0)
         {
-            var info = new FileInfo(fullPath);
-            if (!info.Exists || info.Length == 0 || info.Length > SoftSizeLimitBytes)
-            {
-                return 0;
-            }
-
-            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var buffer = new byte[checked((int)info.Length)];
-            var read = stream.Read(buffer, 0, buffer.Length);
-            if (read == 0)
-            {
-                return 0;
-            }
-
-            var span = buffer.AsSpan(0, read);
-            if (span.Contains((byte)0))
-            {
-                return 0;
-            }
-
-            var lines = 0;
-            for (var i = 0; i < span.Length; i++)
-            {
-                if (span[i] == (byte)'\n')
-                {
-                    lines++;
-                }
-            }
-
-            if (span[^1] != (byte)'\n')
-            {
-                lines++;
-            }
-
-            return lines;
+            return new LineStats(null, null, GitLineStatsReasons.NumstatFailed, $"exit code {numstat.ExitCode}: {numstat.Stderr?.Trim()}");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
+
+        var totals = parse(numstat.Stdout);
+        return new LineStats(totals.Insertions, totals.Deletions, null, null);
     }
 
     public async Task<GitDiffDocument> GetDiffAsync(string repoPath, GitDiffRequest request, CancellationToken cancellationToken)

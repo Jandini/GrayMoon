@@ -205,8 +205,10 @@ public sealed class GitChangesSnapshotPushHandler(
                 cancellationToken: cancellationToken);
         }
 
+        // A count that failed is not asked for again: the answer would come back here. The next change, refresh or visit does so.
         if (!snapshot.Insertions.HasValue
             && !snapshot.Deletions.HasValue
+            && snapshot.LineStatsReason is null
             && (changedCount > 0 || stagedCount > 0))
         {
             lineStatsRefresh.RequestRepository(notification.WorkspaceId, notification.RepositoryId, contextId);
