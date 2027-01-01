@@ -29,8 +29,10 @@ flowchart TB
   end
 
   subgraph Circuit["Blazor Server circuit"]
-    Hub --> Page["WorkspaceGitChanges.LoadAsync"]
-    Page --> Read["WorkspaceGitChangesReadService<br/>loads ALL entries for the context"]
+    Hub --> Documents["WorkspaceDocuments"]
+    N --> Page["WorkspaceGitChanges.LookForNewsAsync<br/>patches the repositories that differ"]
+    Load["WorkspaceGitChanges.LoadAsync<br/>open, other context, a look that failed"] --> Read
+    Page --> Read["WorkspaceGitChangesReadService"]
     Read --> View["WorkspaceGitChangesView in memory"]
     View --> Builder["GitChangesTreeBuilder.Build"]
     Builder --> Rows["IReadOnlyList of GitChangesTreeRow"]
@@ -142,7 +144,7 @@ Per repository + context, the handler:
 2. Updates status counts (`StagedCount` / `ChangedCount` / `ConflictCount` derived from the entry list) and the line counts: the numbers of the snapshot or their reasons, each of the two pairs alone. A side without files has zeros. When the snapshot did not count, the stored numbers and reasons go, except in step 3.
 3. Inside its transaction, reads the stored change entries of that context+repo and compares them with `snapshot.Changes` (`GitChangesRowDiff`: whole rows, equal ones counted). A snapshot that did not count gets the stored numbers and reasons back only when no file can have changed: no row and no stamp differs, `HeadCommit` is equal, each row that has a file (`GitChangePaths.HasFile`) has a stamp, except a repository in the repository, which adds no line whatever is in it, each row that is staged and changed has the same `IndexId` (a part of a file can be staged without a save, which moves lines from one side to the other), and there are at most `GitChangePaths.MostListed` rows. So the audit of an unchanged repository keeps its numbers, and a count that failed is not tried again. A new content with the same size and write time is not seen.
 4. Deletes the entries that are gone and adds the new ones.
-5. Commits, asks `GitChangesLineStatsRefresh` for a count when a side with files has no numbers and no reason, then `IWorkspaceGitChangesNotifier.Publish` and SignalR `ContextGitChangesUpdated(workspaceId, contextId, repositoryId, contentDigest)`. The handler computes `ContentDigest` (SHA-256 over the sorted entry tuples plus branch, head, state flags, counts, line stats and their reasons; `GitChangesContentDigest`) and `PathCount`, stores both on the status row, and broadcasts the digest (plus legacy `GitChangesUpdated` when dual-write is on).
+5. Commits, asks `GitChangesLineStatsRefresh` for a count when a side with files has no numbers and no reason, then `IWorkspaceGitChangesNotifier.Publish` and SignalR `ContextGitChangesUpdated(workspaceId, contextId, repositoryId)`. The handler computes `ContentDigest` (SHA-256 over the sorted entry tuples plus branch, head, state flags, counts, line stats and their reasons; `GitChangesContentDigest`) and `PathCount`, and stores both on the status row, where the Changes page compares the digest with the one it shows. With dual-write on it also broadcasts the legacy `GitChangesUpdated`.
 
 The stored entries are always exactly those of the last stored snapshot; only the differing rows are written. An unchanged snapshot writes no entry row but still updates the status row, moves the context's `StateRevision` and publishes. The digest and the new rows are computed before the transaction (the digest again inside it when stored counts were kept, which is for a short list only), which holds the database's write lease (03, "Write discipline (one write lease)").
 
@@ -150,8 +152,8 @@ A failure (`HandleFailureAsync`) goes to the context of its path only, as a snap
 
 - It is stored when its version is above `SnapshotVersion` and above `LastErrorVersion`; without a row it makes one. A failure of a paused context or of an unknown path is dropped.
 - The same code and text as the stored failure change only `LastErrorVersion`, without a new `StateRevision` and without a message: a repository that is not cloned fails at each read, and no page and no cursor of a `gm_` tool has to start again for it.
-- Another failure changes the three error columns only, moves the `StateRevision` and publishes. The broadcast has no digest, because the files are the same and a page would skip it.
-- A snapshot removes the error when its version is `LastErrorVersion` or above. The same version is possible: the App takes the next one for a read without an answer, and after the clock of the Worker went back a scan can get just that one. That broadcast has no digest either.
+- Another failure changes the three error columns only, moves the `StateRevision` and publishes. The digest stays, because the files are the same: the Changes page compares the error too.
+- A snapshot removes the error when its version is `LastErrorVersion` or above. The same version is possible: the App takes the next one for a read without an answer, and after the clock of the Worker went back a scan can get just that one.
 
 So the stored row is the same in whichever order a snapshot and a failure arrive. The read service of the page leaves out a repository whose first read failed, as it does one that was never read.
 

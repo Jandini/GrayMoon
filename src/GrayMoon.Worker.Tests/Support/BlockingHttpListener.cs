@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Text;
 
 namespace GrayMoon.Worker.Tests;
@@ -15,12 +16,16 @@ internal sealed class BlockingHttpListener : IDisposable
     private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
     private readonly Thread _thread;
     private readonly Action<string, string> _received;
+    private readonly TimeSpan _receiveTimeout;
     private volatile bool _isDisposed;
+    private ExceptionDispatchInfo? _failure;
 
-    /// <param name="received">Called with the path and the body before the request is answered.</param>
-    public BlockingHttpListener(Action<string, string> received)
+    /// <param name="received">Called with the path and the body before the request is answered. What it throws comes out of <see cref="Dispose"/>.</param>
+    /// <param name="receiveTimeout">How long a client may be silent before it is given up; 5 seconds when left out.</param>
+    public BlockingHttpListener(Action<string, string> received, TimeSpan? receiveTimeout = null)
     {
         _received = received;
+        _receiveTimeout = receiveTimeout ?? TimeSpan.FromSeconds(5);
         _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         _socket.Listen();
         Port = ((IPEndPoint)_socket.LocalEndPoint!).Port;
@@ -34,28 +39,40 @@ internal sealed class BlockingHttpListener : IDisposable
     {
         while (true)
         {
+            Socket connection;
             try
             {
-                using var connection = _socket.Accept();
-                Answer(connection);
+                connection = _socket.Accept();
             }
-            catch (ObjectDisposedException)
+            catch (Exception ex)
             {
+                if (!_isDisposed)
+                    Keep(ex);
                 return;
             }
-            catch (SocketException) when (_isDisposed)
+
+            try
             {
-                return;
+                using (connection)
+                    Answer(connection);
             }
             catch (IOException)
             {
-                // The client went away. The test sees that its request is missing.
+                // The client went away or sent too little. The test sees that its request is missing.
+            }
+            catch (Exception ex)
+            {
+                Keep(ex);
             }
         }
     }
 
+    /// <summary>An exception that leaves the thread ends the whole test process. The first one is the cause.</summary>
+    private void Keep(Exception ex) => _failure ??= ExceptionDispatchInfo.Capture(ex);
+
     private void Answer(Socket connection)
     {
+        connection.ReceiveTimeout = (int)_receiveTimeout.TotalMilliseconds;
         using var stream = new NetworkStream(connection);
         using var reader = new StreamReader(stream, Encoding.Latin1);
         var path = reader.ReadLine()?.Split(' ') is [_, var target, ..] ? target : throw new IOException("No request line.");
@@ -74,10 +91,14 @@ internal sealed class BlockingHttpListener : IDisposable
         stream.Write("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8);
     }
 
+    /// <summary>Ends the thread, and throws what went wrong on it, once.</summary>
     public void Dispose()
     {
         _isDisposed = true;
         _socket.Dispose();
         _thread.Join();
+        var failure = _failure;
+        _failure = null;
+        failure?.Throw();
     }
 }

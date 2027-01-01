@@ -37,8 +37,9 @@ public sealed class ReferenceTransactionHookTests : IDisposable
 
     public void Dispose()
     {
-        _listener.Dispose();
-        _repo.Dispose();
+        // The repository goes in each case: the listener throws what went wrong on its thread.
+        using (_repo)
+            _listener.Dispose();
     }
 
     /// <summary>Runs <paramref name="git"/> and returns the refs reports it produced. Hooks post synchronously, so none are in flight afterwards: git ends after the answer of the listener.</summary>

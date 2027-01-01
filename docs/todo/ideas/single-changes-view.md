@@ -1,6 +1,6 @@
 # One view for Changes, the map and the review
 
-Status: plan. The first delivery has the go of the person (2027-01-01) and is in work; V1, V1b, V2, V2b, V3 and C-1 are built and pushed in the Feature `single-view` and not in main; there is no pull request yet, and the last review and checks still run; the steps V4 to V12, C-3 and C-4 have no specification and no go. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
+Status: plan. The first delivery (V1, V1b, V2, V2b, V3 and C-1) has the go of the person (2027-01-01), is built in the Feature `single-view` and waits for the merge; it is not in main. The steps V4 to V12, C-3 and C-4 have no specification and no go. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
 
 The first delivery (V1, V1b, V2, V2b, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. That work item says what is built, and which choices the coordinator made for the person.
 

@@ -81,7 +81,7 @@ public sealed class GitChangesSnapshotRowDiffTests
         await rig.AssertStoredAsync(a, saved, c);
         // The page paints again only when this is another one.
         Assert.Equal(before.Digest, (await rig.StatusAsync()).Digest);
-        Assert.Equal(before.Digest, rig.Hub.ClientsImpl.AllProxy.Sent.Single(s => s.Method == "ContextGitChangesUpdated").Args[3]);
+        Assert.Single(rig.Hub.ClientsImpl.AllProxy.Sent, s => s.Method == "ContextGitChangesUpdated");
 
         await rig.ClearLogAsync();
         await rig.StoreAsync(3, a, saved, c);

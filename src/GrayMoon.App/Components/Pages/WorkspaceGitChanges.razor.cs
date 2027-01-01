@@ -10,7 +10,6 @@ using GrayMoon.App.Services.Features;
 using GrayMoon.Application.Features;
 using GrayMoon.Common.Git;
 using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
@@ -112,7 +111,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     /// <summary>Idempotently applies `?q=` to the filter box. Guarding on `_appliedFilterQuery` keeps this
     /// safe to call from every OnParametersSetAsync pass (including the frequent, typing-independent ones
-    /// triggered by GitChangesUpdated/job-service activity) without repeatedly clobbering text the user has
+    /// triggered by job-service activity) without repeatedly clobbering text the user has
     /// since typed - mirrors WorkspaceActions.Search.cs's ApplyIncomingSearchQuery. An address without `?q=` says nothing about
     /// the filter: the page drops it from its address when another context is chosen, and the filter stays.</summary>
     private void ApplyIncomingFilterQuery()
@@ -397,8 +396,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// the ones currently showing changes). Always runs via the non-overlay ScanJobKey job, whether the
     /// page is showing the empty "No changes" state (inline center spinner + Abort) or an already
     /// populated tree/splitter (header scan indicator) - the panel is never covered by the full
-    /// LoadingOverlay. Survives navigation via BackgroundJobService and relies on the same
-    /// GitChangesUpdated -> LoadAsync pipeline for incremental per-repository updates as results stream in.
+    /// LoadingOverlay. Survives navigation via BackgroundJobService. Each result is stored as it comes in, and
+    /// <see cref="IWorkspaceGitChangesNotifier"/> tells the page to read the repositories that differ.
     /// </summary>
     private void ManualRefreshAsync()
     {

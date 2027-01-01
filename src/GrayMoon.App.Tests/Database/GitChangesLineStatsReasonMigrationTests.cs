@@ -58,17 +58,19 @@ public sealed class GitChangesLineStatsReasonMigrationTests
         await AddStatusAsync(ctx, "changed", 1, 0);
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
-        async Task<int?> InsertionsAfterRunAt(int version)
+        async Task<int?> InsertionsAfterRunAsync()
         {
-            await db.Database.ExecuteSqlRawAsync($"PRAGMA user_version = {version};");
             await Migrations.RunAllAsync(db, NullLogger.Instance, null, _ => Task.FromResult(true));
             return (await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().SingleAsync()).Insertions;
         }
 
-        Assert.Null(await InsertionsAfterRunAt(45));
+        await db.Database.ExecuteSqlRawAsync("PRAGMA user_version = 45;");
+        Assert.Null(await InsertionsAfterRunAsync());
         await db.WorkspaceGitContextRepositoryStatuses.ExecuteUpdateAsync(s => s.SetProperty(x => x.Insertions, 7));
-        Assert.Equal(7, await InsertionsAfterRunAt(46));
-        Assert.Equal(7, await InsertionsAfterRunAt(Migrations.StrictSteps.Max(s => s.Version)));
+        await db.Database.ExecuteSqlRawAsync("PRAGMA user_version = 46;");
+        Assert.Equal(7, await InsertionsAfterRunAsync());
+        // That run ended at the newest version, and the next start begins there.
+        Assert.Equal(7, await InsertionsAfterRunAsync());
     }
 
     /// <summary>Strict step 47: the id of the staged content, which the next scan brings.</summary>

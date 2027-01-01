@@ -1117,7 +1117,7 @@ flowchart LR
   C --> F["ContextGitChangesUpdated broadcast"]
 ```
 
-`GitChangesSnapshotPushHandler` resolves the context from the reported repository path, writes the context tables, tells it in the process through `IWorkspaceGitChangesNotifier`, and broadcasts `ContextGitChangesUpdated(workspaceId, contextId, repositoryId, contentDigest)`. When `GitChangesOptions.WriteLegacyGitChangesTables` is enabled (default off; the Merge dialog does not depend on it), the handler also writes the legacy tables and broadcasts `GitChangesUpdated(workspaceId, repositoryId)` for the special Workspace.
+`GitChangesSnapshotPushHandler` resolves the context from the reported repository path, writes the context tables, tells it in the process through `IWorkspaceGitChangesNotifier`, and broadcasts `ContextGitChangesUpdated(workspaceId, contextId, repositoryId)`, which Documents listens to. When `GitChangesOptions.WriteLegacyGitChangesTables` is enabled (default off; the Merge dialog does not depend on it), the handler also writes the legacy tables and broadcasts `GitChangesUpdated(workspaceId, repositoryId)` for the special Workspace.
 
 Each snapshot carries the **full** `GitChangeEntry` list for that repository over Worker↔App SignalR (`GitChangesSnapshotNotification`). The App's hub `MaximumReceiveMessageSize` is 10 MiB. The Changes page hears of it from the notifier, not from the broadcast. It compares what it shows with what is stored (`GetContextStampsAsync`) and reads only the repositories that differ. The whole context is read (`LoadAsync`) when the page opens, when the context changes, and when that comparison fails.
 
@@ -1335,7 +1335,7 @@ Current `WorkspaceSyncHub` events:
 ```text
 ContextRepositorySynced(workspaceId, contextId, repositoryId)
 ContextSynced(workspaceId, contextId)
-ContextGitChangesUpdated(workspaceId, contextId, repositoryId, contentDigest)
+ContextGitChangesUpdated(workspaceId, contextId, repositoryId)
 RepositorySynced(workspaceId, repositoryId)       legacy
 WorkspaceSynced(workspaceId)                      legacy
 GitChangesUpdated(workspaceId, repositoryId)      legacy, special Workspace only

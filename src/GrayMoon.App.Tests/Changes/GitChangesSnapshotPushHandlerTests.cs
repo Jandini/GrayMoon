@@ -69,9 +69,8 @@ public class GitChangesSnapshotPushHandlerTests
         Assert.Equal([$"{snapshotVersion}.txt"], await ctx.DbContext.WorkspaceGitContextChangeEntries.Select(e => e.Path).ToListAsync());
     }
 
-    /// <summary>The page skips an update with the digest it has, and the files of a failed read are those it has.</summary>
     [Fact]
-    public async Task A_failed_read_and_its_end_move_the_revision_and_reach_the_page_without_a_digest()
+    public async Task A_failed_read_and_its_end_move_the_revision_and_are_told()
     {
         await using var ctx = await GitChangesTestDbContext.CreateAsync();
         var hub = new FakeHubContext<WorkspaceSyncHub>();
@@ -92,8 +91,11 @@ public class GitChangesSnapshotPushHandlerTests
         await StoreAsync(12);
         await StoreAsync(13);
 
-        var digests = hub.ClientsImpl.AllProxy.Sent.Where(s => s.Method == "ContextGitChangesUpdated").Select(s => s.Args[3] as string).ToList();
-        Assert.Equal([false, true, true, false], digests.Select(d => d is null));
+        // Documents listens with these three.
+        var contextId = await ctx.DbContext.WorkspaceFeatureContexts.Select(c => c.WorkspaceFeatureContextId).SingleAsync();
+        Assert.Equal(
+            Enumerable.Repeat<object?[]>([ctx.WorkspaceId, contextId, ctx.RepositoryId], 4),
+            hub.ClientsImpl.AllProxy.Sent.Where(s => s.Method == "ContextGitChangesUpdated").Select(s => s.Args));
         Assert.Equal(4, published);
     }
 

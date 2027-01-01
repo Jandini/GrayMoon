@@ -78,7 +78,7 @@
                             <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(!IsMapReady ? "The map is not ready" : _report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(!IsMapReady || _report.Moment is null)" @onclick="LeaveAsync">Review</button>
                         }
                     </div>
-                    @if (IsAtNow && WorkingChanges is not null)
+                    @if (IsNow && WorkingChanges is not null)
                     {
                         <BranchActivityNowState Now="Now" HasFiles="@(WorkingFiles == BranchActivityWorkingFiles.Some)" HasCommits="@(IsOpen ? _report.StepCount > 0 : _status is { HasCommits: true })" IsMapReady="IsMapReady"
                                                 OnReviewNewest="@(() => RunAsync("reviewNewest"))" OnRetryHistory="OnRetryHistory" />
@@ -103,7 +103,7 @@
                         else if (!IsMapReady)
                         {
                             <p class="branch-activity-panel__quiet" role="status">@NoMapText</p>
-                            @if (IsAtNow && WorkingChanges is not null)
+                            @if (IsNow && WorkingChanges is not null)
                             {
                                 <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="ShowFilesAsync">Show the files</button>
                             }

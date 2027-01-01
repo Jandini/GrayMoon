@@ -135,11 +135,11 @@ public sealed partial class BranchActivityView(
     private bool HasPanel => (IsOpen ? _report.IsInspectorOpen : Stored.IsInspectorOpen) && _report.Phase is not (BranchActivityPhase.Empty or BranchActivityPhase.Gone);
 
     /// <summary>At Now or on the way there. Without a timeline the uncommitted files are all that there is, wherever the person was.</summary>
-    private bool IsAtNow => IsOpen ? _report.IsNow : HasFailed || _staysAtFiles || Stored.IsNow;
+    private bool IsNow => IsOpen ? _report.IsNow : HasFailed || _staysAtFiles || Stored.IsNow;
 
-    private bool LeadsToChanges => IsOpen ? _report.OpensChanges : IsAtNow;
+    private bool LeadsToChanges => IsOpen ? _report.OpensChanges : IsNow;
 
-    private bool ShowsFiles => _showsOutline && !_listsCommits && IsAtNow && WorkingChanges is not null;
+    private bool ShowsFiles => _showsOutline && !_listsCommits && IsNow && WorkingChanges is not null;
 
     private bool IsSearchWithoutFile => !string.IsNullOrWhiteSpace(SearchText) && WorkingFiles is BranchActivityWorkingFiles.Some or BranchActivityWorkingFiles.None;
 

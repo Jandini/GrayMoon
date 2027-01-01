@@ -13,7 +13,6 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
     private static readonly GitFileStamp Saved = new(700, 10);
 
     private GitChangesTestDbContext _ctx = null!;
-    private readonly FakeHubContext<WorkspaceSyncHub> _hub = new();
     private readonly RecordingGitChangesNotifier _notifier = new();
     private readonly Requests _requests = new();
     private GitChangesSnapshotPushHandler _handler = null!;
@@ -22,7 +21,7 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         _ctx = await GitChangesTestDbContext.CreateAsync();
-        _handler = GitChangesPushHandlerTestFactory.Create(_ctx, _hub, _requests, _notifier);
+        _handler = GitChangesPushHandlerTestFactory.Create(_ctx, new FakeHubContext<WorkspaceSyncHub>(), _requests, _notifier);
     }
 
     public ValueTask DisposeAsync() => _ctx.DisposeAsync();
@@ -62,21 +61,18 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
     private static (int?, int?, int?, int?) Numbers(WorkspaceGitContextRepositoryStatus status) =>
         (status.Insertions, status.Deletions, status.StagedInsertions, status.StagedDeletions);
 
-    private string? LastDigest => (string?)_hub.ClientsImpl.AllProxy.Sent.Last(s => s.Method == "ContextGitChangesUpdated").Args[3];
-
     /// <summary>A file that is staged and one that is not, each with a stamp.</summary>
     private static GitChangeEntry[] TwoFiles => [File("a.txt", stamp: Saved), File("b.txt", "M.", Saved)];
 
     [Fact]
     public async Task An_equal_read_without_counts_keeps_them_and_asks_for_none()
     {
-        await StoreAsync(Counted(TwoFiles));
-        var digest = LastDigest;
+        var digest = (await StoreAsync(Counted(TwoFiles))).ContentDigest;
 
         var status = await StoreAsync(Plain(TwoFiles));
 
         Assert.Equal((10, 2, 4, 1), Numbers(status));
-        Assert.Equal(digest, LastDigest);
+        Assert.Equal(digest, status.ContentDigest);
         Assert.Empty(_requests.Asked);
     }
 
@@ -126,15 +122,14 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
     public async Task A_partly_staged_file_and_a_repository_in_the_repository_keep_the_counts_over_an_audit()
     {
         GitChangeEntry[] files = [.. TwoFiles, File("part.txt", "MM", Saved, indexId: "1a"), File("inner/", ".?")];
-        await StoreAsync(Counted(files));
-        var digest = LastDigest;
+        var digest = (await StoreAsync(Counted(files))).ContentDigest;
         Task<List<int>> OlderRowsAsync() => _ctx.DbContext.WorkspaceGitChangeEntries.Select(e => e.WorkspaceGitChangeEntryId).Order().ToListAsync();
         var olderRows = await OlderRowsAsync();
 
         var status = await StoreAsync(Plain(files));
 
         Assert.Equal((10, 2, 4, 1), Numbers(status));
-        Assert.Equal(digest, LastDigest);
+        Assert.Equal(digest, status.ContentDigest);
         Assert.Empty(_requests.Asked);
         // The older table has no column for the id, and its rows are equal without it.
         Assert.Equal(4, olderRows.Count);
@@ -202,15 +197,14 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
         Assert.Equal((10, 2, 4, 1), Numbers(status));
     }
 
-    /// <summary>A page that hears of an equal digest paints nothing.</summary>
+    /// <summary>A page that shows an equal digest reads nothing.</summary>
     [Fact]
     public async Task Another_reason_is_another_digest()
     {
         var digests = new List<string?>();
         foreach (var (unstaged, staged) in new[] { ("NewFileNotRead", null), ("LineCountTimedOut", null), (null, "NumstatFailed"), ((string?)null, (string?)null) })
         {
-            await StoreAsync(Plain(File("a.txt", "MM", Saved)) with { LineStatsReason = unstaged, StagedLineStatsReason = staged });
-            digests.Add(LastDigest);
+            digests.Add((await StoreAsync(Plain(File("a.txt", "MM", Saved)) with { LineStatsReason = unstaged, StagedLineStatsReason = staged })).ContentDigest);
         }
 
         Assert.Equal(4, digests.Distinct().Count());

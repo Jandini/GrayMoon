@@ -73,7 +73,7 @@ public sealed class ActivityUncommittedListScriptTests
     {
         var host = Host().Run("host.setPending([list(1, 3, ['A src/new.cs'])]);").Go(1000).Run("host.select(1, 'src/new.cs');").Go(1000);
         host.Run("var from = reports.length; server.data = gmThree('g2', 7); server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 6; }); host.load();").Go(9000);
-        Assert.Equal("true true", host.Text("reports.slice(from).some(function (r) { return !r.isAtNow; }) + ' ' + reports.slice(from).every(function (r) { return r.selection && r.selection.isThere && r.selection.uncommittedFile; })"));
+        Assert.Equal("true true", host.Text("reports.slice(from).some(function (r) { return r.isNow && !r.playback.atEnd; }) + ' ' + reports.slice(from).every(function (r) { return r.selection && r.selection.isThere && r.selection.uncommittedFile; })"));
     }
 
     /// <summary>The lists are read again when the version of the report is another one, and only then.</summary>

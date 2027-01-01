@@ -179,7 +179,7 @@ public sealed partial class WorkspaceGitChanges
     private bool IsTreeOfShownContext => _treeContextId == _selectedContextId;
 
     /// <summary>
-    /// Replaces one repository in <see cref="_view"/> after a live snapshot (by <c>RepositoryId</c> from the hub).
+    /// Replaces one repository in <see cref="_view"/> when what is stored for it differs from what is shown.
     /// Never reloads sibling repositories' entries; in Summary mode it never reads this repository's entries
     /// either, only its status row, and re-fetches just the first page of each expanded prefix.
     /// </summary>

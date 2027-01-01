@@ -113,7 +113,6 @@ public sealed class GitChangesSnapshotPushHandler(
         var changedCount = snapshot.Changes.Count(c => c.IsChanged);
         var conflictCount = snapshot.Changes.Count(c => c.IsConflicted);
 
-        var errorBefore = existingContext?.LastErrorCode;
         var headBefore = existingContext?.HeadCommit;
         if (existingContext == null)
         {
@@ -212,8 +211,6 @@ public sealed class GitChangesSnapshotPushHandler(
             notification.WorkspaceId,
             contextId.Value,
             notification.RepositoryId,
-            // The digest is of the files and the state. A page that has the same one still has the error that went.
-            errorBefore == existingContext.LastErrorCode ? existingContext.ContentDigest : null,
             cancellationToken: cancellationToken);
 
         if (writeLegacy)
@@ -306,13 +303,11 @@ public sealed class GitChangesSnapshotPushHandler(
         }
 
         notifier.Publish(failure.WorkspaceId, contextId.Value);
-        // Without a digest: the files are the same, and the page has to read the error.
         await hubContext.Clients.All.SendAsync(
             "ContextGitChangesUpdated",
             failure.WorkspaceId,
             contextId.Value,
             failure.RepositoryId,
-            (string?)null,
             cancellationToken: cancellationToken);
 
         logger.LogDebug(

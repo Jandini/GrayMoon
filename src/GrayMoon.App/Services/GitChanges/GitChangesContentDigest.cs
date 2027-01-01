@@ -7,7 +7,7 @@ namespace GrayMoon.App.Services.GitChanges;
 /// <summary>
 /// Order-independent digest of everything a repository's Changes view shows: every entry (path, original path,
 /// kinds, flags) plus the status fields (branch, head, state flags, counts, line stats). Two snapshots with the
-/// same digest paint identically, so a live update carrying an unchanged digest is a no-op for the page.
+/// same digest paint identically, so the page reads a repository again only when the stored digest is not the one it shows.
 /// </summary>
 public static class GitChangesContentDigest
 {
