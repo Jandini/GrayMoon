@@ -189,7 +189,7 @@ public sealed class GitChangesWorkspaceScanner(
                 WorkspaceId = target.WorkspaceId,
                 RepositoryId = target.RepositoryId,
                 RepositoryPath = target.RepositoryPath,
-                // Above what was stored when the read was asked for, and below everything that was read since: a good read that ended meanwhile
+                // Above what was stored or waited for it when the read was asked for, and below everything that was read since: a good read that ended meanwhile
                 // stays, and the late answer of this one removes the error.
                 Version = before + 1,
                 ErrorCode = GitChangesScanErrorCodes.NoAnswer,
@@ -228,7 +228,10 @@ public sealed class GitChangesWorkspaceScanner(
                     return;
                 }
 
-                storedVersion = await ReadStoredVersionAsync(contextId, target, cancellationToken);
+                // Also of a good read that waits to be stored: it was before this one.
+                storedVersion = Math.Max(
+                    writeQueue.UnstoredSnapshotVersion(target.WorkspaceId, target.RepositoryId, target.RepositoryPath),
+                    await ReadStoredVersionAsync(contextId, target, cancellationToken));
                 var result = await workerClient.GetStatusAsync(
                     target.Root, target.WorkspaceName, target.RepositoryName, target.WorkspaceRepositoryName,
                     target.WorkspaceId, target.RepositoryId, cancellationToken,

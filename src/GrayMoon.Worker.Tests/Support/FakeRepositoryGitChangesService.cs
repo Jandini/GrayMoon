@@ -21,6 +21,11 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
 
     public string ErrorCode = "Simulated";
 
+    /// <summary>Every scan throws it; null for none.</summary>
+    public Exception? Throws;
+
+    public int ActiveCalls => Volatile.Read(ref _activeCalls);
+
     /// <summary>A scan waits until this many have run together, so one that starts late on a busy machine is waited for. Then comes <see cref="Delay"/>.</summary>
     public int HoldUntilActive { get; init; } = 1;
 
@@ -92,6 +97,11 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
         {
             Interlocked.Decrement(ref _activeCalls);
             _activeCallsPerRepo.AddOrUpdate(repoPath, 0, (_, c) => c - 1);
+        }
+
+        if (Throws is { } error)
+        {
+            throw error;
         }
 
         if (Fails)

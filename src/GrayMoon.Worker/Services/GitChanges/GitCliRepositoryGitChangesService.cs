@@ -43,6 +43,12 @@ public sealed class GitCliRepositoryGitChangesService(
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
         {
+            // Deleted already, but the removal is not over: the read is refused like one before the delete.
+            if (!string.IsNullOrWhiteSpace(repoPath) && access?.IsUnderRemoval(repoPath) == true)
+            {
+                throw new PathUnderRemovalException(repoPath);
+            }
+
             return new GitChangeStatusResult { Success = false, ErrorCode = "RepositoryNotFound", ErrorMessage = "Repository not found." };
         }
 

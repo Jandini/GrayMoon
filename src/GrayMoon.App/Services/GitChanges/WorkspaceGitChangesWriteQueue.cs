@@ -19,6 +19,7 @@ public class WorkspaceGitChangesWriteQueue(
 
     private readonly object _gate = new();
     private readonly Dictionary<WriteKey, WaitingWrite> _waiting = [];
+    private (WriteKey Key, PendingWrite Write)? _storing;
     private bool _stopped;
 
     /// <summary>The order of what waits; each key is in it once.</summary>
@@ -51,6 +52,20 @@ public class WorkspaceGitChangesWriteQueue(
     /// <summary>Enqueues a failed read and waits until it, or a newer one of the same checkout, is handled.</summary>
     public virtual Task EnqueueAndWaitAsync(GitChangesScanFailedNotification failure, CancellationToken cancellationToken = default) =>
         AddAndWaitAsync(KeyOf(failure), WriteOf(failure), heardAt: default, cancellationToken);
+
+    /// <summary>
+    /// The version of the snapshot of a checkout that is here but not stored yet; 0 when there is none. Ask for it before the stored version:
+    /// a snapshot that is stored between the two is then in the second one.
+    /// </summary>
+    public long UnstoredSnapshotVersion(int workspaceId, int repositoryId, string? repositoryPath)
+    {
+        var key = new WriteKey(WriteKind.Snapshot, workspaceId, repositoryId, repositoryPath);
+        lock (_gate)
+        {
+            var waiting = _waiting.TryGetValue(key, out var item) ? item.Write.Version() : 0;
+            return _storing is { } storing && storing.Key == key ? Math.Max(waiting, storing.Write.Version()) : waiting;
+        }
+    }
 
     private async Task AddAndWaitAsync(WriteKey key, PendingWrite write, ListeningPoint heardAt, CancellationToken cancellationToken)
     {
@@ -100,6 +115,7 @@ public class WorkspaceGitChangesWriteQueue(
                 // Taken by the stop, which answered its callers.
                 if (!_waiting.Remove(key, out item))
                     continue;
+                _storing = (key, item.Write);
             }
 
             var queueLag = Stopwatch.GetElapsedTime(item.EnqueuedAt);
@@ -144,6 +160,11 @@ public class WorkspaceGitChangesWriteQueue(
                     key.Kind,
                     key.WorkspaceId,
                     key.RepositoryId);
+            }
+            finally
+            {
+                lock (_gate)
+                    _storing = null;
             }
         }
 

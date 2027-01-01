@@ -905,6 +905,8 @@ Scan scheduling (`GitStatusRefreshCoordinator`):
 - A failed or timed-out watcher scan (limit 120 s) is retried after 5, 30 and 120 s (`WatcherScanRetryDelaysSeconds`), then stops until the next event or App scan. A new event replaces a pending retry.
 - While scans fail and events keep coming, scans are at least 1, 2, 4, 8, then 10 s apart, or as long as the failed scan took if that is longer (at most 30 s), until a scan answers or the watcher reports `Recovered`.
 - `PathUnderRemoval` and `TooManyChanges` count as answers and are not retried. A scan the caller cancelled is not a failure.
+- A scan that failed and that nothing tries again is reported to the App (`ScanFailed`, pushed as `GitChangesScanFailed`): at once when a caller asked for it, for `TooManyChanges`, and for a folder that is gone and awaited; for other scans of the watcher after the last retry. While events keep coming another scan always follows, so such a failure is reported when they stop and the retries are over, or when a caller asks. `PathUnderRemoval`, a cancelled scan and a folder that is no longer watched are not reported.
+- A `GetGitChangeStatus` for a folder that is not there is a scan too, so it is reported with a version; no watcher is created for it.
 - A scan a caller asked for that takes the place of a scheduled one and brings no answer leaves the change waiting, so it is scanned later.
 - A repository whose folder is gone and awaited is not retried; it is scanned when the folder returns.
 

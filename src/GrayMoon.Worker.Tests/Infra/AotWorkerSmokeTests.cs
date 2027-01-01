@@ -131,6 +131,14 @@ public sealed class AotWorkerSmokeTests
 
             await CheckUncommittedFilesAsync(Send, root);
 
+            // A failed read is answered and also pushed, for the state that the App keeps.
+            var absent = await Send("GetGitChangeStatus", new { workspaceRoot = root, workspaceName = "ws", repositoryName = "absent", workspaceId = 1, repositoryId = 7 });
+            Assert.False(absent.GetProperty("success").GetBoolean(), absent.GetRawText());
+            var failedScan = await state.ScanFailed.Task.WaitAsync(Timeout);
+            Assert.Equal(7, failedScan.GetProperty("repositoryId").GetInt32());
+            Assert.Equal(GitChangesScanErrorCodes.RepositoryNotFound, failedScan.GetProperty("errorCode").GetString());
+            Assert.True(failedScan.GetProperty("version").GetInt64() > 0, failedScan.GetRawText());
+
             // No index in this Workspace: the answer says so whether CodeGraph is installed here or not.
             var symbols = await Send(WorkerHubMethods.QueryCodeSymbols, new { workspaceRoot = root, workspaceName = "ws", text = "Main" });
             Assert.True(symbols.GetProperty("success").GetBoolean(), symbols.GetRawText());
@@ -334,6 +342,7 @@ public sealed class AotWorkerSmokeTests
 
         public TaskCompletionSource<string> SemVer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string> InstallDamage { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<JsonElement> ScanFailed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> QueueStatus { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<JsonElement> Expect(string requestId) =>
@@ -359,5 +368,7 @@ public sealed class AotWorkerSmokeTests
         public void ReportQueueStatus(int total, Dictionary<int, int> byWorkspace) => state.QueueStatus.TrySetResult(true);
 
         public void GitChangesSnapshotUpdated(JsonElement notification) { }
+
+        public void GitChangesScanFailed(JsonElement notification) => state.ScanFailed.TrySetResult(notification.Clone());
     }
 }

@@ -423,8 +423,9 @@ public sealed class GitChangesSnapshotPushHandler(
             : stagedCount == 0 ? 0 : existing.StagedDeletions;
         existing.WorkerScannedAt = snapshot.ScannedAt;
         existing.PersistedAt = DateTimeOffset.UtcNow;
-        // A read that failed after the one of this snapshot still says that the state is not known.
-        if (existing.LastErrorVersion is null || snapshot.Version > existing.LastErrorVersion)
+        // A read that failed after the one of this snapshot still says that the state is not known. With the same version the snapshot is the
+        // newer one: for a read without an answer the App takes the next version itself, and the clock of the Worker can have gone back to it.
+        if (existing.LastErrorVersion is null || snapshot.Version >= existing.LastErrorVersion)
         {
             existing.LastErrorCode = null;
             existing.LastErrorMessage = null;

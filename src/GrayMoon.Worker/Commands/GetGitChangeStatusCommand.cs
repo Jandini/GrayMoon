@@ -26,14 +26,11 @@ public sealed class GetGitChangeStatusCommand(
         var workspacePath = WorkerRepositoryPaths.GetWorkspacePath(request.WorkspaceRoot!, workspaceName);
         var repoPath = WorkerRepositoryPaths.Resolve(workspacePath, repositoryName, request.WorkspaceRepositoryName);
 
-        if (!Directory.Exists(repoPath))
-        {
-            return new GetGitChangeStatusResponse { Success = false, ErrorCode = "RepositoryNotFound", ErrorMessage = "Repository not found." };
-        }
-
         registry.Register(repoPath, request.WorkspaceId, request.RepositoryId);
 
-        using var lease = watcherManager.Acquire(repoPath);
+        // A folder that is not there is not watched, as in EnsureGitChangesWatchers. It is scanned all the same: that reports the failed read
+        // with a version, in the order of the other scans of the folder.
+        using var lease = Directory.Exists(repoPath) ? watcherManager.Acquire(repoPath) : null;
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var result = await coordinator.RefreshNowAsync(repoPath, cancellationToken, request.IncludeLineStats);
         logger.LogDebug(

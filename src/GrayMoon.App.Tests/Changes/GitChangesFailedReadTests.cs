@@ -198,6 +198,85 @@ public sealed class GitChangesFailedReadTests
         Assert.Equal(["a.txt"], await rig.FilesAsync(rig.Workspace));
     }
 
+    /// <summary>The good read was before the one without an answer, also when it is not stored yet: its files are old news.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_good_read_that_waits_to_be_stored_does_not_make_a_later_failed_read_known(bool isBeingStored)
+    {
+        await using var rig = await ReadRig.CreateAsync();
+        var feature = await rig.AddFeatureAsync("other");
+        await rig.ScanAsync(Good(100, "a.txt"));
+        rig.Attribution.Gate = new TaskCompletionSource();
+        var before = isBeingStored ? Task.CompletedTask : await rig.StartPushAsync(50, feature, "f.txt");
+        if (!isBeingStored)
+            await rig.Attribution.Entered.Task.WaitAsync(Soon);
+        var waiting = await rig.StartPushAsync(105, rig.Workspace, "b.txt");
+        await rig.Attribution.Entered.Task.WaitAsync(Soon);
+
+        await rig.ScanAsync(() =>
+        {
+            rig.Attribution.Gate.SetResult();
+            return Task.FromResult(NoAnswer);
+        });
+        await Task.WhenAll(before, waiting).WaitAsync(Soon);
+
+        var row = await rig.RowAsync(rig.Workspace);
+        Assert.Equal((105L, "NoAnswer"), (row!.SnapshotVersion, row.LastErrorCode));
+        Assert.Equal(["b.txt"], await rig.FilesAsync(rig.Workspace));
+    }
+
+    /// <summary>The pause ends before the queue gets to it, so only the scan itself can know that it ran into one.</summary>
+    [Fact]
+    public async Task A_scan_that_ended_in_a_pause_hands_no_failure_over()
+    {
+        await using var rig = await ReadRig.CreateAsync();
+        await rig.ScanAsync(Good(100, "a.txt"));
+        rig.Attribution.Gate = new TaskCompletionSource();
+        IDisposable? lease = null;
+
+        var scan = rig.ScanAsync(() =>
+        {
+            lease = rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(rig.Ctx.WorkspaceId, rig.Workspace.Value);
+            return Task.FromResult(NoAnswer);
+        });
+        await Task.WhenAny(scan, rig.Attribution.Entered.Task).WaitAsync(Soon);
+        lease!.Dispose();
+        rig.Attribution.Gate.SetResult();
+        await scan.WaitAsync(Soon);
+
+        Assert.Null((await rig.RowAsync(rig.Workspace))!.LastErrorCode);
+    }
+
+    [Fact]
+    public async Task A_failure_that_the_Worker_reports_in_a_pause_is_not_stored_and_one_after_it_is()
+    {
+        await using var rig = await ReadRig.CreateAsync();
+        await rig.ScanAsync(Good(100, "a.txt"));
+
+        using (rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(rig.Ctx.WorkspaceId, rig.Workspace.Value))
+            await rig.ReportFailureAsync(103, "GitStatusFailed", "No.");
+        Assert.Null((await rig.RowAsync(rig.Workspace))!.LastErrorCode);
+
+        await rig.ReportFailureAsync(105, "GitStatusFailed", "No.");
+        Assert.Equal(105L, (await rig.RowAsync(rig.Workspace))!.LastErrorVersion);
+    }
+
+    /// <summary>The read without an answer says nothing about the folder. The answer of the next one does, and it is the newer one.</summary>
+    [Fact]
+    public async Task A_repository_that_was_never_cloned_is_without_a_checkout_again_when_the_Worker_answers()
+    {
+        await using var rig = await ReadRig.CreateAsync();
+        await rig.ScanAsync(NoAnswer);
+        Assert.False(RepositoryCheckout.IsMissing(isNotCloned: true, hasStatusRow: true, (await rig.RowAsync(rig.Workspace))!.LastErrorCode));
+
+        await rig.ReportFailureAsync(103, GitChangesScanErrorCodes.RepositoryNotFound, "Repository not found.");
+
+        Assert.True(RepositoryCheckout.IsMissing(isNotCloned: true, hasStatusRow: true, (await rig.RowAsync(rig.Workspace))!.LastErrorCode));
+    }
+
+    private static readonly TimeSpan Soon = TimeSpan.FromSeconds(30);
+
     private static readonly WorkerCommandResponse NoAnswer = new(false, null, "Worker command timed out.");
 
     private static WorkerCommandResponse Good(long version, params string[] files) =>
@@ -209,14 +288,20 @@ public sealed class GitChangesFailedReadTests
         Changes = [.. files.Select(f => new GitChangeEntry { Path = f, WorktreeChange = GitChangeKind.Modified })],
     };
 
-    /// <summary>The real attribution, which is the first step of storing. It fails when a test asks for it.</summary>
+    /// <summary>The real attribution, which is the first step of storing. It waits or fails when a test asks for it.</summary>
     private sealed class Attributor(WorkspaceHookContextAttributor inner, AttributionFailures failures) : IWorkspaceHookContextAttributor
     {
-        public Task<WorkspaceFeatureContextId?> ResolveAsync(
+        public async Task<WorkspaceFeatureContextId?> ResolveAsync(
             int workspaceId, int repositoryId, string? repositoryPath, int? claimedContextId = null, CancellationToken cancellationToken = default)
         {
+            if (failures.Gate is { } gate)
+            {
+                failures.Entered.TrySetResult();
+                await gate.Task.WaitAsync(cancellationToken);
+            }
+
             if (failures.FailuresLeft == 0)
-                return inner.ResolveAsync(workspaceId, repositoryId, repositoryPath, claimedContextId, cancellationToken);
+                return await inner.ResolveAsync(workspaceId, repositoryId, repositoryPath, claimedContextId, cancellationToken);
             failures.FailuresLeft--;
             throw new InvalidOperationException("Storing failed.");
         }
@@ -225,6 +310,11 @@ public sealed class GitChangesFailedReadTests
     private sealed class AttributionFailures
     {
         public int FailuresLeft { get; set; }
+
+        /// <summary>Nothing is stored until it is done; null when nothing waits.</summary>
+        public TaskCompletionSource? Gate { get; set; }
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private sealed class ReadRig : IAsyncDisposable
@@ -266,15 +356,18 @@ public sealed class GitChangesFailedReadTests
         }
 
         /// <summary>A snapshot of the main checkout that nobody asked for.</summary>
-        public async Task PushAsync(long version, params string[] files) =>
-            await _queue.EnqueueAndWaitAsync(new GitChangesSnapshotNotification
+        public async Task PushAsync(long version, params string[] files) => await await StartPushAsync(version, Workspace, files);
+
+        /// <summary>Returns when the snapshot is in the queue; the task in the result ends when it is stored.</summary>
+        public async Task<Task> StartPushAsync(long version, WorkspaceFeatureContextId context, params string[] files) =>
+            _queue.EnqueueAndWaitAsync(new GitChangesSnapshotNotification
             {
-                WorkspaceId = Ctx.WorkspaceId, RepositoryId = Ctx.RepositoryId, RepositoryPath = await PathAsync(), Snapshot = Snapshot(version, files),
+                WorkspaceId = Ctx.WorkspaceId, RepositoryId = Ctx.RepositoryId, RepositoryPath = await PathAsync(context), Snapshot = Snapshot(version, files),
             });
 
         public async Task ReportFailureAsync(long version, string code, string message)
         {
-            var path = await PathAsync();
+            var path = await PathAsync(Workspace);
             GitChangesScanFailedNotification Failure(long of) => new()
             {
                 WorkspaceId = Ctx.WorkspaceId, RepositoryId = Ctx.RepositoryId, RepositoryPath = path, Version = of, ErrorCode = code, ErrorMessage = message,
@@ -287,12 +380,12 @@ public sealed class GitChangesFailedReadTests
             await _queue.EnqueueAndWaitAsync(Failure(version - 1));
         }
 
-        private async Task<string> PathAsync()
+        private async Task<string> PathAsync(WorkspaceFeatureContextId context)
         {
             await using var scope = Ctx.CreateScope();
             return Assert.Single(await GitChangesMonitorTargets.ResolveAsync(
                 scope.ServiceProvider.GetRequiredService<AppDbContext>(), scope.ServiceProvider.GetRequiredService<IWorkspaceContextPathResolver>(),
-                Ctx.WorkspaceId, Workspace, repositoryIds: null, CancellationToken.None)).RepositoryPath;
+                Ctx.WorkspaceId, context, repositoryIds: null, CancellationToken.None)).RepositoryPath;
         }
 
         public async Task<WorkspaceFeatureContextId> AddFeatureAsync(string name)

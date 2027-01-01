@@ -30,7 +30,10 @@ public class GitChangesSnapshotPushHandlerTests
         WorkspaceId = ctx.WorkspaceId, RepositoryId = ctx.RepositoryId, Version = version, ErrorCode = code, ErrorMessage = message,
     };
 
-    /// <summary>In whichever order a good read and a failed one are stored, the newer of them says whether the state is known.</summary>
+    /// <summary>
+    /// In whichever order a good read and a failed one are stored, the newer of them says whether the state is known. With the same version the
+    /// good one does: the App takes the next version for a read without an answer, and the scan can have had just that one.
+    /// </summary>
     [Theory]
     [InlineData("s10 f11", 10, 11)]
     [InlineData("f11 s10", 10, 11)]
@@ -40,6 +43,9 @@ public class GitChangesSnapshotPushHandlerTests
     [InlineData("s10 f12 f11", 10, 12)]
     [InlineData("s10 f12 s11", 11, 12)]
     [InlineData("s10 f12 s13", 13, null)]
+    [InlineData("s10 f11 s11", 11, null)]
+    [InlineData("f11 s11", 11, null)]
+    [InlineData("s11 f11", 11, null)]
     public async Task The_newest_read_decides_about_the_error(string order, int snapshotVersion, int? errorVersion)
     {
         await using var ctx = await GitChangesTestDbContext.CreateAsync();

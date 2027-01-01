@@ -11,7 +11,8 @@ namespace GrayMoon.Worker.Services.GitChanges;
 /// Pushes an unsolicited <see cref="WorkerHubMethods.GitChangesSnapshotUpdated"/> event to the App whenever
 /// the refresh coordinator produces a new snapshot for a repository the App has previously asked about
 /// (i.e. one with a <see cref="GitChangesRepositoryRegistry"/> entry). Mirrors the existing hook-driven
-/// <c>SyncCommand</c> push pattern used elsewhere in the Worker. Registered as an <see cref="IHostedService"/>
+/// <c>SyncCommand</c> push pattern used elsewhere in the Worker. A scan that failed for good is pushed in the same way, as
+/// <see cref="WorkerHubMethods.GitChangesScanFailed"/>. Registered as an <see cref="IHostedService"/>
 /// purely so the host constructs it eagerly at startup - all the actual work happens via the constructor's
 /// event subscription, there is no async start/stop behavior.
 /// </summary>
@@ -34,6 +35,7 @@ public sealed class GitChangesSnapshotPublisher : IHostedService, IDisposable
         _hubProvider = hubProvider;
         _logger = logger;
         _coordinator.SnapshotReady += OnSnapshotReady;
+        _coordinator.ScanFailed += OnScanFailed;
     }
 
     private void OnSnapshotReady(string repoPath, GitChangeSnapshot snapshot)
@@ -44,10 +46,35 @@ public sealed class GitChangesSnapshotPublisher : IHostedService, IDisposable
             return;
         }
 
-        _ = PublishAsync(workspaceId, repositoryId, repoPath, snapshot);
+        _ = PublishAsync(WorkerHubMethods.GitChangesSnapshotUpdated, workspaceId, repositoryId, snapshot.Version, new GitChangesSnapshotNotification
+        {
+            WorkspaceId = workspaceId,
+            RepositoryId = repositoryId,
+            RepositoryPath = repoPath,
+            Snapshot = snapshot,
+        });
     }
 
-    private async Task PublishAsync(int workspaceId, int repositoryId, string repositoryPath, GitChangeSnapshot snapshot)
+    private void OnScanFailed(GitChangesScanFailure failure)
+    {
+        if (!_registry.TryGet(failure.RepositoryPath, out var workspaceId, out var repositoryId))
+        {
+            _logger.LogDebug("[GCDiag] failed scan not published (path not registered with the App): {RepoPath} version={Version}", failure.RepositoryPath, failure.Version);
+            return;
+        }
+
+        _ = PublishAsync(WorkerHubMethods.GitChangesScanFailed, workspaceId, repositoryId, failure.Version, new GitChangesScanFailedNotification
+        {
+            WorkspaceId = workspaceId,
+            RepositoryId = repositoryId,
+            RepositoryPath = failure.RepositoryPath,
+            Version = failure.Version,
+            ErrorCode = failure.ErrorCode,
+            ErrorMessage = failure.ErrorMessage,
+        });
+    }
+
+    private async Task PublishAsync(string method, int workspaceId, int repositoryId, long version, object notification)
     {
         var connection = _hubProvider.Connection;
         if (connection?.State != HubConnectionState.Connected)
@@ -56,30 +83,23 @@ public sealed class GitChangesSnapshotPublisher : IHostedService, IDisposable
             if (dropped == 1 || dropped % 25 == 0)
             {
                 _logger.LogWarning(
-                    "[GCDiag] snapshot dropped because the App connection is not connected (totalDropped={Dropped}): workspace={WorkspaceId} repo={RepositoryId} version={Version}. Nothing is buffered; the view is stale until a later scan",
-                    dropped, workspaceId, repositoryId, snapshot.Version);
+                    "[GCDiag] {Method} dropped because the App connection is not connected (totalDropped={Dropped}): workspace={WorkspaceId} repo={RepositoryId} version={Version}. Nothing is buffered; the view is stale until a later scan",
+                    method, dropped, workspaceId, repositoryId, version);
             }
 
             return;
         }
 
-        var notification = new GitChangesSnapshotNotification
-        {
-            WorkspaceId = workspaceId,
-            RepositoryId = repositoryId,
-            RepositoryPath = repositoryPath,
-            Snapshot = snapshot,
-        };
-
         try
         {
-            await connection.InvokeAsync(WorkerHubMethods.GitChangesSnapshotUpdated, notification);
+            await connection.InvokeAsync(method, notification);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(
                 ex,
-                "Failed to publish Git Changes snapshot update for workspace {WorkspaceId} repository {RepositoryId}",
+                "Failed to publish {Method} for workspace {WorkspaceId} repository {RepositoryId}",
+                method,
                 workspaceId,
                 repositoryId);
         }
@@ -93,5 +113,9 @@ public sealed class GitChangesSnapshotPublisher : IHostedService, IDisposable
         return Task.CompletedTask;
     }
 
-    public void Dispose() => _coordinator.SnapshotReady -= OnSnapshotReady;
+    public void Dispose()
+    {
+        _coordinator.SnapshotReady -= OnSnapshotReady;
+        _coordinator.ScanFailed -= OnScanFailed;
+    }
 }

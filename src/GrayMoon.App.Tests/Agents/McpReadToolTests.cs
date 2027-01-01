@@ -409,6 +409,7 @@ public sealed class McpReadToolTests
             new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = new[] { seed.RepositoryIds[2] } }));
         Assert.Equal("result=not_ready coverage=unknown", status);
         Assert.Equal("NotScanned", notReady.GetProperty("reason").GetString());
+        Assert.False(Assert.Single(notReady.GetProperty("unknown").EnumerateArray()).TryGetProperty("error", out _));
         Assert.Contains(server.Scanner.Scans, scan => scan.RepositoryIds is not null && scan.RepositoryIds.SequenceEqual([seed.RepositoryIds[2]]));
     }
 
@@ -464,6 +465,12 @@ public sealed class McpReadToolTests
 
         var (status, files) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = new[] { seed.RepositoryIds[repository] } }));
         Assert.Equal(hasCounts ? "result=matches coverage=partial" : "result=not_ready coverage=unknown", status);
+        if (!hasCounts)
+        {
+            Assert.Equal("ReadFailed", files.GetProperty("reason").GetString());
+            Assert.Equal("why", Assert.Single(files.GetProperty("unknown").EnumerateArray()).GetProperty("error").GetString());
+        }
+
         Assert.False(files.TryGetProperty("clean", out _));
     }
 

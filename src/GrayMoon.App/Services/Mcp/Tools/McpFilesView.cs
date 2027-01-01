@@ -18,7 +18,8 @@ public sealed class McpFilesView(
 {
     private const int DefaultLimit = 100;
 
-    private sealed record Named(int Id, string Name);
+    /// <param name="Error">Why the last read failed; null, and not in the answer, when there was none.</param>
+    private sealed record Named(int Id, string Name, string? Error = null);
 
     public async Task<CallToolResult> ReadAsync(McpToolCall call, McpContextRef context, List<int>? repositoryIds, CancellationToken cancellationToken)
     {
@@ -40,7 +41,8 @@ public sealed class McpFilesView(
             rows = await reads.LoadAsync(context, repositoryIds, cancellationToken);
         }
 
-        var unknown = rows.Where(McpContextReads.IsNeverScanned).Select(r => new Named(r.RepositoryId, r.Name)).ToList();
+        var unknown = rows.Where(McpContextReads.IsNeverScanned)
+            .Select(r => new Named(r.RepositoryId, r.Name, r.Changes?.LastErrorMessage ?? r.Changes?.LastErrorCode)).ToList();
         // Only a selection is told which of its repositories are clean: for a whole context that is every other one.
         var clean = repositoryIds is null
             ? null
@@ -52,7 +54,7 @@ public sealed class McpFilesView(
         if (known.Count == 0 && unknown.Count > 0)
         {
             return McpResult.Query(McpQueryState.NotReady, McpCoverage.Unknown,
-                new { contextId = context.ContextId, reason = "NotScanned", unknown, nextAction = scan.UnavailableHint });
+                new { contextId = context.ContextId, reason = unknown.All(r => r.Error is not null) ? "ReadFailed" : "NotScanned", unknown, nextAction = scan.UnavailableHint });
         }
 
         var limit = call.Arguments.IntOrNull("limit") ?? DefaultLimit;

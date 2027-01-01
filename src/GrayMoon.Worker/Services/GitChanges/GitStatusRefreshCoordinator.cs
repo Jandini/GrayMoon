@@ -60,6 +60,12 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     /// <summary>Raised on the thread that completes a scan, with the repository path and the new snapshot.</summary>
     public event Action<string, GitChangeSnapshot>? SnapshotReady;
 
+    /// <summary>
+    /// Raised for a scan that failed and that nothing tries again: at once when somebody asked for it or when another try cannot change it, and
+    /// after the last retry for one that the watcher started. A refused scan of a folder under removal and a scan that its caller cancelled did not fail.
+    /// </summary>
+    public event Action<GitChangesScanFailure>? ScanFailed;
+
     /// <summary>Marks a repository dirty from a watcher event and schedules a debounced scan. Fire-and-forget. A watcher does so on the tracker it follows (<see cref="FollowFolder"/>); by path only tests do.</summary>
     internal void MarkDirty(string repoPath)
     {
@@ -119,12 +125,18 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
 
     internal const string TooManyChangesErrorCode = "TooManyChanges";
 
-    private const string RepositoryNotFoundErrorCode = "RepositoryNotFound";
+    /// <summary>The watcher's scan took longer than its time limit.</summary>
+    private const string ScanTimedOutErrorCode = "ScanTimedOut";
+
+    /// <summary>The scan ended without a result of its own, for example because git could not be started.</summary>
+    private const string ScanErrorCode = "ScanError";
+
+    private const string PathUnderRemovalErrorCode = "PathUnderRemoval";
 
     private static GitChangeStatusResult PathUnderRemovalResult() => new()
     {
         Success = false,
-        ErrorCode = "PathUnderRemoval",
+        ErrorCode = PathUnderRemovalErrorCode,
         ErrorMessage = "Repository folder is being removed.",
     };
 
@@ -156,6 +168,16 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
             return PathUnderRemovalResult();
         }
     }
+
+    /// <summary>A scan that threw, as a result. The only cancellation that gets here as a failure is the time limit of the watcher's scan.</summary>
+    private GitChangeStatusResult ResultOf(Exception ex) => new()
+    {
+        Success = false,
+        ErrorCode = ex is OperationCanceledException ? ScanTimedOutErrorCode : ScanErrorCode,
+        ErrorMessage = ex is OperationCanceledException
+            ? $"Reading the Git status took longer than the limit of {Math.Max(1, _options.WatcherScanTimeoutSeconds)} s."
+            : ex.Message,
+    };
 
     public RepositoryRefreshState GetState(string repoPath) => GetOrAddTracker(repoPath).State;
 
@@ -244,45 +266,48 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
 
     /// <summary>Success, or an expected outcome that another try cannot change, is no failure.</summary>
     private static ScanOutcome OutcomeOf(GitChangeStatusResult result) =>
-        result.Success || result.ErrorCode is "PathUnderRemoval" or TooManyChangesErrorCode ? ScanOutcome.Answered : ScanOutcome.Failed;
+        result.Success || result.ErrorCode is PathUnderRemovalErrorCode or TooManyChangesErrorCode ? ScanOutcome.Answered : ScanOutcome.Failed;
 
     private async Task RunWatcherScanAsync(string repoPath, RepositoryRefreshTracker tracker)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(1, _options.WatcherScanTimeoutSeconds)));
-        var failure = default(string);
-        try
+        // The tracker is in the Refreshing state already: its timer put it there.
+        var end = await ExecuteScanLoopAsync(repoPath, tracker, cts.Token, includeLineStats: false, isCallersScan: false);
+        if (end.Error is { } error and not OperationCanceledException)
         {
-            // The tracker is in the Refreshing state already: its timer put it there.
-            var result = await ExecuteScanLoopAsync(repoPath, tracker, cts.Token, includeLineStats: false, isCallersScan: false);
-            if (OutcomeOf(result) != ScanOutcome.Failed)
-            {
-                return;
-            }
-
-            if (result.ErrorCode == RepositoryNotFoundErrorCode && tracker.IsFolderAwaited?.Invoke() == true)
-            {
-                _logger.LogInformation("[GCDiag] {RepoPath} is gone; it is scanned again when it is back", repoPath);
-                return;
-            }
-
-            failure = $"{result.ErrorCode} {result.ErrorMessage}";
-        }
-        catch (OperationCanceledException)
-        {
-            failure = $"cancelled or timed out (timeout {Math.Max(1, _options.WatcherScanTimeoutSeconds)}s)";
-        }
-        catch (Exception ex)
-        {
-            failure = ex.Message;
-            _logger.LogWarning(ex, "[GCDiag] Watcher-driven git status scan failed for {RepoPath}", repoPath);
+            _logger.LogWarning(error, "[GCDiag] Watcher-driven git status scan failed for {RepoPath}", repoPath);
         }
 
-        ScheduleScanRetry(repoPath, tracker, failure);
+        // An answer that another try cannot change is reported already.
+        if (OutcomeOf(end.Result) != ScanOutcome.Failed)
+        {
+            return;
+        }
+
+        if (end.Result.ErrorCode == GitChangesScanErrorCodes.RepositoryNotFound && tracker.IsFolderAwaited?.Invoke() == true)
+        {
+            _logger.LogInformation("[GCDiag] {RepoPath} is gone; it is scanned again when it is back", repoPath);
+        }
+        else if (ScheduleScanRetry(repoPath, tracker, $"{end.Result.ErrorCode} {end.Result.ErrorMessage}") != AfterFailure.GiveUp)
+        {
+            return;
+        }
+
+        if (!end.IsReported)
+        {
+            ReportFailure(repoPath, end);
+        }
     }
+
+    private void ReportFailure(string repoPath, ScanEnd end) =>
+        ScanFailed?.Invoke(new GitChangesScanFailure(repoPath, end.Version, end.Result.ErrorCode ?? ScanErrorCode, end.Result.ErrorMessage));
+
+    /// <summary>How the last scan of a loop ended. <see cref="Error"/> is what it threw, when it has no result of its own.</summary>
+    private readonly record struct ScanEnd(GitChangeStatusResult Result, long Version, bool IsReported, Exception? Error);
 
     // A failed watcher-driven scan would otherwise leave the persisted view stale until the next event or App scan.
     // The retry goes through the tracker's timer, so new events, suppression and disposal behave as for any scan.
-    private void ScheduleScanRetry(string repoPath, RepositoryRefreshTracker tracker, string? failure)
+    private AfterFailure ScheduleScanRetry(string repoPath, RepositoryRefreshTracker tracker, string? failure)
     {
         var delays = _options.WatcherScanRetryDelaysSeconds ?? [];
         var (next, retry) = tracker.ScheduleRetry(delays);
@@ -303,6 +328,8 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
                     "[GCDiag] Watcher-driven git status scan for {RepoPath} failed ({Failure}); another scan is on its way", repoPath, failure);
                 break;
         }
+
+        return next;
     }
 
     private async Task<GitChangeStatusResult> RunScanAsync(string repoPath, RepositoryRefreshTracker tracker, CancellationToken cancellationToken, bool includeLineStats = false)
@@ -318,7 +345,7 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
             return new GitChangeStatusResult { Success = false, ErrorCode = "RepositoryDisposed", ErrorMessage = "Repository is no longer being monitored." };
         }
 
-        return await ExecuteScanLoopAsync(repoPath, tracker, cancellationToken, includeLineStats, isCallersScan: true);
+        return (await ExecuteScanLoopAsync(repoPath, tracker, cancellationToken, includeLineStats, isCallersScan: true)).Result;
     }
 
     /// <summary>
@@ -327,21 +354,25 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     /// time, an immediate one would follow every scan. A follow-up must not go back through <see cref="RepositoryRefreshTracker.TryBeginRefresh"/> -
     /// the tracker is already in the Refreshing state at that point, so a re-check would mistake the
     /// follow-up for a duplicate concurrent caller and coalesce it into a no-op instead of running it.
+    /// A failure is reported here when a caller asked for the scan (a follow-up always is for callers) or when another try cannot change it.
+    /// What the scan of a caller throws is for the caller; for the watcher it is the end of the scan like any other.
     /// </summary>
-    private async Task<GitChangeStatusResult> ExecuteScanLoopAsync(string repoPath, RepositoryRefreshTracker tracker, CancellationToken cancellationToken, bool includeLineStats, bool isCallersScan)
+    private async Task<ScanEnd> ExecuteScanLoopAsync(string repoPath, RepositoryRefreshTracker tracker, CancellationToken cancellationToken, bool includeLineStats, bool isCallersScan)
     {
+        var isAskedFor = isCallersScan;
         try
         {
-            GitChangeStatusResult result;
             while (true)
             {
+                ScanEnd end;
                 await _statusScanGate.WaitAsync(cancellationToken);
                 try
                 {
                     tracker.NoteScanStarted();
                     var version = _snapshotCache.NextVersion(repoPath);
-                    result = await GetStatusGuardedAsync(repoPath, version, cancellationToken, includeLineStats);
-                    if (result.ErrorCode == "PathUnderRemoval")
+                    var result = await GetStatusGuardedAsync(repoPath, version, cancellationToken, includeLineStats);
+                    end = new ScanEnd(result, version, IsReported: false, Error: null);
+                    if (result.ErrorCode == PathUnderRemovalErrorCode)
                     {
                         _logger.LogDebug("Git status scan skipped for {RepoPath}: folder is being removed", repoPath);
                     }
@@ -352,7 +383,14 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
                     }
                     else
                     {
-                        _logger.LogWarning("[GCDiag] Git status scan failed for {RepoPath}: {ErrorCode} {ErrorMessage}", repoPath, result.ErrorCode, result.ErrorMessage);
+                        // A folder that is not there is usual: the App also asks for repositories that are not cloned.
+                        _logger.Log(result.ErrorCode == GitChangesScanErrorCodes.RepositoryNotFound ? LogLevel.Information : LogLevel.Warning,
+                            "[GCDiag] Git status scan failed for {RepoPath}: {ErrorCode} {ErrorMessage}", repoPath, result.ErrorCode, result.ErrorMessage);
+                        if (isAskedFor || OutcomeOf(result) == ScanOutcome.Answered)
+                        {
+                            end = end with { IsReported = true };
+                            ReportFailure(repoPath, end);
+                        }
                     }
                 }
                 finally
@@ -360,16 +398,16 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
                     _statusScanGate.Release();
                 }
 
-                var runFollowUp = tracker.EndRefresh(OutcomeOf(result), out var completionToSignal);
-                completionToSignal?.TrySetResult(result);
+                var runFollowUp = tracker.EndRefresh(OutcomeOf(end.Result), out var completionToSignal);
+                completionToSignal?.TrySetResult(end.Result);
 
                 if (!runFollowUp)
                 {
-                    break;
+                    return end;
                 }
-            }
 
-            return result;
+                isAskedFor = true;
+            }
         }
         catch (Exception ex)
         {
@@ -377,12 +415,28 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
             // coalesced waiters then hung until process restart. Always reset and unblock them.
             // A caller that no longer wants the answer says nothing about the repository; the time limit of an own scan does.
             var outcome = isCallersScan && ex is OperationCanceledException ? ScanOutcome.Abandoned : ScanOutcome.Failed;
+            // Before the next scan can begin, so that this one is below it.
+            var end = new ScanEnd(ResultOf(ex), _snapshotCache.NextVersion(repoPath), IsReported: isAskedFor && outcome == ScanOutcome.Failed, ex);
             tracker.AbortRefresh(outcome, out var completionToSignal);
             completionToSignal?.TrySetCanceled();
-            throw;
+            if (end.IsReported)
+            {
+                ReportFailure(repoPath, end);
+            }
+
+            if (isCallersScan)
+            {
+                throw;
+            }
+
+            return end;
         }
     }
 }
+
+/// <summary>A scan that failed.</summary>
+/// <param name="Version">The version of the scan, or the next one when it ended without a result: above each scan before it and below each one after it.</param>
+public sealed record GitChangesScanFailure(string RepositoryPath, long Version, string ErrorCode, string? ErrorMessage);
 
 /// <summary>What the end of a scan says about the next one.</summary>
 internal enum ScanOutcome
@@ -546,6 +600,13 @@ internal sealed class RepositoryRefreshTracker(
     {
         lock (_gate)
         {
+            if (_state is RepositoryRefreshState.Refreshing or RepositoryRefreshState.RefreshingAndDirty)
+            {
+                // A caller's scan began since the failed one ended, and takes the place of the retry.
+                _hasTakenOver = true;
+                return (AfterFailure.AnotherScan, _retries);
+            }
+
             if (_state != RepositoryRefreshState.Clean)
             {
                 return (AfterFailure.AnotherScan, _retries);
