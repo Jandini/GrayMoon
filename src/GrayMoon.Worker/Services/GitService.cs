@@ -1546,6 +1546,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             var addPrefix = hooksArgs.Concat(["--literal-pathspecs", "add"]).ToArray();
             var addError = await runner.WithRepoWriteLockAsync(repoPath, async token =>
             {
+                var conflicts = new GitConflictGuard((arguments, t) => runner.RunHoldingLockAsync("git", arguments, repoPath, null, t));
+                if (await conflicts.GetCommitRefusalAsync("StageFailed", token) is { } conflict)
+                    return conflict.Message;
                 if (await LinkGuard(repoPath).GetStageRefusalAsync(selection.Stageable, token) is { } refusal)
                     return refusal;
 

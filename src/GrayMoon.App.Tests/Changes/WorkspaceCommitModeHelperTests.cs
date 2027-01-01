@@ -76,6 +76,13 @@ public sealed class WorkspaceCommitModeHelperTests
         Assert.Equal(WorkspaceCommitMode.Staged, WorkspaceCommitModeHelper.ResolveOfferedMode(anyRepositoryHasStaged: true));
     }
 
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(2, 0, true)]
+    [InlineData(2, 1, false)]
+    public void A_repository_in_conflict_does_not_make_the_offered_mode_Staged(int stagedCount, int conflictCount, bool counts) =>
+        Assert.Equal(counts, WorkspaceCommitModeHelper.CountsAsStaged(stagedCount, conflictCount));
+
     [Fact]
     public void Commit_All_button_must_bind_constant_All_mode_not_offered_primary()
     {

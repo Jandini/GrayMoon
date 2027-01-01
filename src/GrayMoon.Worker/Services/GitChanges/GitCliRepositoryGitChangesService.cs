@@ -333,17 +333,17 @@ public sealed class GitCliRepositoryGitChangesService(
         {
             var error = await runner.WithRepoWriteLockAsync(repoPath, async ct =>
             {
-                if (await LinkGuard(repoPath).GetStageRefusalAsync(null, ct) is { } refusal)
+                if (await GetStageRefusalAsync(repoPath, null, ct) is { } refusal)
                 {
                     return refusal;
                 }
 
                 var (exitCode, stdout, stderr) = await runner.RunHoldingLockAsync("git", ["add", "--all"], repoPath, null, ct);
-                return exitCode == 0 ? null : (stderr ?? stdout ?? "git add failed").Trim();
+                return exitCode == 0 ? null : new GitRefusal("StageFailed", (stderr ?? stdout ?? "git add failed").Trim());
             }, cancellationToken);
             if (error != null)
             {
-                return await MutationFailureAsync(repoPath, "StageFailed", error, nextSnapshotVersion, cancellationToken);
+                return await MutationFailureAsync(repoPath, error.ErrorCode, error.Message, nextSnapshotVersion, cancellationToken);
             }
         }
         else
@@ -383,17 +383,17 @@ public sealed class GitCliRepositoryGitChangesService(
             {
                 var error = await runner.WithRepoWriteLockAsync(repoPath, async ct =>
                 {
-                    if (await LinkGuard(repoPath).GetStageRefusalAsync(selection.Stageable, ct) is { } refusal)
+                    if (await GetStageRefusalAsync(repoPath, selection.Stageable, ct) is { } refusal)
                     {
                         return refusal;
                     }
 
                     var (exitCode, stdout, stderr) = await RunPathspecOperationHoldingLockAsync(repoPath, ["--literal-pathspecs", "add"], selection.Stageable, ct);
-                    return exitCode == 0 ? null : (stderr ?? stdout ?? "git add failed").Trim();
+                    return exitCode == 0 ? null : new GitRefusal("StageFailed", (stderr ?? stdout ?? "git add failed").Trim());
                 }, cancellationToken);
                 if (error != null)
                 {
-                    return await MutationFailureAsync(repoPath, "StageFailed", error, nextSnapshotVersion, cancellationToken);
+                    return await MutationFailureAsync(repoPath, error.ErrorCode, error.Message, nextSnapshotVersion, cancellationToken);
                 }
             }
         }
@@ -410,10 +410,9 @@ public sealed class GitCliRepositoryGitChangesService(
 
         if (IsWholeRepositoryScope(request.Scope))
         {
-            var (exitCode, stdout, stderr) = await UnstageAllAsync(repoPath, cancellationToken);
-            if (exitCode != 0)
+            if (await UnstageAsync(repoPath, null, cancellationToken) is { } error)
             {
-                return await MutationFailureAsync(repoPath, "UnstageFailed", (stderr ?? stdout ?? "git restore failed").Trim(), nextSnapshotVersion, cancellationToken);
+                return await MutationFailureAsync(repoPath, error.ErrorCode, error.Message, nextSnapshotVersion, cancellationToken);
             }
         }
         else
@@ -429,10 +428,9 @@ public sealed class GitCliRepositoryGitChangesService(
                 return new GitMutationResult { Success = false, ErrorCode = "NoPaths", ErrorMessage = "No paths to unstage." };
             }
 
-            var (exitCode, stdout, stderr) = await UnstagePathsAsync(repoPath, normalized, cancellationToken);
-            if (exitCode != 0)
+            if (await UnstageAsync(repoPath, normalized, cancellationToken) is { } error)
             {
-                return await MutationFailureAsync(repoPath, "UnstageFailed", (stderr ?? stdout ?? "git restore failed").Trim(), nextSnapshotVersion, cancellationToken);
+                return await MutationFailureAsync(repoPath, error.ErrorCode, error.Message, nextSnapshotVersion, cancellationToken);
             }
         }
 
@@ -551,20 +549,20 @@ public sealed class GitCliRepositoryGitChangesService(
         // see a stable index). Nested git calls use RunHoldingLockAsync to avoid deadlock.
         return await runner.WithRepoWriteLockAsync(repoPath, async ct =>
         {
-            if (request.StageAllFirst)
+            var refusal = request.StageAllFirst
+                ? await StageAllForCommitAsync(repoPath, ct)
+                : await ConflictGuard(repoPath).GetCommitRefusalAsync("CommitFailed", ct);
+            if (refusal != null)
             {
-                var stageError = await StageAllForCommitAsync(repoPath, ct);
-                if (stageError != null)
+                logger.LogWarning("Nothing was committed in {RepoPath}: {ErrorCode} {ErrorMessage}", repoPath, refusal.ErrorCode, refusal.Message);
+                var snapshot = await TryGetSnapshotAsync(repoPath, nextSnapshotVersion, ct);
+                return new GitCommitResult
                 {
-                    var snapshot = await TryGetSnapshotAsync(repoPath, nextSnapshotVersion, ct);
-                    return new GitCommitResult
-                    {
-                        Success = false,
-                        ErrorCode = "StageFailed",
-                        ErrorMessage = stageError,
-                        Snapshot = snapshot,
-                    };
-                }
+                    Success = false,
+                    ErrorCode = refusal.ErrorCode,
+                    ErrorMessage = refusal.Message,
+                    Snapshot = snapshot,
+                };
             }
 
             var (stagedExit, _, _) = await runner.RunHoldingLockAsync(
@@ -606,27 +604,35 @@ public sealed class GitCliRepositoryGitChangesService(
     /// so a large Commit All is not left half-staged when files are still settling (or the first add only
     /// partially caught up). A submodule with modified or untracked content inside it cannot be staged from
     /// this repository and never settles, so that case fails at once with its own message instead of being
-    /// retried. Returns null on success, or an error message.
+    /// retried. A file in conflict is not staged: that would mark it as solved (<see cref="GitConflictGuard"/>).
+    /// Returns null on success, or why it stopped.
     /// </summary>
-    private async Task<string?> StageAllForCommitAsync(string repoPath, CancellationToken cancellationToken)
+    private async Task<GitRefusal?> StageAllForCommitAsync(string repoPath, CancellationToken cancellationToken)
     {
         const int maxAttempts = 3;
         string? lastError = null;
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            // Each time: a link can come in the pause before another attempt.
-            var state = attempt == 1 ? GitLinkGuard.NothingStaged : "Nothing was committed. Other changes are staged already.";
-            if (await LinkGuard(repoPath).GetStageRefusalAsync(null, cancellationToken, state) is { } refusal)
+            // Each time: a link or a conflict can come in the pause before another attempt.
+            const string stagedAlready = "Nothing was committed. Other changes are staged already.";
+            if (await ConflictGuard(repoPath).GetCommitRefusalAsync(
+                "StageFailed", cancellationToken, attempt == 1 ? GitConflictGuard.NothingCommitted : stagedAlready) is { } conflictRefusal)
             {
-                return refusal;
+                return conflictRefusal;
+            }
+
+            if (await LinkGuard(repoPath).GetStageRefusalAsync(
+                null, cancellationToken, attempt == 1 ? GitLinkGuard.NothingStaged : stagedAlready) is { } linkRefusal)
+            {
+                return new GitRefusal("StageFailed", linkRefusal);
             }
 
             var (addExit, addOut, addErr) = await runner.RunHoldingLockAsync(
                 "git", ["add", "--all"], repoPath, null, cancellationToken);
             if (addExit != 0)
             {
-                return (addErr ?? addOut ?? "git add failed").Trim();
+                return new GitRefusal("StageFailed", (addErr ?? addOut ?? "git add failed").Trim());
             }
 
             var remaining = await GetRemainingWorktreeChangesAsync(repoPath, cancellationToken);
@@ -648,7 +654,7 @@ public sealed class GitCliRepositoryGitChangesService(
                 logger.LogWarning(
                     "Commit All cannot stage {RepoPath}: submodule(s) with modified or untracked content: {Submodules}",
                     repoPath, string.Join(", ", dirtySubmodules));
-                return DirtySubmoduleMessage(dirtySubmodules);
+                return new GitRefusal("StageFailed", DirtySubmoduleMessage(dirtySubmodules));
             }
 
             lastError = dirtySubmodules.Count > 0
@@ -664,7 +670,7 @@ public sealed class GitCliRepositoryGitChangesService(
             }
         }
 
-        return lastError;
+        return new GitRefusal("StageFailed", lastError!);
     }
 
     private static string DirtySubmoduleMessage(IReadOnlyList<string> submodulePaths) =>
@@ -733,6 +739,37 @@ public sealed class GitCliRepositoryGitChangesService(
     private GitLinkGuard LinkGuard(string repoPath) =>
         new(repoPath, (arguments, ct) => runner.RunHoldingLockAsync("git", arguments, repoPath, null, ct));
 
+    private GitConflictGuard ConflictGuard(string repoPath) =>
+        new((arguments, ct) => runner.RunHoldingLockAsync("git", arguments, repoPath, null, ct));
+
+    /// <summary>The caller holds the write lock of the repository.</summary>
+    /// <param name="paths">What is staged, files and folders; null for everything.</param>
+    private async Task<GitRefusal?> GetStageRefusalAsync(string repoPath, IReadOnlyList<string>? paths, CancellationToken cancellationToken)
+    {
+        if (await ConflictGuard(repoPath).GetStageRefusalAsync(paths, "StageFailed", cancellationToken) is { } conflict)
+        {
+            return conflict;
+        }
+
+        return await LinkGuard(repoPath).GetStageRefusalAsync(paths, cancellationToken) is { } link ? new GitRefusal("StageFailed", link) : null;
+    }
+
+    /// <param name="paths">What is unstaged, files and folders; null for everything.</param>
+    /// <returns>Why it was not unstaged, or null.</returns>
+    private Task<GitRefusal?> UnstageAsync(string repoPath, IReadOnlyList<string>? paths, CancellationToken cancellationToken) =>
+        runner.WithRepoWriteLockAsync(repoPath, async ct =>
+        {
+            if (await ConflictGuard(repoPath).GetUnstageRefusalAsync(paths, "UnstageFailed", ct) is { } refusal)
+            {
+                return refusal;
+            }
+
+            var (exitCode, stdout, stderr) = paths is null
+                ? await UnstageAllHoldingLockAsync(repoPath, ct)
+                : await UnstagePathsHoldingLockAsync(repoPath, paths, ct);
+            return exitCode == 0 ? null : new GitRefusal("UnstageFailed", (stderr ?? stdout ?? "git restore failed").Trim());
+        }, cancellationToken);
+
     /// <summary>The caller holds the write lock of the repository.</summary>
     private async Task<(int ExitCode, string? Stdout, string? Stderr)> RunPathspecOperationHoldingLockAsync(
         string repoPath,
@@ -758,13 +795,14 @@ public sealed class GitCliRepositoryGitChangesService(
         return await RunBoundedBatchesHoldingLockAsync(repoPath, commandPrefix, paths, cancellationToken);
     }
 
-    private async Task<(int ExitCode, string? Stdout, string? Stderr)> UnstagePathsAsync(
+    /// <summary>The caller holds the write lock of the repository.</summary>
+    private async Task<(int ExitCode, string? Stdout, string? Stderr)> UnstagePathsHoldingLockAsync(
         string repoPath,
         IReadOnlyList<string> paths,
         CancellationToken cancellationToken)
     {
         var stdinBytes = GitPathspecStdinWriter.BuildNulDelimitedUtf8(paths);
-        var result = await runner.RunAsync(
+        var result = await runner.RunHoldingLockAsync(
             "git",
             ["--literal-pathspecs", "restore", "--staged", "--pathspec-from-file=-", "--pathspec-file-nul"],
             repoPath,
@@ -779,7 +817,7 @@ public sealed class GitCliRepositoryGitChangesService(
         // `restore` fails on an unborn branch (no HEAD to restore from); `reset` clears the index safely
         // even when HEAD does not exist yet, and also supports --pathspec-from-file as a compatibility path.
         var freshStdinBytes = GitPathspecStdinWriter.BuildNulDelimitedUtf8(paths);
-        var resetResult = await runner.RunAsync(
+        var resetResult = await runner.RunHoldingLockAsync(
             "git",
             ["--literal-pathspecs", "reset", "--pathspec-from-file=-", "--pathspec-file-nul"],
             repoPath,
@@ -791,20 +829,20 @@ public sealed class GitCliRepositoryGitChangesService(
             return resetResult;
         }
 
-        return await runner.WithRepoWriteLockAsync(
-            repoPath, ct => RunBoundedBatchesHoldingLockAsync(repoPath, ["--literal-pathspecs", "reset"], paths, ct), cancellationToken);
+        return await RunBoundedBatchesHoldingLockAsync(repoPath, ["--literal-pathspecs", "reset"], paths, cancellationToken);
     }
 
-    private async Task<(int ExitCode, string? Stdout, string? Stderr)> UnstageAllAsync(string repoPath, CancellationToken cancellationToken)
+    /// <summary>The caller holds the write lock of the repository.</summary>
+    private async Task<(int ExitCode, string? Stdout, string? Stderr)> UnstageAllHoldingLockAsync(string repoPath, CancellationToken cancellationToken)
     {
-        var result = await runner.RunAsync("git", ["restore", "--staged", ":/"], repoPath, null, cancellationToken);
+        var result = await runner.RunHoldingLockAsync("git", ["restore", "--staged", ":/"], repoPath, null, cancellationToken);
         if (result.ExitCode == 0)
         {
             return result;
         }
 
         // Unborn branch (no HEAD yet) - `git reset` with no arguments clears the index safely in that case too.
-        return await runner.RunAsync("git", ["reset"], repoPath, null, cancellationToken);
+        return await runner.RunHoldingLockAsync("git", ["reset"], repoPath, null, cancellationToken);
     }
 
     private async Task<(int ExitCode, string? Stdout, string? Stderr)> RunBoundedBatchesHoldingLockAsync(

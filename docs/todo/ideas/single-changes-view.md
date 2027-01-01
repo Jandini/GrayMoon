@@ -151,5 +151,5 @@ Files that commits touched have no limit of 200: a test lays out 8,000 in one fo
 
 ## Related defects
 
-- **Commit All probably commits files in conflict.** PLAUSIBLE, not reproduced. It runs `git add --all` and commits (`GitCliRepositoryGitChangesService`), and no check for conflicts was found on that way; only the AI message refuses them (`WorkspaceGitChanges.Ai.cs`). Conflict markers could then be committed. Changes has this today, so it is work of its own. Confirm it with a test before V8 brings the commit box to the map.
+- Commit All committed files in conflict, with their markers: confirmed for merge, rebase, cherry-pick and stash pop, and corrected in the Worker (`GitConflictGuard`, `docs/architecture/05-user-capability-reference.md`, "Commit control"). Open for the page: a repository in conflict must not count for the offered commit mode (`WorkspaceCommitModeHelper.CountsAsStaged`), as `gm_changes_commit` has it.
 - A failed scan was only logged, so "clean" could be wrong. The first delivery corrected it (`docs/architecture/07-git-changes-projection-and-tree.md`, section 2).
