@@ -79,7 +79,10 @@ public sealed class GitReadsStayInTheirRepositoryTests : IDisposable
         Assert.Equal(GitDiffContentState.Error, (await DiffAsync(path)).State);
         Assert.Equal(HeadState.None, await _services.Reader.GetHeadStateAsync(path, CancellationToken.None));
         Assert.Null(await _services.Reader.GetRefSnapshotAsync(path, CancellationToken.None));
-        Assert.Equal(GitHistoryCoverage.Unavailable, (await history.GetBranchHistoryAsync(path, new GitBranchHistoryRequest(), CancellationToken.None)).Coverage);
+        if (layout == Layout.HalfDeleted)
+            await Assert.ThrowsAsync<GitRevisionReadException>(() => history.GetBranchHistoryAsync(path, new GitBranchHistoryRequest(), CancellationToken.None));
+        else
+            Assert.Equal(GitHistoryCoverage.Unavailable, (await history.GetBranchHistoryAsync(path, new GitBranchHistoryRequest(), CancellationToken.None)).Coverage);
         await Assert.ThrowsAsync<GitRevisionReadException>(() => history.CompareAsync(path, null, head, 0, CancellationToken.None));
         await Assert.ThrowsAsync<GitRevisionReadException>(() => history.GetFileDiffAsync(path, null, head, "README.md", null, CancellationToken.None));
         await Assert.ThrowsAsync<GitRevisionReadException>(() => history.GetTreeAsync(path, head, null, 0, CancellationToken.None));

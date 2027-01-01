@@ -1061,7 +1061,7 @@ Branch Activity shows the commits of the checked-out branch of every repository 
 `BranchHistoryHydrator` (hosted, singleton) starts reads from events only; there is no timer. Settings are in section `BranchHistory`: `MaxParallelReads` 4, `WatchedDays` 14, `RetentionDays` 90.
 
 - Opening Activity (`EnsureWatchedAsync`) gives every repository a row, notes the view and queues all of them, the requested ones first. Refresh does the same for all or the named ones.
-- A stored Git Changes snapshot queues a repository whose history is not `Ready` or whose HEAD or branch differs, and only when it shows something the last read did not see (kept in memory). A `Deferred` history is read again on every such snapshot.
+- A stored Git Changes snapshot queues a repository whose history is not `Ready` or whose HEAD or branch differs, and only when it shows something the last read did not see (kept in memory). A scan that begins to fail, or works again, counts as new, so a damaged repository is read once more after its repair. A `Deferred` history is read again on every such snapshot.
 - A ref move GrayMoon made or saw (`RefsMayHaveMoved`: branch operations, state writes, branch updates) queues it. This signal also creates the row of a repository that is new in a watched context.
 - The end of a monitoring pause and the Worker coming back, also over a replaced connection (section 18), queue the watched rows that are neither `Ready` nor `Loading`.
 

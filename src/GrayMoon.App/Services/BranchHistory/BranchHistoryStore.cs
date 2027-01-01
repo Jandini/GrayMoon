@@ -626,7 +626,7 @@ public sealed class BranchHistoryStore(
     }
 
     private static ScannedCheckout Scanned(WorkspaceGitContextRepositoryStatus status) => new(
-        new CheckoutView(status.HeadCommit, status.BranchName, status.IsDetachedHead, status.IsUnbornBranch), status.SnapshotVersion);
+        new CheckoutView(status.HeadCommit, status.BranchName, status.IsDetachedHead, status.IsUnbornBranch, status.LastErrorCode is not null), status.SnapshotVersion);
 
     private static string? Trimmed(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 

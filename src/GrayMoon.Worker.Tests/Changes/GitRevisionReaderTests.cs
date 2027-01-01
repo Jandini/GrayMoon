@@ -3,6 +3,8 @@ using System.Text.Json;
 using GrayMoon.Common;
 using GrayMoon.Common.Git;
 using GrayMoon.Worker.Abstractions;
+using GrayMoon.Worker.Commands;
+using GrayMoon.Worker.Jobs.Requests;
 using GrayMoon.Worker.Services;
 using GrayMoon.Worker.Services.GitChanges;
 using LibGit2Sharp;
@@ -26,6 +28,120 @@ public sealed class GitRevisionReaderTests : IDisposable
 
     private static Task<GitRevisionFileDiff> DiffAsync(HistoryRepository repo, string? from, string to, string path, string? originalPath = null) =>
         repo.Reader().GetFileDiffAsync(repo.Path, from, to, path, originalPath, CancellationToken.None);
+
+    // ---------------------------------------------------------------- a repository that cannot be opened
+
+    public enum Damage
+    {
+        HeadIsGone,
+        HeadIsEmpty,
+        HeadIsNoise,
+
+        /// <summary>The worktree is whole, the repository it belongs to is not.</summary>
+        HeadOfTheMainRepositoryIsGone,
+        WorktreePointsToNothing,
+        MainRepositoryIsGone,
+    }
+
+    /// <summary>With a HEAD that says nothing the repository opens, and a commit can be read by its id. Its history needs HEAD.</summary>
+    [Theory]
+    [InlineData(Damage.HeadIsGone, "Git cannot open this repository.", false)]
+    [InlineData(Damage.HeadIsEmpty, "The repository could not be read: ", true)]
+    [InlineData(Damage.HeadIsNoise, "The repository could not be read: ", true)]
+    [InlineData(Damage.HeadOfTheMainRepositoryIsGone, "Git cannot open this repository.", true)]
+    [InlineData(Damage.WorktreePointsToNothing, "Git cannot open this repository.", false)]
+    [InlineData(Damage.MainRepositoryIsGone, "Git cannot open this repository.", false)]
+    public async Task A_folder_that_git_cannot_open_fails_with_that_reason_and_does_not_count_as_missing(Damage damage, string expected, bool hasTree)
+    {
+        var path = Break(damage);
+
+        var history = await new GetGitBranchHistoryCommand(_repo.Reader()).ExecuteAsync(RequestFor(path));
+        var tree = await Record.ExceptionAsync(() => _repo.Reader().GetTreeAsync(path, _repo.First, null, 0, CancellationToken.None));
+
+        Assert.False(history.Success);
+        Assert.Null(history.History);
+        Assert.StartsWith(expected, history.ErrorMessage);
+        // The App shows it to a person, also in a browser on another computer.
+        Assert.DoesNotContain(Path.GetFileName(_repo.Root), history.ErrorMessage);
+        if (hasTree)
+            Assert.Null(tree);
+        else
+            Assert.Equal((expected, false), (tree!.Message, Assert.IsType<GitRevisionReadException>(tree).IsUnavailable));
+    }
+
+    /// <summary>An empty folder is what a clone that failed leaves: GrayMoon calls that "not cloned", and there is nothing Git could open.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_folder_that_is_missing_or_has_no_repository_is_not_on_this_computer(bool isThere)
+    {
+        var path = Path.Combine(_repo.Root, "other");
+        if (isThere)
+            Directory.CreateDirectory(path);
+
+        var history = await _repo.Reader().GetBranchHistoryAsync(path, new(), CancellationToken.None);
+        var tree = await Assert.ThrowsAsync<GitRevisionReadException>(() => _repo.Reader().GetTreeAsync(path, _repo.First, null, 0, CancellationToken.None));
+
+        Assert.Equal((GitHistoryCoverage.Unavailable, "The repository is not on this computer."), (history.Coverage, history.Reason));
+        Assert.Equal(("The repository is not on this computer.", true), (tree.Message, tree.IsUnavailable));
+    }
+
+    /// <summary>The diff of the working tree tells the two apart as well.</summary>
+    [Theory]
+    [InlineData(false, "This is a folder, and there is no repository in it.")]
+    [InlineData(true, "Git cannot open this repository.")]
+    public void A_folder_in_the_working_tree_says_whether_a_repository_is_in_it(bool hasDamagedRepository, string expected)
+    {
+        var inner = Path.Combine(_repo.Path, "inner");
+        Directory.CreateDirectory(inner);
+        if (hasDamagedRepository)
+        {
+            HistoryRepository.GitIn(inner, "init", "-q");
+            File.Delete(Path.Combine(inner, ".git", "HEAD"));
+        }
+
+        var diff = WorkingTreeDiffReader.Read(_repo.Access, _repo.Path, new GitDiffRequest("inner/", GitDiffComparison.WorkingTree), CancellationToken.None);
+
+        Assert.Equal((GitDiffContentState.Error, expected), (diff.State, diff.ErrorMessage));
+    }
+
+    /// <summary>The folder of the checkout, in a clone of its own: the one of the scenario is open.</summary>
+    private string Break(Damage damage)
+    {
+        var main = Path.Combine(_repo.Root, "damaged");
+        var worktree = Path.Combine(_repo.Root, "tree-of-damaged");
+        HistoryRepository.GitIn(_repo.Root, "clone", "-q", _repo.OriginPath, main);
+        HistoryRepository.GitIn(main, "worktree", "add", "-q", "-b", "other", worktree);
+        var head = Path.Combine(main, ".git", "HEAD");
+        switch (damage)
+        {
+            case Damage.HeadIsEmpty:
+                File.WriteAllText(head, "");
+                break;
+            case Damage.HeadIsNoise:
+                File.WriteAllText(head, "\0\0\0 no reference\n");
+                break;
+            case Damage.WorktreePointsToNothing:
+                File.Delete(Path.Combine(worktree, ".git")); // hidden, so it cannot be written over
+                File.WriteAllText(Path.Combine(worktree, ".git"), $"gitdir: {Path.Combine(_repo.Root, "nothing").Replace('\\', '/')}\n");
+                break;
+            case Damage.MainRepositoryIsGone:
+                TestDirectory.Delete(main);
+                break;
+            default:
+                File.Delete(head);
+                break;
+        }
+
+        return damage is Damage.HeadOfTheMainRepositoryIsGone or Damage.WorktreePointsToNothing or Damage.MainRepositoryIsGone ? worktree : main;
+    }
+
+    private static GetGitBranchHistoryRequest RequestFor(string path) => new()
+    {
+        WorkspaceRoot = Path.GetDirectoryName(Path.GetDirectoryName(path)),
+        WorkspaceName = Path.GetFileName(Path.GetDirectoryName(path)),
+        RepositoryName = Path.GetFileName(path),
+    };
 
     // ---------------------------------------------------------------- history
 

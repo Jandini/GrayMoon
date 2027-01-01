@@ -499,10 +499,15 @@ internal static class RevisionRepository
                 return read(checkout, checkout, ct);
 
             var commonDir = Path.GetFullPath(Path.Combine(checkout.Info.Path, File.ReadAllText(commonDirFile).Trim()));
-            return Read(access, commonDir, ct, (repository, both) => read(checkout, repository, both));
+            return Read(access, commonDir, isCheckout: false, ct, (repository, both) => read(checkout, repository, both));
         });
 
-    public static T Read<T>(IRepositoryAccess access, string repoPath, CancellationToken cancellationToken, Func<Repository, CancellationToken, T> read)
+    public static T Read<T>(IRepositoryAccess access, string repoPath, CancellationToken cancellationToken, Func<Repository, CancellationToken, T> read) =>
+        Read(access, repoPath, isCheckout: true, cancellationToken, read);
+
+    /// <param name="isCheckout">False for the common folder of a worktree: the checkout is there then, whatever that folder has.</param>
+    private static T Read<T>(
+        IRepositoryAccess access, string repoPath, bool isCheckout, CancellationToken cancellationToken, Func<Repository, CancellationToken, T> read)
     {
         using var lease = access.TryAcquireShared(repoPath, RepositoryAccessKind.ReadOnly) ?? throw new PathUnderRemovalException(repoPath);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.Yield);
@@ -518,7 +523,11 @@ internal static class RevisionRepository
         }
         catch (RepositoryNotFoundException)
         {
-            throw new GitRevisionReadException("The repository is not on this computer.", isUnavailable: true);
+            // libgit2 says the same of a folder that is missing or has no repository, and of a repository that is there and
+            // damaged. Its text has nothing but the path, which stays on this computer.
+            throw isCheckout && !WorkerRepositoryPaths.HasGitMetadata(repoPath)
+                ? new GitRevisionReadException("The repository is not on this computer.", isUnavailable: true)
+                : new GitRevisionReadException("Git cannot open this repository.");
         }
         catch (Exception ex) when (ex is LibGit2SharpException or IOException or UnauthorizedAccessException)
         {
