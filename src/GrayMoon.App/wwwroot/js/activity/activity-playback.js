@@ -132,7 +132,7 @@
         if (end === 0) { place(p, 0); p.state = 'Idle'; }
         else if (!p.live) arriveStill(p);
         else if (wanted.firstVisit || wanted.playing) { if (p.reducedMotion) go(p, end, 'Live', true); else go(p, wanted.firstVisit ? 0 : at, 'Playing', !!(wanted.firstVisit || wanted.isNow)); }
-        else if (wanted.live && at === end) { arriveStill(p); p.state = 'Live'; } // nothing is new, and the camera stays too
+        else if (wanted.live && at === end) { arriveStill(p); p.state = 'Live'; p.unseen.clear(); } // nothing is new, and the camera stays too
         else if (wanted.live || !given) go(p, catchUpFrom(p, at), 'Live', true);
         else { place(p, at); p.state = 'Paused'; p.isNow = false; p.unseen.delete(at - 1); } // also at the end, where new commits can be before it
     }

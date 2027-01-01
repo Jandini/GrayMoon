@@ -877,6 +877,37 @@ public sealed class ActivityStateScriptTests
         Assert.Equal(["true false", "false false", "true false"], scripts.Get<string[]>("told"));
     }
 
+    /// <summary>A file is held only by a camera that follows, and only while one is selected.</summary>
+    [Theory]
+    [InlineData("isHolding: true, selected: file, camera: camera(true)", "true")]
+    [InlineData("isHolding: true, selected: file, camera: camera(false)", "false")]
+    [InlineData("isHolding: true, selected: -1, camera: camera(true)", "false")]
+    [InlineData("isHolding: false, selected: file, camera: camera(true)", "false")]
+    public void A_held_file_is_remembered_with_its_selection_and_the_camera(string parts, string expected)
+    {
+        var scripts = Scripts().Run($$"""
+            var model = gmOf(gmTwo(['a1', 'a2'], ['b1'])), file = Array.from(model.isFile).lastIndexOf(1);
+            function camera(isOn) { var c = window.grayMoonActivity.camera.create(); c.following = isOn; return c; }
+            var state = T.capture(T.empty(), { model: model, {{parts}} });
+            """);
+        Assert.Equal(expected, scripts.Text("String(state.isHolding)"));
+    }
+
+    /// <summary>The file and whether it is held are one setting: of two tabs the last one says both.</summary>
+    [Fact]
+    public void Two_tabs_do_not_mix_a_file_with_the_hold_of_another()
+    {
+        var scripts = Scripts().Run("""
+            var storage = gmStorage(), one = gmReopen(storage);
+            T.save(one, Object.assign(gmFull(), { followCamera: true, isHolding: false }), 1);
+            var a = gmReopen(storage), b = gmReopen(storage);
+            T.save(a, Object.assign({}, a.state, { selected: { repositoryId: 1, path: 'src/b.cs' }, isHolding: true }), 2);
+            T.save(b, Object.assign({}, b.state, { speed: 4 }), 3);
+            var after = gmReopen(storage).state;
+            """);
+        Assert.Equal("src/b.cs true 4", scripts.Text("after.selected.path + ' ' + after.isHolding + ' ' + after.speed"));
+    }
+
     /// <summary>Without commits the state is Idle whatever was chosen for Live, so the choice itself is stored.</summary>
     [Theory]
     [InlineData("true")]

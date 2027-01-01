@@ -102,7 +102,20 @@ The camera follows or is free.
 
 - While it follows, it goes to what the shown commit changed and to saved files. A target that is in view and large enough changes nothing; targets that come close together in time, or go back and forth, are framed together.
 - It zooms out, pans and zooms in to a far target, with a limit on its speed. A target that it cannot reach in time is shown from further away.
-- Pan, zoom, fit and a double click that moves the camera end following. A double click on a file that is already in front opens its review instead. "Follow the changes" resumes at the last target, and in Live at what is live. A single click selects and the camera goes on following at the next commit or save.
+- Pan, zoom, fit and a double click that moves the camera end following. A double click on a file that is already in front opens its review instead. "Follow the changes" resumes at the last target, and in Live at what is live. A single click on a file holds it, without a movement ("The held file").
+
+### The held file
+
+A selected file is the held file: Follow goes on, and the camera and the outline stay at it (`hold` in the host). Each way to select a file does this: a row, the keyboard, a search result, the map, a file from Changes and the walk from file to file.
+
+- With Live on, saves and commits light up on the map and do not move the camera. They are kept until the file is let go, however long that takes (`saves` and `missed`). What was saved before the file was selected is not gone to any more.
+- The file is let go, and Follow stays on, by: no selection, a folder or repository, a file without a place, Live switched on, Play, a step, Now, a chosen commit, the start of a drag of the timeline (also when Escape cancels it), and a file that has no mark any more. Without a selection or a mark, and with Live on, the camera then goes to what came meanwhile, and stays when nothing came.
+- A movement by hand, a drag of a mark and the Follow button switch Follow off, and that lets the file go too. It stays selected. Follow, switched on again, follows the changes.
+- Live switched off keeps the hold. A commit of the file, and a change that is undone while a commit has the file, keep it as well. A replay goes on, and the camera stays at the file.
+- A camera that is at the held file goes with it when the file gets another place. After a click on the map, a second click on a row or the whole map the camera is not at the file, and a new layout shows the whole map.
+- On the way to Now a click on a file that has no place yet goes to Now at once, with Live as it is, and then to the file. When its list is not here yet, the answer waits for it.
+- The end of a search brings back the view with the hold that was there before. A reload does the same. A new file has no place until its list is here, so the hold waits for that list and for Now.
+- The title of the button is then "Following the selected file (F)". Its name and its state stay those of Follow.
 
 ## Next and Previous file
 
@@ -112,7 +125,7 @@ The two arrow buttons in the page header, or Alt+Down and Alt+Up, walk from file
 - After the last file of the newest commit come the uncommitted files, at Now, ordered by the time they were last written; those without a time come last, by repository and path. A file that a newer commit has meanwhile is walked at that commit.
 - At Now with uncommitted files the walk begins in their list: at the selected one, also when the newest commit has that file too, else at the start of the list. So Next goes to the first of them and Previous to the last file of the newest commit. With a selected file that only the newest commit has, it begins at that file. A walk that comes to Now from the newest commit goes through the whole list from its start, whatever is selected. At Now without uncommitted files there is no next file, and Previous goes to the last file of the newest commit.
 - The walk selects the file; the camera goes to it and follows, and the outline and the list of commits show it.
-- While the walk goes on, neither a save nor a new commit moves the camera or the outline. The timeline stops at the commit of the file, or at Now for an uncommitted file, and Live stays as it is. Playing, seeking or a click elsewhere ends the walk, and the saves that came meanwhile are shown then.
+- The walk holds each file that it comes to, so neither a save nor a new commit moves the camera or the outline. The timeline stops at the commit of the file, or at Now for an uncommitted file, and Live stays as it is. Playing, seeking or a selection in another way ends the walk. The saves that came meanwhile are shown when no file is held any more.
 
 At an end of the way the button is marked as unavailable and keeps the focus.
 
@@ -142,7 +155,7 @@ While files are uncommitted and the timeline is at Now or on the way there (`lis
 - The search of the map filters the tree by path. While the list is shown, the search of the list does (`TreeFilter`).
 - The last known files of a repository with an unknown status stay in the tree; on the map they do not stand out.
 
-In both lists of files, a click on a file selects it and goes to it; so does a click on a folder or repository in the outline of the commits. A second click on the same row shows the whole map with the selection kept, and a third goes to it again. This holds for a click and for the keyboard, also while the camera follows. After a pan, a zoom, a fit, a move by the playback or a drag that gives the mark another place, the click goes to the row again. A camera that follows goes on following at the next commit or save.
+In both lists of files, a click on a file selects it and goes to it; so does a click on a folder or repository in the outline of the commits. A second click on the same row shows the whole map with the selection kept, and a third goes to it again. This holds for a click and for the keyboard, also while the camera follows. After a pan, a zoom, a fit, a move by the playback or a drag that gives the mark another place, the click goes to the row again. A click on a file holds it ("The held file"). With a folder or a repository a camera that follows goes on following at the next commit or save.
 
 The list of commits is not changed by uncommitted files. At every other moment the list of files is that of the commits, described below.
 
@@ -158,7 +171,8 @@ While the camera follows, the outline follows too:
 
 - it shows what the shown commit changed, opens the folders on the way as far as there is room, and closes those that it opened when they are no longer needed;
 - folders that the person opened or closed are left alone, and nothing moves for 3 seconds after the person used the list;
-- the list of commits scrolls to the shown commit.
+- the list of commits scrolls to the shown commit;
+- while a file is held the outline stays at that file. When it opens then it goes to the file, or in the list of commits to the shown commit.
 
 A selection made elsewhere is shown in the outline at once, also when the camera does not follow.
 
@@ -322,7 +336,7 @@ Escape       cancel a drag    Alt+Down, Alt+Up   next, previous file
 
 In the circuit, per Workspace and context (`WorkspaceGitChangesSelectionMemory`, at most 50 contexts, gone with a reload): the selected file of Working Changes (or that none is selected), the text of both searches, and the review that was left (moment, comparison, file, closed folders). Coming back to the page opens that review again.
 
-In the browser, under `graymoon.activity.v1.{workspaceId}.{contextId}` with an index (`activity-state.js`): the chosen view, the moment, Now, Live and playing, following, speed, "This commit" or "Branch to here", camera, panel choices, the folders that are open in the outline, those closed with "This commit", the selection, the layout with its pins, and the last seen commit of each repository. Of the speed the number is stored: a stored value that is not 1, 2, 4 or 8, for example 0.5, opens as 1, and the next save stores 1. A state is at most 262,144 characters, for at most 30 contexts. Expansions, pins, places and last seen commits are each at most 2000; a repository has at most 200 earlier pins and 400 kept places. A state that is too large drops, in this order: expansions; the basis of repositories, one at a time (such a repository is arranged anew at its place); pins of folders and files; pins of repositories; places; last seen commits. A state from before 2026-12-27 can also have `expanded`, the folders whose untouched files the map showed: it is not read and goes with the next save, so the version of the state is the same. A selection or a pin on such a file finds nothing and changes nothing. The state has version 2. A state of version 1 has no `isNow` and no `isHolding`: it is read without damage, with `isNow` from `followLive` and `isHolding` false, and the next save stores version 2. The choice for Live is stored at Now only: a stop at a commit opens with Live on. Every other version counts as damaged and opens as a first visit, so an older GrayMoon loses a state of version 2. Nothing sets `isHolding` yet. Two tabs are merged setting by setting; the moment, Now, Live and playing are one setting. Lists of uncommitted files are not stored.
+In the browser, under `graymoon.activity.v1.{workspaceId}.{contextId}` with an index (`activity-state.js`): the chosen view, the moment, Now, Live and playing, following, speed, "This commit" or "Branch to here", camera, panel choices, the folders that are open in the outline, those closed with "This commit", the selection, the layout with its pins, and the last seen commit of each repository. Of the speed the number is stored: a stored value that is not 1, 2, 4 or 8, for example 0.5, opens as 1, and the next save stores 1. A state is at most 262,144 characters, for at most 30 contexts. Expansions, pins, places and last seen commits are each at most 2000; a repository has at most 200 earlier pins and 400 kept places. A state that is too large drops, in this order: expansions; the basis of repositories, one at a time (such a repository is arranged anew at its place); pins of folders and files; pins of repositories; places; last seen commits. A state from before 2026-12-27 can also have `expanded`, the folders whose untouched files the map showed: it is not read and goes with the next save, so the version of the state is the same. A selection or a pin on such a file finds nothing and changes nothing. The state has version 2. A state of version 1 has no `isNow` and no `isHolding`: it is read without damage, with `isNow` from `followLive` and `isHolding` false, and the next save stores version 2. The choice for Live is stored at Now only: a stop at a commit opens with Live on. Every other version counts as damaged and opens as a first visit, so an older GrayMoon loses a state of version 2. `isHolding` says that the selected file is held, and is stored only with Follow on and a selection. Two tabs are merged setting by setting; the moment, Now, Live and playing are one setting, and so are the selection and `isHolding`. Lists of uncommitted files are not stored.
 
 The sound, its theme and theatre mode are choices of the browser and not of a context. The other browser keys of the page are listed in `03-data-model-and-persistence.md`.
 

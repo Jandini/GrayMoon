@@ -1091,6 +1091,16 @@ public sealed class ActivityPlaybackScriptTests
         Assert.Equal(expected, scripts.Text("at()"));
     }
 
+    /// <summary>With Live on everything is seen, also a commit that has an older time than the newest one.</summary>
+    [Theory]
+    [InlineData("{ position: 20, live: true, unseen: [7, 8] }", "Live 20 now on 0")]
+    [InlineData("{ live: false, unseen: [7, 8] }", "Paused 20 now off 2")]
+    public void A_reload_at_now_with_live_on_counts_nothing(string how, string expected)
+    {
+        var scripts = Stops().Run($"P.open(p, p.model, {how}); P.advance(p, 1);");
+        Assert.Equal(expected, scripts.Text("at() + ' ' + P.unseenSteps(p).length"));
+    }
+
     /// <summary>"Now" is a place to go to. Only the command that switches Live on plays what nobody saw.</summary>
     [Theory]
     [InlineData("P.toNow(p)", "Live 25 now on 0")]

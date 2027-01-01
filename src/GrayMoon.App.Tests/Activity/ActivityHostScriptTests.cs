@@ -1157,13 +1157,13 @@ public sealed class ActivityHostScriptTests
         host.Run("host.goTo(1, 'a2');").Go(200);
         Assert.True(host.Is("last().isFollowing"));
         Assert.Equal("guide.md", host.Text("gmGoal()"));
-        // Elsewhere a choice ends it, and without following the outline goes to a file as before.
+        // Elsewhere the choice of a folder ends it, and without following the outline goes to a file as before.
         host.Run("host.select(1, 'docs');").Go();
         Assert.True(host.Is("!last().isFollowing"));
         Assert.Equal("docs", host.Text("gmGoal()"));
-        // The row that was pressed is in view: the list does not move below the pointer.
+        // The row that was pressed is in view: the list does not move below the pointer. A file switches following on.
         host.Run("var was = last().outlineFollow.number; host.visit(1, 'docs/guide.md');").Go();
-        Assert.True(host.Is("!last().isFollowing && last().selection.path === 'docs/guide.md' && last().outlineFollow.number === was"));
+        Assert.True(host.Is("last().isFollowing && last().selection.path === 'docs/guide.md' && (!last().outlineFollow || last().outlineFollow.number === was)"));
         // What was selected elsewhere is said to be that: the keyboard of the list goes on from it.
         host.Run("host.select(1, 'docs/guide.md');").Go();
         Assert.True(host.Is("last().outlineFollow.number !== was && last().outlineFollow.isSelection"));

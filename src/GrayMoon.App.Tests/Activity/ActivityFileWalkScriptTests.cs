@@ -192,7 +192,7 @@ public sealed class ActivityFileWalkScriptTests
         Assert.Equal("Paused c4 x.ts", Press(host, -1));
 
         // The last one has no next.
-        Assert.Equal("now c4 new.cs not following last", Host(open).Run("host.select(1, 'new.cs');").Go().Text("where()"));
+        Assert.Equal("now c4 new.cs last", Host(open).Run("host.select(1, 'new.cs');").Go().Text("where()"));
         // One that the newest commit changed too is the uncommitted one at Now, and that of the commit one step back.
         Assert.Equal("now c4 a/z.cs", Press(Host(open + "host.select(2, 'w.ts');"), 1));
         Assert.Equal("Paused c4 x.ts", Press(Host(open + "host.select(2, 'w.ts'); host.previous();"), 1));

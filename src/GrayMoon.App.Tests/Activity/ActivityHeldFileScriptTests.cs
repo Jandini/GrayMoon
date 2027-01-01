@@ -1,0 +1,425 @@
+namespace GrayMoon.App.Tests.Activity;
+
+/// <summary>A selected file switches Follow on and holds the camera (<c>activity-host.js</c>). What an agent does meanwhile is seen on the map, and the camera goes there when the file is let go.</summary>
+[Trait("Category", "Slow")]
+public sealed class ActivityHeldFileScriptTests
+{
+    /// <summary>The map of <see cref="ActivityLiveScriptTests"/>: three repositories, at Now, Live and following, and nothing uncommitted. With the whole map in view.</summary>
+    private static HostScripts Host(string before = "") => ActivityLiveScriptTests.Host().Run("""
+        function drawn() { return [drawing.at.k, drawing.at.x, drawing.at.y].map(function (n) { return n.toFixed(2); }).join(' '); }
+        /** The files that are in the picture, away from its edges. */
+        function inPicture() { return [[1, 'src/api.cs'], [2, 'src/web.cs'], [3, 'src/lib.cs']].filter(function (f) { var v = drawing.at, at = L.placeOf(sceneNow.layout, node(f[0], f[1])), x = at.x * v.k + v.x, y = at.y * v.k + v.y; return x > 200 && y > 100 && x < 800 && y < 600; }).map(function (f) { return f[1].slice(4, 7); }).join(); }
+        function follow() { var r = last(); return (r.isFollowing ? r.isHolding ? 'held' : 'on' : 'off') + ' ' + (r.selection ? r.selection.path : '-'); }
+        function clickOn(id, path) { var at = gmScreen(id, path); press(at); release(at); }
+        /** The agent commits what it saved in `api`, and the history arrives. */
+        function commitApi(number) {
+            server.data = gmData('g' + number, ['api', 'web', 'lib'].map(function (name, i) { return { id: i + 1, name: name, dependsOn: i === 1 ? [1] : [], commits: gmRange(0, i === 0 ? number + 1 : 6).map(function (c) { return { sha: name + c, at: 1000 * c + 100 * i, by: 'Ada', files: c > 5 ? ['M src/api.cs', 'A new/file' + c + '.cs'] : [(c ? 'M' : 'A') + ' src/' + name + '.cs', 'A docs/' + name + c + '.md'] }; }) }; }), 6);
+            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + (r.name === 'api' ? number : 5); });
+            tip = number; host.load();
+        }
+        """).Run(before).Go(6000);
+
+    private const string Away = "host.setFollowing(false); host.fit();";
+
+    // What holds it.
+
+    public static TheoryData<string> Ways => new()
+    {
+        "host.visit(3, 'src/lib.cs');",
+        "host.select(3, 'src/lib.cs');",
+        "host.selectFile('lib/src/lib.cs');",
+        "host.showFile(3, 'src/lib.cs', false, true);",
+        "clickOn(3, 'src/lib.cs');",
+        "host.search('src/lib.cs'); host.stepResult(1);",
+    };
+
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public void A_file_that_is_selected_switches_follow_on_and_holds_the_camera(string select)
+    {
+        var host = Host(Away).Run(select).Go(3000);
+        Assert.Equal("held src/lib.cs true", host.Text("follow() + ' ' + last().playback.live"));
+        var there = host.Text("drawn()");
+        host.Run("touched = []; save(1, ['M src/api.cs']);").Go(9000);
+        Assert.Equal(there, host.Text("drawn()"));
+        Assert.Equal([1], host.Get<int[]>("touched")); // the ring is there all the same
+        host.Run("commitApi(6); checkouts[1].clear(); save(1, []);").Go(12_000);
+        Assert.Equal(there, host.Text("drawn()"));
+        Assert.Equal("held src/lib.cs Live true", host.Text("follow() + ' ' + last().playback.state + ' ' + last().playback.atEnd"));
+    }
+
+    [Fact]
+    public void The_walk_holds_it_too_and_a_choice_ends_the_walk_and_not_the_hold()
+    {
+        var host = Host(Away).Run("host.previous();").Go(2000).Run("host.stepFile(1);").Go(3000);
+        Assert.StartsWith("held ", host.Text("follow()"), StringComparison.Ordinal);
+        host.Run("host.visit(1, 'src/api.cs');").Go(3000);
+        Assert.Equal("held src/api.cs", host.Text("follow()"));
+    }
+
+    /// <summary>New commits are on their way in, and the file where the walk is was thrown away. The next press goes to Now at once, and holds the file that it goes to.</summary>
+    [Fact]
+    public void The_walk_that_comes_to_now_holds_its_file_when_the_one_of_before_is_gone()
+    {
+        var host = Host("save(1, ['A new/file.cs']); save(2, ['M src/web.cs']); save(3, ['M src/lib.cs']);").Run("host.stepFile(1);").Go(2000);
+        Assert.Equal("held new/file.cs", host.Text("follow()"));
+        host.Run("host.setSpeed(1); commitApi(12);").Go(300).Run("revert(1, 'new/file.cs');").Go(300);
+        Assert.False(host.Is("last().playback.atEnd"));
+        host.Run("host.stepFile(1);").Go(2000);
+        Assert.Equal("true held src/web.cs", host.Text("last().playback.atEnd + ' ' + follow()"));
+    }
+
+    [Fact]
+    public void A_click_on_the_map_does_not_move_it_and_a_double_click_goes_there()
+    {
+        var host = Host(Away);
+        var before = host.Text("drawn()");
+        host.Run("clickOn(3, 'src/lib.cs');").Go(3000);
+        Assert.Equal(before + " held src/lib.cs", host.Text("drawn() + ' ' + follow()"));
+        host.Run("clickOn(2, 'src/web.cs'); clickOn(2, 'src/web.cs');").Go(3000);
+        Assert.Equal("true held src/web.cs", host.Text("(drawing.at.k > 2) + ' ' + follow()"));
+    }
+
+    [Fact]
+    public void The_whole_map_keeps_the_file()
+    {
+        var host = Host(Away);
+        var whole = host.Text("drawn()");
+        host.Run("host.visit(3, 'src/lib.cs');").Go(3000).Run("host.visit(3, 'src/lib.cs');").Go(3000);
+        Assert.Equal(whole + " held src/lib.cs", host.Text("drawn() + ' ' + follow()"));
+        host.Run("save(1, ['M src/api.cs']);").Go(9000);
+        Assert.Equal(whole, host.Text("drawn()"));
+    }
+
+    [Theory]
+    [InlineData("host.visit(3, 'src');")]
+    [InlineData("host.visit(3, '');")]
+    [InlineData("host.select(3, 'src');")]
+    public void A_folder_or_a_repository_holds_nothing(string select)
+    {
+        var host = Host(Away).Run(select).Go(3000);
+        Assert.StartsWith("off ", host.Text("follow()"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_folder_after_a_file_lets_it_go_and_follow_stays_on()
+    {
+        var host = Host(Away).Run("host.visit(3, 'src/lib.cs');").Go(3000).Run("host.visit(3, 'src');").Go(3000);
+        Assert.Equal("on src", host.Text("follow()"));
+        host.Run("save(1, ['M src/api.cs']);").Go(9000);
+        Assert.Equal("api", host.Text("inPicture()"));
+    }
+
+    [Fact]
+    public void A_file_without_a_place_holds_nothing_and_lets_the_other_one_go()
+    {
+        var host = Host(Away).Run("host.visit(3, 'not/here.cs');").Go(1000);
+        Assert.Equal("off -", host.Text("follow()"));
+        host.Run("host.visit(3, 'src/lib.cs');").Go(3000).Run("host.visit(3, 'not/here.cs');").Go(1000);
+        Assert.Equal("on -", host.Text("follow()"));
+    }
+
+    // What lets it go.
+
+    /// <summary>However long ago it was: the person looked at the file all that time.</summary>
+    [Theory]
+    [InlineData("host.clearSelection();", 5000)]
+    [InlineData("host.clearSelection();", 50_000)]
+    [InlineData("var v = drawing.at; press({ x: 5, y: 5 }); release({ x: 5, y: 5 });", 5000)] // an empty place of the map
+    public void Without_the_selection_the_camera_goes_to_what_came_meanwhile(string clear, int after)
+    {
+        var host = Host("save(2, ['M src/web.cs']);").Run("host.visit(3, 'src/lib.cs');").Go(3000).Run("save(1, ['M src/api.cs']);").Go(after);
+        Assert.Equal("lib", host.Text("inPicture()"));
+        host.Run(clear).Go(6000);
+        Assert.Equal("api on -", host.Text("inPicture() + ' ' + follow()")); // not web, which was there before
+    }
+
+    [Fact]
+    public void A_commit_that_came_meanwhile_is_gone_to_as_well()
+    {
+        var host = Host("host.visit(3, 'src/lib.cs');").Run("commitApi(6);").Go(40_000);
+        Assert.DoesNotContain("api", host.Text("inPicture()"), StringComparison.Ordinal);
+        host.Run("host.clearSelection();").Go(6000);
+        Assert.Equal("api on -", host.Text("inPicture() + ' ' + follow()"));
+    }
+
+    /// <summary>Another file in between is still the same look away from the work.</summary>
+    [Fact]
+    public void A_save_waits_through_several_files()
+    {
+        var host = Host("host.visit(3, 'src/lib.cs');").Run("save(1, ['M src/api.cs']);").Go(3000).Run("host.visit(2, 'src/web.cs');").Go(3000).Run("host.clearSelection();").Go(6000);
+        Assert.Equal("api", host.Text("inPicture()"));
+    }
+
+    [Fact]
+    public void Saves_that_are_far_apart_in_time_are_looked_at_together()
+    {
+        var host = Host("host.visit(2, 'src/web.cs');").Run("save(1, ['M src/api.cs']);").Go(30_000).Run("save(3, ['M src/lib.cs']);").Go(5000).Run("host.clearSelection();").Go(6000);
+        Assert.True(host.Is("holds(1, 'src/api.cs') && holds(3, 'src/lib.cs')"));
+    }
+
+    [Fact]
+    public void Without_anything_new_the_camera_stays_when_the_selection_is_cleared()
+    {
+        var host = Host("save(1, ['M src/api.cs']);").Run("host.visit(3, 'src/lib.cs');").Go(3000);
+        var there = host.Text("drawn()");
+        host.Run("host.clearSelection();").Go(6000);
+        Assert.Equal(there + " on -", host.Text("drawn() + ' ' + follow()"));
+    }
+
+    [Theory]
+    [InlineData("host.goLive();")]
+    [InlineData("host.previous(); host.play();")]
+    public void Live_and_play_let_it_go_and_the_camera_goes_to_the_work(string act)
+    {
+        var host = Host("host.visit(3, 'src/lib.cs');").Run("save(1, ['M src/api.cs']); save(2, ['M src/web.cs']);").Go(5000).Run("host.pause();").Go(500);
+        Assert.Equal("held src/lib.cs", host.Text("follow()")); // Live off is a pause of what moves the map, and the file was still
+        host.Run(act).Go(9000);
+        Assert.Equal("on src/lib.cs", host.Text("follow()"));
+        if (act == "host.goLive();")
+            Assert.True(host.Is("holds(1, 'src/api.cs') && holds(2, 'src/web.cs')"));
+    }
+
+    [Theory]
+    [InlineData("host.first();")]
+    [InlineData("host.previous();")]
+    [InlineData("host.goTo(1, 'api2');")]
+    [InlineData("host.previous(); host.visit(3, 'src/lib.cs'); host.last();")]
+    [InlineData("timelineCalls.begin(); timelineCalls.preview(4); timelineCalls.commit();")]
+    [InlineData("timelineCalls.begin(); timelineCalls.cancel();")]
+    public void Another_stop_lets_it_go(string act)
+    {
+        var host = Host("host.visit(3, 'src/lib.cs');").Run(act).Go(3000);
+        Assert.Equal("on src/lib.cs", host.Text("follow()"));
+    }
+
+    [Fact]
+    public void A_step_shows_its_commit()
+    {
+        var host = Host("host.goTo(3, 'lib5'); host.visit(3, 'src/lib.cs');").Run("host.goTo(1, 'api2');").Go(4000);
+        Assert.Equal("api on", host.Text("inPicture() + ' ' + follow().split(' ')[0]"));
+    }
+
+    [Theory]
+    [InlineData("host.zoom(1);")]
+    [InlineData("press({ x: 5, y: 5 }); move({ x: 60, y: 60 }); release({ x: 60, y: 60 });")]
+    public void A_movement_by_hand_switches_follow_off(string move)
+    {
+        var host = Host("host.visit(3, 'src/lib.cs');").Run(move).Go(3000);
+        Assert.Equal("off src/lib.cs", host.Text("follow()"));
+    }
+
+    [Fact]
+    public void The_button_lets_it_go_and_switched_on_again_it_follows_the_work()
+    {
+        var host = Host("host.visit(3, 'src/lib.cs');").Run("save(1, ['M src/api.cs']);").Go(5000);
+        var there = host.Text("drawn()");
+        host.Run("key('f');").Go(3000);
+        Assert.Equal(there + " off src/lib.cs true", host.Text("drawn() + ' ' + follow() + ' ' + last().playback.live"));
+        host.Run("key('f');").Go(6000);
+        Assert.Equal("api on src/lib.cs", host.Text("inPicture() + ' ' + follow()"));
+    }
+
+    [Fact]
+    public void With_live_off_nothing_moves_and_nothing_rings()
+    {
+        var host = Host("host.pause(); host.visit(3, 'src/lib.cs');").Run("touched = [];");
+        var there = host.Text("drawn()");
+        host.Run("save(1, ['M src/api.cs']); commitApi(6);").Go(9000);
+        Assert.Equal(there + " held src/lib.cs", host.Text("drawn() + ' ' + follow()"));
+        host.Run("host.clearSelection();").Go(6000);
+        Assert.Equal(there + " on - false", host.Text("drawn() + ' ' + follow() + ' ' + last().playback.live"));
+        Assert.Equal(0, host.Number("touched.length"));
+    }
+
+    [Theory]
+    [InlineData("files", "lib.cs")]
+    [InlineData("commits", "lib5")]
+    public void An_outline_that_opens_later_goes_to_the_held_file_or_to_the_shown_commit(string kind, string expected)
+    {
+        var host = Host("host.visit(3, 'src/lib.cs');").Run($"gmList('{kind}', 5); host.outlineShown();").Go(500);
+        Assert.Equal(expected, host.Text(kind == "files" ? "gmGoal()" : "host.commits(last().outlineFollow.row, 1).rows[0].sha"));
+    }
+
+    // The file itself changes.
+
+    [Theory]
+    [InlineData("save(3, ['M src/lib.cs']);", "checkouts[3].clear(); save(3, []);", "src/lib.cs", "held")] // undone, and the commits have it
+    [InlineData("save(1, ['A new/file6.cs']);", "checkouts[1].clear(); save(1, []);", "new/file6.cs", "on")] // a new one that is thrown away
+    [InlineData("save(1, ['A new/file6.cs']);", "commitApi(6); checkouts[1].clear(); save(1, []);", "new/file6.cs", "held")] // committed
+    public void It_is_let_go_when_it_has_no_mark_any_more(string save, string then, string path, string expected)
+    {
+        var host = Host(save).Run($"host.visit({(path.StartsWith("src", StringComparison.Ordinal) ? 3 : 1)}, '{path}');").Go(3000);
+        Assert.Equal("held " + path, host.Text("follow()"));
+        host.Run(then).Go(12_000);
+        Assert.StartsWith(expected + " ", host.Text("follow()"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_camera_that_is_at_the_file_goes_to_its_new_place()
+    {
+        const string drag = "var f = gmScreen(3, 'src/lib.cs'); press(f); move({ x: f.x + 60, y: f.y + 40 }); move({ x: f.x + 90, y: f.y + 60 }); release({ x: f.x + 90, y: f.y + 60 });";
+        var host = Host();
+        const string place = "(function (p) { return p.x.toFixed(1) + ' ' + p.y.toFixed(1); })(L.placeOf(sceneNow.layout, node(3, 'src/lib.cs')))";
+        foreach (var act in new[] { "host.unpin();", "host.resetLayout();" })
+        {
+            host.Run(drag).Go(2000).Run("host.visit(3, 'src/lib.cs');").Go(3000);
+            var (before, view) = (host.Text(place), host.Text("drawn()"));
+            host.Run(act).Go(4000);
+            Assert.NotEqual(before, host.Text(place));
+            Assert.Equal("held src/lib.cs", host.Text("follow()"));
+            var after = host.Text("drawn()");
+            Assert.NotEqual(view, after);
+            // The same as who goes there now.
+            host.Run("host.zoom(1); host.visit(3, 'src/lib.cs');").Go(3000);
+            Assert.Equal(host.Text("drawn()"), after);
+        }
+    }
+
+    /// <summary>The person looks at the whole map, or at something else: a new layout does not take the camera to the file, and shows the whole map.</summary>
+    [Fact]
+    public void A_camera_that_is_elsewhere_does_not_go_to_the_new_place()
+    {
+        var host = Host(Away).Run("clickOn(3, 'src/lib.cs');").Go(1000).Run("host.resetLayout();").Go(4000);
+        var after = host.Text("drawn()");
+        Assert.Equal("held src/lib.cs", host.Text("follow()"));
+        host.Run("host.fit();").Go(3000);
+        Assert.Equal(host.Text("drawn()"), after);
+    }
+
+    // A replay, the way to Now, a search and a reload.
+
+    [Fact]
+    public void A_replay_goes_on_and_the_camera_stays_at_the_file()
+    {
+        var host = Host(Away).Run("host.setSpeed(1); host.replay();").Go(1500).Run("host.visit(3, 'src/lib.cs');").Go(3000);
+        var there = host.Text("drawn()");
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+        host.Go(30_000);
+        Assert.Equal(there + " held src/lib.cs Live", host.Text("drawn() + ' ' + follow() + ' ' + last().playback.state"));
+    }
+
+    /// <summary>A file that no commit has is on the map at Now only.</summary>
+    [Theory]
+    [InlineData("", "true")]
+    [InlineData("host.pause();", "false")]
+    public void Toward_now_a_file_without_a_place_goes_there_at_once(string live, string expected)
+    {
+        var host = Host(live).Run("host.goTo(1, 'api5');").Go(1000).Run("save(1, ['A new/file.cs']); host.setSpeed(1);").Go(500)
+            .Run(live.Length == 0 ? "commitApi(12); host.goLive();" : "host.last();").Go(300);
+        if (live.Length == 0)
+            Assert.Equal("true false", host.Text("last().isNow + ' ' + last().playback.atEnd"));
+        host.Run("var is = null; Promise.resolve(host.visit(1, 'new/file.cs')).then(function (r) { is = r; });").Go(3000);
+        Assert.Equal($"true true held new/file.cs {expected}", host.Text("is + ' ' + last().playback.atEnd + ' ' + follow() + ' ' + last().playback.live"));
+    }
+
+    [Theory]
+    [InlineData("host.visit(3, 'src/lib.cs');", "held src/lib.cs")]
+    [InlineData("host.visit(3, 'src/lib.cs'); host.zoom(1);", "off src/lib.cs")]
+    [InlineData("host.visit(3, 'src/lib.cs'); host.setFollowing(false); host.setFollowing(true);", "on src/lib.cs")]
+    [InlineData("host.visit(3, 'src/lib.cs'); host.clearSelection();", "on -")]
+    public void The_end_of_a_search_brings_back_the_hold_and_the_view(string before, string expected)
+    {
+        var host = Host(before);
+        var there = host.Text("drawn()");
+        host.Run("host.search('src/web.cs'); host.stepResult(1);").Go(3000);
+        Assert.Equal("held src/web.cs", host.Text("follow()"));
+        host.Run("host.search('');").Go(4000);
+        Assert.Equal(there + " " + expected, host.Text("drawn() + ' ' + follow()"));
+    }
+
+    /// <summary>A click on the map leaves the camera where it is, and then neither another size of the map nor a page that is opened again takes it to a commit or to the whole map.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(Reload)]
+    [InlineData("host.dispose(); commitApi(8); gmMount();")] // the commits that are played are where the camera would go
+    public void Another_size_does_not_move_a_held_camera(string between)
+    {
+        const string view = "(function (v) { return [v.cx, v.cy, v.k].map(function (n) { return n.toFixed(1); }).join(' '); })({ cx: (parts.stage.clientWidth / 2 - drawing.at.x) / drawing.at.k, cy: (parts.stage.clientHeight / 2 - drawing.at.y) / drawing.at.k, k: drawing.at.k })";
+        var host = Host("host.visit(3, 'src/lib.cs');").Run("press({ x: 900, y: 690 }); move({ x: 500, y: 690 }); move({ x: 100, y: 690 }); release({ x: 100, y: 690 });").Go(1000).Run("clickOn(1, 'src/api.cs');").Go(1000);
+        if (between.Length > 0)
+            host.Run(between).Go(2000).Run(Publish).Go(3000);
+        Assert.Equal("held src/api.cs", host.Text("follow()"));
+        var before = host.Text(view);
+        host.Run("parts.stage.clientWidth = 500; parts.stage.clientHeight = 300; world.sizes.act();").Go(3000);
+        Assert.Equal(before, host.Text(view));
+    }
+
+    /// <summary>The camera was at the file when the page was left, and goes with it afterwards too. The first click on its row is still no second one.</summary>
+    [Fact]
+    public void After_a_reload_the_camera_still_goes_with_the_file()
+    {
+        var host = Host(Away).Run("var f = gmScreen(3, 'src/lib.cs'); press(f); move({ x: f.x + 60, y: f.y + 40 }); move({ x: f.x + 90, y: f.y + 60 }); release({ x: f.x + 90, y: f.y + 60 });").Go(1000)
+            .Run("host.visit(3, 'src/lib.cs');").Go(3000).Run(Reload).Go(2000).Run(Publish).Go(3000);
+        var before = host.Text("drawn()");
+        host.Run("host.visit(3, 'src/lib.cs');").Go(3000);
+        Assert.Equal(before, host.Text("drawn()"));
+        host.Run(Reload).Go(2000).Run(Publish).Go(3000).Run("host.unpin();").Go(3000);
+        var after = host.Text("drawn()");
+        Assert.NotEqual(before, after);
+        host.Run("host.zoom(1); host.visit(3, 'src/lib.cs');").Go(3000);
+        Assert.Equal(host.Text("drawn()"), after);
+    }
+
+    private const string Reload = "host.dispose(); gmMount();", Publish = "[1, 2, 3].forEach(publish);";
+
+    [Theory]
+    [InlineData("host.visit(3, 'src/lib.cs');", "held src/lib.cs")]
+    [InlineData("save(3, ['A new/file.cs']);", "held new/file.cs")]
+    [InlineData("host.visit(3, 'src/lib.cs'); host.setFollowing(false); host.setFollowing(true);", "on src/lib.cs")] // the selection alone holds nothing
+    [InlineData("host.visit(3, 'src/lib.cs'); host.zoom(1);", "off src/lib.cs")]
+    public void After_a_reload_it_is_as_before(string before, string expected)
+    {
+        var host = Host(before);
+        if (expected.Contains("new/", StringComparison.Ordinal))
+            host.Run("host.visit(3, 'new/file.cs');").Go(4000);
+        Assert.Equal(expected, host.Text("follow()"));
+        var there = host.Text("drawn()");
+        host.Run(Reload).Go(2000).Run(Publish).Go(4000);
+        Assert.Equal(there + " " + expected, host.Text("drawn() + ' ' + follow()"));
+        host.Run("save(1, ['M src/api.cs']);").Go(9000);
+        Assert.Equal(!expected.StartsWith("on", StringComparison.Ordinal), there == host.Text("drawn()"));
+    }
+
+    [Theory]
+    [InlineData(true, "held new/file.cs")]
+    [InlineData(false, "on -")] // it was thrown away while the page was not there
+    public void After_a_reload_into_new_commits_a_new_file_is_waited_for(bool isThere, string expected)
+    {
+        var host = Host("save(3, ['A new/file.cs']);").Run("host.visit(3, 'new/file.cs'); host.setSpeed(1);").Go(4000);
+        var there = host.Text("drawn()");
+        host.Run("host.dispose();" + (isThere ? "" : "checkouts[3].clear();") + "commitApi(12); gmMount();").Go(300).Run(Publish).Go(700);
+        Assert.False(host.Is("last().playback.atEnd"));
+        Assert.Equal(there, host.Text("drawn()"));
+        host.Go(30_000);
+        Assert.Equal("true " + expected, host.Text("last().playback.atEnd + ' ' + follow()"));
+        if (isThere)
+            Assert.Equal(there, host.Text("drawn()"));
+    }
+
+    /// <summary>The review is that of the shown commit when no walk is on, and the map stays.</summary>
+    [Fact]
+    public void A_held_file_is_no_walk()
+    {
+        var host = Host("gmList('files', 30); host.goTo(3, 'lib5'); host.visit(3, 'src/lib.cs');").Run("host.goTo(3, 'lib3'); host.visit(3, 'src/lib.cs');").Go(2000).Run("host.review(null, null);").Go(500);
+        Assert.Equal("lib3 src/lib.cs", host.Text("named('OnReview')[0].sha + ' ' + named('OnReview')[0].path"));
+        // At Now the walk begins at the file that is selected, and not at the start of the list.
+        host = Host("save(1, ['M src/api.cs', 'A new/file.cs']); save(3, ['M src/lib.cs']);").Run("host.visit(1, 'src/api.cs');").Go(2000).Run("host.stepFile(1);").Go(2000);
+        Assert.NotEqual("held src/api.cs", host.Text("follow()"));
+        host.Run("host.stepFile(-1);").Go(2000);
+        Assert.Equal("held src/api.cs", host.Text("follow()"));
+    }
+
+    // Follow at Now.
+
+    /// <summary>With Live off the person pressed Follow and left Now before the camera moved. Nothing of that is left at the next return.</summary>
+    [Fact]
+    public void A_follow_that_was_left_moves_nothing_later()
+    {
+        var host = Host("save(1, ['M src/api.cs']); save(2, ['M src/web.cs']);").Run("save(1, ['M src/api.cs']);").Go(300).Run("save(3, ['M src/lib.cs']);").Go(300)
+            .Run("host.pause(); host.setFollowing(false); host.setFollowing(true); host.previous();").Go(6000);
+        host.Run("looks = 0; host.next();").Go(200).Run("var there = C.snapshot(camera).view.k;").Go(6000);
+        Assert.InRange(host.Number("looks"), 0, 1); // to the newest commit, and not to all the files afterwards
+        Assert.Equal("lib", host.Text("inPicture()"));
+    }
+}

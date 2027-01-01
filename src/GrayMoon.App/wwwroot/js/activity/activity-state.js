@@ -19,7 +19,7 @@
 //   outlineShut     those that a person closed in the outline of "This commit", where all are open
 //   layout          the `snapshot` of activity.layout, unchanged, or null: arrange everything anew
 //   selected        { repositoryId, path } or null
-//   isHolding       the camera stays on the selected file while it follows. Nothing sets it yet
+//   isHolding       the camera follows and stays at the selected file. Never without both
 //   lastSeen        { repositoryId, sha, time } for each repository: its last commit when the person was live at the end with the map in view, or
 //                   when the first visit opened: what is there then is not news. The SHA is '' when it had no commits then
 //
@@ -512,6 +512,7 @@
      *   layout, playback, camera   the objects of the modules. A layout or playback that still has another model is left out: while the layout for newer data is
      *                made in parts, the old one says nothing about this model
      *   selected     a node, or -1
+     *   isHolding    the camera stays at the selected file. It is stored only with a camera that follows and with a selection
      *   visible      true when the map is in view. Only then, and only live at the end, the commits count as seen
      */
     function capture(state, parts) {
@@ -535,6 +536,7 @@
             next.followCamera = camera.following;
             if (camera.view) next.camera = camera.view;
         }
+        if (parts.isHolding !== undefined) next.isHolding = parts.isHolding && next.followCamera && next.selected !== null;
         next.lastSeen = state.lastSeen.filter(isHere);
         if (parts.playback && parts.playback.model === model) capturePlayback(next, model, parts);
         return next;

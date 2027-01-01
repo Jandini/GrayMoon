@@ -799,6 +799,19 @@ public sealed class BranchActivityViewTests
         Assert.Matches("\"repositoryId\":\\d+,\"count\":3,\"state\":\"Known\",\"version\":\"\\d+\",\"gap\":\"\\d+:\\d+\\.\\d+\"", fixture.Browser.Commands.Last(c => c.StartsWith("setPending", StringComparison.Ordinal)));
     }
 
+    /// <summary>The name stays, and the state says on or off. Only the title says what the camera is at.</summary>
+    [Theory]
+    [InlineData(false, false, "Follow the changes (F)")]
+    [InlineData(true, false, "Follow the changes (F)")]
+    [InlineData(true, true, "Following the selected file (F)")]
+    public async Task The_follow_button_says_that_a_file_is_held(bool isFollowing, bool isHolding, string title)
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        var html = await fixture.ReportAsync(Open with { IsFollowing = isFollowing, IsHolding = isHolding });
+        Assert.Contains($"title=\"{title}\" aria-label=\"Follow the changes\" aria-pressed=\"{(isFollowing ? "true" : "false")}\"", html);
+    }
+
     /// <summary>The script does not compute it: whether the state of every checkout is known, only the bridge can say.</summary>
     [Fact]
     public async Task The_map_is_told_whether_nothing_is_uncommitted()

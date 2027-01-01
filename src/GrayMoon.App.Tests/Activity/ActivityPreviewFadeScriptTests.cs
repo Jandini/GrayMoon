@@ -121,7 +121,7 @@ public sealed class ActivityPreviewFadeScriptTests
     [Theory]
     [InlineData("moves();")]
     [InlineData("press(away); release(away);")]
-    [InlineData("host.select(2, 'src/web.cs');")]
+    [InlineData("host.select(2, 'src');")] // a file switches Follow on, and that fades it at once
     [InlineData("parts.stage.fire('pointerleave', point(away));")]
     [InlineData("window.fire('blur');")]
     [InlineData("key('Shift');")]

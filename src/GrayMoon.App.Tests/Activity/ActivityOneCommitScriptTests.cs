@@ -217,7 +217,7 @@ public sealed class ActivityOneCommitScriptTests
     {
         var host = Host().Run("host.replay(); host.setFollowing(false); host.select(1, 'src/api.cs');").Go(3000)
             .Run("var before = last(), at = drawing.at, spot = [at.x, at.y, at.k].join(); host.setShowsCommit(true);").Go(1500);
-        Assert.True(host.Is("last().playback.state === 'Playing' && !last().isFollowing && last().selection.path === 'src/api.cs' && [drawing.at.x, drawing.at.y, drawing.at.k].join() === spot"));
+        Assert.True(host.Is("last().playback.state === 'Playing' && last().isHolding && last().selection.path === 'src/api.cs' && [drawing.at.x, drawing.at.y, drawing.at.k].join() === spot"));
         Assert.True(host.Is("last().moment.position > before.moment.position"));
     }
 

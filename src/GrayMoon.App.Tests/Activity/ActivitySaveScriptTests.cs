@@ -164,7 +164,7 @@ public sealed class ActivitySaveScriptTests
         Assert.True(host.Is("holds([[1, 'src/api.cs']])"));
     }
 
-    /// <summary>A person who chooses something keeps the camera: what was saved before it, and waits for its time, is not gone to any more. The next save is.</summary>
+    /// <summary>A person who chooses a file keeps the camera there: what was saved before it, and waits for its time, is not gone to any more. The next save is, when the file is let go.</summary>
     [Theory]
     [InlineData("host.visit(3, 'docs/lib1.md');", 1, "src/api.cs", "[3, 'src/lib.cs']")]
     [InlineData("var at = L.placeOf(layoutNow, M.nodeAt(layoutNow.model, 2, 'src/web.cs')), v = drawing.at, p = { x: at.x * v.k + v.x, y: at.y * v.k + v.y }; press(p); release(p);", 3, "src/lib.cs", "[1, 'src/api.cs']")]
@@ -174,6 +174,8 @@ public sealed class ActivitySaveScriptTests
         host.Run("var one = goalNow();").Go(8000);
         Assert.True(host.Is("goalNow() === one && camera.following"), host.Text("JSON.stringify([one, goalNow()])"));
         host.Run($"save({repositoryId}, ['M {next}']);").Go(6000);
+        Assert.True(host.Is("goalNow() === one"));
+        host.Run("host.clearSelection();").Go(6000);
         Assert.True(host.Is($"goalNow() !== one && holds([[{repositoryId}, '{next}']]) && !holds([{other}])"), host.Text("JSON.stringify([one, goalNow()])"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }

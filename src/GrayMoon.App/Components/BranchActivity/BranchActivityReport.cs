@@ -70,6 +70,9 @@ public sealed record BranchActivityReport
     /// <summary>The button of the panel leads to the Changes view and not to a review: the map shows Now, which is no commit.</summary>
     public bool OpensChanges { get; init; }
     public bool IsFollowing { get; init; } = true;
+
+    /// <summary>The camera follows and stays at the selected file until it is let go. Only the title of the button says so.</summary>
+    public bool IsHolding { get; init; }
     public bool IsInspectorOpen { get; init; } = true;
     public bool ShowsAllDependencies { get; init; }
 

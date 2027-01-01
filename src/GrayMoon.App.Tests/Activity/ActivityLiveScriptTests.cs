@@ -233,7 +233,7 @@ public sealed class ActivityLiveScriptTests
 
     // The host. Three repositories with six commits each, at the end, Live and following, and nothing uncommitted.
 
-    private static HostScripts Host()
+    internal static HostScripts Host()
     {
         var host = new HostScripts().Run("""
             server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; });
@@ -437,13 +437,13 @@ public sealed class ActivityLiveScriptTests
         Assert.Equal("false false", host.Text("last().playback.atEnd + ' ' + sceneNow.state.isClean"));
     }
 
-    /// <summary>The person left what was played in the clean look. What is played when Live goes on comes from a commit.</summary>
+    /// <summary>The person switched Live off, which leaves the commits that were still to be played as not seen, and went to an earlier one. What is played when Live goes on comes from a commit.</summary>
     [Fact]
     public void Live_that_goes_on_from_a_commit_has_its_usual_light()
     {
-        var host = Host().Run(Glows + OneMore).Go(2000).Run("host.setSpeed(0.5); more(9);").Go(300);
+        var host = Host().Run(Glows + OneMore).Go(2000).Run("host.setSpeed(1); more(13);").Go(300);
         Assert.Equal("false true", host.Text("last().playback.atEnd + ' ' + sceneNow.state.isClean"));
-        host.Run("host.previous(); more(13);").Go(500).Run("host.goLive();").Go(700);
+        host.Run("host.pause();").Go(300).Run("host.goTo(1, 'api8');").Go(500).Run("host.goLive();").Go(300);
         Assert.Equal("Live false false", host.Text("last().playback.state + ' ' + last().playback.atEnd + ' ' + sceneNow.state.isClean"));
     }
 

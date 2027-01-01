@@ -32,6 +32,22 @@ public sealed class ActivityCameraScriptTests
         Assert.True(scripts.Is("stayed && followed"));
     }
 
+    /// <summary>The whole map stays whole when it gets larger, and the next target is followed. A camera that stays is moved by nothing else than a target.</summary>
+    [Fact]
+    public void The_whole_map_that_is_looked_at_grows_and_a_camera_that_stays_does_not_move()
+    {
+        var scripts = Camera().Run("""
+            var a = box(-2000, -1000, 50), larger = { left: -9000, top: -6000, right: 9000, bottom: 6000 };
+            C.target(c, a, 0); var t = rest(0); C.lookAtWhole(c, t); t = rest(t); var whole = c.view.k;
+            C.setWorld(c, larger, t); t = rest(t); var grew = c.view.k < whole / 2 && c.following;
+            C.target(c, a, t); t = rest(t); var followed = c.view.cx < 0;
+            C.overview(c, t); t = rest(t); C.stay(c); var before = view().join();
+            C.setWorld(c, { left: -20000, top: -9000, right: 20000, bottom: 9000 }, t); C.resize(c, 700, 500, insets, t); t = rest(t); var stayed = view().join() === before && c.following;
+            C.target(c, a, t); t = rest(t); var goes = view().join() !== before;
+            """);
+        Assert.Equal("true true true true", scripts.Text("[grew, followed, stayed, goes].join(' ')"));
+    }
+
     [Fact]
     public void A_look_arrives_also_when_following_is_switched_off_on_the_way()
     {

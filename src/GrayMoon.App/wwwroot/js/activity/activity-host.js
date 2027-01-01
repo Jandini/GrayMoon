@@ -144,10 +144,11 @@
         let waitingNumber = 0; // of the large commits whose history is not here yet
         let fallsAt = Infinity, wakesAt = Infinity, isMeasured = false;
         let edits = { model: null, key: [], files: new Map(), counts: new Map(), states: new Map() }; // the uncommitted files by node, for the outline and the details
-        // While the person goes from file to file, neither the work of an agent nor a new commit moves the camera or the outline. walk: the uncommitted files of that
+        // hold: the camera and the outline stay at the selected file, and neither the work of an agent nor a new commit moves them. Only with a camera that follows. missed: the
+        // commits that came in Live meanwhile, { repositoryId, sha }. isWalking: the person goes from file to file, which holds each of them. walk: the uncommitted files of that
         // way, { list: [{ key, repositoryId, path }], at, isIn }, see M.walk, and start: the newest commit when it came there; null as long as it was only at the
         // commits. walkedAt: the commit of the last press, { repositoryId, sha }.
-        let hold = false, walk = null, walkedAt = null;
+        let hold = false, missed = [], isWalking = false, walk = null, walkedAt = null;
         let described = null; // the selection of the last report, see describeSelection
         const uncommittedFiles = new Map(), listing = new Set(); // what of the lists is shown, by repository id; the repositories whose list is on its way
         let asked = null; // the file that the page waits for until the list of its repository is here: { id, path, answer }
@@ -235,7 +236,7 @@
                 phase: phase, error: error, loadError: loadError, rendererError: rendererError, notice: notice,
                 storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, isNow: isOpen && P.status(playback).isNow,
                 repositoryCount: isOpen ? model.repoCount : 0, stepCount: isOpen ? model.stepCount : 0, playback: P.status(playback),
-                isFollowing: camera.following, isInspectorOpen: state.inspectorOpen, panel: { showsOutline: state.showsOutline, listsCommits: state.listsCommits }, showsAllDependencies: state.showAllEdges, showsCommit: state.showsCommit,
+                isFollowing: camera.following, isHolding: hold, isInspectorOpen: state.inspectorOpen, panel: { showsOutline: state.showsOutline, listsCommits: state.listsCommits }, showsAllDependencies: state.showAllEdges, showsCommit: state.showsCommit,
                 moment: isOpen && position > 0 ? commitRow(position - 1) : null,
                 selection: isOpen && state.inspectorOpen ? describeSelection() : null,
                 overview: isOpen && state.inspectorOpen ? describeAll() : null,
@@ -502,6 +503,8 @@
             state.outlineOpen.forEach(function (e) { outline.open.add(keyOf(e.repositoryId, e.path)); });
             state.outlineShut.forEach(function (e) { outline.shut.add(keyOf(e.repositoryId, e.path)); });
             selectedAt = state.selected;
+            hold = isReopened = state.isHolding && camera.following && selectedAt !== null;
+            if (hold) C.stay(camera);
             setPhase('open');
             begin();
             saveNow(); // what is there at the first visit was seen, also when the page is left in the next moment
@@ -671,8 +674,11 @@
             }
             markShown(false);
             if (r.focus) trail.steps = r.focus === 'overview' ? null : { first: r.focus.first, last: r.focus.last, generation: model.generation };
-            // While the person goes from file to file the camera stays there, and only knows where following goes on.
-            if (r.focus && hold) C.expect(camera, r.focus === 'overview' ? r.focus : C.boundsFor(layout, P.focusNodes(model, r.focus)));
+            // While a file is held the camera stays there, and only knows where following goes on.
+            if (r.focus && hold) {
+                C.expect(camera, r.focus === 'overview' ? r.focus : C.boundsFor(layout, P.focusNodes(model, r.focus)));
+                if (r.focus !== 'overview' && status.state === 'Live') for (let s = r.focus.first; s < r.focus.last; s++) missed.push(commitAt(s));
+            }
             else if (r.focus === 'overview') moveCamera(now, function () { C.overview(camera, now); });
             else if (r.focus) { const bounds = C.boundsFor(layout, P.focusNodes(model, r.focus)); if (bounds) moveCamera(now, function () { C.target(camera, bounds, now, timeToArrive()); }); }
             // What the camera is on its way to is seen when it is there.
@@ -685,6 +691,7 @@
             // From Now to the newest commit the position is the same, and the outline goes to the commit all the same.
             if (!playback.drag) {
                 if (wasArrived && !arrived() && !isCatchingUp()) trail.done = '';
+                if (!arrived() && !isCatchingUp()) isCleanPlayed = false; // the person left the way to Now
                 wasArrived = arrived();
             }
             if (r.changed && !playback.drag) { if (P.isRunning(playback)) noteSoon(); else note(); }
@@ -741,15 +748,16 @@
             later(function () { isNoting = false; note(); }, Math.max(0, REPORT_MS - (clock() - reportedAt)));
         }
 
-        /** The person goes to another moment, or on with the time: that ends the walk from file to file. `toLive`: the camera follows, and goes to what is live when there is something. */
+        /** The person goes to another moment, or on with the time: that lets the held file go, and ends the walk from file to file. `toLive`: the camera follows, and goes to what is live when there is something. */
         function travel(act, toLive) {
-            const from = hold ? playback.position : -1, wasNow = arrived();
-            setHold(false);
+            const from = hold || isWalking ? playback.position : -1, wasNow = arrived();
+            letGo();
+            missed = [];
             if (toLive && scene) { if (!camera.following) followFromHere(); wantsFrame = true; }
             command(act);
             if (scene && playback.position === from && arrived() === wasNow && !(wantsFrame && arrived() && liveNodes().length > 0)) {
                 const now = clock();
-                // Files were saved during the walk: the newest commit first, for as long as after a movement, and then those.
+                // Files were saved meanwhile: the newest commit first, for as long as after a movement, and then those.
                 if (arrived() && isLive() && areSavesWaiting(wentTo)) { expectCommit(); movedAt = now; }
                 C.resume(camera, now);
             }
@@ -788,6 +796,7 @@
             S.set(scene, Object.assign({}, now, liveNow()));
             listUncommitted(now);
             if (query.isStale && query.text !== '') find(query.text); // once, after all that changed
+            checkHeld();
             if (isBack && !isHeld()) showSaves();
         }
 
@@ -997,8 +1006,10 @@
             }, fallsAt - clock());
         }
 
-        /** The uncommitted files again, after a status, a list or a history arrived. Under the hand nothing gets a place: afterwards then. */
-        /** `wasClean`: the clean look was there before the status that brought this. */
+        /**
+         * The uncommitted files again, after a status, a list or a history arrived. Under the hand nothing gets a place: afterwards then. `wasClean`: the clean look was
+         * there before the status that brought this.
+         */
         function findUncommitted(wasClean) {
             if (isHeld()) findLate(); else {
                 const thrown = [];
@@ -1021,7 +1032,7 @@
                 if (s.isNew && arrived() && isLive()) { const node = s.isGone ? M.nodeAt(model, s.id, s.path) : savedNode(s); if (node >= 0) rings.set(node, S.together(rings.get(node), saveKind(s))); }
                 s.isNew = false;
                 s.isShown = true;
-                if (now - s.at >= RECENT_MS) saves.delete(key);
+                if (now - s.at >= RECENT_MS && !(hold && s.number > dropped)) saves.delete(key); // what came while a file is held waits until that is let go
             });
             lookAtSaves();
             if (rings.size === 0) return;
@@ -1073,7 +1084,7 @@
         function newestShown() { return Array.from(saves.values()).reduce(function (most, s) { return s.isShown ? Math.max(most, s.number) : most; }, 0); }
 
         /** The person chose something, began the walk, switched Follow off or left the page: the camera does not go to what was saved before that. */
-        function dropSaves() { dropped = newest; wantsFrame = false; }
+        function dropSaves() { dropped = newest; wantsFrame = false; missed = []; }
 
         /** What was saved in the last seconds, is still listed and was not dropped, the newest first. */
         function recentNodes(now) {
@@ -1089,18 +1100,21 @@
          */
         function lookAtSaves() {
             if (!camera.following) { wantsFrame = false; saveFrame = null; }
+            if (scene && !arrived() && !isCatchingUp() && !playback.drag) wantsFrame = false; // the person left Now before the camera moved
             if (isLooking || disposed || !scene || !isVisible() || !camera.following) return;
-            // While the person goes from file to file or holds the scrubber the camera stays, and goes there afterwards.
+            // While a file is held, or the scrubber, the camera stays, and goes there afterwards.
             // The last commit has its time too: after it the playback shows the whole map, and that would take the camera away from the save.
             // With Live off only the person takes it there, with Follow.
             if (hold || playback.drag || !arrived() || !isLive() && !wantsFrame || P.isRunning(playback)) return;
-            const all = wantsFrame ? liveNodes() : [];
+            const all = wantsFrame ? liveNodes() : [], commits = [];
             wantsFrame = all.length > 0;
-            if (!wantsFrame && !areSavesWaiting(wentTo)) return;
+            missed.forEach(function (c) { const s = stepOf(c.repositoryId, c.sha); if (s >= 0) P.focusNodes(model, { first: s, last: s + 1 }).forEach(function (node) { commits.push(node); }); });
+            if (!wantsFrame && commits.length === 0 && !areSavesWaiting(wentTo)) return;
             const now = clock(), wait = Math.max(wantsFrame ? 0 : movedAt + BETWEEN_MOVES_MS - now, S.timeOfCircles(scene, now));
             // The rings of what is out of view wait for this move, also when it does not come.
             if (wait > 0) { isLooking = true; later(function () { isLooking = false; lookAtSaves(); wake(); }, wait); return; }
-            let bounds = C.boundsForSaves(layout, wantsFrame ? all : recentNodes(now));
+            let bounds = C.boundsForSaves(layout, wantsFrame ? all : recentNodes(now).concat(commits));
+            missed = [];
             if (!bounds) return;
             const last = !wantsFrame && saveFrame && saveFrame.layout === layout ? saveFrame : null, isNewPlace = !last || !C.isWithin(last.bounds, bounds), at = isNewPlace ? now : last.at;
             if (last && now - last.at < NARROW_MS) bounds = C.join(last.bounds, bounds);
@@ -1118,7 +1132,7 @@
         }
 
         function findPlaces() {
-            if (!placeFiles()) return;
+            if (!placeFiles()) { if (selected < 0 && selectedAt) findSelected(); return; } // its place was kept, and only its list was missing
             scene.dirty = true;
             outline.version++;
             C.setWorld(camera, L.boundsOf(layout), clock());
@@ -1223,10 +1237,16 @@
             if (node >= 0) goToNode(node); else selectNode(-1);
             return node >= 0;
         }
+        /** At Now, with Live as it is. A promise while the list that says whether the file is there is on its way. */
+        function showAtNow(id, path) {
+            command(function () { P.toNow(playback); });
+            if (nodeAt(id, path) >= 0 || !isListOnItsWay(id)) return showFile(id, path);
+            return new Promise(function (resolve) { asked = { id: id, path: path, answer: resolve }; });
+        }
         function goToNode(node) {
             selectNode(node);
             showInOutline(node);
-            focusNode(node);
+            if (isFilePlaced(node)) lookAt(node); else focusNode(node);
         }
 
         function noteSave(id, path, isGone) {
@@ -1527,18 +1547,21 @@
 
         // What the person does with the map.
 
+        /** A file is held. The camera follows from then on, and does not move for it: who goes to the file says so. A folder, a repository or nothing lets the file go. */
         function selectNode(node) {
             endAsked(true); // the person chose something else meanwhile, which is no news for them
             const wasHeld = hold;
-            setHold(false);
+            endWalk();
+            setHold(isFilePlaced(node));
+            if (hold) C.stay(camera);
             if (wasHeld && node >= 0) trail.done = momentKey(); // the outline stays at the choice, and goes on with the next commit
             select(node);
             if (wasHeld && node < 0) lookAtSaves();
         }
 
-        /** The person chose something on the map or in the outline, and the camera goes on following: it stays there until the next commit or save. */
+        /** The person chose something on the map or in the outline: what was saved before it is not gone to any more. From a held file to the next one it goes on to wait. */
         function choose(node) {
-            if (node >= 0) dropSaves();
+            if (node >= 0 && !(hold && isFilePlaced(node))) dropSaves();
             selectNode(node);
         }
 
@@ -1553,21 +1576,44 @@
             wake();
         }
 
-        let near = null; // where the camera went last for one node: { key, bounds, view }, view: the goal of that movement
+        function isFilePlaced(node) { return node >= 0 && kindOf(node) === 'File' && C.boundsFor(layout, [node]) !== null; }
+
+        // Where the camera went last for one node: { key, bounds, view, isRestored }, view: the goal of that movement. isRestored: it was there when the page was opened again.
+        let near = null, isReopened = false;
 
         function rememberNear(node, bounds) { near = { key: keyOfNode(node), bounds: bounds, view: C.snapshot(camera).view }; }
 
         /** The camera is at this node, or on its way there. Not after the person moved the map, the playback took it elsewhere, or the node has another place. */
         function isNear(node) {
-            const bounds = C.boundsFor(layout, [node]), now = C.snapshot(camera).view;
-            if (!near || !near.view || !now || !bounds || near.key !== keyOfNode(node)) return false;
-            return ['left', 'top', 'right', 'bottom'].every(function (side) { return Math.abs(bounds[side] - near.bounds[side]) < 1e-6; }) &&
-                Math.abs(now.k / near.view.k - 1) < 0.001 && Math.hypot(now.cx - near.view.cx, now.cy - near.view.cy) * now.k < 1;
+            return isStillThere(node) && !near.isRestored && isSamePlace(C.boundsFor(layout, [node]));
+        }
+        /** The camera went to this node last and was not moved since. The node can have another place. */
+        function isStillThere(node) {
+            const now = C.snapshot(camera).view;
+            return !!near && !!near.view && !!now && near.key === keyOfNode(node) && Math.abs(now.k / near.view.k - 1) < 0.001 && Math.hypot(now.cx - near.view.cx, now.cy - near.view.cy) * now.k < 1;
+        }
+        function isSamePlace(bounds) { return !!bounds && ['left', 'top', 'right', 'bottom'].every(function (side) { return Math.abs(bounds[side] - near.bounds[side]) < 1e-6; }); }
+
+        /** After a change of the map: a camera that is at the held file goes with it to another place. A file that has no mark any more is let go. */
+        function checkHeld() {
+            if (!hold || !selectedAt) return;
+            if (selected < 0) {
+                // After the page was opened again it can be a new one, which has its place when its list is here and the map is at Now.
+                const found = uncommittedFiles.get(selectedAt.repositoryId);
+                if (isListOnItsWay(selectedAt.repositoryId) || !arrived() && found && found.files.has(selectedAt.path)) return;
+                setHold(false); // a walk goes on from the place of the file
+                lookAtSaves();
+                return;
+            }
+            if (!isFilePlaced(selected)) return;
+            if (isReopened && isInFront(selected)) { rememberNear(selected, C.boundsFor(layout, [selected])); near.isRestored = true; }
+            isReopened = false;
+            if (isStillThere(selected) && !isSamePlace(C.boundsFor(layout, [selected]))) lookAt(selected);
         }
 
         /** The whole map, with the selection. When the camera follows, it goes on with the next commit or save. */
         function lookAtWhole() {
-            if (camera.following && camera.world) { C.look(camera, camera.world, clock()); wake(); note(); } else showWhole();
+            if (camera.following && camera.world) { C.lookAtWhole(camera, clock()); wake(); note(); } else showWhole();
         }
 
         function focusNode(node) {
@@ -1578,15 +1624,25 @@
             wake();
         }
 
-        // From file to file.
-
         function setHold(on) {
             if (hold === on) return;
             hold = on;
-            if (on) { dropSaves(); return; } // what is saved from now on comes when it ends
-            walk = walkedAt = null;
+            if (on) {
+                dropSaves(); // what is saved from now on comes when it ends
+                if (!camera.following) { followFromHere(); startTrail(); }
+                return;
+            }
+            const now = clock();
+            saves.forEach(function (s) { if (s.number > dropped) s.at = now; }); // the person looked away all that time: it is new to them
             trail.done = ''; // the outline goes to what came meanwhile
         }
+
+        /** Nothing is held and no walk goes on. */
+        function letGo() { endWalk(); setHold(false); }
+
+        // From file to file.
+
+        function endWalk() { isWalking = false; walk = walkedAt = null; }
 
         /** What M.walk has to know of the uncommitted files. Their list is that of the walk: a file that is saved again keeps its place, a new one comes last. */
         function uncommittedOfWalk() {
@@ -1595,7 +1651,7 @@
             if (!walk) {
                 // Now is the end of the list of commits, so it goes on in the list of these files: from the one that is selected, or from the start of the list. A file that only the
                 // newest commit has is that of the commit. A walk that came here from a commit begins at the start of the list. Without a list only the way back is there.
-                const isStart = !hold && edits.files.has(selected), isIn = hold || isStart || edits.files.size === 0 || !M.isInStep(model, positionOfWalk() - 1, selected);
+                const isStart = !isWalking && edits.files.has(selected), isIn = isWalking || isStart || edits.files.size === 0 || !M.isInStep(model, positionOfWalk() - 1, selected);
                 return { count: edits.files.size, at: isStart ? uncommittedByTime().findIndex(function (f) { return f.key === keyOfNode(selected); }) : isIn ? -0.5 : null, isIn: isIn };
             }
             if (walk.edits !== edits) {
@@ -1643,17 +1699,20 @@
         function stepFile(way) {
             let to = scene ? walked(M.walk, way) : null;
             if (!to) return;
-            if (!hold) walkedAt = commitAt(playback.position - 1);
+            if (!isWalking) walkedAt = commitAt(playback.position - 1);
+            isWalking = true;
             setHold(true);
             if (to.uncommitted !== undefined && !arrived()) {
                 // They are there only at Now, and what they are now can be another list than the one of before.
                 command(function () { P.toNow(playback); });
+                setHold(true); // the file of before can be gone there
                 to = walked(M.walk, way);
-                if (!to) { setHold(false); note(); return; }
+                if (!to) { letGo(); note(); return; }
             }
             if (to.uncommitted === undefined) {
                 if (walk && walk.isIn) { walk.at = -0.5; walk.isIn = false; } // back over the start of the list
                 walkedAt = commitAt(to.step);
+                select(to.node);
                 lookAt(to.node); // before the commit is shown, so that its circles wait for the camera
                 command(function () { P.stopAt(playback, to.step + 1); });
             } else {
@@ -1662,8 +1721,7 @@
                 walk.isIn = true;
             }
             const node = to.uncommitted === undefined ? to.node : nodeAt(walk.list[walk.at].repositoryId, walk.list[walk.at].path);
-            select(node);
-            if (to.uncommitted !== undefined) lookAt(node);
+            if (to.uncommitted !== undefined) { select(node); lookAt(node); }
             const list = listOfOutline();
             if (list && listsCommits(list)) {
                 const row = rowOfStep(playback.position - 1);
@@ -1677,14 +1735,17 @@
         /** The camera follows, and looks there meanwhile. */
         function lookAt(node) {
             const bounds = C.boundsFor(layout, [node]);
-            if (!camera.following) { setFollowing(true); startTrail(); } // now, and not after the walk: it would go away from what the person selects then
-            if (bounds) C.look(camera, bounds, clock());
+            if (bounds) { C.look(camera, bounds, clock()); rememberNear(node, bounds); }
+            save();
+            note();
+            wake();
         }
 
-        /** A movement by hand. Following ends with it, and the page has to know. */
+        /** A movement by hand. Following ends with it, and so does the hold, and the page has to know. A walk from file to file can go on from its commit. */
         function byHand(act) {
             const followed = camera.following;
             act();
+            if (!camera.following) setHold(false);
             isMovedByHand = true;
             if (followed) note();
             save();
@@ -1779,6 +1840,7 @@
             const node = gesture.hit ? gesture.hit.node : -1, place = node < 0 ? null : node < model.repoCount ? layout.repositories[node] : L.placeOf(layout, node);
             if (!place) { gesture.kind = 'pan'; return; }
             C.setFollowing(camera, false); // the map stands still under the hand
+            setHold(false);
             const w = worldOf(gesture.start);
             Object.assign(gesture, { kind: 'node', node: node, dx: place.x - w.x, dy: place.y - w.y, from: { x: place.x, y: place.y }, wasPinned: L.isPinned(layout, node) });
             note();
@@ -1832,7 +1894,7 @@
          */
         function reviewOf(node) {
             // While the person goes from file to file it is about the commit of that way, although a newer one can be shown.
-            const walkedStep = hold && node === selected && !(walk && walk.isIn) ? positionOfWalk() - 1 : -1;
+            const walkedStep = isWalking && node === selected && !(walk && walk.isIn) ? positionOfWalk() - 1 : -1;
             if (M.isInStep(model, walkedStep, node)) return { step: walkedStep, node: node, path: M.pathOf(model, node) };
             const s = playback.position - 1, r = model.repoOf[node], file = M.newestOf(model, node, s + 1), path = M.pathOf(model, file), id = model.manifest.repositories[r].id;
             const listed = listedPath(id, M.pathOf(model, node)) || listedPath(id, path);
@@ -1902,13 +1964,13 @@
         function click(p, hit, isMouse) {
             const now = clock(), node = hit ? hit.node : -1, isDouble = lastClick !== null && now - lastClick.at < DOUBLE_MS && Math.hypot(p.x - lastClick.x, p.y - lastClick.y) < 2 * CLICK_PX;
             // The first press ends the walk.
-            const held = isDouble ? lastClick.held : hold && node >= 0 && node === selected && kindOf(node) === 'File' ? reviewOf(node) : null;
+            const held = isDouble ? lastClick.held : isWalking && node >= 0 && node === selected && kindOf(node) === 'File' ? reviewOf(node) : null;
             lastClick = isDouble ? null : { at: now, x: p.x, y: p.y, held: held };
             if (!isDouble) { choose(node); showInOutline(node); return; }
             const review = isMouse && node >= 0 && isInFront(node) ? held || reviewOf(node) : null;
             if (review && review.isUncommitted) { openUncommitted(review); return; }
             if (review) { openReview(review); return; }
-            if (node >= 0) focusNode(node); else showWhole();
+            if (node < 0) showWhole(); else if (isFilePlaced(node)) lookAt(node); else focusNode(node);
         }
 
         function onWheel(e) {
@@ -2122,8 +2184,13 @@
             if (!scene) return;
             S.set(scene, { matches: [] });
             if (!before) return;
+            const node = before.selected ? nodeAt(before.selected.repositoryId, before.selected.path) : -1;
+            endAsked(true);
+            endWalk();
+            setHold(before.isHolding && node >= 0);
             if (before.view) C.restore(camera, before.view, before.isFollowing);
-            selectNode(before.selected ? nodeAt(before.selected.repositoryId, before.selected.path) : -1);
+            if (hold) { C.stay(camera); near = before.near; }
+            select(node);
             const at = before.sha === '' ? 0 : stepOf(before.repositoryId, before.sha) + 1;
             const status = P.status(playback);
             if (before.isNow) {
@@ -2140,7 +2207,7 @@
         function whereNow() {
             const view = C.snapshot(camera), at = playback.position - 1, status = P.status(playback);
             return {
-                view: view.view, isFollowing: view.following, selected: selectedAt, isNow: status.isNow && status.state !== 'Playing', live: status.live,
+                view: view.view, isFollowing: view.following, isHolding: hold, near: near, selected: selectedAt, isNow: status.isNow && status.state !== 'Playing', live: status.live,
                 repositoryId: at >= 0 ? model.manifest.repositories[model.stepRepo[at]].id : 0, sha: at >= 0 ? model.stepSha[at] : ''
             };
         }
@@ -2369,8 +2436,8 @@
         /** Switched on anew, the outline begins anew too, also when no report was made while it was off. */
         function setFollowing(on) {
             if (on !== camera.following) dropSaves();
-            // At Now following is about what is not committed, and not about the newest commit. Without anything the camera stays. In a walk it is at a file, and with Live off it stays there.
-            if (on && !camera.following && arrived()) { followFromHere(); wantsFrame = (isLive() || !hold) && liveNodes().length > 0; return; }
+            // At Now following is about what is not committed, and not about the newest commit. Without anything the camera stays.
+            if (on && !camera.following && arrived()) { followFromHere(); wantsFrame = liveNodes().length > 0; return; }
             if (on && !camera.following) { trail.isOn = false; if (!playback.drag) expectCommit(); }
             C.setFollowing(camera, on, clock());
         }
@@ -2460,7 +2527,7 @@
 
         function saveNow() {
             if (!scene) return;
-            const now = { model: model, layout: layout, playback: playback, camera: camera, outlineOpen: Array.from(outline.open, placeOfKey), outlineShut: Array.from(outline.shut, placeOfKey), visible: isVisible() && phase === 'open' };
+            const now = { model: model, layout: layout, playback: playback, camera: camera, isHolding: hold, outlineOpen: Array.from(outline.open, placeOfKey), outlineShut: Array.from(outline.shut, placeOfKey), visible: isVisible() && phase === 'open' };
             if (selected >= 0 || !selectedAt) now.selected = selected; // one that is not in the data now can come back
             state = State.capture(state, now);
             const result = State.save(store, state, Date.now());
@@ -2566,7 +2633,7 @@
 
             zoom: function (way) { if (scene) moveMap(function () { C.zoomAt(camera, size.width / 2, size.height / 2, way > 0 ? KEY_ZOOM : 1 / KEY_ZOOM); }); },
             fit: function () { if (scene) showWhole(); },
-            setFollowing: function (on) { if (!scene) return; setHold(false); setFollowing(on); lookAtSaves(); note(); save(); wake(); },
+            setFollowing: function (on) { if (!scene) return; letGo(); setFollowing(on); lookAtSaves(); note(); save(); wake(); },
             resetLayout: function () {
                 if (!scene) return;
                 state = State.resetLayout(state);
@@ -2575,12 +2642,13 @@
                     return arrange(job, model, null, null).then(function () {
                         if (!isCurrent(job)) return;
                         if (arrived()) C.expect(camera, 'overview'); else if (camera.wanted !== 'overview') expectCommit(); // what it showed last was at another place
-                        if (camera.following) C.follow(camera, clock()); else C.fit(camera, clock());
+                        // A camera at the held file went with it. Elsewhere nothing is where it was, so it is the whole map.
+                        if (hold) { if (selected < 0 || !isStillThere(selected)) C.lookAtWhole(camera, clock()); } else if (camera.following) C.follow(camera, clock()); else C.fit(camera, clock());
                         wake();
                     });
                 });
             },
-            unpin: function () { if (scene && selected >= 0 && L.unpin(layout, selected)) { C.setWorld(camera, L.boundsOf(layout), clock()); note(); save(); wake(); } },
+            unpin: function () { if (scene && selected >= 0 && L.unpin(layout, selected)) { C.setWorld(camera, L.boundsOf(layout), clock()); checkHeld(); note(); save(); wake(); } },
             setInspectorOpen: function (on) { state = State.capture(state, { inspectorOpen: on }); note(); save(); },
             setAllDependencies: function (on) { state = State.capture(state, { showAllEdges: on }); if (scene) S.set(scene, { showAllDependencies: on }); note(); save(); wake(); },
 
@@ -2592,23 +2660,24 @@
                 // The page was left with the file that is selected here: the map stays where it was.
                 if (!isAsked && selectedAt && selectedAt.repositoryId === repositoryId && selectedAt.path === path) { showInOutline(selected); return true; }
                 if (!isUncommitted) return showFile(repositoryId, path);
-                command(function () { P.toNow(playback); });
-                if (nodeAt(repositoryId, path) >= 0 || !isListOnItsWay(repositoryId)) return showFile(repositoryId, path);
-                return new Promise(function (resolve) { asked = { id: repositoryId, path: path, answer: resolve }; });
+                return showAtNow(repositoryId, path);
             },
             /** The next file (1) or the one before (-1): through the files of a commit, then through the commit beside it, and after the last one through what is not committed. */
             stepFile: function (way) { stepFile(way); },
-            /** A row of the outline or of the working changes: as select, but the camera goes on following when it does. False when it has no place on the map; then nothing is selected there. */
+            /**
+             * A row of the outline or of the working changes: as select, but for a folder or a repository the camera goes on following when it does. False, or a promise of it,
+             * when it has no place on the map; then nothing is selected there.
+             */
             visit: function (repositoryId, path) {
-                const node = scene ? nodeAt(repositoryId, path) : -1;
-                if (node < 0) { if (scene) choose(-1); return false; }
+                if (!scene) return false;
+                const node = nodeAt(repositoryId, path);
+                // On the way to Now a new file has no place yet. It is not waited for: the map goes there at once.
+                if ((node < 0 || M.isSilent(model, node)) && P.status(playback).isNow && !arrived() && !playback.drag) { endAsked(true); return showAtNow(repositoryId, path); }
+                if (node < 0) { choose(-1); return false; }
                 // The second click on the same row shows where it is in the whole map, and the next one goes there again.
                 const isBack = node === selected && isNear(node);
                 choose(node);
-                if (isBack) { lookAtWhole(); return true; }
-                if (!camera.following) { focusNode(node); return true; }
-                const bounds = C.boundsFor(layout, [node]);
-                if (bounds) { C.look(camera, bounds, clock()); rememberNear(node, bounds); }
+                if (isBack) lookAtWhole(); else if (camera.following) lookAt(node); else focusNode(node);
                 return true;
             },
             /** Selects a file by its path below the folder of the context. False when no commit here has it. */
@@ -2649,7 +2718,13 @@
                 list.scrollBy({ top: way, behavior: motion.matches ? 'auto' : 'smooth' });
             },
             /** The outline is in the page with its rows, or lists something else now. */
-            outlineShown: function () { beginTrail(); if (scene && !camera.following) showInOutline(selected); note(); },
+            outlineShown: function () {
+                beginTrail();
+                const list = scene ? listOfOutline() : null;
+                if (hold && list && listsCommits(list)) { if (playback.position > 0) goInOutline(rowOfStep(playback.position - 1), true, false); } // the file is not in this list, and the camera follows
+                else if (scene && (hold || !camera.following)) showInOutline(selected);
+                note();
+            },
             outline: function (offset, count) { return scene ? part(outlineNodes(), offset, count, outlineRow) : nothing(); },
             /** What is open and closed in the tree of the review that the person leaves, for the tree that the outline shows: [{ repositoryId, path, isClosed }]. */
             setOutlineFolders: function (folders) {
@@ -2739,7 +2814,7 @@
                 if (!sha && opensChanges()) { openChanges(); return; }
                 // The same as a double click on the file. One that has nothing to review leaves the commit.
                 if (scene && !sha && reviewSelected()) return;
-                const s = !scene ? -1 : sha ? stepOf(repositoryId, sha) : (hold ? positionOfWalk() : playback.position) - 1;
+                const s = !scene ? -1 : sha ? stepOf(repositoryId, sha) : positionOfWalk() - 1;
                 if (s < 0 && !(scene && sha && model.repoOfId.has(repositoryId))) return;
                 const closed = closedInOutline();
                 command(function () { P.stopAt(playback, s >= 0 ? s + 1 : playback.position); });
@@ -2777,7 +2852,7 @@
         Object.keys(api).forEach(function (name) { const act = api[name]; api[name] = function () { return disposed ? null : act.apply(api, arguments); }; });
 
         timeline = options.timeline.mount(options.timelineElement, {
-            begin: function () { setHold(false); const r = P.beginSeek(playback); tick(); return r; },
+            begin: function () { letGo(); const r = P.beginSeek(playback); tick(); return r; },
             preview: function (position) { const r = P.preview(playback, position); tick(); wake(); return r; },
             commit: function () { return endDrag(P.endSeek); },
             cancel: function () { return endDrag(P.cancelSeek); }
