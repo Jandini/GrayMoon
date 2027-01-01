@@ -109,6 +109,7 @@ public sealed partial class BranchActivityView(
     private BranchActivityFileToShow? _fileTaken;
     private BranchActivityRemembered? _rememberedTaken;
     private bool _isPanelChosen; // the person chose a tab here, which counts more than what is remembered
+    private bool _staysAtFiles; // there was no map, and it is not open since
     private bool _isDisposed;
 
     /// <summary>The button that tries the histories again.</summary>
@@ -134,7 +135,7 @@ public sealed partial class BranchActivityView(
     private bool HasPanel => (IsOpen ? _report.IsInspectorOpen : Stored.IsInspectorOpen) && _report.Phase is not (BranchActivityPhase.Empty or BranchActivityPhase.Gone);
 
     /// <summary>At Now or on the way there. Without a timeline the uncommitted files are all that there is, wherever the person was.</summary>
-    private bool IsAtNow => IsOpen ? _report.IsNow : HasFailed || Stored.IsNow;
+    private bool IsAtNow => IsOpen ? _report.IsNow : HasFailed || _staysAtFiles || Stored.IsNow;
 
     private bool LeadsToChanges => IsOpen ? _report.OpensChanges : IsAtNow;
 
@@ -191,7 +192,7 @@ public sealed partial class BranchActivityView(
         {
             var before = _context;
             _context = context;
-            _isPanelChosen = false;
+            _isPanelChosen = _staysAtFiles = false;
             var ending = before is { } old ? EndMapAsync(old.Item2) : Task.CompletedTask;
             // The bridge can have been told of the context before this component was.
             _status = _latest is not null && IsOfThisContext(_latest) ? _latest : null;
@@ -395,11 +396,12 @@ public sealed partial class BranchActivityView(
         return ChoosePanelAsync();
     }
 
-    /// <summary>The tabs that nobody chose here: the files when there is no map, since the others would be empty, else those of the last visit.</summary>
+    /// <summary>The tabs that nobody chose here: the files when there is no map, since the others would be empty, and then until one is open; else those of the last visit.</summary>
     private void TakeTabs()
     {
+        _staysAtFiles = !IsOpen && (HasFailed || _staysAtFiles);
         if (!_isPanelChosen)
-            (_showsOutline, _listsCommits) = HasFailed ? (true, false) : _tabsOfMap is { } tabs ? (tabs.ShowsOutline, tabs.ListsCommits) : (Stored.ShowsOutline, Stored.ListsCommits);
+            (_showsOutline, _listsCommits) = _staysAtFiles ? (true, false) : _tabsOfMap is { } tabs ? (tabs.ShowsOutline, tabs.ListsCommits) : (Stored.ShowsOutline, Stored.ListsCommits);
     }
 
     private Task ChoosePanelAsync()

@@ -1280,6 +1280,8 @@ public sealed class ChangesPageModeTests
         Assert.Matches("role=\"alert\"[^>]*>\\s*<div class=\"gm-callout__body\">\\s*<div class=\"gm-callout__title\">Branch Activity could not be opened", html);
         Assert.False(ShowsWorking(html));
         Assert.Equal(0, page.Browser.Count("grayMoonActivity.host.mount"));
+        // What opened halfway is closed: it would tell a number once, and never correct it.
+        Assert.Single(page.HistoryNews.Named("remove_Changed"));
         // The way to the files is there, and no number that nobody knows.
         Assert.Equal("", Waiting(html));
         await page.ToggleAsync();

@@ -326,9 +326,9 @@ public sealed class ChangesPageNotKnownTests
         AssertNotClean(await page.Renderer.HtmlAsync());
     }
 
-    /// <summary>The bridge opened halfway, and told its state before it failed. That state is old when the person tries again.</summary>
+    /// <summary>Until the bridge has answered, the next attempt says that it reads.</summary>
     [Fact]
-    public async Task After_try_again_the_state_from_before_the_failure_says_nothing()
+    public async Task After_try_again_nothing_is_said_before_the_bridge_answers()
     {
         var bridge = new ChangesPageCommitsButtonTests.HeldHistories();
         await using var page = await CreateAsync(o => o.AddInterceptors(bridge));
@@ -336,8 +336,6 @@ public sealed class ChangesPageNotKnownTests
         page.Histories.Answers["add_UnstoredReadsChanged"] = _ => throw new InvalidOperationException("no");
         await page.OpenListAsync();
         await page.WhenAsync(h => h.Contains(NotKnown));
-        await page.StoreCommitsAsync(3);
-        await page.WhenKnownAsync(s => s.IsClean, "the state");
         page.Histories.Answers.Remove("add_UnstoredReadsChanged");
         var held = bridge.Next = page.Hold();
 

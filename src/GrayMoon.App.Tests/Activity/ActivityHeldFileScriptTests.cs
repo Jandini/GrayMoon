@@ -595,6 +595,53 @@ public sealed class ActivityHeldFileScriptTests
         Assert.True(host.Is("marks() > 0"), host.Text("marks() + ' ' + drawn()"));
     }
 
+    /// <summary>The list of another repository never comes. Nothing is waited for that cannot come.</summary>
+    [Theory]
+    [InlineData("not in the status")]
+    [InlineData("not known")]
+    [InlineData("no answer")]
+    public void A_list_that_never_comes_does_not_keep_the_camera_at_an_empty_place(string other)
+    {
+        var host = Host(Marks + Many).Run("host.visit(3, farthest());").Go(4000);
+
+        host.Run($$"""
+            var other = '{{other}}', change = server.change;
+            server.change = function (url) { return /pending\/1$/.test(url) ? { status: 500, body: {} } : change(url); };
+            [2, 3].forEach(function (id) { checkouts[id].clear(); lists[id] = Object.assign({}, lists[id], { version: String(++versions), count: 0, entries: [] }); });
+            var statuses = [2, 3].map(function (i) { return { repositoryId: i, count: 0, state: 'Known', version: lists[i].version }; });
+            if (other === 'not known') statuses.push({ repositoryId: 1, count: null, state: 'Unknown', version: null });
+            if (other === 'no answer') statuses.push({ repositoryId: 1, count: 2, state: 'Known', version: String(++versions) });
+            host.setPending(statuses, false);
+            """).Go(12_000);
+
+        Assert.True(host.Is("marks() > 0"), host.Text("marks() + ' ' + drawn()"));
+    }
+
+    /// <summary>The move to the saved files waits for a moment. The camera does not go to the whole map before it.</summary>
+    [Fact]
+    public void From_an_empty_place_to_saved_files_it_is_one_movement()
+    {
+        var host = Host(Marks + Many + "var wholes = 0, lookAtWhole = C.lookAtWhole; C.lookAtWhole = function () { wholes++; return lookAtWhole.apply(this, arguments); };")
+            .Run("host.visit(3, farthest());").Go(3000).Run("host.clearSelection(); save(3, ['A bulk/d0/F0.txt']);").Go(300);
+        host.Run("host.visit(3, farthest());").Go(300);
+
+        host.Run("checkouts[2].clear(); save(2, []); checkouts[3].clear(); save(3, ['M src/lib.cs']);").Go(12_000);
+
+        Assert.Equal("0 true", host.Text("wholes + ' ' + holds(3, 'src/lib.cs')"));
+    }
+
+    /// <summary>The move to the saved file waits, and that file is thrown away before it.</summary>
+    [Fact]
+    public void A_move_to_saved_files_that_has_no_goal_any_more_ends_at_the_whole_map()
+    {
+        var host = Host(Marks + Many).Run("host.visit(3, farthest());").Go(3000).Run("host.clearSelection(); save(3, ['A bulk/d0/F0.txt']);").Go(300);
+        host.Run("host.visit(3, farthest());").Go(300);
+
+        host.Run("checkouts[2].clear(); save(2, []); checkouts[3].clear(); save(3, ['A new/file.cs']);").Go(100).Run("checkouts[3].clear(); save(3, []);").Go(12_000);
+
+        Assert.True(host.Is("marks() > 0"), host.Text("marks() + ' ' + drawn()"));
+    }
+
     /// <summary>After a reload the new files have no places until their lists are here. The camera waits there for them.</summary>
     [Fact]
     public void A_reload_waits_at_the_place_of_new_files()

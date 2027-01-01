@@ -269,7 +269,7 @@ public sealed class ChangesPageCommitsButtonTests
         await page.WhenAsync(HasButton);
     }
 
-    /// <summary>The bridge opened halfway and still tells what is stored, but the map cannot be shown.</summary>
+    /// <summary>The bridge opened halfway. It is closed, so it tells nothing that nobody would correct, and the map cannot be shown.</summary>
     [Fact]
     public async Task A_history_that_could_not_be_opened_has_none()
     {
@@ -280,7 +280,6 @@ public sealed class ChangesPageCommitsButtonTests
         await page.WhenAsync(h => h.Contains("could not be opened"));
 
         await page.StoreCommitsAsync(3);
-        await page.WhenKnownAsync(s => s.HasCommits, "the commits");
 
         Assert.False(HasButton(await page.Renderer.HtmlAsync()));
     }

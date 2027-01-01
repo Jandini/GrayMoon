@@ -146,6 +146,20 @@ public sealed class BranchActivityEarlyListTests
         }
     }
 
+    /// <summary>One try after the other: the panel does not go to and fro between the files and the tab of the last visit.</summary>
+    [Fact]
+    public async Task After_a_failure_the_files_stay_until_the_map_is_open()
+    {
+        var (fixture, _) = await StartAsync(Files with { ListsCommits = true, IsNow = false });
+        await using var _f = fixture;
+        var tabs = new BranchActivityPanelTabs(ShowsOutline: true, ListsCommits: true);
+
+        foreach (var phase in new[] { BranchActivityPhase.Failed, BranchActivityPhase.Loading, BranchActivityPhase.Failed, BranchActivityPhase.Waiting })
+            Assert.Contains(Tree, PanelOf(await fixture.ReportAsync(new() { Phase = phase, Panel = tabs })));
+
+        Assert.DoesNotContain(Tree, PanelOf(await fixture.ReportAsync(Open with { Panel = tabs })));
+    }
+
     [Theory]
     [InlineData(false, "The map is loading.")]
     [InlineData(true, "There is no map")]
@@ -350,7 +364,9 @@ public sealed class BranchActivityEarlyListTests
 
         // A load of the page, and another look at the same context.
         Assert.Same(nothing, Say(clean, BranchActivityWorkingFiles.Reading, nothing));
-        Assert.Same(nothing, Say(null, BranchActivityWorkingFiles.None, nothing));
+        // Nobody proves it without the bridge.
+        foreach (var read in new[] { BranchActivityWorkingFiles.None, BranchActivityWorkingFiles.Reading })
+            Assert.Equal(BranchActivityNowKind.Reading, Say(null, read, nothing).Kind);
         // A doubt counts more than what was said before.
         Assert.Equal(BranchActivityNowKind.NotKnown, Say(clean with { Monitoring = BranchActivityMonitoring.Paused }, BranchActivityWorkingFiles.Reading, nothing).Kind);
         Assert.Equal(BranchActivityNowKind.NotKnown, Say(clean with { Monitoring = BranchActivityMonitoring.WorkerAway }, BranchActivityWorkingFiles.Reading, nothing).Kind);

@@ -1104,7 +1104,7 @@
             if (!wantsFrame && commits.length === 0 && !areSavesWaiting(wentTo)) return;
             const now = clock(), wait = Math.max(wantsFrame ? 0 : movedAt + BETWEEN_MOVES_MS - now, S.timeOfCircles(scene, now));
             // The rings of what is out of view wait for this move, also when it does not come.
-            if (wait > 0) { isLooking = true; later(function () { isLooking = false; lookAtSaves(); wake(); }, wait); return; }
+            if (wait > 0) { isLooking = true; later(function () { isLooking = false; lookAtSaves(); leaveEmptyPlace(); wake(); }, wait); return; }
             let bounds = C.boundsForSaves(layout, wantsFrame ? all : recentNodes(now).concat(commits));
             missed = [];
             if (!bounds) return;
@@ -1612,7 +1612,8 @@
         function leaveEmptyPlace() {
             if (!scene || !camera.following || isHeld() || !isVisible() || P.isRunning(playback) || isCatchingUp()) return;
             if (lookedAt && lookedAt.layout === layout && lookedAt.revision === layout.revision) return;
-            if (model.manifest.repositories.some(function (r) { return isListOnItsWay(r.id); })) return;
+            // Before the first status nobody knows which lists there are. After it only those that were asked for, or will be, can still come. A move to what was saved goes first.
+            if (isLooking || uncommitted.size === 0 || listing.size > 0 || State.wantedPending(uncommitted).length > 0) return;
             lookedAt = { layout: layout, revision: layout.revision };
             const places = [];
             for (let node = 0; node < model.nodeCount; node++) { const at = M.isUnlisted(model, node) ? null : L.placeOf(layout, node); if (at) places.push(at); }

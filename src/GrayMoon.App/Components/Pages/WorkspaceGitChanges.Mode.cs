@@ -270,6 +270,11 @@ public sealed partial class WorkspaceGitChanges
             Logger.LogError(ex, "The history of context {ContextId} could not be opened. WorkspaceId={WorkspaceId}", context.ContextId.Value, context.WorkspaceId);
             if (_disposed || _openedContext != context)
                 return;
+            // It may have opened halfway: it would tell what it reads now, and never correct it.
+            ActivityBridge.Close();
+            _isBridgeOpen = _areHistoriesShown = false;
+            _activityStatus = _latestActivityStatus = null;
+            _now = null;
             _hasActivityFailed = _isIntentKnown = true;
             if (_mode.View != ChangesPageView.Working)
                 _remembered ??= BranchActivityRemembered.Nothing;
@@ -280,12 +285,7 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task RetryActivityAsync()
     {
-        // The bridge may have opened halfway, and would take a second Open for the same.
-        ActivityBridge.Close();
-        _isBridgeOpen = _areHistoriesShown = false; // it failed until it is open: a map would start else
         _openedContext = null;
-        _activityStatus = _latestActivityStatus = null; // told before the failure, and maybe not true any more
-        _now = null;
         await OpenActivityAsync();
         // The button that was pressed is gone. When it failed again there is a new one.
         if (!_disposed)

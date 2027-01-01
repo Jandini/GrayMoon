@@ -72,7 +72,7 @@ public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? T
         if (hasFiles)
             return OldFilesOf(known) ?? NotListedOf(known) ?? new(BranchActivityNowKind.Files) { Status = known };
         if (known is null || files == BranchActivityWorkingFiles.Reading)
-            return before is { Kind: BranchActivityNowKind.Clean } && known is not { IsClean: false } ? before : Reading;
+            return before is { Kind: BranchActivityNowKind.Clean } && known is { IsClean: true } ? before : Reading;
         if (known.Repositories.Count == 0)
             return new(BranchActivityNowKind.NoCheckout, "No repositories here", "So there are no uncommitted files.");
         if (!known.HasCheckout)
