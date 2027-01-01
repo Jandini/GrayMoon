@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using GrayMoon.App.Tests.Conventions;
+using GrayMoon.App.Tests.Documents;
 
 namespace GrayMoon.App.Tests.Activity;
 
@@ -329,6 +330,7 @@ public sealed class BranchActivityStyleConventionTests
     private const string Theatre = ".branch-activity[data-activity-theatre]";
     private const string Messages = ".git-changes-page:has(.branch-activity--expanded[data-activity-theatre]) .gm-strips";
     private const string Scrolling = ".branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)";
+    private const string ThumbColor = "--gm-thin-scrollbar-thumb";
     private const string LineAtRest = Theatre + ":not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover)) .branch-activity-panel";
     private const string ThumbAtRest = Theatre + ":not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover, .branch-activity-panel :focus-visible)) " + Scrolling;
 
@@ -370,13 +372,9 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void The_theatre_mode_changes_only_what_is_painted()
     {
-        string[] paint = ["background", "background-color", "border-color", "border-top-color", "border-right-color", "transition", "scrollbar-color"];
+        string[] paint = ["background", "background-color", "border-color", "border-top-color", "border-right-color", "transition", ThumbColor];
         foreach (var rule in TheatreRules)
-        {
-            // The thumb lies in the scrollbar, which has its own width: its border fills it and moves nothing.
-            var allowed = rule.Selector.Contains("::-webkit-scrollbar-thumb", StringComparison.Ordinal) ? [.. paint, "border"] : paint;
-            Assert.All(rule.Body.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries), d => Assert.Contains(d.Split(':')[0], allowed));
-        }
+            Assert.All(rule.Body.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries), d => Assert.Contains(d.Split(':')[0], paint));
     }
 
     /// <summary>The tools, the preview, the messages over the map and the rows keep their look, and the panel scrolls as it did.</summary>
@@ -390,8 +388,6 @@ public sealed class BranchActivityStyleConventionTests
                 Theatre + " .branch-activity__body:not(:has(> .branch-activity__stage:focus-visible))",
                 Theatre + " .branch-activity__stage",
                 Theatre + " " + Scrolling,
-                Theatre + " " + Scrolling + "::-webkit-scrollbar-thumb",
-                Theatre + " " + Scrolling + "::-webkit-scrollbar-thumb:hover",
                 LineAtRest,
                 ThumbAtRest
             }.Order(StringComparer.Ordinal),
@@ -424,13 +420,30 @@ public sealed class BranchActivityStyleConventionTests
     public void The_panel_bars_are_there_only_while_the_panel_is_used()
     {
         Assert.Equal("border-right-color: transparent;", Only(LineAtRest));
-        Assert.Equal("border-color: transparent;", Only(ThumbAtRest));
+        Assert.Equal(ThumbColor + ": transparent;", Only(ThumbAtRest));
+    }
 
-        // The thumb takes the color of its container, which has no border: a color of the thumb itself has no transition.
-        Assert.Equal("border-color: var(--border-light);", Only(Scrolling));
-        Assert.Equal("background: transparent; border: 3px solid; border-color: inherit;", Only(Theatre + " " + Scrolling + "::-webkit-scrollbar-thumb"));
-        Assert.Contains("--border-light: #5a5a5a;", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "app.css")), StringComparison.Ordinal); // the thumb of .gm-thin-scrollbar
-        Assert.Matches("\\.gm-thin-scrollbar::-webkit-scrollbar-thumb \\{\\s*background: #5a5a5a;", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "ai-generation.css")));
+    /// <summary>
+    /// A thumb of two borders had a gap between them at 125 % and 150 %, which looked like a frame. So every slim scrollbar has one fill, and the theatre mode draws no thumb of its own.
+    /// </summary>
+    [Fact]
+    public void The_thumb_of_the_slim_scrollbar_is_one_flat_fill_with_one_definition_of_its_color()
+    {
+        Assert.DoesNotContain("::-webkit-scrollbar", Css, StringComparison.Ordinal);
+
+        var shared = FileTreeLookTests.Css("ai-generation.css");
+        string Shared(string part) => Line(FileTreeLookTests.Rule(shared, ".gm-thin-scrollbar" + part));
+        Assert.Equal($"background: var({ThumbColor}); border-radius: 3px;", Shared("::-webkit-scrollbar-thumb"));
+        Assert.Equal("background: var(--border-light);", Shared("::-webkit-scrollbar-thumb:hover"));
+        Assert.Contains($"scrollbar-color: var({ThumbColor}) transparent;", Shared(""), StringComparison.Ordinal); // Firefox
+
+        // Only a registered color has a transition, and the thumb gets it from its container. Each container starts from the one definition: one in another would follow the
+        // fade of the outer one with a fade of its own.
+        Assert.Equal("syntax: \"<color>\"; inherits: true; initial-value: #424242;", Line(Regex.Match(shared, $"@property {ThumbColor} \\{{(?<body>[^}}]*)\\}}").Groups["body"].Value));
+        Assert.Contains(ThumbColor + ": initial;", Shared(""), StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(shared, "#424242"));
+        Assert.DoesNotContain("#424242", Css, StringComparison.Ordinal);
+        Assert.Contains("--border-light: #5a5a5a;", FileTreeLookTests.Read("wwwroot", "app.css"), StringComparison.Ordinal); // under the pointer
     }
 
     /// <summary>These are all of the panel that scrolls. A new one has to be named in the rules above.</summary>
@@ -444,17 +457,14 @@ public sealed class BranchActivityStyleConventionTests
 
     /// <summary>Chromium leaves out the rules for the thumb of a container whose <c>scrollbar-color</c> has a value.</summary>
     [Fact]
-    public void The_color_of_the_scrollbar_is_only_for_a_browser_without_a_thumb()
-    {
-        var rule = Assert.Single(Rules, r => r.Body.Contains("scrollbar-color", StringComparison.Ordinal));
-        Assert.Equal(("@supports not selector(::-webkit-scrollbar)", ThumbAtRest, "scrollbar-color: transparent transparent;"), (rule.Condition, rule.Selector, rule.Body));
-    }
+    public void The_map_leaves_the_color_of_the_scrollbar_to_the_shared_class() =>
+        Assert.DoesNotContain("scrollbar-color", Css, StringComparison.Ordinal);
 
     [Fact]
     public void The_panel_bars_fade_quickly_and_without_a_fade_for_whom_movement_disturbs()
     {
         const string Still = "@media (prefers-reduced-motion: reduce)";
-        foreach (var (selector, color) in new[] { (Theatre + " .branch-activity-panel", "border-right-color"), (Theatre + " " + Scrolling, "border-color") })
+        foreach (var (selector, color) in new[] { (Theatre + " .branch-activity-panel", "border-right-color"), (Theatre + " " + Scrolling, ThumbColor) })
         {
             Assert.Contains($"transition: {color} 0.2s linear;", Only(selector), StringComparison.Ordinal);
             Assert.Equal("transition: none;", Only(selector, Still));

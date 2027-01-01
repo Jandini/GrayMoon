@@ -651,37 +651,13 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     border-right-color: transparent;
 }
 
-/* A thumb has no transition of its own, but it follows a color of its container. These have no border, so the color is only for the thumb. Without the mode too: else
-   the thumb would start from the color of the text when the mode begins. */
-.branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
-    border-color: var(--border-light); /* the gray of .gm-thin-scrollbar (ai-generation.css) */
-}
-
+/* The thumb of .gm-thin-scrollbar (ai-generation.css) takes its color from its container, and only the container has a transition. */
 .branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
-    transition: border-color 0.2s linear;
+    transition: --gm-thin-scrollbar-thumb 0.2s linear;
 }
 
 .branch-activity[data-activity-theatre]:not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover, .branch-activity-panel :focus-visible)) .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
-    border-color: transparent;
-}
-
-/* Two borders of 3px fill the 6px of the scrollbar. */
-.branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)::-webkit-scrollbar-thumb {
-    background: transparent;
-    border: 3px solid;
-    border-color: inherit;
-}
-
-/* As .gm-thin-scrollbar has it under the cursor. */
-.branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)::-webkit-scrollbar-thumb:hover {
-    border-color: var(--text-muted);
-}
-
-/* Firefox. Not for Chromium, which leaves out the rules of the thumb when this has a value. */
-@supports not selector(::-webkit-scrollbar) {
-    .branch-activity[data-activity-theatre]:not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover, .branch-activity-panel :focus-visible)) .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
-        scrollbar-color: transparent transparent;
-    }
+    --gm-thin-scrollbar-thumb: transparent;
 }
 
 /* Below the map the panel meets it at its top. */

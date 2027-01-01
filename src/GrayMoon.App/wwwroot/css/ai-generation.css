@@ -137,11 +137,6 @@
     border-radius: 3px;
 }
 
-.gm-ai-menu--start {
-    left: 0;
-    right: auto;
-}
-
 .gm-ai-menu__header {
     padding: 0.3rem 0.75rem 0.25rem;
     font-size: 0.72rem;
@@ -388,6 +383,18 @@ div.gm-ai-menu__item--empty:hover:not(:disabled) {
    text, the merge text on Agents, the file trees and the panel of Branch Activity). Chromium (WebView2 included) ignores the
    ::-webkit-scrollbar rules below whenever scrollbar-width/scrollbar-color are set, so those standard properties are
    only for browsers without webkit scrollbars (Firefox). */
+/* The color of the thumb, and its one definition. It is registered, so that a container can fade it: a thumb has no transition of its own, but takes this from its container
+   (theatre mode of Branch Activity). Each container starts from the definition, not from a container around it: else the two would fade one after the other. */
+@property --gm-thin-scrollbar-thumb {
+    syntax: "<color>";
+    inherits: true;
+    initial-value: #424242;
+}
+
+.gm-thin-scrollbar {
+    --gm-thin-scrollbar-thumb: initial;
+}
+
 /* The page default (html in app.css) gives every element a gray scrollbar-color. Back to auto here, or Chromium
    would skip the ::-webkit-scrollbar rules below and draw the wide default scrollbar with arrows. */
 @supports selector(::-webkit-scrollbar) {
@@ -399,7 +406,7 @@ div.gm-ai-menu__item--empty:hover:not(:disabled) {
 @supports not selector(::-webkit-scrollbar) {
     .gm-thin-scrollbar {
         scrollbar-width: thin;
-        scrollbar-color: #5a5a5a transparent;
+        scrollbar-color: var(--gm-thin-scrollbar-thumb) transparent;
     }
 }
 
@@ -416,13 +423,14 @@ div.gm-ai-menu__item--empty:hover:not(:disabled) {
     background: transparent;
 }
 
+/* One fill. Two borders in its place leave a gap of one pixel between them at 125 % and 150 %, which looks like a frame. */
 .gm-thin-scrollbar::-webkit-scrollbar-thumb {
-    background: #5a5a5a;
+    background: var(--gm-thin-scrollbar-thumb);
     border-radius: 3px;
 }
 
 .gm-thin-scrollbar::-webkit-scrollbar-thumb:hover {
-    background: #6a6a6a;
+    background: var(--border-light);
 }
 
 .gm-ai-suggestion__title-line {

@@ -236,7 +236,7 @@ In theatre mode the line of the splitter and the scrollbar of the panel are not 
 
 - CSS knows the cursor and the focus. For the rest the host writes `data-activity-panel-used`, with the third fader: until 250 ms after the last movement of a scroll or a touch, and after the end of a drag.
 - A scroll counts only within 250 ms after an input in the panel, or after a scroll that counted. What the host scrolls itself, when the outline follows the commits, never counts (`noteScroll`).
-- They come and go in 0.2 s, at once with reduced motion. The thumb of the scrollbar follows the border color of its container, because it has no transition of its own. They keep their width, so the content does not move.
+- They come and go in 0.2 s, at once with reduced motion. The thumb of the scrollbar has no transition of its own, so its container fades the registered color `--gm-thin-scrollbar-thumb` and the thumb takes it from there. The theatre mode draws no thumb: the shared class `.gm-thin-scrollbar` does (`ai-generation.css`). They keep their width, so the content does not move.
 - None of this draws a frame of the map, and at rest there is no timer.
 
 ### The stars

@@ -424,7 +424,7 @@ textarea.git-changes-workspace-commit__message {
 .git-changes-workspace-commit__actions {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end; /* the right edge of the control stays when it goes below the box */
     flex-wrap: nowrap;
     gap: 0.5rem;
     margin-top: 0.4rem;
@@ -505,7 +505,7 @@ textarea.git-changes-workspace-commit__message {
 }
 
 /* No query container here: in a row it would size to nothing. The AI menu's 100cqw then measures the whole
-   commit area, which it fits exactly since it opens from the area's right edge (below). */
+   commit area, which it fits exactly since it opens from the area's right edge. */
 .git-changes-workspace-commit__composer:not([data-message-long]) .git-changes-workspace-commit__actions {
     flex: 0 0 auto;
     align-items: stretch;
@@ -524,11 +524,6 @@ textarea.git-changes-workspace-commit__message {
     gap: 0.25rem;
     border-top-left-radius: 0;
     border-bottom-left-radius: 0;
-}
-
-.git-changes-workspace-commit__composer:not([data-message-long]) .gm-ai-menu--start {
-    left: auto;
-    right: 0;
 }
 
 .git-changes-diff-placeholder {

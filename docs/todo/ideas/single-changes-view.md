@@ -1,8 +1,8 @@
 # One view for Changes, the map and the review
 
-Status: plan, nothing built. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
+Status: plan. The first delivery has the go of the person (2027-01-01); the steps V4 to V12, C-3 and C-4 have no specification and no go. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
 
-The first delivery (V1, V1b, V2, V2b, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. Its implementation waits for the Feature `test-areas`.
+The first delivery (V1, V1b, V2, V2b, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. That work item says what is built.
 
 ## Goal
 
@@ -99,7 +99,7 @@ S, M and L are relative sizes, not times.
 | V1 | Commit button stays at the right | S | - |
 | V1b | Flat and darker scrollbar in the trees, for every scrollbar of the shared slim style | S | - |
 | V2 | The stop "Now", states that are really known, and the clean look | M-L | - |
-| V2b | A selected file switches Follow on, and the camera stays on it. One open question: a step to another commit | S-M | V2 |
+| V2b | A selected file switches Follow on, and the camera stays on it until the selection is cleared, or Live, Play or a step to another commit | S-M | V2 |
 | V3 | The list does not wait for the map; "Nothing to commit" | S-M | V2, else the list shows and goes again |
 | V4 | One renderer for the trees, with actions and several selected files | M | Tests for loading while scrolling first; none were found |
 | V5 | No spinners in the list and the viewer | M | V4 |
@@ -121,7 +121,7 @@ S, M and L are relative sizes, not times.
 | C-4 | Line counts for a commit and for "Branch to here" | M | - |
 
 **C-3.** The scan compares the content of deleted files with new files of the same size, and keeps the result while the files do not change. The index of Git is not touched. A file that was moved and edited stays "deleted" and "new" until it is staged.
-A real example of 2027-01-01 is the Feature `test-areas`, whose test files are moved and not staged: 24 modified, 761 deleted and about 762 new files. With exact moves that is an estimated 25 modified, 761 moved and 1 new. Moves are probably also what fills a folder of the map, so C-3 comes before V12.
+A real example of 2027-01-01 is the Feature `test-areas` before its commit, when its test files were moved and not staged: 24 modified, 761 deleted and about 762 new files. With exact moves that is an estimated 25 modified, 761 moved and 1 new. Moves are probably also what fills a folder of the map, so C-3 comes before V12.
 
 ## Limits found in the source
 

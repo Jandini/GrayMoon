@@ -82,6 +82,17 @@ public sealed class ChangesSideStyleTests
         Assert.Contains("<div class=\"git-changes-workspace-commit__composer\">", Changes, StringComparison.Ordinal); // git-changes-splitter.js says when it is long
     }
 
+    /// <summary>A message of more than one line moves the control below the box. Its right edge stays, and the AI menu opens from there in both places, so no style is left for a menu at the left edge.</summary>
+    [Fact]
+    public void The_commit_control_stays_at_the_right_when_it_goes_below_the_box()
+    {
+        Assert.Contains("justify-content: flex-end;", Rule(".git-changes-workspace-commit__actions"), StringComparison.Ordinal);
+        Assert.Contains("right: 0;", FileTreeLookTests.Rule(FileTreeLookTests.Css("ai-generation.css"), ".gm-ai-menu"), StringComparison.Ordinal);
+
+        foreach (var source in new[] { Css, FileTreeLookTests.Css("ai-generation.css"), Changes, FileTreeLookTests.Read("Components", "Ai", "AiProviderControl.razor") })
+            Assert.DoesNotMatch("gm-ai-menu--start|MenuAlign", source);
+    }
+
     /// <summary>The box and the buttons have no frame, so a line below a button says where the keyboard is, as in the switches.</summary>
     [Fact]
     public void The_keyboard_has_a_line_below_the_commit_buttons() =>
