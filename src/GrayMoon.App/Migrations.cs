@@ -78,6 +78,7 @@ public static partial class Migrations
         (43, "Agent commit mark", dbContext => MigrateAgentCommitMarkAsync(dbContext)),
         (44, "Operation that used an approval", dbContext => MigrateApprovalConsumedByOperationAsync(dbContext)),
         (45, "Git Changes version of the last error", dbContext => MigrateGitChangesErrorVersionAsync(dbContext)),
+        (46, "Git Changes line count reasons", dbContext => MigrateGitChangesLineStatsReasonAsync(dbContext)),
     };
 
     public static Task RunAllAsync(AppDbContext dbContext, ILogger? logger = null, TimeProvider? timeProvider = null) =>
@@ -128,6 +129,8 @@ public static partial class Migrations
             await MigrateGitChangesFileStampsAsync(dbContext, logger);
             // The same reason: strict step 45 repeats it idempotently.
             await MigrateGitChangesErrorVersionAsync(dbContext, logger);
+            // Only the columns, for the same reason: strict step 46 also removes old counts, and that once.
+            await AddGitChangesLineStatsReasonColumnsAsync(dbContext);
             // Strict step 16 inserts context state rows through EF; strict step 43 repeats this idempotently.
             await MigrateAgentCommitMarkAsync(dbContext, logger);
         }

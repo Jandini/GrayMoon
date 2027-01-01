@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using GrayMoon.Worker.Abstractions;
 using GrayMoon.Common.Git;
 using Microsoft.Extensions.Logging;
@@ -57,10 +58,13 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     /// <summary>How many repositories have a state here. Used by tests.</summary>
     internal int TrackerCount => _trackers.Count;
 
-    /// <summary>Scans that a timer started and that are not over, with their retry or report. A timer counts its scan before its callback returns. Used by tests.</summary>
-    internal int RunningWatcherScans => Volatile.Read(ref _runningWatcherScans);
+    /// <summary>
+    /// Scans that run without a caller of their own and that are not over, with their retry or report: those that a timer started, and those for callers
+    /// that waited. Each is counted before what started it is over. Used by tests.
+    /// </summary>
+    internal int RunningBackgroundScans => Volatile.Read(ref _runningBackgroundScans);
 
-    private int _runningWatcherScans;
+    private int _runningBackgroundScans;
 
     /// <summary>Raised on the thread that completes a scan, with the repository path and the new snapshot.</summary>
     public event Action<string, GitChangeSnapshot>? SnapshotReady;
@@ -107,7 +111,8 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     }
 
     /// <summary>Immediate scan for manual refresh / on-demand status requests. Bypasses any pending debounce
-    /// timer but still coalesces with a scan that is already in flight for the same repository.</summary>
+    /// timer. While a scan is in flight for the same repository, the caller gets the next one, which it shares with the others that
+    /// wait, apart by whether they want lines to be counted: a count can take half a minute. Nobody waits for the scan of a later caller.</summary>
     public async Task<GitChangeStatusResult> RefreshNowAsync(string repoPath, CancellationToken cancellationToken, bool includeLineStats = false)
     {
         while (true)
@@ -116,7 +121,13 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
             tracker.NoteManualRefresh();
             if (tracker.TryBeginRefresh(includeLineStats, out var coalescedTask))
             {
-                return (await ExecuteScanLoopAsync(repoPath, tracker, cancellationToken, includeLineStats, isCallersScan: true)).Result;
+                var end = await ScanAsync(repoPath, tracker, cancellationToken, includeLineStats, ScanFor.Caller, hasWatcherScan: false);
+                if (end.Error is { } error)
+                {
+                    ExceptionDispatchInfo.Throw(error);
+                }
+
+                return end.Result;
             }
 
             if (coalescedTask != null)
@@ -155,9 +166,9 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
         try
         {
             var result = await _gitChangesService.GetStatusAsync(repoPath, version, cancellationToken, includeLineStats);
-            var limit = _options.MaxChangesPerSnapshot;
-            if (limit > 0 && result.Success && result.Snapshot is { } snapshot && snapshot.Changes.Count > limit)
+            if (result.Success && result.Snapshot is { } snapshot && _options.IsAboveSnapshotLimit(snapshot.Changes.Count))
             {
+                var limit = _options.MaxChangesPerSnapshot;
                 _logger.LogWarning(
                     "[GCDiag] Git status for {RepoPath} reported {Count} changed paths, above the limit of {Limit}; not cached or sent to the App (a clone still checking out looks like this)",
                     repoPath, snapshot.Changes.Count, limit);
@@ -244,8 +255,8 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     /// Drops the refresh tracker for a repository that is no longer being watched (its
     /// <see cref="GitRepositoryWatcherManager"/> lease has expired), so this dictionary does not grow
     /// unbounded for the lifetime of the process as repositories/workspaces are added and removed. Safe to
-    /// call while a scan for this repository is in flight: the running <see cref="ExecuteScanLoopAsync"/>
-    /// loop holds its own reference to the tracker instance (not a dictionary lookup) and runs to
+    /// call while a scan for this repository is in flight: the running <see cref="ScanAsync"/>
+    /// holds its own reference to the tracker instance (not a dictionary lookup) and runs to
     /// completion normally; a later <see cref="MarkDirty"/>/<see cref="RefreshNowAsync"/> for the same path
     /// simply starts a fresh tracker.
     /// </summary>
@@ -313,22 +324,60 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
 
     private async Task RunWatcherScanAsync(string repoPath, RepositoryRefreshTracker tracker)
     {
-        Interlocked.Increment(ref _runningWatcherScans);
+        Interlocked.Increment(ref _runningBackgroundScans);
         try
         {
             await ScanForWatcherAsync(repoPath, tracker);
         }
         finally
         {
-            Interlocked.Decrement(ref _runningWatcherScans);
+            Interlocked.Decrement(ref _runningBackgroundScans);
         }
+    }
+
+    private CancellationTokenSource NewBackgroundLimit() => new(TimeSpan.FromSeconds(Math.Max(1, _options.WatcherScanTimeoutSeconds)));
+
+    /// <summary>
+    /// Starts the scan for the callers that waited. It belongs to none of them, so none waits for more than its own scan, and the cancel of one is not
+    /// that of the others. The tracker is in the Refreshing state already.
+    /// </summary>
+    /// <param name="hasWatcherScan">Whether the scans before it began with one of the watcher: then the retry and the report of that one come after the last scan.</param>
+    private void StartScanForWaitingCallers(string repoPath, RepositoryRefreshTracker tracker, bool includeLineStats, bool hasWatcherScan)
+    {
+        Interlocked.Increment(ref _runningBackgroundScans);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = NewBackgroundLimit();
+                // A failure is the answer of the callers, and it is logged and reported there.
+                var end = await ScanAsync(repoPath, tracker, cts.Token, includeLineStats, ScanFor.WaitingCallers, hasWatcherScan);
+                if (hasWatcherScan && !end.IsFollowed)
+                {
+                    FollowWatcherScan(repoPath, tracker, end);
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _runningBackgroundScans);
+            }
+        });
     }
 
     private async Task ScanForWatcherAsync(string repoPath, RepositoryRefreshTracker tracker)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(1, _options.WatcherScanTimeoutSeconds)));
+        using var cts = NewBackgroundLimit();
         // The tracker is in the Refreshing state already: its timer put it there.
-        var end = await ExecuteScanLoopAsync(repoPath, tracker, cts.Token, includeLineStats: false, isCallersScan: false);
+        var end = await ScanAsync(repoPath, tracker, cts.Token, includeLineStats: false, ScanFor.Watcher, hasWatcherScan: true);
+        if (!end.IsFollowed)
+        {
+            FollowWatcherScan(repoPath, tracker, end);
+        }
+    }
+
+    /// <summary>The retry or the report of a scan of the watcher that failed.</summary>
+    private void FollowWatcherScan(string repoPath, RepositoryRefreshTracker tracker, ScanEnd end)
+    {
         if (end.Error is { } error and not OperationCanceledException)
         {
             _logger.LogWarning(error, "[GCDiag] Watcher-driven git status scan failed for {RepoPath}", repoPath);
@@ -373,8 +422,19 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
         ScanFailed?.Invoke(new GitChangesScanFailure(repoPath, end.Version, ErrorCodeOf(end), end.Result.ErrorMessage));
     }
 
-    /// <summary>How the last scan of a loop ended. <see cref="Error"/> is what it threw, when it has no result of its own.</summary>
-    private readonly record struct ScanEnd(GitChangeStatusResult Result, long Version, bool IsReported, Exception? Error);
+    /// <summary>How a scan ended. <see cref="Error"/> is what it threw, when it has no result of its own.</summary>
+    /// <param name="IsFollowed">The scan for callers that waited has begun.</param>
+    private readonly record struct ScanEnd(GitChangeStatusResult Result, long Version, bool IsReported, Exception? Error, bool IsFollowed = false);
+
+    private enum ScanFor
+    {
+        /// <summary>One caller, whose token ends it.</summary>
+        Caller,
+
+        Watcher,
+
+        WaitingCallers,
+    }
 
     // A failed watcher-driven scan would otherwise leave the persisted view stale until the next event or App scan.
     // The retry goes through the tracker's timer, so new events, suppression and disposal behave as for any scan.
@@ -404,90 +464,87 @@ public sealed class GitStatusRefreshCoordinator : IDisposable, IGitChangesRefres
     }
 
     /// <summary>
-    /// Runs the scan, then one immediate follow-up for each round of callers <see cref="RepositoryRefreshTracker.EndRefresh"/>
-    /// reports waiting. Events that arrived during the scan get a scheduled one instead: with something writing all the
-    /// time, an immediate one would follow every scan. A follow-up must not go back through <see cref="RepositoryRefreshTracker.TryBeginRefresh"/> -
-    /// the tracker is already in the Refreshing state at that point, so a re-check would mistake the
-    /// follow-up for a duplicate concurrent caller and coalesce it into a no-op instead of running it.
-    /// It counts lines when one of the callers it is for wants that, or this scan did.
-    /// A failure is reported here when a caller asked for the scan (a follow-up always is for callers) or when another try cannot change it.
-    /// What the scan of a caller throws is for the caller; for the watcher it is the end of the scan like any other.
+    /// Runs one scan; the tracker is in the Refreshing state. When callers arrived during it, <see cref="RepositoryRefreshTracker.EndRefresh"/> keeps that
+    /// state and the scan for them starts at once (<see cref="StartScanForWaitingCallers"/>), also when this one was cancelled. Events that arrived get a
+    /// scheduled one instead: with something writing all the time, an immediate one would follow every scan.
+    /// A failure is reported here when a caller asked for the scan or when another try cannot change it.
+    /// Nothing is thrown: what ended the scan without a result is in <see cref="ScanEnd.Error"/>, and only the caller of an own scan gets it as it is.
     /// </summary>
-    private async Task<ScanEnd> ExecuteScanLoopAsync(string repoPath, RepositoryRefreshTracker tracker, CancellationToken cancellationToken, bool includeLineStats, bool isCallersScan)
+    private async Task<ScanEnd> ScanAsync(
+        string repoPath, RepositoryRefreshTracker tracker, CancellationToken cancellationToken, bool includeLineStats, ScanFor scanFor, bool hasWatcherScan)
     {
-        var isAskedFor = isCallersScan;
+        var isAskedFor = scanFor != ScanFor.Watcher;
+        ScanEnd end;
         try
         {
-            while (true)
+            await _statusScanGate.WaitAsync(cancellationToken);
+            try
             {
-                ScanEnd end;
-                await _statusScanGate.WaitAsync(cancellationToken);
-                try
+                tracker.NoteScanStarted();
+                var version = _snapshotCache.NextVersion(repoPath);
+                var result = await GetStatusGuardedAsync(repoPath, version, cancellationToken, includeLineStats);
+                end = new ScanEnd(result, version, IsReported: false, Error: null);
+                if (result.ErrorCode == PathUnderRemovalErrorCode)
                 {
-                    tracker.NoteScanStarted();
-                    var version = _snapshotCache.NextVersion(repoPath);
-                    var result = await GetStatusGuardedAsync(repoPath, version, cancellationToken, includeLineStats);
-                    end = new ScanEnd(result, version, IsReported: false, Error: null);
-                    if (result.ErrorCode == PathUnderRemovalErrorCode)
+                    _logger.LogDebug("Git status scan skipped for {RepoPath}: folder is being removed", repoPath);
+                }
+                else if (result.Success && result.Snapshot != null)
+                {
+                    _snapshotCache.SetLatest(repoPath, result.Snapshot);
+                    SnapshotReady?.Invoke(repoPath, result.Snapshot);
+                }
+                else
+                {
+                    // A folder that is not there is usual: the App also asks for repositories that are not cloned.
+                    _logger.Log(result.ErrorCode == GitChangesScanErrorCodes.RepositoryNotFound ? LogLevel.Information : LogLevel.Warning,
+                        "[GCDiag] Git status scan failed for {RepoPath}: {ErrorCode} {ErrorMessage}", repoPath, result.ErrorCode, result.ErrorMessage);
+                    if (isAskedFor || OutcomeOf(result) == ScanOutcome.Answered)
                     {
-                        _logger.LogDebug("Git status scan skipped for {RepoPath}: folder is being removed", repoPath);
-                    }
-                    else if (result.Success && result.Snapshot != null)
-                    {
-                        _snapshotCache.SetLatest(repoPath, result.Snapshot);
-                        SnapshotReady?.Invoke(repoPath, result.Snapshot);
-                    }
-                    else
-                    {
-                        // A folder that is not there is usual: the App also asks for repositories that are not cloned.
-                        _logger.Log(result.ErrorCode == GitChangesScanErrorCodes.RepositoryNotFound ? LogLevel.Information : LogLevel.Warning,
-                            "[GCDiag] Git status scan failed for {RepoPath}: {ErrorCode} {ErrorMessage}", repoPath, result.ErrorCode, result.ErrorMessage);
-                        if (isAskedFor || OutcomeOf(result) == ScanOutcome.Answered)
-                        {
-                            end = end with { IsReported = true };
-                            ReportFailure(repoPath, tracker, end);
-                        }
+                        end = end with { IsReported = true };
+                        ReportFailure(repoPath, tracker, end);
                     }
                 }
-                finally
-                {
-                    _statusScanGate.Release();
-                }
-
-                var runFollowUp = tracker.EndRefresh(OutcomeOf(end.Result), out var wantsLineStats, out var completionToSignal);
-                completionToSignal?.TrySetResult(end.Result);
-
-                if (!runFollowUp)
-                {
-                    return end;
-                }
-
-                isAskedFor = true;
-                includeLineStats |= wantsLineStats;
             }
+            finally
+            {
+                _statusScanGate.Release();
+            }
+
+            return end with { IsFollowed = EndScan(repoPath, tracker, OutcomeOf(end.Result), end.Result, hasWatcherScan) };
         }
         catch (Exception ex)
         {
-            // Cancel/exception before EndRefresh used to leave the tracker stuck in Refreshing forever;
-            // coalesced waiters then hung until process restart. Always reset and unblock them.
+            // Without an end the tracker would be stuck in Refreshing forever, and those who wait until the process restarts.
             // A caller that no longer wants the answer says nothing about the repository; the time limit of an own scan does.
-            var outcome = isCallersScan && ex is OperationCanceledException ? ScanOutcome.Abandoned : ScanOutcome.Failed;
+            var outcome = scanFor == ScanFor.Caller && ex is OperationCanceledException ? ScanOutcome.Abandoned : ScanOutcome.Failed;
             // Before the next scan can begin, so that this one is below it.
-            var end = new ScanEnd(ResultOf(ex), _snapshotCache.NextVersion(repoPath), IsReported: isAskedFor && outcome == ScanOutcome.Failed, ex);
-            tracker.AbortRefresh(outcome, out var completionToSignal);
-            completionToSignal?.TrySetCanceled();
+            end = new ScanEnd(ResultOf(ex), _snapshotCache.NextVersion(repoPath), IsReported: isAskedFor && outcome == ScanOutcome.Failed, ex);
+            end = end with { IsFollowed = EndScan(repoPath, tracker, outcome, end.Result, hasWatcherScan) };
             if (end.IsReported)
             {
-                ReportFailure(repoPath, tracker, end);
-            }
+                if (scanFor != ScanFor.Caller)
+                {
+                    _logger.LogWarning(ex, "[GCDiag] Git status scan failed for {RepoPath}", repoPath);
+                }
 
-            if (isCallersScan)
-            {
-                throw;
+                ReportFailure(repoPath, tracker, end);
             }
 
             return end;
         }
+    }
+
+    /// <returns>Whether the scan for callers that waited has begun.</returns>
+    private bool EndScan(string repoPath, RepositoryRefreshTracker tracker, ScanOutcome outcome, GitChangeStatusResult result, bool hasWatcherScan)
+    {
+        var areCallersWaiting = tracker.EndRefresh(outcome, out var wantLineStats, out var completionToSignal);
+        completionToSignal?.TrySetResult(result);
+        if (areCallersWaiting)
+        {
+            StartScanForWaitingCallers(repoPath, tracker, wantLineStats, hasWatcherScan);
+        }
+
+        return areCallersWaiting;
     }
 }
 
@@ -520,7 +577,7 @@ internal enum AfterFailure
 
 /// <summary>Per-repository refresh state machine with a single debounce timer and at-most-one-pending coalescing.</summary>
 /// <param name="startScan">Runs the scheduled scan; called on a timer thread, outside the lock, in the Refreshing state.
-/// It must end with <see cref="EndRefresh"/> or <see cref="AbortRefresh"/>.</param>
+/// It must end with <see cref="EndRefresh"/>.</param>
 internal sealed class RepositoryRefreshTracker(
     TimeProvider time, TimeSpan debounce, TimeSpan longestWait, Action<RepositoryRefreshTracker> startScan) : IDisposable
 {
@@ -552,10 +609,11 @@ internal sealed class RepositoryRefreshTracker(
 
     // When the first event came that no scan has seen; null when there is none.
     private long? _firstUnseenEventAt;
-    private TaskCompletionSource<GitChangeStatusResult>? _pendingCompletion;
 
-    // Whether one of the callers that wait for the next scan wants it to count lines.
-    private bool _pendingWantsLineStats;
+    // The callers that the running scan is for, and those that wait for the next one, which counts lines or does not.
+    private TaskCompletionSource<GitChangeStatusResult>? _runningCompletion;
+    private TaskCompletionSource<GitChangeStatusResult>? _pendingCompletion;
+    private TaskCompletionSource<GitChangeStatusResult>? _pendingCountCompletion;
 
     // Sync suppression: open scopes, whether a watcher event was swallowed while any were open, and per-episode
     // counters for the release log line. An episode runs from the first scope opening to the last one closing.
@@ -872,8 +930,8 @@ internal sealed class RepositoryRefreshTracker(
     }
 
     /// <summary>Attempts to move into Refreshing. Returns false when a scan is already in flight; in that case
-    /// <paramref name="coalescedTask"/> resolves to the result of the scan after it. Null there: the tracker has ended.</summary>
-    /// <param name="includeLineStats">Whether the caller wants lines to be counted, for the case that it waits for the next scan.</param>
+    /// <paramref name="coalescedTask"/> resolves to the result of a scan after it. Null there: the tracker has ended.</summary>
+    /// <param name="includeLineStats">Whether the caller wants lines to be counted, for the case that it waits for a later scan.</param>
     public bool TryBeginRefresh(bool includeLineStats, out Task<GitChangeStatusResult>? coalescedTask)
     {
         lock (_gate)
@@ -881,9 +939,9 @@ internal sealed class RepositoryRefreshTracker(
             if (_state is RepositoryRefreshState.Refreshing or RepositoryRefreshState.RefreshingAndDirty)
             {
                 _state = RepositoryRefreshState.RefreshingAndDirty;
-                _pendingCompletion ??= new TaskCompletionSource<GitChangeStatusResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _pendingWantsLineStats |= includeLineStats;
-                coalescedTask = _pendingCompletion.Task;
+                ref var pending = ref includeLineStats ? ref _pendingCountCompletion : ref _pendingCompletion;
+                pending ??= new TaskCompletionSource<GitChangeStatusResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                coalescedTask = pending.Task;
                 return false;
             }
 
@@ -901,40 +959,42 @@ internal sealed class RepositoryRefreshTracker(
         }
     }
 
-    /// <summary>Ends the current scan. Returns true when a follow-up scan must run immediately because a caller
-    /// arrived while this scan was in flight; events that arrived get their scan scheduled here. A coalesced caller's completion is carried forward to the
-    /// follow-up scan rather than resolved with this scan's (pre-follow-up) result, so it always reflects state
-    /// at or after the moment it started waiting.</summary>
-    /// <param name="wantsLineStats">Whether a caller of the follow-up scan wants its lines counted.</param>
+    /// <summary>
+    /// Ends the current scan, also one that was cancelled. Returns true when another one must run immediately because callers arrived while it was in
+    /// flight; the state stays Refreshing then. Their answer is never that of the scan before, so it always reflects state at or after the moment they
+    /// started waiting. Who wants no count comes first: that scan is short, and a count can take half a minute. Events that arrived are seen by the next
+    /// scan, or get one scheduled here.
+    /// </summary>
+    /// <param name="wantsLineStats">Whether the callers of the next scan want its lines counted.</param>
+    /// <param name="completionToSignal">The callers that the ended scan was for; null when it was for none that waited.</param>
     public bool EndRefresh(ScanOutcome outcome, out bool wantsLineStats, out TaskCompletionSource<GitChangeStatusResult>? completionToSignal)
     {
         lock (_gate)
         {
             Count_NoLock(outcome);
-            wantsLineStats = _pendingWantsLineStats;
-            _pendingWantsLineStats = false;
-            if (_state == RepositoryRefreshState.RefreshingAndDirty && _pendingCompletion is not null)
+            completionToSignal = _runningCompletion;
+            _runningCompletion = null;
+            wantsLineStats = _pendingCompletion is null && _pendingCountCompletion is not null;
+            ref var next = ref wantsLineStats ? ref _pendingCountCompletion : ref _pendingCompletion;
+            if (_state == RepositoryRefreshState.Disposed || next is null)
             {
-                // The follow-up takes over what came during this scan, and what this one did not answer.
-                _hasTakenOver = _firstUnseenEventAt is not null || (_hasTakenOver && outcome != ScanOutcome.Answered);
-                _firstUnseenEventAt = null;
-                _hasRecoveredDuringScan = false;
-                _state = RepositoryRefreshState.Refreshing;
-                completionToSignal = null;
-                return true;
+                FinishRefresh_NoLock(outcome);
+                return false;
             }
 
-            FinishRefresh_NoLock(outcome, out completionToSignal);
-            return false;
+            // It takes over what came during this scan, and what this one did not answer.
+            _hasTakenOver = _firstUnseenEventAt is not null || (_hasTakenOver && outcome != ScanOutcome.Answered);
+            _firstUnseenEventAt = null;
+            _hasRecoveredDuringScan = false;
+            _state = RepositoryRefreshState.Refreshing;
+            (_runningCompletion, next) = (next, null);
+            return true;
         }
     }
 
     /// <summary>The scan is over. Events that arrived during it get theirs, at the distance that its outcome asks for. Caller holds <see cref="_gate"/>.</summary>
-    private void FinishRefresh_NoLock(ScanOutcome outcome, out TaskCompletionSource<GitChangeStatusResult>? completionToSignal)
+    private void FinishRefresh_NoLock(ScanOutcome outcome)
     {
-        completionToSignal = _pendingCompletion;
-        _pendingCompletion = null;
-        _pendingWantsLineStats = false;
         if (_state == RepositoryRefreshState.Disposed)
         {
             return;
@@ -961,19 +1021,6 @@ internal sealed class RepositoryRefreshTracker(
         }
     }
 
-    /// <summary>
-    /// Resets after cancel/exception mid-scan. The caller completes any coalesced waiters so they do not hang. A dirty
-    /// event that arrived during the aborted scan gets its scan scheduled here, so its change does not stay unseen.
-    /// </summary>
-    public void AbortRefresh(ScanOutcome outcome, out TaskCompletionSource<GitChangeStatusResult>? completionToSignal)
-    {
-        lock (_gate)
-        {
-            Count_NoLock(outcome);
-            FinishRefresh_NoLock(outcome, out completionToSignal);
-        }
-    }
-
     /// <summary>Ends it, unless a scan runs or is scheduled or an operation holds the scans back.</summary>
     public bool TryDisposeIdle()
     {
@@ -994,7 +1041,9 @@ internal sealed class RepositoryRefreshTracker(
         {
             _debounceTimer?.Dispose();
             _debounceTimer = null;
+            _runningCompletion?.TrySetCanceled();
             _pendingCompletion?.TrySetCanceled();
+            _pendingCountCompletion?.TrySetCanceled();
             _state = RepositoryRefreshState.Disposed;
         }
     }

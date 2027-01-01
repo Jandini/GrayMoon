@@ -180,6 +180,8 @@ public static class GitChangesTreeBuilder
                 Deletions = s.Deletions,
                 StagedInsertions = s.StagedInsertions,
                 StagedDeletions = s.StagedDeletions,
+                LineStatsReason = s.LineStatsReason,
+                StagedLineStatsReason = s.StagedLineStatsReason,
                 WorkerScannedAt = s.WorkerScannedAt,
                 PersistedAt = s.PersistedAt,
                 ContentDigest = s.ContentDigest,

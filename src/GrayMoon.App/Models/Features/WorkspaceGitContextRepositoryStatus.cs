@@ -37,6 +37,16 @@ public sealed class WorkspaceGitContextRepositoryStatus
     public int? Deletions { get; set; }
     public int? StagedInsertions { get; set; }
     public int? StagedDeletions { get; set; }
+
+    /// <summary>
+    /// Why the lines that are not staged could not be counted, one of <see cref="GrayMoon.Common.Git.GitLineStatsReasons"/>; the two numbers are null
+    /// then. Null without numbers: nobody has counted these files yet.
+    /// </summary>
+    public string? LineStatsReason { get; set; }
+
+    /// <summary>The same for the staged lines.</summary>
+    public string? StagedLineStatsReason { get; set; }
+
     public DateTimeOffset WorkerScannedAt { get; set; }
     public DateTimeOffset PersistedAt { get; set; }
     /// <summary>

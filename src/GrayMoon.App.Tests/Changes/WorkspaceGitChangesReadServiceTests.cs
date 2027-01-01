@@ -114,6 +114,30 @@ public class WorkspaceGitChangesReadServiceTests
         Assert.Equal(1, repo.StagedDeletions);
     }
 
+    /// <summary>Without numbers the page has to say why, in the normal list and in the one of a large workspace.</summary>
+    [Fact]
+    public async Task Every_view_has_the_reasons_for_line_counts_that_are_not_there()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var factory = new GitChangesTestDbContext.TestDbContextFactory(ctx.Options);
+        await PersistSnapshotAsync(ctx, factory, 1, [new GitChangeEntry { Path = "file.txt", WorktreeChange = GitChangeKind.Modified }]);
+        await ctx.DbContext.WorkspaceGitContextRepositoryStatuses.ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.LineStatsReason, GitLineStatsReasons.NewFileNotRead)
+            .SetProperty(x => x.StagedLineStatsReason, GitLineStatsReasons.NumstatFailed));
+        var contextId = await SpecialContextIdAsync(ctx, factory);
+        var readService = new WorkspaceGitChangesReadService(factory);
+
+        var full = Assert.Single((await readService.GetContextAsync(ctx.WorkspaceId, contextId, CancellationToken.None)).Repositories);
+        var summaries = await readService.GetContextSummariesAsync(ctx.WorkspaceId, contextId, CancellationToken.None);
+        var summary = Assert.Single(summaries.Repositories);
+        var large = Assert.Single(GitChangesTreeBuilder.ViewFromSummaries(summaries).Repositories);
+
+        Assert.All(
+            [(full.LineStatsReason, full.StagedLineStatsReason), (summary.LineStatsReason, summary.StagedLineStatsReason), (large.LineStatsReason, large.StagedLineStatsReason)],
+            reasons => Assert.Equal((GitLineStatsReasons.NewFileNotRead, GitLineStatsReasons.NumstatFailed), reasons));
+        Assert.Null(full.Insertions);
+    }
+
     [Fact]
     public async Task HasAnyChanges_is_false_when_nothing_was_persisted()
     {

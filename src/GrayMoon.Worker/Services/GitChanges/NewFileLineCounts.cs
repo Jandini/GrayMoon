@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using GrayMoon.Common.Git;
 using GrayMoon.Worker.Abstractions;
@@ -9,10 +10,17 @@ namespace GrayMoon.Worker.Services.GitChanges;
 /// end, whatever its size. The counts are kept with the size and the write time of their files, so a save of one file does not read the others again.
 /// Runs under a read-only <see cref="IRepositoryAccess"/> lease: an open file keeps its folder from being removed.
 /// </summary>
-internal sealed class NewFileLineCounts(TimeProvider time, IRepositoryAccess? access)
+/// <param name="open">Opens a file to read it; null for the disk. Only tests give one.</param>
+internal sealed class NewFileLineCounts(TimeProvider time, IRepositoryAccess? access, Func<string, Stream>? open = null)
 {
     /// <summary>The longest time for the new files of one scan. The scan has its place among the parallel ones for that long.</summary>
     internal static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How many files are read at once, over all repositories. The first read of a file is slow when a virus scanner looks at it, and some of them
+    /// together are over sooner.
+    /// </summary>
+    internal const int MostReads = 4;
 
     /// <summary>A zero byte among the first ones makes a file binary for Git. One after them does not.</summary>
     private const int BytesGitLooksAt = 8_000;
@@ -25,11 +33,21 @@ internal sealed class NewFileLineCounts(TimeProvider time, IRepositoryAccess? ac
     /// </summary>
     private static readonly TimeSpan Settled = TimeSpan.FromSeconds(2);
 
+    /// <summary>A file whose read began this early and did not end by the limit cannot be counted: the next count would give it no more time.</summary>
+    private static readonly TimeSpan HadTheWholeLimit = Limit / 10;
+
+    /// <summary>The content is on a server, and a read or only the opening downloads it. The last two are the recall flags of Windows, which .NET has no names for.</summary>
+    private const FileAttributes OnlyOnline = FileAttributes.Offline | (FileAttributes)0x0004_0000 | (FileAttributes)0x0040_0000;
+
     private readonly ConcurrentDictionary<string, Dictionary<string, Kept>> _kept = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly record struct Kept(GitFileStamp Stamp, int Lines);
+    // Lives as long as the Worker, and has no handle to free.
+    private readonly SemaphoreSlim _reads = new(MostReads);
 
-    /// <param name="Lines">Null with a <paramref name="Reason"/>.</param>
+    /// <param name="Lines">Null when the file alone takes longer than the limit.</param>
+    private readonly record struct Kept(GitFileStamp Stamp, int? Lines);
+
+    /// <param name="Lines">Null with a <paramref name="Reason"/>, and without one when a file had to be read and that was not allowed.</param>
     /// <param name="Reason">One of <see cref="GitLineStatsReasons"/>.</param>
     /// <param name="Detail">For the log: the file, or how far the count got.</param>
     internal readonly record struct Result(int? Lines, string? Reason, string? Detail);
@@ -37,12 +55,17 @@ internal sealed class NewFileLineCounts(TimeProvider time, IRepositoryAccess? ac
     /// <summary>Drops the kept counts of a repository.</summary>
     public void Forget(string repoPath) => _kept.TryRemove(GitChangesSnapshotCache.NormalizeKey(repoPath), out _);
 
+    internal static bool IsOnlyOnline(FileAttributes attributes) => (attributes & OnlyOnline) != 0;
+
+    /// <param name="mayRead">
+    /// False for an answer that somebody waits for: no file is opened, and when the lines of one are not known there is no number and no reason.
+    /// </param>
     /// <exception cref="PathUnderRemovalException">The folder is being removed.</exception>
-    public Result Count(
-        string repoPath, IReadOnlyList<GitChangeEntry> changes, RepositoryPathContainment containment, CancellationToken cancellationToken)
+    public async Task<Result> CountAsync(
+        string repoPath, IReadOnlyList<GitChangeEntry> changes, RepositoryPathContainment containment, bool mayRead, CancellationToken cancellationToken)
     {
         var key = GitChangesSnapshotCache.NormalizeKey(repoPath);
-        var files = changes.Where(c => !c.IsTracked && c.WorktreeChange == GitChangeKind.Untracked).ToList();
+        var files = changes.Where(c => !c.IsTracked && c.WorktreeChange == GitChangeKind.Untracked).Select(c => c.Path).ToList();
         if (files.Count == 0)
         {
             _kept.TryRemove(key, out _);
@@ -52,69 +75,129 @@ internal sealed class NewFileLineCounts(TimeProvider time, IRepositoryAccess? ac
         using var lease = access is null
             ? null
             : access.TryAcquireShared(repoPath, RepositoryAccessKind.ReadOnly) ?? throw new PathUnderRemovalException(repoPath);
-        var known = _kept.GetValueOrDefault(key);
-        // Only the files that are new now, so a file that was staged or deleted leaves nothing behind.
-        var kept = new Dictionary<string, Kept>(files.Count, StringComparer.Ordinal);
-        var settledBefore = (time.GetUtcNow() - Settled).UtcTicks;
-        var started = time.GetTimestamp();
-        var lines = 0;
-        var done = 0;
-        string? unread = null;
-        var isOver = false;
-        byte[]? buffer = null;
+        using var limit = new CancellationTokenSource(Limit, time);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease?.Yield ?? CancellationToken.None, limit.Token);
+        var count = new OneCount(this, repoPath, files, _kept.GetValueOrDefault(key), limit, stop.Token);
+        var result = await count.RunAsync(containment, mayRead);
 
-        foreach (var file in files)
+        // Each file is closed by now.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (lease is { Yield.IsCancellationRequested: true })
+            throw new PathUnderRemovalException(repoPath);
+
+        _kept[key] = count.Kept;
+        return result;
+    }
+
+    /// <summary>
+    /// One count of the new files of a repository. First a look at each file, which opens none, then the reads, some at once. The result does not
+    /// depend on the order in which they end.
+    /// </summary>
+    private sealed class OneCount(
+        NewFileLineCounts owner, string repoPath, List<string> files, Dictionary<string, Kept>? known, CancellationTokenSource limit, CancellationToken stop)
+    {
+        private readonly Lock _gate = new();
+        private readonly long _started = owner.Time.GetTimestamp();
+        private readonly long _settledBefore = (owner.Time.GetUtcNow() - Settled).UtcTicks;
+        private (int Index, string Detail)? _unread;
+        private int _lines;
+        private int _done;
+
+        /// <summary>Only the files that are new now, so a file that was staged or deleted leaves nothing behind.</summary>
+        public Dictionary<string, Kept> Kept { get; } = new(files.Count, StringComparer.Ordinal);
+
+        private TimeSpan Elapsed => owner.Time.GetElapsedTime(_started);
+
+        public async Task<Result> RunAsync(RepositoryPathContainment containment, bool mayRead)
         {
-            if (!MayGoOn())
+            var toRead = new List<(int Index, string FullPath, GitFileStamp Stamp)>();
+            var found = LookAtAll(containment, toRead);
+            if (found is null && mayRead && toRead.Count > 0)
             {
-                isOver = true;
-                break;
+                // Without the token: who stops the count waits until each file is closed.
+                await Parallel.ForEachAsync(
+                    toRead, new ParallelOptions { MaxDegreeOfParallelism = MostReads }, async (file, _) => await CountAsync(file.Index, file.FullPath, file.Stamp));
             }
 
-            try
+            // What was not reached keeps its older count; it is compared with the file again before it is used.
+            if (known is not null)
             {
-                if (CountFile(file.Path) is { } count)
-                    lines += count;
-                else if (!isOver)
-                    unread ??= file.Path;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                unread ??= $"{file.Path}: {ex.Message}";
+                foreach (var path in files)
+                {
+                    if (known.TryGetValue(path, out var older))
+                        Kept.TryAdd(path, older);
+                }
             }
 
-            if (isOver)
-                break;
-            done++;
+            return found
+                ?? (_done == files.Count
+                    ? _unread is { } unread ? new Result(null, GitLineStatsReasons.NewFileNotRead, unread.Detail) : new Result(_lines, null, null)
+                    : limit.IsCancellationRequested ? TimedOut($"{_done} of {files.Count} new files in {Limit.TotalSeconds:0} s")
+                    : default);
         }
 
-        // What was not reached keeps its older count; it is compared with the file again before it is used.
-        if (isOver && known is not null)
+        private static Result TimedOut(string detail) => new(null, GitLineStatsReasons.LineCountTimedOut, detail);
+
+        /// <summary>Asked before each file and after each block, so neither many files nor a very large one goes past the limit.</summary>
+        private bool MayGoOn()
         {
-            foreach (var file in files.Skip(done))
+            if (stop.IsCancellationRequested)
+                return false;
+            if (Elapsed < Limit)
+                return true;
+            limit.Cancel();
+            return false;
+        }
+
+        /// <summary>Adds the files whose lines are known and lists the others. A result when a file has no number: then the others do not matter and none is read.</summary>
+        private Result? LookAtAll(RepositoryPathContainment containment, List<(int Index, string FullPath, GitFileStamp Stamp)> toRead)
+        {
+            for (var index = 0; index < files.Count && MayGoOn(); index++)
             {
-                if (known.TryGetValue(file.Path, out var older))
-                    kept.TryAdd(file.Path, older);
+                var path = files[index];
+                int? lines;
+                try
+                {
+                    lines = LinesWithoutContent(path, containment, out var info);
+                    if (info is not null)
+                    {
+                        var stamp = new GitFileStamp(info.LastWriteTimeUtc.Ticks, info.Length);
+                        if (known is not null && known.TryGetValue(path, out var before) && before.Stamp == stamp)
+                        {
+                            if (before.Lines is null)
+                                return TimedOut($"{path}: longer than {Limit.TotalSeconds:0} s, and not saved since");
+                            lines = before.Lines;
+                            Kept[path] = before;
+                        }
+                        else if (IsOnlyOnline(info.Attributes))
+                        {
+                            return new Result(null, GitLineStatsReasons.NewFileNotRead, $"{path}: only online");
+                        }
+                        else
+                        {
+                            toRead.Add((index, info.FullName, stamp));
+                            continue;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return new Result(null, GitLineStatsReasons.NewFileNotRead, $"{path}: {ex.Message}");
+                }
+
+                if (lines is null)
+                    return new Result(null, GitLineStatsReasons.NewFileNotRead, path);
+                _lines += lines.Value;
+                _done++;
             }
+
+            return null;
         }
 
-        _kept[key] = kept;
-        return isOver ? new Result(null, GitLineStatsReasons.LineCountTimedOut, $"{done} of {files.Count} new files in {Limit.TotalSeconds:0} s")
-            : unread is not null ? new Result(null, GitLineStatsReasons.NewFileNotRead, unread)
-            : new Result(lines, null, null);
-
-        // Asked before each file and after each block, so neither many files nor a very large one goes past the limit.
-        bool MayGoOn()
+        /// <summary>The lines of what is no file to read; null when it cannot be read, or with <paramref name="file"/> when its content decides.</summary>
+        private int? LinesWithoutContent(string path, RepositoryPathContainment containment, out FileInfo? file)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (lease is { Yield.IsCancellationRequested: true })
-                throw new PathUnderRemovalException(repoPath);
-            return time.GetElapsedTime(started) < Limit;
-        }
-
-        // Null when the file cannot be read, and when the time is over.
-        int? CountFile(string path)
-        {
+            file = null;
             if (GitRepositoryPathValidator.Validate(repoPath, path) is not { IsValid: true, FullPath: { } fullPath })
                 return null;
             if (containment.GetFolderEscapeReason(fullPath) is { } folderEscape)
@@ -139,44 +222,97 @@ internal sealed class NewFileLineCounts(TimeProvider time, IRepositoryAccess? ac
             if (attributes.HasFlag(FileAttributes.Directory))
                 return 0;
 
-            var stamp = new GitFileStamp(info.LastWriteTimeUtc.Ticks, info.Length);
-            if (known is not null && known.TryGetValue(path, out var before) && before.Stamp == stamp)
-            {
-                kept[path] = before;
-                return before.Lines;
-            }
-
-            if (ReadLines(fullPath) is not { } read)
-                return null;
-            if (stamp.WriteTicks < settledBefore)
-                kept[path] = new Kept(stamp, read);
-            return read;
+            file = info;
+            return null;
         }
 
-        int? ReadLines(string fullPath)
+        private async Task CountAsync(int index, string fullPath, GitFileStamp stamp)
         {
-            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 0);
-            buffer ??= new byte[BlockSize];
-            var read = stream.ReadAtLeast(buffer, BytesGitLooksAt, throwOnEndOfStream: false);
-            if (buffer.AsSpan(0, Math.Min(read, BytesGitLooksAt)).Contains((byte)0))
-                return 0;
+            if (stop.IsCancellationRequested)
+                return;
 
-            var count = 0;
-            var last = (byte)'\n';
-            while (read > 0)
+            int? lines = null;
+            string? error = null;
+            var beganEarly = false;
+            try
             {
-                count += buffer.AsSpan(0, read).Count((byte)'\n');
-                last = buffer[read - 1];
-                if (!MayGoOn())
+                // Other repositories can have all the places. The wait for one counts for the limit.
+                await owner._reads.WaitAsync(stop);
+                try
                 {
-                    isOver = true;
-                    return null;
+                    ThrowWhenOver();
+                    beganEarly = Elapsed <= HadTheWholeLimit;
+                    lines = await ReadLinesAsync(fullPath);
+                }
+                finally
+                {
+                    owner._reads.Release();
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                if (!beganEarly || !limit.IsCancellationRequested)
+                    return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                error = ex.Message;
+            }
+
+            lock (_gate)
+            {
+                if (error is null && stamp.WriteTicks < _settledBefore)
+                    Kept[files[index]] = new Kept(stamp, lines);
+                if (error is not null && (_unread is not { } first || index < first.Index))
+                    _unread = (index, $"{files[index]}: {error}");
+                if (error is null && lines is null)
+                    return;
+                _lines += lines ?? 0;
+                _done++;
+            }
+        }
+
+        private void ThrowWhenOver()
+        {
+            if (!MayGoOn())
+                throw new OperationCanceledException(stop);
+        }
+
+        private async Task<int> ReadLinesAsync(string fullPath)
+        {
+            await using var stream = owner.Open(fullPath);
+            var buffer = ArrayPool<byte>.Shared.Rent(BlockSize);
+            try
+            {
+                var read = await stream.ReadAtLeastAsync(buffer, BytesGitLooksAt, throwOnEndOfStream: false, stop);
+                if (buffer.AsSpan(0, Math.Min(read, BytesGitLooksAt)).Contains((byte)0))
+                    return 0;
+
+                var count = 0;
+                var last = (byte)'\n';
+                while (read > 0)
+                {
+                    count += buffer.AsSpan(0, read).Count((byte)'\n');
+                    last = buffer[read - 1];
+                    ThrowWhenOver();
+                    read = await stream.ReadAsync(buffer, stop);
                 }
 
-                read = stream.Read(buffer);
+                return last == (byte)'\n' ? count : count + 1;
             }
-
-            return last == (byte)'\n' ? count : count + 1;
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
     }
+
+    private TimeProvider Time => time;
+
+    // Asynchronous, so that the end of the count also ends a read that the disk or a server does not answer.
+    private Stream Open(string fullPath) =>
+        open?.Invoke(fullPath) ?? new FileStream(fullPath, new FileStreamOptions
+        {
+            Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.ReadWrite | FileShare.Delete, BufferSize = 0, Options = FileOptions.Asynchronous,
+        });
 }

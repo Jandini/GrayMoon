@@ -125,11 +125,12 @@ public sealed class GitChangesSnapshotPushHandler(
             db.WorkspaceGitContextRepositoryStatuses.Add(existingContext);
         }
 
+        // For a scan that did not count: whether the stored counts still hold is known only when the rows are compared, in the transaction.
+        var storedStats = CanKeepLineStats(existingContext, snapshot) ? StoredLineStats.Of(existingContext) : null;
         ApplyStatus(existingContext, snapshot, stagedCount, changedCount, conflictCount);
 
-        // Computed from the persisted values (line stats may carry over from the previous row), so equal digests
-        // mean the page would paint exactly what it already shows.
-        var contentDigest = GitChangesContentDigest.Compute(
+        // Computed from the persisted values, so equal digests mean the page would paint exactly what it already shows.
+        string Digest() => GitChangesContentDigest.Compute(
             snapshot.Changes,
             existingContext.BranchName,
             existingContext.HeadCommit,
@@ -144,8 +145,10 @@ public sealed class GitChangesSnapshotPushHandler(
             existingContext.Insertions,
             existingContext.Deletions,
             existingContext.StagedInsertions,
-            existingContext.StagedDeletions);
-        existingContext.ContentDigest = contentDigest;
+            existingContext.StagedDeletions,
+            existingContext.LineStatsReason,
+            existingContext.StagedLineStatsReason);
+        existingContext.ContentDigest = Digest();
         existingContext.PathCount = GitChangePaths.Count(snapshot.Changes);
 
         if (writeLegacy)
@@ -173,6 +176,15 @@ public sealed class GitChangesSnapshotPushHandler(
             // snapshot that is not newer than the stored one was rejected above, also when the clock of the Worker went back.
             if (!isSameList || headBefore != snapshot.HeadCommit || existingContext.ContentVersion is null)
                 existingContext.ContentVersion = snapshot.Version;
+            // No more than MostListed files then, so the second digest is no long work for the transaction.
+            if (isSameList && storedStats?.Fill(existingContext, snapshot) == true)
+                existingContext.ContentDigest = Digest();
+            if (existingLegacy != null)
+            {
+                (existingLegacy.Insertions, existingLegacy.Deletions) = (existingContext.Insertions, existingContext.Deletions);
+                (existingLegacy.StagedInsertions, existingLegacy.StagedDeletions) = (existingContext.StagedInsertions, existingContext.StagedDeletions);
+            }
+
             if (writeLegacy)
                 await StoreLegacyRowsAsync(db, workspaceRepository.WorkspaceRepositoryId, files, cancellationToken);
 
@@ -181,6 +193,14 @@ public sealed class GitChangesSnapshotPushHandler(
             // (Documents, the check before an AI text is applied, sinceRevision) go by the revision and the scan time.
             await ContextStateRevision.BumpAsync(db, contextId.Value, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+        }
+
+        // Before anybody hears of the status: who reads it then finds the count under way. A count that failed has a reason and is not asked for
+        // again, because the answer would come back here. The next change, refresh or visit does so.
+        if ((changedCount > 0 && existingContext is { Insertions: null, LineStatsReason: null })
+            || (stagedCount > 0 && existingContext is { StagedInsertions: null, StagedLineStatsReason: null }))
+        {
+            lineStatsRefresh.RequestRepository(notification.WorkspaceId, notification.RepositoryId, contextId);
         }
 
         // After the commit: a reader that still has the older status must not take it for a new one.
@@ -193,7 +213,7 @@ public sealed class GitChangesSnapshotPushHandler(
             contextId.Value,
             notification.RepositoryId,
             // The digest is of the files and the state. A page that has the same one still has the error that went.
-            errorBefore == existingContext.LastErrorCode ? contentDigest : null,
+            errorBefore == existingContext.LastErrorCode ? existingContext.ContentDigest : null,
             cancellationToken: cancellationToken);
 
         if (writeLegacy)
@@ -203,15 +223,6 @@ public sealed class GitChangesSnapshotPushHandler(
                 notification.WorkspaceId,
                 notification.RepositoryId,
                 cancellationToken: cancellationToken);
-        }
-
-        // A count that failed is not asked for again: the answer would come back here. The next change, refresh or visit does so.
-        if (!snapshot.Insertions.HasValue
-            && !snapshot.Deletions.HasValue
-            && snapshot.LineStatsReason is null
-            && (changedCount > 0 || stagedCount > 0))
-        {
-            lineStatsRefresh.RequestRepository(notification.WorkspaceId, notification.RepositoryId, contextId);
         }
 
         logger.LogDebug(
@@ -399,6 +410,35 @@ public sealed class GitChangesSnapshotPushHandler(
         db.WorkspaceGitChangeEntries.AddRange(diff.Added.Select(file => file.Row.ToLegacyEntry(workspaceRepositoryId)));
     }
 
+    /// <summary>
+    /// Whether the files of the snapshot can be told to be the ones that the stored counts are of, when its rows are equal to the stored ones. Each
+    /// file needs its stamp for that. A row that is staged and changed is left out: a part of its file can be staged without a save. A new content
+    /// of the same size with the same write time is not seen.
+    /// </summary>
+    private static bool CanKeepLineStats(WorkspaceGitContextRepositoryStatus stored, GitChangeSnapshot snapshot) =>
+        stored.HeadCommit == snapshot.HeadCommit
+        && snapshot.Changes.Count <= GitChangePaths.MostListed
+        && snapshot.Changes.All(c => !(c.IsStaged && c.IsChanged) && (c.Stamp is not null || !GitChangePaths.HasFile(c)));
+
+    /// <summary>The line counts of a status row, or why there are none, before a new snapshot is stored in it.</summary>
+    private sealed record StoredLineStats((int? Insertions, int? Deletions, string? Reason) Unstaged, (int? Insertions, int? Deletions, string? Reason) Staged)
+    {
+        public static StoredLineStats Of(WorkspaceGitContextRepositoryStatus status) => new(
+            (status.Insertions, status.Deletions, status.LineStatsReason),
+            (status.StagedInsertions, status.StagedDeletions, status.StagedLineStatsReason));
+
+        /// <summary>Gives the row back what the snapshot does not say. Returns whether that changed something.</summary>
+        public bool Fill(WorkspaceGitContextRepositoryStatus status, GitChangeSnapshot snapshot)
+        {
+            var before = Of(status);
+            if (status.ChangedCount > 0 && snapshot is { Insertions: null, LineStatsReason: null })
+                (status.Insertions, status.Deletions, status.LineStatsReason) = Unstaged;
+            if (status.StagedCount > 0 && snapshot is { StagedInsertions: null, StagedLineStatsReason: null })
+                (status.StagedInsertions, status.StagedDeletions, status.StagedLineStatsReason) = Staged;
+            return before != Of(status);
+        }
+    }
+
     private static void ApplyStatus(
         WorkspaceGitContextRepositoryStatus existing,
         GitChangeSnapshot snapshot,
@@ -417,18 +457,13 @@ public sealed class GitChangesSnapshotPushHandler(
         existing.StagedCount = stagedCount;
         existing.ChangedCount = changedCount;
         existing.ConflictCount = conflictCount;
-        existing.Insertions = snapshot.Insertions.HasValue
-            ? snapshot.Insertions
-            : changedCount == 0 ? 0 : existing.Insertions;
-        existing.Deletions = snapshot.Deletions.HasValue
-            ? snapshot.Deletions
-            : changedCount == 0 ? 0 : existing.Deletions;
-        existing.StagedInsertions = snapshot.StagedInsertions.HasValue
-            ? snapshot.StagedInsertions
-            : stagedCount == 0 ? 0 : existing.StagedInsertions;
-        existing.StagedDeletions = snapshot.StagedDeletions.HasValue
-            ? snapshot.StagedDeletions
-            : stagedCount == 0 ? 0 : existing.StagedDeletions;
+        // A side without files has no lines. Else only what the snapshot says: the older numbers can be of other files.
+        (existing.Insertions, existing.Deletions, existing.LineStatsReason) = changedCount == 0
+            ? (snapshot.Insertions ?? 0, snapshot.Deletions ?? 0, null)
+            : (snapshot.Insertions, snapshot.Deletions, snapshot.LineStatsReason);
+        (existing.StagedInsertions, existing.StagedDeletions, existing.StagedLineStatsReason) = stagedCount == 0
+            ? (snapshot.StagedInsertions ?? 0, snapshot.StagedDeletions ?? 0, null)
+            : (snapshot.StagedInsertions, snapshot.StagedDeletions, snapshot.StagedLineStatsReason);
         existing.WorkerScannedAt = snapshot.ScannedAt;
         existing.PersistedAt = DateTimeOffset.UtcNow;
         // A read that failed after the one of this snapshot still says that the state is not known. With the same version the snapshot is the
@@ -459,18 +494,6 @@ public sealed class GitChangesSnapshotPushHandler(
         existing.StagedCount = stagedCount;
         existing.ChangedCount = changedCount;
         existing.ConflictCount = conflictCount;
-        existing.Insertions = snapshot.Insertions.HasValue
-            ? snapshot.Insertions
-            : changedCount == 0 ? 0 : existing.Insertions;
-        existing.Deletions = snapshot.Deletions.HasValue
-            ? snapshot.Deletions
-            : changedCount == 0 ? 0 : existing.Deletions;
-        existing.StagedInsertions = snapshot.StagedInsertions.HasValue
-            ? snapshot.StagedInsertions
-            : stagedCount == 0 ? 0 : existing.StagedInsertions;
-        existing.StagedDeletions = snapshot.StagedDeletions.HasValue
-            ? snapshot.StagedDeletions
-            : stagedCount == 0 ? 0 : existing.StagedDeletions;
         existing.WorkerScannedAt = snapshot.ScannedAt;
         existing.PersistedAt = DateTimeOffset.UtcNow;
         existing.LastErrorCode = null;

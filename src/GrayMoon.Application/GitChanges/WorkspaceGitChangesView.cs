@@ -58,6 +58,12 @@ public sealed record WorkspaceGitChangesRepositoryView
     /// <summary>Persisted staged deletions. Null until a user-visible scan computed them.</summary>
     public int? StagedDeletions { get; init; }
 
+    /// <summary>Why the unstaged lines could not be counted, one of <see cref="GitLineStatsReasons"/>; null with numbers, and when nobody has counted them yet.</summary>
+    public string? LineStatsReason { get; init; }
+
+    /// <summary>The same for the staged lines.</summary>
+    public string? StagedLineStatsReason { get; init; }
+
     public DateTimeOffset? WorkerScannedAt { get; init; }
     public DateTimeOffset? PersistedAt { get; init; }
 

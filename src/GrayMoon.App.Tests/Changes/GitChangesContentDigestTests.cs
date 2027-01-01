@@ -12,11 +12,11 @@ public class GitChangesContentDigestTests
         WorktreeChange = worktree,
     };
 
-    private static string Digest(IEnumerable<GitChangeEntry> entries, string? branch = "main", int? insertions = null) =>
+    private static string Digest(IEnumerable<GitChangeEntry> entries, string? branch = "main", int? insertions = null, string? reason = null, string? stagedReason = null) =>
         GitChangesContentDigest.Compute(
             entries, branch, "abc", false, false, false, false, false,
             stagedCount: 0, changedCount: 3, conflictCount: 0,
-            insertions, null, null, null);
+            insertions, null, null, null, reason, stagedReason);
 
     [Fact]
     public void Same_entries_in_any_order_give_the_same_digest()
@@ -37,6 +37,10 @@ public class GitChangesContentDigestTests
         Assert.NotEqual(baseline, Digest([Entry("a.txt"), Entry("b.txt", GitChangeKind.Deleted)]));
         Assert.NotEqual(baseline, Digest([Entry("a.txt"), Entry("b.txt")], branch: "other"));
         Assert.NotEqual(baseline, Digest([Entry("a.txt"), Entry("b.txt")], insertions: 5));
+        Assert.NotEqual(baseline, Digest([Entry("a.txt"), Entry("b.txt")], reason: GitLineStatsReasons.NumstatFailed));
+        Assert.NotEqual(
+            Digest([Entry("a.txt"), Entry("b.txt")], reason: GitLineStatsReasons.NumstatFailed),
+            Digest([Entry("a.txt"), Entry("b.txt")], stagedReason: GitLineStatsReasons.NumstatFailed));
     }
 
     [Fact]

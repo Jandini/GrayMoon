@@ -46,7 +46,7 @@ public sealed class GitStatusScanFailureReportTests : IDisposable
     }
 
     /// <summary>The state of a repository is "clean" already before the retry is scheduled and the failure reported, so it cannot tell.</summary>
-    private Task WaitForWatcherScansAsync() => WaitAsync(() => _coordinator.RunningWatcherScans == 0);
+    private Task WaitForWatcherScansAsync() => WaitAsync(() => _coordinator.RunningBackgroundScans == 0);
 
     private static async Task WaitAsync(Func<bool> condition)
     {
@@ -364,7 +364,7 @@ public sealed class GitStatusScanFailureReportTests : IDisposable
         tracker.EndRefresh(ScanOutcome.Failed, out _, out _);
         Assert.True(tracker.TryBeginRefresh(false, out _));
         Assert.Equal(AfterFailure.AnotherScan, tracker.ScheduleRetry([5]).Next);
-        tracker.AbortRefresh(ScanOutcome.Abandoned, out _);
+        tracker.EndRefresh(ScanOutcome.Abandoned, out _, out _);
 
         Assert.Equal(RepositoryRefreshState.Dirty, tracker.State);
     }

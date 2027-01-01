@@ -4,6 +4,7 @@ using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Services;
 using GrayMoon.Worker.Services.GitChanges;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace GrayMoon.Worker.Tests.Changes;
 
@@ -237,31 +238,53 @@ public sealed class GitLineCountTests : IDisposable
         Assert.Equal((2, null), Unstaged(await ScanAsync()));
     }
 
+    /// <summary>The scan is refused after that, so a count would be for nobody.</summary>
     [Fact]
-    public async Task A_count_at_its_time_limit_gives_a_reason_and_the_next_one_goes_on_from_there()
+    public async Task Above_the_limit_of_a_scan_nothing_is_counted_and_nothing_is_kept()
     {
+        var service = new GitCliRepositoryGitChangesService(
+            _services.Runner, new LibGit2SharpGitIgnoreService(), _log, _clock, _services.Access, Options.Create(new GitChangesOptions { MaxChangesPerSnapshot = 2 }));
+        async Task<GitChangeSnapshot> Scan() => (await service.GetStatusAsync(_repo.RepositoryPath, 1, CancellationToken.None, includeLineStats: true)).Snapshot!;
         Write("a.txt", "one\n");
         Write("b.txt", "one\n");
+        Assert.Equal((2, null), Unstaged(await Scan()));
+
         Write("c.txt", "one\n");
-        _clock.StepAtEachLook = TimeSpan.FromSeconds(12);
-
-        var snapshot = await ScanAsync();
-        Assert.Equal((null, null, "LineCountTimedOut"), (snapshot.Insertions, snapshot.Deletions, snapshot.LineStatsReason));
-        Assert.Equal(3, snapshot.Changes.Count);
-
-        _clock.StepAtEachLook = TimeSpan.Zero;
         using var held = new FileStream(PathOf("a.txt"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        Assert.Equal((3, null), Unstaged(await ScanAsync()));
+        var snapshot = await Scan();
+        Assert.Equal((null, null, null, null), (snapshot.Insertions, snapshot.StagedInsertions, snapshot.LineStatsReason, snapshot.StagedLineStatsReason));
+        Assert.Equal(3, snapshot.Changes.Count);
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+
+        File.Delete(PathOf("c.txt"));
+        Assert.Equal((null, "NewFileNotRead"), Unstaged(await Scan()));
     }
 
-    /// <summary>Each block asks for the time, so one file cannot take longer.</summary>
+    /// <summary>It would end at the limit at each scan and each stage again.</summary>
     [Fact]
-    public async Task One_very_large_file_stops_at_the_time_limit_too()
+    public async Task One_file_that_alone_takes_too_long_stops_at_the_limit_and_is_not_read_again_until_it_is_saved()
     {
-        Write("large.txt", new string('x', 4_000_000));
-        _clock.StepAtEachLook = TimeSpan.FromSeconds(5);
-
+        Write("large.txt", string.Concat(Enumerable.Repeat(new string('x', 1023) + "\n", 16_000)));
+        _clock.StepAtEachLook = TimeSpan.FromSeconds(0.5);
         Assert.Equal((null, "LineCountTimedOut"), Unstaged(await ScanAsync()));
+
+        _clock.StepAtEachLook = TimeSpan.Zero;
+        // Who opens it now gets another reason.
+        using (new FileStream(PathOf("large.txt"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Equal((null, "LineCountTimedOut"), Unstaged(await ScanAsync()));
+
+        File.SetLastWriteTimeUtc(PathOf("large.txt"), Earlier.AddMinutes(1));
+        Assert.Equal((16_000, null), Unstaged(await ScanAsync()));
+    }
+
+    /// <summary>A read would download it, whatever its size.</summary>
+    [WindowsFact]
+    public async Task A_new_file_that_is_only_online_is_not_read()
+    {
+        Write("online.txt", "one\n");
+        File.SetAttributes(PathOf("online.txt"), FileAttributes.Offline);
+
+        Assert.Equal((null, "NewFileNotRead"), Unstaged(await ScanAsync()));
     }
 
     [Fact]
@@ -285,6 +308,73 @@ public sealed class GitLineCountTests : IDisposable
 
         await Assert.ThrowsAsync<PathUnderRemovalException>(ScanAsync);
         (await removal!.WaitAsync(TimeSpan.FromSeconds(10))).Dispose();
+    }
+
+    public static TheoryData<string> Actions => ["stage", "unstage", "discard", "commit"];
+
+    /// <summary>A person waits for the answer. New files can take half a minute; those that are not counted yet are counted after it.</summary>
+    [Theory]
+    [MemberData(nameof(Actions))]
+    public async Task An_action_on_files_answers_without_reading_new_files(string action)
+    {
+        WriteOneOfEach();
+
+        GitChangeSnapshot snapshot;
+        // Whoever opens it now cannot, and would say so.
+        using (new FileStream(PathOf("new.txt"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            snapshot = await ActAsync(action);
+
+        Assert.Equal((null, null, null), (snapshot.Insertions, snapshot.Deletions, snapshot.LineStatsReason));
+        Assert.NotNull(snapshot.StagedInsertions);
+        Assert.Contains(snapshot.Changes, c => c.Path == "new.txt");
+        Assert.DoesNotContain(_log.Entries, e => e.Level >= LogLevel.Warning);
+    }
+
+    [Theory]
+    [InlineData("stage", 2)]
+    [InlineData("unstage", 4)]
+    [InlineData("discard", 2)]
+    [InlineData("commit", 3)]
+    public async Task An_action_on_files_has_the_counts_that_are_known(string action, int linesThatAreNotStaged)
+    {
+        WriteOneOfEach();
+        await ScanAsync();
+
+        var snapshot = await ActAsync(action);
+
+        Assert.Equal((linesThatAreNotStaged, null), Unstaged(snapshot));
+    }
+
+    /// <summary>One line that is not staged, one that is, and a new file with two.</summary>
+    private void WriteOneOfEach()
+    {
+        Write("staged.txt", "a\n");
+        _repo.RunGit("add", "staged.txt");
+        _repo.RunGit("commit", "-m", "second");
+        Write("staged.txt", "a\nb\n");
+        _repo.RunGit("add", "staged.txt");
+        Write("old.txt", "a\nb\nc\n");
+        Write("new.txt", "one\ntwo\n");
+    }
+
+    private async Task<GitChangeSnapshot> ActAsync(string action)
+    {
+        static GitStageOperationRequest Paths(string path) => new(GitChangeOperationScope.ExplicitPaths, [path]);
+        if (action == "commit")
+        {
+            var commit = await _service.CommitAsync(_repo.RepositoryPath, new GitCommitOperationRequest("x", StageAllFirst: false), 2, CancellationToken.None);
+            Assert.True(commit.Success, commit.ErrorMessage);
+            return commit.Snapshot!;
+        }
+
+        var result = action switch
+        {
+            "stage" => await _service.StageAsync(_repo.RepositoryPath, Paths("old.txt"), 2, CancellationToken.None),
+            "unstage" => await _service.UnstageAsync(_repo.RepositoryPath, Paths("staged.txt"), 2, CancellationToken.None),
+            _ => await _service.DiscardAsync(_repo.RepositoryPath, Paths("old.txt"), 2, CancellationToken.None),
+        };
+        Assert.True(result.Success, result.ErrorMessage);
+        return result.Snapshot!;
     }
 
     /// <summary>The next scan compares the times: with the newer one here, the older count would look like the one of now.</summary>

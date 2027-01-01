@@ -24,6 +24,9 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
     /// <summary>Like <see cref="Fails"/>, but only a scan that counts lines.</summary>
     public bool FailsWithLineStats;
 
+    /// <summary>A scan that counts lines waits for it; null for none.</summary>
+    public Task? HoldLineStats;
+
     /// <summary>For each scan, in call order, whether it was asked to count lines.</summary>
     public readonly ConcurrentQueue<bool> CountedLines = new();
 
@@ -103,6 +106,11 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
             if (_held is { } held)
             {
                 await held.Task.WaitAsync(cancellationToken);
+            }
+
+            if (includeLineStats && HoldLineStats is { } counting)
+            {
+                await counting.WaitAsync(cancellationToken);
             }
         }
         finally

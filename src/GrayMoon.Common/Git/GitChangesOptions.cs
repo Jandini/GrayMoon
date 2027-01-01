@@ -103,6 +103,9 @@ public sealed class GitChangesOptions
     /// </summary>
     public int MaxChangesPerSnapshot { get; set; } = 15_000;
 
+    /// <summary>Whether a scan with this many changed paths is refused (<see cref="MaxChangesPerSnapshot"/>).</summary>
+    public bool IsAboveSnapshotLimit(int changes) => MaxChangesPerSnapshot > 0 && changes > MaxChangesPerSnapshot;
+
     /// <summary>Timeout for one <c>EnsureGitChangesWatchers</c> call. Default 30 seconds.</summary>
     public int WatcherEnsureTimeoutSeconds { get; set; } = 30;
 

@@ -166,6 +166,10 @@ Current strict steps:
 44  Operation that used an approval                       (OperationApprovals.ConsumedByOperationId, section 18)
 45  Git Changes version of the last error                  (LastErrorVersion on WorkspaceGitContextRepositoryStatuses, section 13. The
                                                            runner adds it before older steps too: step 16 copies rows through EF)
+46  Git Changes line count reasons                         (LineStatsReason and StagedLineStatsReason on
+                                                           WorkspaceGitContextRepositoryStatuses, section 13. The step also clears the line
+                                                           counts of each row with changed or staged files, which could be too low; the
+                                                           page counts again. The runner adds only the columns before older steps)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -879,14 +883,15 @@ detached/unborn flags
 merge/rebase/cherry-pick state
 staged/changed/conflict counts
 ContentVersion (context table only; migration 39)
-insertions/deletions (working tree and staged)
+insertions/deletions (working tree and staged; null when they are not known)
+LineStatsReason, StagedLineStatsReason (context table only; migration 46)
 scan/persist timestamps
 ContentDigest, PathCount (nullable; migration 14)
 last error (stored in the context table only)
 LastErrorVersion (context table only; migration 45)
 ```
 
-`SnapshotVersion` orders the Worker's snapshots. `ContentVersion` is the version of the snapshot that last changed what the uncommitted files are: it takes the new snapshot's version when the entry rows differ, when `HeadCommit` changed, or when it was null. Line counts and a repeated identical scan do not move it. Branch Activity uses it to tell whether its list of uncommitted files is current.
+`SnapshotVersion` orders the Worker's snapshots. `ContentVersion` is the version of the snapshot that last changed what the uncommitted files are: it takes the new snapshot's version when the entry rows differ, when `HeadCommit` changed, or when it was null. Line counts and a repeated identical scan do not move it. The line counts are always those of the stored files or null; null with a reason (`GitLineStatsReasons`) is a count that failed, null without one is a count that nobody has made yet (`07-git-changes-projection-and-tree.md`, section 3). Branch Activity uses it to tell whether its list of uncommitted files is current.
 
 Feature contexts use `WorkspaceGitContextRepositoryStatuses` (unique `WorkspaceFeatureContextId + WorkspaceRepositoryId`) and `WorkspaceGitContextChangeEntries` with the same shape. `ContentDigest` (SHA-256 over every entry plus the status fields the page shows) and `PathCount` are computed in `GitChangesSnapshotPushHandler` so the page can skip a repaint for identical content. Legacy writes are off by default (`GitChangesOptions.WriteLegacyGitChangesTables`), so the special Workspace context writes only the context tables. The legacy `WorkspaceGitRepositoryStatus` and entry tables are used only by the one-time upgrade copy and by row cleanup. The Merge pull request dialog and bulk merge read the uncommitted count (staged + changed) from the special Workspace context status row; no row means 0.
 

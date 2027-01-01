@@ -20,7 +20,8 @@ public sealed class GitCliRepositoryGitChangesService(
     IGitIgnoreService ignore,
     ILogger<GitCliRepositoryGitChangesService> logger,
     TimeProvider? timeProvider = null,
-    IRepositoryAccess? access = null)
+    IRepositoryAccess? access = null,
+    IOptions<GitChangesOptions>? options = null)
     : IRepositoryGitChangesService
 {
     private const int SoftSizeLimitBytes = 5 * 1024 * 1024;
@@ -29,6 +30,8 @@ public sealed class GitCliRepositoryGitChangesService(
     private static readonly TimeSpan[] StageRetryDelays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(750)];
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
+    private readonly GitChangesOptions _options = options?.Value ?? new GitChangesOptions();
 
     private readonly NewFileLineCounts _newFileLines = new(timeProvider ?? TimeProvider.System, access);
 
@@ -44,7 +47,20 @@ public sealed class GitCliRepositoryGitChangesService(
     /// <inheritdoc />
     public void Forget(string repoPath) => _newFileLines.Forget(repoPath);
 
-    public async Task<GitChangeStatusResult> GetStatusAsync(string repoPath, long snapshotVersion, CancellationToken cancellationToken, bool includeLineStats = false)
+    public Task<GitChangeStatusResult> GetStatusAsync(string repoPath, long snapshotVersion, CancellationToken cancellationToken, bool includeLineStats = false) =>
+        ReadStatusAsync(repoPath, snapshotVersion, includeLineStats ? LineCount.All : LineCount.None, cancellationToken);
+
+    private enum LineCount
+    {
+        None,
+
+        /// <summary>Without opening a new file: when one is not counted yet, the lines that are not staged have no number and no reason.</summary>
+        WhatIsKnown,
+
+        All,
+    }
+
+    private async Task<GitChangeStatusResult> ReadStatusAsync(string repoPath, long snapshotVersion, LineCount lineCount, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(repoPath) || !Directory.Exists(repoPath))
         {
@@ -84,9 +100,16 @@ public sealed class GitCliRepositoryGitChangesService(
             logger.LogDebug("The time and size of {Refused} of {Count} changed files could not be read", refused, changes.Count);
         }
 
-        var (unstaged, staged) = includeLineStats
-            ? await CountLinesAsync(repoPath, parsed.Changes, containment, cancellationToken)
-            : default;
+        if (_options.IsAboveSnapshotLimit(parsed.Changes.Count))
+        {
+            // A scan with so many files is refused, so nobody would see the numbers.
+            lineCount = LineCount.None;
+            _newFileLines.Forget(repoPath);
+        }
+
+        var (unstaged, staged) = lineCount == LineCount.None
+            ? default
+            : await CountLinesAsync(repoPath, parsed.Changes, containment, mayReadNewFiles: lineCount == LineCount.All, cancellationToken);
 
         var snapshot = new GitChangeSnapshot
         {
@@ -111,7 +134,7 @@ public sealed class GitCliRepositoryGitChangesService(
         return new GitChangeStatusResult { Success = true, Snapshot = snapshot };
     }
 
-    /// <param name="Reason">Why there are no numbers, one of <see cref="GitLineStatsReasons"/>.</param>
+    /// <param name="Reason">Why there are no numbers, one of <see cref="GitLineStatsReasons"/>; null without numbers when they are not counted yet.</param>
     /// <param name="Detail">More about the reason, for the log.</param>
     private readonly record struct LineStats(int? Insertions, int? Deletions, string? Reason, string? Detail);
 
@@ -120,7 +143,7 @@ public sealed class GitCliRepositoryGitChangesService(
     /// does not fail the scan.
     /// </summary>
     private async Task<(LineStats Unstaged, LineStats Staged)> CountLinesAsync(
-        string repoPath, IReadOnlyList<GitChangeEntry> changes, RepositoryPathContainment containment, CancellationToken cancellationToken)
+        string repoPath, IReadOnlyList<GitChangeEntry> changes, RepositoryPathContainment containment, bool mayReadNewFiles, CancellationToken cancellationToken)
     {
         var unstagedTask = runner.RunAsync(
             "git", ["--no-optional-locks", "diff", "--numstat", "-z"], repoPath, null, cancellationToken, GitLockIntent.Read);
@@ -135,7 +158,7 @@ public sealed class GitCliRepositoryGitChangesService(
         // Git leaves new files out. They count like files that are added, and not at all when the rest has no number.
         if (unstaged.Reason is null)
         {
-            var added = _newFileLines.Count(repoPath, changes, containment, cancellationToken);
+            var added = await _newFileLines.CountAsync(repoPath, changes, containment, mayReadNewFiles, cancellationToken);
             unstaged = added.Lines is { } lines
                 ? unstaged with { Insertions = unstaged.Insertions + lines }
                 : new LineStats(null, null, added.Reason, added.Detail);
@@ -825,9 +848,10 @@ public sealed class GitCliRepositoryGitChangesService(
         return new GitMutationResult { Success = true, Snapshot = snapshot };
     }
 
+    /// <summary>The state after an action. A person waits for it, and the count of new files can take half a minute: the App asks for that afterwards.</summary>
     private async Task<GitChangeSnapshot?> TryGetSnapshotAsync(string repoPath, long snapshotVersion, CancellationToken cancellationToken)
     {
-        var result = await GetStatusAsync(repoPath, snapshotVersion, cancellationToken, includeLineStats: true);
+        var result = await ReadStatusAsync(repoPath, snapshotVersion, LineCount.WhatIsKnown, cancellationToken);
         return result.Success ? result.Snapshot : null;
     }
 

@@ -443,7 +443,7 @@ public class GitChangesSnapshotPushHandlerTests
     }
 
     [Fact]
-    public async Task Watcher_snapshot_without_line_stats_does_not_clear_persisted_totals()
+    public async Task Watcher_snapshot_with_another_file_and_no_line_stats_clears_persisted_totals()
     {
         await using var ctx = await GitChangesTestDbContext.CreateAsync();
         var hubContext = new FakeHubContext<WorkspaceSyncHub>();
@@ -466,8 +466,8 @@ public class GitChangesSnapshotPushHandlerTests
         var status = Assert.Single(ctx.DbContext.WorkspaceGitRepositoryStatuses);
         Assert.Equal(2, status.SnapshotVersion);
         Assert.Equal(2, status.ChangedCount);
-        Assert.Equal(10, status.Insertions);
-        Assert.Equal(2, status.Deletions);
+        Assert.Null(status.Insertions);
+        Assert.Null(status.Deletions);
     }
 
     [Fact]
