@@ -193,6 +193,12 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
     /// <summary>True when no read of the repository ever brought a result: there was none, or the first one failed.</summary>
     public static bool IsNeverScanned(McpRepositoryRow row) => row.Changes is not { HasResult: true };
 
+    /// <summary>
+    /// True when the uncommitted files of now are not known: no read ever brought a result, or the last one failed. What an agent is told as
+    /// "unknown"; the counts of the last good read can be there beside it.
+    /// </summary>
+    public static bool IsUnknown(McpRepositoryRow row) => IsNeverScanned(row) || row.Changes!.LastErrorCode is not null;
+
     /// <summary>True when the repository needs the user's or the agent's attention: anything not settled or not known.</summary>
     public static bool NeedsAttention(McpRepositoryRow row) =>
         row.State is null

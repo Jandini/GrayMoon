@@ -97,6 +97,46 @@ public class GitChangesSnapshotPushHandlerTests
         Assert.Equal(4, published);
     }
 
+    /// <summary>A repository that is not cloned fails in the same way at each read. Only what a reader can see moves the revision.</summary>
+    [Theory]
+    [InlineData("GitError", "git failed", false)]
+    [InlineData("RepositoryNotFound", "git failed", true)]
+    [InlineData("GitError", "git failed again", true)]
+    [InlineData("GitError", null, true)]
+    public async Task A_second_failure_is_news_only_with_another_code_or_text(string code, string? message, bool isNews)
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var hub = new FakeHubContext<WorkspaceSyncHub>();
+        var notifier = new WorkspaceGitChangesNotifier(NullLogger<WorkspaceGitChangesNotifier>.Instance);
+        var published = 0;
+        notifier.Changed += (_, _) => published++;
+        var handler = GitChangesPushHandlerTestFactory.Create(ctx, hub, notifier: notifier);
+        Task<long> RevisionAsync() => ctx.DbContext.WorkspaceFeatureContexts.AsNoTracking().Select(c => c.StateRevision).SingleAsync();
+        await handler.HandleFailureAsync(Failure(ctx, 11), CancellationToken.None);
+        var revision = await RevisionAsync();
+        var told = (published, hub.ClientsImpl.AllProxy.Sent.Count);
+
+        await handler.HandleFailureAsync(Failure(ctx, 12, code, message), CancellationToken.None);
+
+        var status = await ctx.DbContext.WorkspaceGitContextRepositoryStatuses.AsNoTracking().SingleAsync();
+        Assert.Equal((code, message, 12L), (status.LastErrorCode, status.LastErrorMessage, status.LastErrorVersion));
+        Assert.Equal(isNews, await RevisionAsync() > revision);
+        Assert.Equal(isNews ? (told.published + 1, told.Count + 1) : told, (published, hub.ClientsImpl.AllProxy.Sent.Count));
+    }
+
+    [Fact]
+    public async Task A_second_failure_with_the_same_long_text_is_no_news()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var hub = new FakeHubContext<WorkspaceSyncHub>();
+        var handler = GitChangesPushHandlerTestFactory.Create(ctx, hub);
+
+        foreach (var version in new[] { 11, 12 })
+            await handler.HandleFailureAsync(Failure(ctx, version, new string('c', 300), new string('m', 5000)), CancellationToken.None);
+
+        Assert.Single(hub.ClientsImpl.AllProxy.Sent);
+    }
+
     [Fact]
     public async Task A_failure_of_a_paused_context_is_dropped()
     {

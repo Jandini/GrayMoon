@@ -65,6 +65,45 @@ public sealed class GitChangesScanFailedPushTests
         Assert.Equal((GitChangesScanErrorCodes.RepositoryNotFound, rig.PathOf("gone")), (failed.GetProperty("errorCode").GetString(), failed.GetProperty("repositoryPath").GetString()));
         Assert.True(failed.GetProperty("version").GetInt64() > 0);
         Assert.Equal(0, rig.Watchers.ActiveWatcherCount);
+        Assert.Equal((false, 0), (rig.Registry.TryGet(rig.PathOf("gone"), out _, out _), rig.Coordinator.TrackerCount));
+    }
+
+    /// <summary>A clone writes into the folder. Its scans stay held back also when the folder was read before it was there.</summary>
+    [Fact]
+    public async Task A_read_of_a_missing_folder_does_not_end_the_suppression_of_an_operation_on_it()
+    {
+        await using var rig = await Rig.StartAsync();
+        using (rig.Coordinator.BeginExternalRepositoryMutation(rig.PathOf("gone")))
+        {
+            await rig.ReadAsync("gone");
+            Assert.Equal(1, rig.Coordinator.TrackerCount);
+            Assert.True(rig.Registry.TryGet(rig.PathOf("gone"), out _, out _));
+        }
+    }
+
+    [Fact]
+    public async Task A_folder_that_is_watched_keeps_its_entries_when_it_goes_and_is_read()
+    {
+        await using var rig = await Rig.StartAsync();
+        GitScenarios.CommittedRepository(rig.PathOf("repo"));
+        Assert.True((await rig.ReadAsync("repo")).Success);
+        TestDirectory.Delete(rig.PathOf("repo"));
+
+        Assert.False((await rig.ReadAsync("repo")).Success);
+
+        Assert.Equal((true, 1), (rig.Registry.TryGet(rig.PathOf("repo"), out _, out _), rig.Coordinator.TrackerCount));
+    }
+
+    /// <summary>A read of the same folder that runs still needs its tracker: the other callers wait on it.</summary>
+    [Fact]
+    public async Task Reads_of_a_missing_folder_at_the_same_time_all_get_the_answer_and_leave_nothing()
+    {
+        await using var rig = await Rig.StartAsync();
+
+        var answers = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => Task.Run(() => rig.ReadAsync("gone"))));
+
+        Assert.All(answers, a => Assert.Equal(GitChangesScanErrorCodes.RepositoryNotFound, a.ErrorCode));
+        Assert.Equal((false, 0), (rig.Registry.TryGet(rig.PathOf("gone"), out _, out _), rig.Coordinator.TrackerCount));
     }
 
     /// <summary>The folder is deleted before its removal is over. A read in between is refused, as one before the delete is.</summary>
@@ -116,6 +155,7 @@ public sealed class GitChangesScanFailedPushTests
 
         public Messages Heard { get; } = new();
         public RepositoryAccess Access { get; private set; } = null!;
+        public GitChangesRepositoryRegistry Registry { get; } = new();
         public GitStatusRefreshCoordinator Coordinator { get; private set; } = null!;
         public GitRepositoryWatcherManager Watchers { get; private set; } = null!;
 
@@ -141,13 +181,12 @@ public sealed class GitChangesScanFailedPushTests
             // No event starts a scan: each one is asked for.
             var options = Options.Create(new GitChangesOptions { WatcherDebounceMilliseconds = 600_000 });
             var cache = new GitChangesSnapshotCache();
-            var registry = new GitChangesRepositoryRegistry();
             rig.Coordinator = new GitStatusRefreshCoordinator(git, cache, options, NullLogger<GitStatusRefreshCoordinator>.Instance);
             rig.Watchers = new GitRepositoryWatcherManager(
-                rig.Coordinator, cache, registry, options, NullLoggerFactory.Instance, NullLogger<GitRepositoryWatcherManager>.Instance, services.Access);
+                rig.Coordinator, cache, rig.Registry, options, NullLoggerFactory.Instance, NullLogger<GitRepositoryWatcherManager>.Instance, services.Access);
             rig._publisher = new GitChangesSnapshotPublisher(
-                rig.Coordinator, registry, new HubConnectionProvider { Connection = rig._connection }, NullLogger<GitChangesSnapshotPublisher>.Instance);
-            rig._command = new GetGitChangeStatusCommand(rig.Coordinator, registry, rig.Watchers, NullLogger<GetGitChangeStatusCommand>.Instance);
+                rig.Coordinator, rig.Registry, new HubConnectionProvider { Connection = rig._connection }, NullLogger<GitChangesSnapshotPublisher>.Instance);
+            rig._command = new GetGitChangeStatusCommand(rig.Coordinator, rig.Registry, rig.Watchers, NullLogger<GetGitChangeStatusCommand>.Instance);
             return rig;
         }
 

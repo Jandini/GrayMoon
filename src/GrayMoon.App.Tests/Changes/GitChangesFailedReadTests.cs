@@ -28,12 +28,12 @@ public sealed class GitChangesFailedReadTests
         await rig.ScanAsync(NoAnswer);
 
         var row = await rig.RowAsync(rig.Workspace);
-        Assert.Equal("Worker command timed out.", row!.LastErrorMessage);
-        Assert.NotNull(row.LastErrorCode);
+        Assert.Equal(("NoAnswer", NoAnswerText), (row!.LastErrorCode, row.LastErrorMessage));
         Assert.Equal((100L, 100L, 1, 1, "main"), (row.SnapshotVersion, row.ContentVersion, row.PathCount, row.ChangedCount, row.BranchName));
         Assert.Equal(["a.txt"], await rig.FilesAsync(rig.Workspace));
     }
 
+    /// <summary>What was thrown is for the log: it can hold anything, and another text at each read would be news each time.</summary>
     [Fact]
     public async Task A_read_that_throws_on_the_way_is_a_failed_read()
     {
@@ -43,7 +43,7 @@ public sealed class GitChangesFailedReadTests
         await rig.ScanAsync(() => throw new InvalidOperationException("The line broke."));
 
         var row = await rig.RowAsync(rig.Workspace);
-        Assert.Equal(("The line broke.", 100L), (row!.LastErrorMessage, row.SnapshotVersion));
+        Assert.Equal(("NoAnswer", NoAnswerText, 100L), (row!.LastErrorCode, row.LastErrorMessage, row.SnapshotVersion));
     }
 
     /// <summary>The row has zeros and no version: whoever reads it must not take them for a result.</summary>
@@ -276,6 +276,8 @@ public sealed class GitChangesFailedReadTests
     }
 
     private static readonly TimeSpan Soon = TimeSpan.FromSeconds(30);
+
+    private const string NoAnswerText = "GrayMoon got no answer from the Worker when it read the Git status.";
 
     private static readonly WorkerCommandResponse NoAnswer = new(false, null, "Worker command timed out.");
 

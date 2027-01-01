@@ -11,7 +11,7 @@ namespace GrayMoon.App.Services.Mcp.Tools;
 /// The files view of <c>gm_workspace_status</c>: the changed files of a context (staged and worktree kind, conflict),
 /// grouped by repository and paged. It reads the stored Git Changes projection; <c>refresh</c> reads the local Git status
 /// first, and a repository that was never scanned is scanned before it is reported. Nothing here fetches. A repository
-/// without a scan is "unknown", never clean, and a named repository is always accounted for.
+/// without a scan and one whose last read failed are "unknown", never clean, and a named repository is always accounted for.
 /// </summary>
 public sealed class McpFilesView(
     McpWorkspaceAccess access, McpContextReads reads, McpLocalScan scan, IDbContextFactory<AppDbContext> dbContextFactory)
@@ -41,12 +41,14 @@ public sealed class McpFilesView(
             rows = await reads.LoadAsync(context, repositoryIds, cancellationToken);
         }
 
-        var unknown = rows.Where(McpContextReads.IsNeverScanned)
+        // Also one with files from its last good read: it can be clean there, or its files on another page, and then nothing else names it.
+        var unknownRows = rows.Where(McpContextReads.IsUnknown).ToList();
+        var unknown = unknownRows
             .Select(r => new Named(r.RepositoryId, r.Name, r.Changes?.LastErrorMessage ?? r.Changes?.LastErrorCode)).ToList();
         // Only a selection is told which of its repositories are clean: for a whole context that is every other one.
         var clean = repositoryIds is null
             ? null
-            : rows.Where(r => r.Changes is { LastErrorCode: null } c && c.StagedCount + c.ChangedCount + c.ConflictCount == 0)
+            : rows.Except(unknownRows).Where(r => r.Changes is { } c && c.StagedCount + c.ChangedCount + c.ConflictCount == 0)
                 .Select(r => new Named(r.RepositoryId, r.Name)).ToList();
         // Local Git state only: read now, or the stored copy.
         var source = refreshed ? "local_git" : "stored";
@@ -54,7 +56,7 @@ public sealed class McpFilesView(
         if (known.Count == 0 && unknown.Count > 0)
         {
             return McpResult.Query(McpQueryState.NotReady, McpCoverage.Unknown,
-                new { contextId = context.ContextId, reason = unknown.All(r => r.Error is not null) ? "ReadFailed" : "NotScanned", unknown, nextAction = scan.UnavailableHint });
+                new { contextId = context.ContextId, reason = unknown.All(r => r.Error is not null) ? "ReadFailed" : "NotScanned", unknown, nextAction = scan.HintFor(unknownRows) });
         }
 
         var limit = call.Arguments.IntOrNull("limit") ?? DefaultLimit;
@@ -77,7 +79,7 @@ public sealed class McpFilesView(
             .ToListAsync(cancellationToken);
         var next = offset + page.Count < total ? McpToolArguments.EncodeCursor(scope, offset + page.Count) : null;
 
-        var complete = unknown.Count == 0 && known.All(r => r.Changes!.LastErrorCode is null);
+        var complete = unknown.Count == 0;
         return McpResult.Query(
             total == 0 ? (complete ? McpQueryState.NoMatch : McpQueryState.Incomplete) : McpQueryState.Matches,
             complete ? McpCoverage.Complete : McpCoverage.Partial,

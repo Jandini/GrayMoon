@@ -255,7 +255,7 @@ public sealed class WorkspaceStatusTool(
         var select = call.Arguments.StringOrNull("select") ?? "attention";
         var rows = await reads.LoadAsync(context, null, cancellationToken);
         var attention = rows.Where(McpContextReads.NeedsAttention).ToList();
-        var unknownCount = rows.Count(r => r.State is null || McpContextReads.IsNeverScanned(r));
+        var unknownCount = rows.Count(r => r.State is null || McpContextReads.IsUnknown(r));
         if (call.Arguments.LongOrNull("sinceRevision") is long since && since == context.StateRevision)
         {
             // Nothing in the context was written since that revision. The answer names the selection it was asked
@@ -352,7 +352,7 @@ public sealed class WorkspaceStatusTool(
                 contextId = context.ContextId,
                 stateRevision = context.StateRevision,
                 select = "repositoryIds",
-                unknownCount = rows.Count(r => r.State is null || McpContextReads.IsNeverScanned(r)),
+                unknownCount = rows.Count(r => r.State is null || McpContextReads.IsUnknown(r)),
                 refresh = refreshNote,
                 repositories = rows.Select(r => McpContextReads.Project(r) with { Details = McpContextReads.Details(r) }),
                 notInFeature = nonMembers.Count == 0 ? null : nonMembers,

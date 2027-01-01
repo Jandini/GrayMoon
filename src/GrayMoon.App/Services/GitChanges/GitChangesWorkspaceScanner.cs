@@ -90,6 +90,8 @@ public sealed class GitChangesWorkspaceScanner(
     IOptions<GitChangesOptions> gitChangesOptions,
     ILogger<GitChangesWorkspaceScanner> logger) : IGitChangesWorkspaceScanner
 {
+    private const string NoAnswerText = "GrayMoon got no answer from the Worker when it read the Git status.";
+
     public Task<GitChangesScanOutcome> ScanWorkspaceAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
@@ -182,7 +184,7 @@ public sealed class GitChangesWorkspaceScanner(
         bool IsStillListening(ListeningPoint askedAt) =>
             listening.Now(contextId.Value) == askedAt && !monitoringPause.IsPaused(contextId.Value) && workerBridge.GetUnavailableReason() is null;
 
-        async Task StoreNoAnswerAsync(MonitorTarget target, long before, string? reason)
+        async Task StoreNoAnswerAsync(MonitorTarget target, long before)
         {
             var failure = new GitChangesScanFailedNotification
             {
@@ -193,7 +195,8 @@ public sealed class GitChangesWorkspaceScanner(
                 // stays, and the late answer of this one removes the error.
                 Version = before + 1,
                 ErrorCode = GitChangesScanErrorCodes.NoAnswer,
-                ErrorMessage = reason,
+                // The log has what happened. Another text at each read would be another failure each time.
+                ErrorMessage = NoAnswerText,
             };
             try
             {
@@ -214,7 +217,6 @@ public sealed class GitChangesWorkspaceScanner(
             var success = false;
             string? errorCode = null;
             var isAnswered = false;
-            string? whyNotAnswered = null;
             var askedAt = default(ListeningPoint);
             long? storedVersion = null;
             try
@@ -259,7 +261,6 @@ public sealed class GitChangesWorkspaceScanner(
                 else if (!result.Success)
                 {
                     errorCode = result.ErrorCode;
-                    whyNotAnswered = result.ErrorMessage;
                     logger.Log(
                         result.ErrorCode is "PathUnderRemoval" or "RepositoryNotFound" ? LogLevel.Information : LogLevel.Warning,
                         "[GCDiag] Git Changes scan failed for {WorkspaceName}/{RepositoryName}: {ErrorCode} {ErrorMessage}",
@@ -272,7 +273,6 @@ public sealed class GitChangesWorkspaceScanner(
             }
             catch (Exception ex)
             {
-                whyNotAnswered = ex.Message;
                 logger.LogWarning(
                     ex, "Git Changes scan threw for {WorkspaceName}/{RepositoryName}",
                     target.WorkspaceName, target.RepositoryName);
@@ -284,7 +284,7 @@ public sealed class GitChangesWorkspaceScanner(
 
             // A failure that the Worker answered is for the Worker to report, with its version. Of a read without an answer only this scan knows.
             if (!isAnswered && storedVersion is { } before && IsStillListening(askedAt))
-                await StoreNoAnswerAsync(target, before, whyNotAnswered);
+                await StoreNoAnswerAsync(target, before);
 
             if (!success)
             {

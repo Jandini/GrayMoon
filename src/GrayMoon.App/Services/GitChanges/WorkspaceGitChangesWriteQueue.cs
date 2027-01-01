@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Channels;
+using GrayMoon.App.Services.Features;
 using GrayMoon.Common.Git;
 
 namespace GrayMoon.App.Services.GitChanges;
@@ -59,7 +60,7 @@ public class WorkspaceGitChangesWriteQueue(
     /// </summary>
     public long UnstoredSnapshotVersion(int workspaceId, int repositoryId, string? repositoryPath)
     {
-        var key = new WriteKey(WriteKind.Snapshot, workspaceId, repositoryId, repositoryPath);
+        var key = KeyOf(WriteKind.Snapshot, workspaceId, repositoryId, repositoryPath);
         lock (_gate)
         {
             var waiting = _waiting.TryGetValue(key, out var item) ? item.Write.Version() : 0;
@@ -188,9 +189,16 @@ public class WorkspaceGitChangesWriteQueue(
         await base.StopAsync(cancellationToken);
     }
 
-    private static WriteKey KeyOf(GitChangesSnapshotNotification n) => new(WriteKind.Snapshot, n.WorkspaceId, n.RepositoryId, n.RepositoryPath);
+    /// <summary>
+    /// The Worker and the App each build the path of a checkout, so it is compared as in <see cref="WorkspaceHookContextAttributor"/>, which finds the
+    /// context of what is stored: without the case, and with either separator.
+    /// </summary>
+    private static WriteKey KeyOf(WriteKind kind, int workspaceId, int repositoryId, string? repositoryPath) =>
+        new(kind, workspaceId, repositoryId, WorkerPath.Normalize(repositoryPath).ToUpperInvariant());
 
-    private static WriteKey KeyOf(GitChangesScanFailedNotification f) => new(WriteKind.Failure, f.WorkspaceId, f.RepositoryId, f.RepositoryPath);
+    private static WriteKey KeyOf(GitChangesSnapshotNotification n) => KeyOf(WriteKind.Snapshot, n.WorkspaceId, n.RepositoryId, n.RepositoryPath);
+
+    private static WriteKey KeyOf(GitChangesScanFailedNotification f) => KeyOf(WriteKind.Failure, f.WorkspaceId, f.RepositoryId, f.RepositoryPath);
 
     private static PendingWrite WriteOf(GitChangesSnapshotNotification n) =>
         new(() => n.Snapshot.Version, (handler, heardAt, cancellationToken) => handler.HandleAsync(n, cancellationToken, heardAt));
@@ -205,7 +213,7 @@ public class WorkspaceGitChangesWriteQueue(
     }
 
     /// <summary>One checkout (a repository has one in the Workspace and one in each Feature), and what is to be stored of it.</summary>
-    private readonly record struct WriteKey(WriteKind Kind, int WorkspaceId, int RepositoryId, string? RepositoryPath);
+    private readonly record struct WriteKey(WriteKind Kind, int WorkspaceId, int RepositoryId, string PathKey);
 
     private sealed record PendingWrite(Func<long> Version, Func<GitChangesSnapshotPushHandler, ListeningPoint, CancellationToken, Task> StoreAsync);
 

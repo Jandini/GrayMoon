@@ -38,4 +38,10 @@ public static class GitChangesScanErrorCodes
 
     /// <summary>The App asked for a read and got no answer: a time limit, or an error on the way.</summary>
     public const string NoAnswer = "NoAnswer";
+
+    /// <summary>The Worker stopped a scan of its own at the time limit.</summary>
+    public const string ScanTimedOut = "ScanTimedOut";
+
+    /// <summary>Whether the read ended without a word of Git or the Worker about the repository, so that the next one can be good.</summary>
+    public static bool IsWithoutAnswer(string errorCode) => errorCode is NoAnswer or ScanTimedOut;
 }

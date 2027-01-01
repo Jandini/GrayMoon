@@ -48,9 +48,9 @@ public sealed class McpEvidenceView(
         context = await access.GetContextAsync(context.Workspace.WorkspaceId, context.ContextId, cancellationToken) ?? context;
         var rows = await reads.LoadAsync(context, repositoryIds, cancellationToken);
         var isFeature = !context.IsWorkspace;
-        var mode = ChangesCommitTool.ModeOf(null, rows.Where(r => ChangesCommitTool.MayCommit(r, isFeature)));
-
-        var unknown = rows.Where(r => r.Changes is null || r.Changes.LastErrorCode is not null).ToList();
+        var unknown = rows.Where(McpContextReads.IsUnknown).ToList();
+        // Without them, as the commit does: their files can be old.
+        var mode = ChangesCommitTool.ModeOf(null, rows.Except(unknown).Where(r => ChangesCommitTool.MayCommit(r, isFeature)));
         var leftOut = new List<LeftOut>();
         var chosen = new List<McpRepositoryRow>();
         foreach (var row in rows.Except(unknown))

@@ -238,7 +238,8 @@ public sealed class GitChangesSnapshotPushHandler(
 
     /// <summary>
     /// Stores that a checkout could not be read, and keeps everything of the last good read. A failure that is not newer than what is stored is
-    /// dropped, and so is one of a paused context: nothing is known of it until the scan that the end of the pause asks for.
+    /// dropped, and so is one of a paused context: nothing is known of it until the scan that the end of the pause asks for. The same failure again
+    /// moves only its version: a repository that is not cloned fails at each read, and no reader has to read again for it.
     /// </summary>
     public async Task HandleFailureAsync(GitChangesScanFailedNotification failure, CancellationToken cancellationToken)
     {
@@ -275,9 +276,14 @@ public sealed class GitChangesSnapshotPushHandler(
             db.WorkspaceGitContextRepositoryStatuses.Add(status);
         }
 
-        status.LastErrorCode = Shortened(failure.ErrorCode, LongestErrorCode);
-        status.LastErrorMessage = failure.ErrorMessage is { } message ? Shortened(message, LongestErrorMessage) : null;
-        status.LastErrorVersion = failure.Version;
+        var (code, text) = (Shortened(failure.ErrorCode, LongestErrorCode), failure.ErrorMessage is { } message ? Shortened(message, LongestErrorMessage) : null);
+        var isKnown = (status.LastErrorCode, status.LastErrorMessage) == (code, text);
+        (status.LastErrorCode, status.LastErrorMessage, status.LastErrorVersion) = (code, text, failure.Version);
+        if (isKnown)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            return;
+        }
 
         await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {

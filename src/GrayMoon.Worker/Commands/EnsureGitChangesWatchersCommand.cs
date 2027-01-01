@@ -95,6 +95,8 @@ public sealed class EnsureGitChangesWatchersCommand(
             return "Renewed";
         }
 
+        // Else the end of a read from before the folder was there could take the registration with it.
+        using var use = watcherManager.BeginUse(repoPath);
         registry.Register(repoPath, request.WorkspaceId, repository.RepositoryId);
         return watcherManager.Touch(repoPath).ToString();
     }

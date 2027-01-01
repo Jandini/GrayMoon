@@ -38,11 +38,15 @@ public sealed class GitStatusScanFailureReportTests : IDisposable
         get { lock (_failures) return [.. _failures]; }
     }
 
+    /// <summary>Returns when the scans that became due are over, with their retry scheduled or their failure reported.</summary>
     private async Task PassAsync(TimeSpan time)
     {
         _time.Advance(time);
-        await WaitAsync(() => _coordinator.GetState(Repo) is not (RepositoryRefreshState.Refreshing or RepositoryRefreshState.RefreshingAndDirty));
+        await WaitForWatcherScansAsync();
     }
+
+    /// <summary>The state of a repository is "clean" already before the retry is scheduled and the failure reported, so it cannot tell.</summary>
+    private Task WaitForWatcherScansAsync() => WaitAsync(() => _coordinator.RunningWatcherScans == 0);
 
     private static async Task WaitAsync(Func<bool> condition)
     {
@@ -76,6 +80,120 @@ public sealed class GitStatusScanFailureReportTests : IDisposable
 
         Assert.Equal(4, _service.CallCount);
         Assert.Equal(new GitChangesScanFailure(Repo, _service.ObservedVersions.Last(), "Simulated", "Simulated failure."), Assert.Single(Failures));
+    }
+
+    /// <summary>A build that writes all the time: an event comes during each scan, so there is no last retry.</summary>
+    private async Task ScanWithAnEventAsync()
+    {
+        var hold = _service.Hold();
+        var count = _service.CallCount;
+        _time.Advance(TimeSpan.FromSeconds(11));
+        await WaitAsync(() => _service.CallCount > count);
+        _coordinator.MarkDirty(Repo);
+        hold.Dispose();
+        await WaitForWatcherScansAsync();
+        Assert.Equal(RepositoryRefreshState.Dirty, _coordinator.GetState(Repo));
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(0)]
+    public async Task While_events_keep_coming_a_failure_is_reported_once_after_as_many_scans_as_the_retries_allow(int retries)
+    {
+        Create(new GitChangesOptions { WatcherScanRetryDelaysSeconds = [.. Enumerable.Repeat(5, retries)] });
+        _service.Fails = true;
+        _coordinator.MarkDirty(Repo);
+        for (var i = 0; i < retries; i++)
+        {
+            await ScanWithAnEventAsync();
+        }
+
+        Assert.Empty(Failures);
+        await ScanWithAnEventAsync();
+        Assert.Single(Failures);
+        Assert.Equal((_service.ObservedVersions.Last(), "Simulated"), (Failures[0].Version, Failures[0].ErrorCode));
+
+        await ScanWithAnEventAsync();
+        // The events stop, and the retries are used up.
+        for (var i = 0; i < 5; i++)
+        {
+            await PassAsync(TimeSpan.FromMinutes(1));
+        }
+
+        Assert.Single(Failures);
+    }
+
+    /// <summary>One event before each last retry is enough: it starts the retries again, and there is always another one.</summary>
+    [Fact]
+    public async Task An_event_now_and_then_does_not_hide_a_failure_that_stays()
+    {
+        _service.Fails = true;
+        for (var i = 0; i < 3; i++)
+        {
+            _coordinator.MarkDirty(Repo);
+            // After failures events wait up to 10 s.
+            await PassAsync(TimeSpan.FromSeconds(11));
+            await PassAsync(TimeSpan.FromSeconds(5));
+            await PassAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal(3 * (i + 1), _service.CallCount);
+            Assert.Equal(i == 0 ? 0 : 1, Failures.Count);
+        }
+
+        Assert.Equal(_service.ObservedVersions.ElementAt(3), Failures[0].Version);
+    }
+
+    /// <summary>"Folder again there" does not make a read good. Only a good read does.</summary>
+    [Fact]
+    public async Task A_recovery_without_a_good_scan_does_not_start_the_count_again()
+    {
+        Create(new GitChangesOptions { WatcherScanRetryDelaysSeconds = [5] });
+        _service.Fails = true;
+        await WatcherScanAsync();
+        _coordinator.MarkRecovered(Repo);
+        await PassAsync(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(2, _service.CallCount);
+        Assert.Single(Failures);
+    }
+
+    [Fact]
+    public async Task A_good_scan_starts_the_count_of_failures_again_and_the_next_ones_are_reported_again()
+    {
+        Create(new GitChangesOptions { WatcherScanRetryDelaysSeconds = [5] });
+        _service.Fails = true;
+        _coordinator.MarkDirty(Repo);
+        await ScanWithAnEventAsync();
+        _service.Fails = false;
+        await ScanWithAnEventAsync();
+        _service.Fails = true;
+        await ScanWithAnEventAsync();
+        Assert.Empty(Failures);
+
+        await ScanWithAnEventAsync();
+        Assert.Single(Failures);
+        _service.Fails = false;
+        await ScanWithAnEventAsync();
+        _service.Fails = true;
+        await ScanWithAnEventAsync();
+        await ScanWithAnEventAsync();
+        Assert.Equal(2, Failures.Count);
+    }
+
+    /// <summary>The App shows the reason, so another one is news. A folder that came back would stay "not found" otherwise.</summary>
+    [Fact]
+    public async Task Another_failure_than_the_reported_one_is_reported_too()
+    {
+        Create(new GitChangesOptions { WatcherScanRetryDelaysSeconds = [] });
+        _service.Fails = true;
+        _service.ErrorCode = "RepositoryNotFound";
+        await _coordinator.RefreshNowAsync(Repo, CancellationToken.None);
+        _coordinator.MarkDirty(Repo);
+        await ScanWithAnEventAsync();
+        Assert.Single(Failures);
+
+        _service.ErrorCode = "GitStatusFailed";
+        await ScanWithAnEventAsync();
+        Assert.Equal(["RepositoryNotFound", "GitStatusFailed"], Failures.Select(f => f.ErrorCode));
     }
 
     [Fact]
@@ -134,8 +252,8 @@ public sealed class GitStatusScanFailureReportTests : IDisposable
         Assert.Equal(2, _service.CallCount);
         Assert.Equal(_service.ObservedVersions.Last(), Assert.Single(Failures).Version);
 
-        // The end of the watcher's scan comes right after the answer of the caller, and a second report would come with it.
-        await Task.Delay(100);
+        // The end of the watcher's scan comes after the answer of the caller, and a second report would come with it.
+        await WaitForWatcherScansAsync();
         Assert.Single(Failures);
     }
 

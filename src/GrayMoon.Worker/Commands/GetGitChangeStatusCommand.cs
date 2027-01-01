@@ -26,6 +26,7 @@ public sealed class GetGitChangeStatusCommand(
         var workspacePath = WorkerRepositoryPaths.GetWorkspacePath(request.WorkspaceRoot!, workspaceName);
         var repoPath = WorkerRepositoryPaths.Resolve(workspacePath, repositoryName, request.WorkspaceRepositoryName);
 
+        using var use = watcherManager.BeginUse(repoPath);
         registry.Register(repoPath, request.WorkspaceId, request.RepositoryId);
 
         // A folder that is not there is not watched, as in EnsureGitChangesWatchers. It is scanned all the same: that reports the failed read

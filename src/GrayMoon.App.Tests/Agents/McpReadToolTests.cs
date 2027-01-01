@@ -1,12 +1,17 @@
 ﻿using System.Text.Json;
 using GrayMoon.App.Data;
+using GrayMoon.App.Hubs;
 using GrayMoon.App.Models;
+using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Mcp;
 using GrayMoon.App.Services.Mcp.Tools;
 using GrayMoon.Application.Documents;
+using GrayMoon.Application.Features;
 using GrayMoon.Common.Git;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
@@ -461,17 +466,120 @@ public sealed class McpReadToolTests
         Assert.Equal("error", answer.GetProperty("changesState").GetString());
         Assert.Contains("why", answer.GetRawText());
         Assert.Equal(hasCounts, answer.TryGetProperty("changes", out _));
-        Assert.Equal(hasCounts ? 0 : 1, payload.GetProperty("unknownCount").GetInt32());
+        Assert.Equal(1, payload.GetProperty("unknownCount").GetInt32());
 
         var (status, files) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = new[] { seed.RepositoryIds[repository] } }));
         Assert.Equal(hasCounts ? "result=matches coverage=partial" : "result=not_ready coverage=unknown", status);
         if (!hasCounts)
-        {
             Assert.Equal("ReadFailed", files.GetProperty("reason").GetString());
-            Assert.Equal("why", Assert.Single(files.GetProperty("unknown").EnumerateArray()).GetProperty("error").GetString());
-        }
+        var unread = Assert.Single(files.GetProperty("unknown").EnumerateArray());
+        Assert.Equal((seed.RepositoryIds[repository], "why"), (unread.GetProperty("id").GetInt32(), unread.GetProperty("error").GetString()));
 
         Assert.False(files.TryGetProperty("clean", out _));
+    }
+
+    /// <summary>Repository 0 was clean at its last good read: without its name in "unknown" the answer is incomplete and nobody knows why.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failed_read_after_a_clean_one_is_named_and_counted_as_unknown(bool isNamed)
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await SetFailedAsync(server, seed, 0, "GitStatusFailed");
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+        var ids = isNamed ? new[] { seed.RepositoryIds[0] } : null;
+
+        var (status, files) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = ids, limit = 1 }));
+        Assert.Equal(isNamed ? "result=incomplete coverage=partial" : "result=matches coverage=partial", status);
+        Assert.Contains(files.GetProperty("unknown").EnumerateArray(), u => u.GetProperty("id").GetInt32() == seed.RepositoryIds[0]
+            && u.GetProperty("name").GetString() == "alpha-repo0" && u.GetProperty("error").GetString() == "why");
+        Assert.False(files.TryGetProperty("clean", out _));
+
+        // Repository 2 was never scanned. Each answer with the number counts both.
+        var (_, all) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, repositoryIds = ids }));
+        Assert.Equal(isNamed ? 1 : 2, all.GetProperty("unknownCount").GetInt32());
+        if (!isNamed)
+        {
+            var (_, unchanged) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status",
+                new { workspaceId = seed.WorkspaceId, sinceRevision = all.GetProperty("stateRevision").GetInt64() }));
+            Assert.Equal(2, unchanged.GetProperty("unknownCount").GetInt32());
+        }
+    }
+
+    /// <summary>Asking again can bring an answer that did not come. What Git said it says again.</summary>
+    [Theory]
+    [InlineData("NoAnswer", true, "retry")]
+    [InlineData("ScanTimedOut", true, "retry")]
+    [InlineData("GitStatusFailed", true, "ask_user")]
+    [InlineData("TooManyChanges", true, "ask_user")]
+    [InlineData("GitStatusFailed", false, "start_worker")]
+    public async Task The_next_action_after_a_failed_read_depends_on_who_failed(string code, bool isWorkerThere, string nextAction)
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await SetFailedAsync(server, seed, 2, code);
+        server.Worker.IsWorkerConnected = isWorkerThere;
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var (_, files) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = new[] { seed.RepositoryIds[2] } }));
+
+        Assert.Equal(("ReadFailed", nextAction), (files.GetProperty("reason").GetString(), files.GetProperty("nextAction").GetString()));
+    }
+
+    /// <summary>One repository that can still answer is a reason to ask again.</summary>
+    [Theory]
+    [InlineData("ask_user", "GitStatusFailed", "TooManyChanges")]
+    [InlineData("retry", "GitStatusFailed", "NoAnswer")]
+    [InlineData("retry", "GitStatusFailed", null)]
+    public void The_user_is_asked_only_when_each_read_was_answered_with_a_failure(string nextAction, params string?[] codes)
+    {
+        var rows = codes.Select((code, id) => new McpRepositoryRow(id, id, "r", null, false, false, null, null,
+            code is null ? null : new WorkspaceGitContextRepositoryStatus { LastErrorCode = code }, null));
+
+        Assert.Equal(nextAction, new McpLocalScan(null!, new FakeWorkerBridge()).HintFor(rows));
+    }
+
+    /// <summary>The view reads a repository without a checkout at each call, and each read fails in the same way with a new version.</summary>
+    [Fact]
+    public async Task The_files_are_paged_beside_a_repository_that_is_not_cloned()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await using (var db = await server.CreateDbAsync())
+        {
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = seed.ContextId, WorkspaceRepositoryId = seed.LinkIds[2], SyncStatus = RepoSyncStatus.NotCloned,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var handler = new GitChangesSnapshotPushHandler(
+            server.Services.GetRequiredService<IDbContextFactory<AppDbContext>>(), new FakeHubContext<WorkspaceSyncHub>(), NullLogger<GitChangesSnapshotPushHandler>.Instance,
+            new NoopGitChangesLineStatsRefresh(), new SameContext(new WorkspaceFeatureContextId(seed.ContextId)), null!,
+            new WorkspaceGitChangesNotifier(NullLogger<WorkspaceGitChangesNotifier>.Instance), Microsoft.Extensions.Options.Options.Create(new GitChangesOptions()));
+        var version = 100L;
+        server.Scanner.OnScan = (_, _) => handler.HandleFailureAsync(new GitChangesScanFailedNotification
+        {
+            WorkspaceId = seed.WorkspaceId, RepositoryId = seed.RepositoryIds[2], Version = ++version,
+            ErrorCode = GitChangesScanErrorCodes.RepositoryNotFound, ErrorMessage = "Repository not found.",
+        }, CancellationToken.None);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var (_, page1) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files", limit = 1 }));
+        var (_, page2) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status",
+            new { workspaceId = seed.WorkspaceId, view = "files", limit = 1, cursor = page1.GetProperty("nextCursor").GetString() }));
+
+        Assert.Equal(["src/a.cs", "src/b.cs"], new[] { page1, page2 }.Select(p => p.GetProperty("repositories")[0].GetProperty("files")[0].GetProperty("path").GetString()));
+        Assert.Equal((102L, 2), (version, server.Scanner.Scans.Count));
+    }
+
+    private sealed class SameContext(WorkspaceFeatureContextId context) : IWorkspaceHookContextAttributor
+    {
+        public Task<WorkspaceFeatureContextId?> ResolveAsync(
+            int workspaceId, int repositoryId, string? repositoryPath, int? claimedContextId = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult<WorkspaceFeatureContextId?>(context);
     }
 
     /// <summary>A read finds no folder there, and its error is not news: the answer is the one without a row.</summary>

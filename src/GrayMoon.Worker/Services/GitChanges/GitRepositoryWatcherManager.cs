@@ -72,6 +72,9 @@ public sealed class GitRepositoryWatcherManager(
     private readonly ConcurrentDictionary<string, WatcherEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly GitCommonFolderWatchers _commonFolders = new(loggerFactory.CreateLogger<GitCommonFolderWatchers>(), access);
     private readonly object _gate = new();
+
+    // Calls that use the entries of a path now, watched or not. Under _gate.
+    private readonly Dictionary<string, int> _uses = new(StringComparer.OrdinalIgnoreCase);
     private ITimer? _sweeper;
     private bool _disposed;
 
@@ -105,6 +108,53 @@ public sealed class GitRepositoryWatcherManager(
         }
 
         return monitored;
+    }
+
+    /// <summary>
+    /// Keeps the entries of a path (its registration, versions and refresh tracker) for one call. An expired watcher takes them with it; a path without
+    /// one, such as a folder that is not there, loses them at the end of its last call. Begin it before the path is registered.
+    /// </summary>
+    public IDisposable BeginUse(string repoPath)
+    {
+        var key = GitChangesSnapshotCache.NormalizeKey(repoPath);
+        lock (_gate)
+        {
+            _uses[key] = _uses.GetValueOrDefault(key) + 1;
+        }
+
+        return new Use(this, key);
+    }
+
+    private void EndUse(string key)
+    {
+        lock (_gate)
+        {
+            if (--_uses[key] > 0)
+            {
+                return;
+            }
+
+            _uses.Remove(key);
+            // A tracker in use keeps the rest with it; the next read of the path tries again.
+            if (!_entries.ContainsKey(key) && refreshCoordinator.TryRemoveIdleTracker(key))
+            {
+                snapshotCache.Remove(key);
+                repositoryRegistry.Remove(key);
+            }
+        }
+    }
+
+    private sealed class Use(GitRepositoryWatcherManager owner, string key) : IDisposable
+    {
+        private int _ended;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _ended, 1) == 0)
+            {
+                owner.EndUse(key);
+            }
+        }
     }
 
     public IDisposable Acquire(string repoPath)

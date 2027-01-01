@@ -104,7 +104,7 @@ In both cases the payload includes the **entire** `Changes` list for that reposi
 A read that failed has its own message, `GitChangesScanFailedNotification` (workspace, repository, path, version, code, text), and takes the same write queue:
 
 - `WorkerHub.GitChangesScanFailed` (`WorkerHubMethods.GitChangesScanFailed`) takes the failures that the Worker reports: `GitStatusRefreshCoordinator.ScanFailed` → `GitChangesSnapshotPublisher` → SignalR. The Worker reports a scan that failed when nothing tries it again: one that somebody asked for at once, one of the file watcher after its last retry (04, section 9). So the scanner of the App only logs a failure that the Worker answered. The version is that of the scan, or the next one when the scan ended without a result.
-- `GitChangesWorkspaceScanner` makes one itself (code `NoAnswer`) when its read got no answer: a time limit, or an error on the way. Its version is one above the highest version that was stored, or waited in the write queue, when the read was asked for. A good read that was stored meanwhile and the late answer of the same read are both newer.
+- `GitChangesWorkspaceScanner` makes one itself (code `NoAnswer`) when its read got no answer: a time limit, or an error on the way. Its text is always the same, and the log has what happened. Its version is one above the highest version that was stored, or waited in the write queue, when the read was asked for. A good read that was stored meanwhile and the late answer of the same read are both newer.
 - It is no failed read when the caller cancelled it, when the context is or was paused meanwhile, or when the Worker went away or was replaced.
 
 ## 3. How the App persists snapshots
@@ -129,7 +129,8 @@ The stored entries are always exactly those of the last stored snapshot; only th
 A failure (`HandleFailureAsync`) goes to the context of its path only, as a snapshot does:
 
 - It is stored when its version is above `SnapshotVersion` and above `LastErrorVersion`; without a row it makes one. A failure of a paused context or of an unknown path is dropped.
-- It changes the three error columns only, moves the `StateRevision` and publishes. The broadcast has no digest, because the files are the same and a page would skip it.
+- The same code and text as the stored failure change only `LastErrorVersion`, without a new `StateRevision` and without a message: a repository that is not cloned fails at each read, and no page and no cursor of a `gm_` tool has to start again for it.
+- Another failure changes the three error columns only, moves the `StateRevision` and publishes. The broadcast has no digest, because the files are the same and a page would skip it.
 - A snapshot removes the error when its version is `LastErrorVersion` or above. The same version is possible: the App takes the next one for a read without an answer, and after the clock of the Worker went back a scan can get just that one. That broadcast has no digest either.
 
 So the stored row is the same in whichever order a snapshot and a failure arrive. The read service of the page leaves out a repository whose first read failed, as it does one that was never read.
