@@ -702,7 +702,7 @@ public sealed class ChangesPageModeTests
         var actions = Regex.Matches(html, "<button[^>]*class=\"git-changes-tree__action-btn[^>]*>").Select(m => m.Value).ToList();
         Assert.NotEmpty(actions);
         Assert.All(actions, button => Assert.Matches("title=\"Copy (path|all paths)\"", button));
-        Assert.Contains(">Changes</button>", html);
+        Assert.DoesNotContain(">Changes</button>", html); // the button of the map in the header leads there
 
         await page.ToggleAsync();
         await page.WhenAsync(ShowsWorking);

@@ -212,7 +212,7 @@
 }
 
 /* The first line of the panel and of the review, with all of its measures here: "Review" and "Back" stand at the same place. The commit box of Changes
-   (.git-changes-workspace-commit) is as high. With both switches and "Changes" it needs 314.5px, and the least width of the side is 320px. */
+   (.git-changes-workspace-commit) is as high. Both switches and "Review" have room in the least width of the side, 320px. */
 .branch-activity-panel__switches {
     display: flex;
     flex-shrink: 0;

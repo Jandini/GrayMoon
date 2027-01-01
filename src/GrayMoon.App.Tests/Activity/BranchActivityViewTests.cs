@@ -319,11 +319,11 @@ public sealed class BranchActivityViewTests
         Assert.Empty(fixture.Browser.Commands);
     }
 
-    /// <summary>With nothing but uncommitted files there is no commit to review, and the button leads back to them. It is never gray then.</summary>
+    /// <summary>Now is no commit, so there is nothing to review. The button of the map in the header and Enter lead to the working changes.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task The_button_of_the_panel_leads_to_the_changes_or_to_the_review(bool isMoment)
+    public async Task At_Now_the_panel_has_no_button_and_the_script_still_leads_to_the_changes(bool isMoment)
     {
         var asked = new List<BranchActivityWorkingFile>();
         var (fixture, raised) = await StartAsync(more: new() { [nameof(BranchActivityView.OnChangesRequested)] = EventCallback.Factory.Create<BranchActivityWorkingFile>(this, asked.Add) });
@@ -335,12 +335,7 @@ public sealed class BranchActivityViewTests
         Assert.Contains(">Review<", review);
         Assert.Equal(!isMoment, review.Contains("disabled"));
 
-        var changes = ActionOf(await fixture.ReportAsync(report with { OpensChanges = true }));
-        Assert.Contains(">Changes<", changes);
-        Assert.Contains("title=\"Show the working changes (Enter)\"", changes);
-        Assert.DoesNotContain("disabled", changes);
-        await fixture.ClickAsync("Changes");
-        Assert.Equal("review(null, null)", fixture.Browser.Commands[^1]); // the script knows what is selected
+        Assert.Equal("", ActionOf(await fixture.ReportAsync(report with { IsNow = true, OpensChanges = true })));
         await fixture.OnPageAsync(() => fixture.View.OnChanges(0, new(1, "src/a.cs")));
         await fixture.OnPageAsync(() => fixture.View.OnChanges(7, new(1, "of a map that ended")));
         Assert.Equal([new BranchActivityWorkingFile(1, "src/a.cs")], asked);

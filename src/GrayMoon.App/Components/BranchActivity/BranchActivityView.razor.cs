@@ -46,7 +46,7 @@ public sealed partial class BranchActivityView(
     /// <summary>"Review": the page opens the read-only Changes and sets <see cref="IsShown"/> to false. The playback is paused already.</summary>
     [Parameter] public EventCallback<BranchActivityReview> OnReviewRequested { get; set; }
 
-    /// <summary>"Changes", in place of "Review" while <see cref="BranchActivityReport.OpensChanges"/>: the page shows the working changes, with this file.</summary>
+    /// <summary>Enter while <see cref="BranchActivityReport.OpensChanges"/>, or <see cref="LeaveToChangesAsync"/>: the page shows the working changes, with this file.</summary>
     [Parameter] public EventCallback<BranchActivityWorkingFile> OnChangesRequested { get; set; }
 
     /// <summary>What the page shows on the map as soon as that is open. Each object is taken once.</summary>
@@ -78,9 +78,6 @@ public sealed partial class BranchActivityView(
 
     /// <summary>"Try again" after <see cref="IsHistoryFailed"/>.</summary>
     [Parameter] public EventCallback OnRetryHistory { get; set; }
-
-    /// <summary>"Changes" while there is no map that knows what is selected.</summary>
-    [Parameter] public EventCallback OnChangesWithoutMap { get; set; }
 
     private readonly string _helpId = "branch-activity-help-" + Guid.NewGuid().ToString("N");
     private readonly string _visit = Guid.NewGuid().ToString("N"); // the maps of one visit share what they know about the speed of the machine
@@ -410,8 +407,7 @@ public sealed partial class BranchActivityView(
         return KeepPanelAsync();
     }
 
-    /// <summary>"Changes" or "Review". Without a map the page goes to the list by itself.</summary>
-    private Task LeaveAsync() => IsMapReady ? RunAsync("review", null, null) : OnChangesWithoutMap.InvokeAsync();
+    private Task ReviewAsync() => RunAsync("review", null, null);
 
     /// <summary>The browser keeps the tabs of the panel for this context.</summary>
     private Task KeepPanelAsync() => RunAsync("keepPanel", _showsOutline, _listsCommits);

@@ -69,13 +69,10 @@
                         {
                             <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" @bind-IsSecond="_listsCommits" @bind-IsSecond:after="ChoosePanelAsync" />
                         }
-                        @if (LeadsToChanges)
+                        @* At Now there is no commit to review. The button of the map in the header leads to the working changes. *@
+                        @if (!LeadsToChanges)
                         {
-                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="Show the working changes (Enter)" @onclick="LeaveAsync">Changes</button>
-                        }
-                        else
-                        {
-                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(!IsMapReady ? "The map is not ready" : _report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(!IsMapReady || _report.Moment is null)" @onclick="LeaveAsync">Review</button>
+                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(!IsMapReady ? "The map is not ready" : _report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(!IsMapReady || _report.Moment is null)" @onclick="ReviewAsync">Review</button>
                         }
                     </div>
                     @if (IsNow && WorkingChanges is not null)

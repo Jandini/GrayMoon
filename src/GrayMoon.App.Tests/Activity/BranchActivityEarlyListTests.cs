@@ -37,7 +37,6 @@ public sealed class BranchActivityEarlyListTests
             [nameof(BranchActivityView.IsHistoryFailed)] = isHistoryFailed,
             [nameof(BranchActivityView.Now)] = now ?? BranchActivityNowText.Of(null, files, isHistoryFailed),
             [nameof(BranchActivityView.OnRetryHistory)] = EventCallback.Factory.Create(raised, () => raised.Add("retry")),
-            [nameof(BranchActivityView.OnChangesWithoutMap)] = EventCallback.Factory.Create(raised, () => raised.Add("changes")),
         });
         return (fixture, raised);
     }
@@ -215,13 +214,11 @@ public sealed class BranchActivityEarlyListTests
     }
 
     [Fact]
-    public async Task Changes_leads_to_the_list_of_the_page_without_a_map()
+    public async Task At_Now_the_panel_has_no_button_to_leave_before_the_map_is_open_either()
     {
-        var (fixture, raised) = await StartAsync(Files);
+        var (fixture, _) = await StartAsync(Files);
         await using var _f = fixture;
-        await fixture.ClickAsync("Changes");
-        Assert.Equal(["changes"], raised);
-        Assert.Equal(0, fixture.Browser.Count("review"));
+        Assert.DoesNotContain("branch-activity-switch__action", PanelOf(await fixture.Page.HtmlAsync()));
     }
 
     // ---- a history that cannot be opened

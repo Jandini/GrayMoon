@@ -64,7 +64,7 @@ public sealed record BranchActivityReport
     /// <summary>Something is not committed and the map shows it, and nothing else in its colors.</summary>
     public bool HasUncommitted { get; init; }
 
-    /// <summary>The button of the panel leads to the Changes view and not to a review: the map shows Now, which is no commit.</summary>
+    /// <summary>Enter leads to the working changes and not to a review, and the panel has no "Review": the map shows Now, which is no commit.</summary>
     public bool OpensChanges { get; init; }
     public bool IsFollowing { get; init; } = true;
 
