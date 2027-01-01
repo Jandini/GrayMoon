@@ -23,6 +23,9 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
     private string? _search;
     private bool _isDisposed;
 
+    /// <summary>What the commit of this stop was when it was opened, also after it was refused. For the question whether the branch still has it.</summary>
+    private HistoricalMoment? _opened;
+
     /// <summary>Null until it is read, at Now, and while the playback runs.</summary>
     public HistoricalMoment? Moment { get; private set; }
 
@@ -81,7 +84,10 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
         var (workspaceId, contextId, at) = _asked!.Value;
         var opening = _opening = new object();
         if (!isSameCommit)
+        {
+            _opened = null;
             End(isTold: true);
+        }
 
         HistoricalAnswer<HistoricalMoment> answer;
         try
@@ -98,19 +104,45 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
 
         if (_isDisposed || !ReferenceEquals(_opening, opening))
             return;
+        if (answer.Outcome == HistoricalOutcome.GenerationGone && _opened is { } opened)
+        {
+            // That says nothing about the commit: commits that arrive one after the other do it, and so does a rewrite of the branch.
+            if (!await IsOnBranchAsync(opened))
+                answer = new(HistoricalOutcome.CommitGone);
+            if (_isDisposed || !ReferenceEquals(_opening, opening))
+                return;
+        }
+
         _opening = null;
         // The choice can be another one since.
         var comparison = ComparisonOf(_asked!.Value.At);
+        // The newer history could not be read, which takes nothing from a commit that is open. The next one is asked again.
+        if (_list is not null && Moment is { } open && answer.Outcome is HistoricalOutcome.GenerationGone or HistoricalOutcome.WorkerUnavailable or HistoricalOutcome.Failed)
+            answer = new(HistoricalOutcome.Ok, open);
         if (answer.Value is not { } moment)
             Refuse(answer, new ChangeListIdentity(workspaceId, contextId.Value));
         else if (_list is null || !moment.Equals(Moment) || comparison != Comparison)
             Show(moment, comparison);
     }
 
+    /// <summary>True also when that could not be read: that a commit is gone is said only when it is known.</summary>
+    private async Task<bool> IsOnBranchAsync(HistoricalMoment moment)
+    {
+        try
+        {
+            return await history.IsOnBranchAsync(moment);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "It could not be read whether the branch still has a commit. ContextId={ContextId}", moment.ContextId.Value);
+            return true;
+        }
+    }
+
     private void Show(HistoricalMoment moment, HistoricalComparison comparison)
     {
         End(isTold: false);
-        (Moment, Comparison) = (moment, comparison);
+        (Moment, _opened, Comparison) = (moment, moment, comparison);
         Reader = new CommitChangesReader(history, moment, comparison, logger);
         Viewer = new CommitViewerSource(Reader, history, documents);
         _list = new CommitListSource(Reader, workerNotice, Closed is { } closed && closed.Sha == moment.Commit.Sha ? closed.Folders : null);

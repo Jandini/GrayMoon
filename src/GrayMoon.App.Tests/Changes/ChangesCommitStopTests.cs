@@ -106,6 +106,111 @@ public sealed class ChangesCommitStopTests : IDisposable
         Assert.Equal((2, reads), (_reads.Named("OpenStepAsync").Count, _history.TreeReads));
     }
 
+    /// <summary>Commits arrive one after the other, and the history that was asked for is an older one already. None of it is about this commit.</summary>
+    [Theory]
+    [InlineData(HistoricalOutcome.GenerationGone)]
+    [InlineData(HistoricalOutcome.Failed)]
+    [InlineData(HistoricalOutcome.WorkerUnavailable)]
+    [InlineData(null)]
+    public async Task A_newer_history_that_cannot_be_read_leaves_the_open_commit_as_it_is(HistoricalOutcome? outcome)
+    {
+        await GoToAsync(Step(0));
+        var (files, viewer, reader, reads, heard) = (_stop.Files, _stop.Viewer, _stop.Reader, _history.TreeReads, _heard);
+
+        Refuse(outcome);
+        await GoToAsync(Step(0, generation: "g2"));
+        _reads.Answers["OpenStepAsync"] = _ => Ok(Moment());
+        await GoToAsync(Step(0, generation: "g3"));
+
+        Assert.Equal(3, _reads.Named("OpenStepAsync").Count);
+        Assert.Same(files, _stop.Files);
+        Assert.Same(viewer, _stop.Viewer);
+        Assert.Same(reader, _stop.Reader);
+        Assert.Equal((Commit, reads, heard), (_stop.Moment!.Commit.Sha, _history.TreeReads, _heard));
+    }
+
+    /// <summary>After a rewrite of the branch the stored history does not have the commit any more, whatever the map asked for.</summary>
+    [Theory]
+    [InlineData(HistoricalOutcome.GenerationGone)]
+    [InlineData(HistoricalOutcome.NotFound)]
+    [InlineData(HistoricalOutcome.CommitGone)]
+    public async Task A_commit_that_the_branch_lost_is_said_to_be_gone(HistoricalOutcome outcome)
+    {
+        await GoToAsync(Step(0));
+        Refuse(outcome);
+        _reads.Answers["IsOnBranchAsync"] = _ => Task.FromResult(false);
+        await GoToAsync(Step(0, generation: "g2"));
+
+        Assert.Null(_stop.Moment);
+        Assert.Equal(Gone, _stop.Files!.State.Error);
+        await _stop.Files.RetryAsync(null);
+        Assert.Equal(Gone, _stop.Files!.State.Error);
+
+        // The branch has it again.
+        _reads.Answers["OpenStepAsync"] = _ => Ok(Moment());
+        await GoToAsync(Step(0, generation: "g3"));
+        Assert.Contains(_stop.Files!.State.Rows, r => r.FilePath == "src/a.cs");
+    }
+
+    /// <summary>That it is gone is said only when it is known.</summary>
+    [Fact]
+    public async Task When_nobody_can_say_whether_the_branch_has_the_commit_it_stays()
+    {
+        await GoToAsync(Step(0));
+        var files = _stop.Files;
+        Refuse(HistoricalOutcome.GenerationGone);
+        _reads.Answers["IsOnBranchAsync"] = _ => throw new IOException("database is locked");
+        await GoToAsync(Step(0, generation: "g2"));
+
+        Assert.Same(files, _stop.Files);
+    }
+
+    [Fact]
+    public async Task The_other_comparison_is_shown_also_when_the_newer_history_cannot_be_read()
+    {
+        await GoToAsync(Step(0));
+        Refuse(HistoricalOutcome.GenerationGone);
+        await GoToAsync(Step(0, "branch", "g2"));
+
+        Assert.Equal((Commit, HistoricalComparison.BranchToHere), (_stop.Moment!.Commit.Sha, _stop.Comparison));
+        Assert.Equal(ChangeListPhase.Ready, _stop.Files!.State.Phase);
+    }
+
+    [Fact]
+    public async Task While_it_is_asked_whether_the_branch_has_the_commit_the_person_can_go_on()
+    {
+        await GoToAsync(Step(0));
+        Refuse(HistoricalOutcome.GenerationGone);
+        var held = new TaskCompletionSource<bool>();
+        _reads.Answers["IsOnBranchAsync"] = _ => held.Task;
+        var asking = GoToAsync(Step(0, generation: "g2"));
+        _reads.Answers["OpenStepAsync"] = _ => Ok(Moment(Other));
+        await GoToAsync(Step(1, generation: "g2"));
+        held.SetResult(false);
+        await asking;
+
+        Assert.Equal(Other, _stop.Moment!.Commit.Sha);
+    }
+
+    /// <summary>What is known of the commit before it says nothing about the next one.</summary>
+    [Fact]
+    public async Task Another_commit_is_not_said_to_be_gone_because_the_one_before_is()
+    {
+        await GoToAsync(Step(0));
+        Refuse(HistoricalOutcome.GenerationGone);
+        _reads.Answers["IsOnBranchAsync"] = _ => Task.FromResult(false);
+        await GoToAsync(Step(1, generation: "g2"));
+
+        Assert.NotNull(_stop.Files!.State.Error);
+        Assert.NotEqual(Gone, _stop.Files.State.Error);
+    }
+
+    private const string Gone = "This commit is no longer in the history of the branch.";
+
+    private void Refuse(HistoricalOutcome? outcome) => _reads.Answers["OpenStepAsync"] = _ => outcome is { } known
+        ? Task.FromResult(new HistoricalAnswer<HistoricalMoment>(known, Error: "no"))
+        : Task.FromException<HistoricalAnswer<HistoricalMoment>>(new InvalidOperationException("no"));
+
     [Fact]
     public async Task The_same_stop_asks_nothing_again()
     {

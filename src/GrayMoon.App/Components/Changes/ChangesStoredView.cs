@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GrayMoon.Common.Git;
 
 namespace GrayMoon.App.Components.Changes;
 
@@ -17,18 +18,25 @@ public sealed record ChangesStoredView(ViewerFile? File, string? ReadAt, bool Is
 
     public string Serialize() => JsonSerializer.Serialize(this, Json);
 
-    /// <summary>The map for everything that was not written here.</summary>
+    /// <summary>
+    /// The map for everything that was not written here. A commit id that is none is left out, because nobody checks it later, and the file opens without it.
+    /// A path goes on as it is: the Worker checks every one that it gets.
+    /// </summary>
     public static ChangesStoredView Parse(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return Map;
         try
         {
-            return JsonSerializer.Deserialize<ChangesStoredView>(raw, Json) is { File: { RepositoryId: > 0, Path.Length: > 0 } } view ? view : Map;
+            return JsonSerializer.Deserialize<ChangesStoredView>(raw, Json) is { File: { RepositoryId: > 0, Path.Length: > 0 } file } view
+                ? view with { File = file with { Sha = IsCommit(file.Sha) ? file.Sha : null }, ReadAt = view.ReadAt is "" || IsCommit(view.ReadAt) ? view.ReadAt : null }
+                : Map;
         }
         catch (JsonException)
         {
             return Map;
         }
     }
+
+    private static bool IsCommit(string? id) => WorkspaceDefinitionTagPin.IsFullCommitHash(id) && id == id!.Trim();
 }
