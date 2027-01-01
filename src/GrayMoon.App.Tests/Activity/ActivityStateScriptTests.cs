@@ -40,15 +40,22 @@ public sealed class ActivityStateScriptTests
         }
         // Everything set to something that is not the default.
         function gmFull() {
-            return { intent: 'ExplicitActivity', cursor: { repositoryId: 2, sha: 'b1', time: 200 }, followLive: false, isPlaying: true, followCamera: false, speed: 4, camera: { cx: 1.5, cy: -2, k: 0.75 },
+            return { intent: 'ExplicitActivity', cursor: { repositoryId: 2, sha: 'b1', time: 200 }, followLive: false, isNow: false, isPlaying: true, followCamera: false, speed: 4, camera: { cx: 1.5, cy: -2, k: 0.75 },
                 layout: { version: 1, repositories: [{ id: 1, x: 1 / 3, y: -7, commits: 2, sha: 'a1', earlier: [{ path: 'src', x: 1 / 7, y: 2, since: 1, until: 2 }] }, { id: 2, x: 5, y: 6, commits: 0, sha: null },
                     { id: 3, x: 7, y: 8, commits: null, sha: null }],
                     pins: [{ repositoryId: 1, path: '', x: 1 / 3, y: -7, since: 2 }, { repositoryId: 1, path: '__proto__/constructor', x: 3, y: 4, since: 0 }] },
-                selected: { repositoryId: 1, path: 'src/a.cs' },
+                selected: { repositoryId: 1, path: 'src/a.cs' }, isHolding: true,
                 lastSeen: [{ repositoryId: 1, sha: 'a1', time: 200 }, { repositoryId: 2, sha: '', time: null }], inspectorOpen: false, showAllEdges: true,
                 showsOutline: true, listsCommits: true, showsCommit: true, outlineOpen: [{ repositoryId: 2, path: 'lib' }, { repositoryId: 1, path: '' }], outlineShut: [{ repositoryId: 1, path: 'docs' }] };
         }
         function gmReopen(storage) { return T.open(storage, 1, 1); }
+        // gmFull as version 1 stored it, without isNow and isHolding.
+        function gmFirstVersion(followLive) {
+            return '{"schema":1,"intent":"ExplicitActivity","cursor":[2,"b1",200],"followLive":' + followLive + ',"isPlaying":true,"followCamera":false,"speed":4,"camera":[1.5,-2,0.75],"layoutVersion":1,' +
+                '"places":[[1,' + 1 / 3 + ',-7,2,"a1",[["src",' + 1 / 7 + ',2,1,2]]],[2,5,6,0,null],[3,7,8,null,null]],"pins":[[1,"",' + 1 / 3 + ',-7,2],[1,"__proto__/constructor",3,4,0]],' +
+                '"selected":[1,"src/a.cs"],"lastSeen":[[1,"a1",200],[2,"",null]],"inspectorOpen":false,"showAllEdges":true,"showsOutline":true,"listsCommits":true,"showsCommit":true,' +
+                '"outlineOpen":[[2,"lib"],[1,""]],"outlineShut":[[1,"docs"]],"savedAt":1}';
+        }
         // Without whose state it is, and of `begin` only what it says about the start.
         function gmJson(v) { return JSON.stringify(v, function (key, value) { return key === 'owner' || key === 'state' ? undefined : value; }); }
         """;
@@ -224,6 +231,10 @@ public sealed class ActivityStateScriptTests
     [InlineData("raw.cursor = [2, 'b1', 'yesterday']", "cursor")]
     [InlineData("raw.cursor = [-1, 'b1', 5]", "cursor")]
     [InlineData("raw.followLive = 1", "followLive")]
+    [InlineData("raw.isNow = 1", "isNow")]
+    [InlineData("delete raw.isNow", "isNow")]
+    [InlineData("raw.isHolding = null", "isHolding")]
+    [InlineData("delete raw.isHolding", "isHolding")]
     [InlineData("raw.speed = 1e9", "speed")]
     [InlineData("raw.speed = null", "speed")]
     [InlineData("raw.camera = [null, 0, 1]", "camera")]
@@ -277,6 +288,35 @@ public sealed class ActivityStateScriptTests
         Assert.Equal(scripts.Text("gmJson(Object.assign(expected, { showAllEdges: false }))"), scripts.Text("gmJson(next.state)"));
     }
 
+    /// <summary>A record from before version 2 loses nothing: layout, pins, camera and choices stay, and nothing counts as damaged. The next save stores version 2.</summary>
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void A_record_of_version_1_opens_whole_and_is_at_now_when_it_was_live(string followLive)
+    {
+        var scripts = Scripts().Run($$"""
+            var storage = gmStorage(); storage.setItem(KEY, gmFirstVersion({{followLive}}));
+            var store = gmReopen(storage), opened = gmJson(store.state), damaged = store.damaged.join(), expected = Object.assign(gmFull(), { followLive: {{followLive}}, isNow: {{followLive}}, isHolding: false });
+            var saved = T.save(store, store.state, 2).saved, raw = JSON.parse(storage.getItem(KEY)), again = gmReopen(storage);
+            """);
+
+        Assert.Equal("", scripts.Text("damaged"));
+        Assert.Equal(scripts.Text("gmJson(expected)"), scripts.Text("opened"));
+        Assert.True(scripts.Is($"saved && raw.schema === 2 && raw.isNow === {followLive} && raw.isHolding === false"));
+        Assert.True(scripts.Is("again.damaged.length === 0 && gmJson(again.state) === gmJson(expected)"));
+    }
+
+    [Fact]
+    public void A_record_of_version_1_with_a_damaged_live_loses_only_that()
+    {
+        var scripts = Scripts().Run("""
+            var storage = gmStorage(); storage.setItem(KEY, gmFirstVersion('"yes"')); var found = gmReopen(storage);
+            """);
+
+        Assert.Equal("followLive", scripts.Text("found.damaged.join()"));
+        Assert.Equal(scripts.Text("gmJson(Object.assign(gmFull(), { followLive: true, isNow: true, isHolding: false }))"), scripts.Text("gmJson(found.state)"));
+    }
+
     [Fact]
     public void Of_a_list_only_the_damaged_entries_are_lost()
     {
@@ -306,7 +346,8 @@ public sealed class ActivityStateScriptTests
     [InlineData("'[]'")]
     [InlineData("'12'")]
     [InlineData("'\"text\"'")]
-    [InlineData("'{\"schema\":2,\"intent\":\"ExplicitWorking\"}'")]
+    [InlineData("'{\"schema\":3,\"intent\":\"ExplicitWorking\"}'")]
+    [InlineData("'{\"schema\":\"1\",\"intent\":\"ExplicitWorking\"}'")]
     [InlineData("'{\"__proto__\":{\"schema\":1}}'")]
     [InlineData("'{\"schema\":1,\"intent\":\"' + 'x'.repeat(300000) + '\"}'")]
     public void What_is_not_a_state_of_this_version_is_a_first_visit_and_is_replaced(string text)
@@ -625,6 +666,29 @@ public sealed class ActivityStateScriptTests
         Assert.Equal(scripts.Text("gmJson(both)"), scripts.Text("gmJson(after)"));
     }
 
+    /// <summary>Now, the commit, Live and playing say one thing together: a mix of two tabs would be a moment that nobody was at.</summary>
+    [Fact]
+    public void Of_two_tabs_now_goes_with_the_moment_it_belongs_to()
+    {
+        var scripts = Scripts().Run("""
+            function moment(state) { return [state.cursor.sha, state.followLive, state.isNow, state.isPlaying].join(' '); }
+            function gmAt(sha, live, isNow) { return Object.assign(gmFull(), { cursor: { repositoryId: 2, sha: sha, time: 200 }, followLive: live, isNow: isNow, isPlaying: false }); }
+            function gmBoth(one, two) {
+                var storage = gmStorage(); T.save(gmReopen(storage), gmAt('b1', true, true), 1);
+                var a = gmReopen(storage), b = gmReopen(storage);
+                T.save(a, one, 2); T.save(b, two, 3);
+                return gmReopen(storage).state;
+            }
+            // The first tab goes back, the second one only moves the camera.
+            var back = gmBoth(gmAt('b0', false, false), Object.assign(gmAt('b1', true, true), { camera: { cx: 9, cy: 9, k: 2 } }));
+            // The first tab goes back, the second one leaves Now at the same commit: the last one wins with all of it.
+            var left = gmBoth(gmAt('b0', false, false), gmAt('b1', true, false));
+            """);
+
+        Assert.Equal("b0 false false false 9", scripts.Text("moment(back) + ' ' + back.camera.cx"));
+        Assert.Equal("b1 true false false", scripts.Text("moment(left)"));
+    }
+
     [Fact]
     public void A_tab_does_not_lose_its_state_when_the_stored_one_vanished_or_was_damaged()
     {
@@ -782,6 +846,51 @@ public sealed class ActivityStateScriptTests
         Assert.Equal("1:a2 2:", scripts.Text("state.lastSeen.map(function (e) { return e.repositoryId + ':' + e.sha; }).join(' ')"));
         Assert.Equal(0, scripts.Number("again.how.unseen.length"));
         Assert.Equal("[1,3]", scripts.Text("gmJson(later.how.unseen)")); // a1 b1 a2 a3
+    }
+
+    /// <summary>A first story is on its way to Now, unlike a replay from an earlier moment.</summary>
+    [Theory]
+    [InlineData("['a1']", false)]
+    [InlineData("[]", true)]
+    public void A_first_visit_is_at_now(string commits, bool isLive)
+    {
+        var scripts = Scripts().Run($$"""
+            var storage = gmStorage(), store = gmReopen(storage); T.save(store, T.begin(Object.assign(store.state, { isNow: false }), gmOf(gmTwo({{commits}}, []))).state, 1);
+            var state = gmReopen(storage).state;
+            """);
+
+        Assert.True(scripts.Is("state.isNow"));
+        Assert.Equal(isLive, scripts.Is("state.followLive"));
+        Assert.Equal(!isLive, scripts.Is("state.isPlaying"));
+    }
+
+    [Fact]
+    public void What_is_remembered_of_now_is_what_the_playback_says()
+    {
+        var scripts = Scripts().Run("""
+            var model = gmOf(gmTwo(['a1', 'a2'], ['b1'])), p = P.create({}), told = [];
+            function tell(m) { var s = T.capture(T.empty(), { model: m, playback: p }); told.push(s.isNow === P.status(p).isNow ? s.isNow + ' ' + s.isHolding : 'differs'); }
+            P.open(p, model, {}); tell(model); P.seek(p, 1); tell(model);
+            var none = gmOf(gmTwo([], [])); P.open(p, none, {}); tell(none);
+            """);
+
+        Assert.Equal(["true false", "false false", "true false"], scripts.Get<string[]>("told"));
+    }
+
+    /// <summary>Without commits the state is Idle whatever was chosen for Live, so the choice itself is stored.</summary>
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void Of_a_branch_without_commits_the_choice_for_live_is_remembered(string live)
+    {
+        var scripts = Scripts().Run($$"""
+            var storage = gmStorage(), store = gmReopen(storage), model = gmOf(gmTwo([], [])), p = P.create({}), status = P.status; P.open(p, model, {});
+            P.status = function (playback) { return Object.assign(status(playback), { live: {{live}} }); };
+            T.save(store, T.capture(store.state, { model: model, playback: p }), 1); P.status = status;
+            var s = gmReopen(storage).state;
+            """);
+
+        Assert.Equal($"Idle true {live} false", scripts.Text("[p.state, s.isNow, s.followLive, s.isPlaying].join(' ')"));
     }
 
     [Fact]

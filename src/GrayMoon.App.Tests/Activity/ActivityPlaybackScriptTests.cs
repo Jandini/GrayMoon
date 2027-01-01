@@ -619,7 +619,7 @@ public sealed class ActivityPlaybackScriptTests
         Assert.Equal(1, scripts.Number("adopted")); // the number of steps
         Assert.Equal([5, 5, 4, 3, 2, 1], scripts.Get<int[]>("counts"));
         Assert.Equal(0, scripts.Number("p.revision - revision"));
-        Assert.Equal(["atEnd", "atStart", "isPlaying", "speed", "state", "stepCount"], scripts.Get<string[]>("Object.keys(P.status(p)).sort()"));
+        Assert.Equal(["atEnd", "atStart", "isNow", "isPlaying", "live", "speed", "state", "stepCount"], scripts.Get<string[]>("Object.keys(P.status(p)).sort()"));
     }
 
     [Fact]

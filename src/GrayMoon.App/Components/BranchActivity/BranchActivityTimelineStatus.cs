@@ -20,6 +20,12 @@ public sealed record BranchActivityTimelineStatus
 {
     public BranchActivityPlaybackState State { get; init; }
 
+    /// <summary>The newest commits are shown or on their way, and nothing stopped that. A branch without commits is there too.</summary>
+    public bool IsNow { get; init; } = true;
+
+    /// <summary>New commits are followed.</summary>
+    public bool Live { get; init; } = true;
+
     /// <summary>Goes on by itself, playing or live: Space pauses it.</summary>
     public bool IsPlaying { get; init; }
 

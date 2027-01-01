@@ -425,8 +425,6 @@ textarea.git-changes-workspace-commit__message {
     display: flex;
     align-items: center;
     justify-content: flex-end; /* the right edge of the control stays when it goes below the box */
-    flex-wrap: nowrap;
-    gap: 0.5rem;
     margin-top: 0.4rem;
     /* Query container for the AI menu's width (100cqw), so it never spills past the file-tree pane. */
     container-type: inline-size;

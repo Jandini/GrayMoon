@@ -407,10 +407,11 @@
 
     /**
      * What the page shows of the playback, for .NET: it changes with a command, with new data and at both ends, not with a step or a new count. A drag
-     * changes it once at most, when it ends at another place.
+     * changes it once at most, when it ends at another place. isNow: the newest commits are what is shown or on the way; live: new ones are followed.
      */
     function status(p) {
-        return { state: p.state, isPlaying: p.state === 'Playing' || p.state === 'Live', stepCount: total(p), atStart: p.position === 0, atEnd: p.position === total(p), speed: p.speed };
+        const isLive = isLiveState(p.state);
+        return { state: p.state, isNow: isLive, live: isLive, isPlaying: p.state === 'Playing' || p.state === 'Live', stepCount: total(p), atStart: p.position === 0, atEnd: p.position === total(p), speed: p.speed };
     }
 
     /** The newest commits are what is awaited: Live, and Idle, where there are none yet. For the map and for the sound. */

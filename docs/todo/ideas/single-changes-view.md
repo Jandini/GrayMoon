@@ -1,8 +1,8 @@
 # One view for Changes, the map and the review
 
-Status: plan. The first delivery has the go of the person (2027-01-01); the steps V4 to V12, C-3 and C-4 have no specification and no go. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
+Status: plan. The first delivery has the go of the person (2027-01-01) and is in work; V1 and V1b are built in the Feature `single-view` and not in main; the steps V4 to V12, C-3 and C-4 have no specification and no go. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
 
-The first delivery (V1, V1b, V2, V2b, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. That work item says what is built.
+The first delivery (V1, V1b, V2, V2b, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. That work item says what is built, and which choices the coordinator made for the person.
 
 ## Goal
 
@@ -96,8 +96,8 @@ S, M and L are relative sizes, not times.
 
 | Step | Content | Size | Needs |
 |---|---|---|---|
-| V1 | Commit button stays at the right | S | - |
-| V1b | Flat and darker scrollbar in the trees, for every scrollbar of the shared slim style | S | - |
+| V1 | Commit button stays at the right (built 2027-01-01, in the Feature) | S | - |
+| V1b | Flat and darker scrollbar in the trees, for every scrollbar of the shared slim style (built 2027-01-01, in the Feature) | S | - |
 | V2 | The stop "Now", states that are really known, and the clean look | M-L | - |
 | V2b | A selected file switches Follow on, and the camera stays on it until the selection is cleared, or Live, Play or a step to another commit | S-M | V2 |
 | V3 | The list does not wait for the map; "Nothing to commit" | S-M | V2, else the list shows and goes again |

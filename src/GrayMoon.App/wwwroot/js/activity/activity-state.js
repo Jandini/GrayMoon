@@ -7,7 +7,9 @@
 //   intent          'Auto', 'ExplicitWorking' or 'ExplicitActivity' (ChangesPageMode.cs)
 //   cursor          { repositoryId, sha, time } of the step that was applied last; START before the first step; null when nothing is known. Never a
 //                   step number, because a new commit can land anywhere in the story
-//   followLive      new commits are followed
+//   followLive      Live is on: new commits are followed
+//   isNow           the person was at Now or on the way there: with isPlaying a first story, without followLive and isPlaying Now with Live off. False is an earlier
+//                   moment or a replay
 //   isPlaying       the story was playing when the person left, on its way from an earlier moment: the next visit goes on with it. Only what somebody stopped is
 //                   a moment to come back to
 //   followCamera, speed, camera ({ cx, cy, k } or null: the whole map), inspectorOpen, showAllEdges
@@ -17,8 +19,12 @@
 //   outlineShut     those that a person closed in the outline of "This commit", where all are open
 //   layout          the `snapshot` of activity.layout, unchanged, or null: arrange everything anew
 //   selected        { repositoryId, path } or null
+//   isHolding       the camera stays on the selected file while it follows. Nothing sets it yet
 //   lastSeen        { repositoryId, sha, time } for each repository: its last commit when the person was live at the end with the map in view, or
 //                   when the first visit opened: what is there then is not news. The SHA is '' when it had no commits then
+//
+// The stored form has a version. Version 1 had no isNow and no isHolding: who was live then was at Now, and no file was held. It is read without a loss and
+// stored as version 2 with the next save. Every other version is damaged as a whole.
 //
 // What is kept when something is gone:
 // - A repository that is no longer in the Workspace or Feature: everything about it is dropped with the next `capture`.
@@ -39,7 +45,7 @@
     'use strict';
     const activity = window.grayMoonActivity = window.grayMoonActivity || {};
 
-    const VERSION = 1, LAYOUT_VERSION = 1;
+    const VERSION = 2, FIRST_VERSION = 1, LAYOUT_VERSION = 1;
     const PREFIX = 'graymoon.activity.v1.', INDEX = PREFIX + 'index', SOUND = PREFIX + 'sound', SOUND_THEME = PREFIX + 'soundTheme', OWN_KEY = /^graymoon\.activity\.v1\.(\d{1,15}\.\d{1,15})$/;
     const THEATRE = PREFIX + 'sky'; // the old name on purpose: theatre mode took the place of the stars and their choice. Another key would lose it, or need a second path for the old one forever
     const MOST_CHARACTERS = 256 * 1024, MOST_CONTEXTS = 30;
@@ -50,7 +56,7 @@
 
     function empty() {
         return {
-            owner: null, intent: 'Auto', cursor: null, followLive: true, isPlaying: false, followCamera: true, speed: 1, camera: null, layout: null, selected: null,
+            owner: null, intent: 'Auto', cursor: null, followLive: true, isNow: true, isPlaying: false, followCamera: true, speed: 1, camera: null, layout: null, selected: null, isHolding: false,
             lastSeen: [], inspectorOpen: true, showAllEdges: false, showsOutline: false, listsCommits: false, showsCommit: false, outlineOpen: [], outlineShut: []
         };
     }
@@ -60,7 +66,7 @@
     function encode(state) {
         const layout = state.layout || { repositories: [], pins: [] };
         return {
-            schema: VERSION, intent: state.intent, cursor: state.cursor && commitRow(state.cursor), followLive: state.followLive, isPlaying: state.isPlaying, followCamera: state.followCamera, speed: state.speed,
+            schema: VERSION, intent: state.intent, cursor: state.cursor && commitRow(state.cursor), followLive: state.followLive, isNow: state.isNow, isPlaying: state.isPlaying, followCamera: state.followCamera, speed: state.speed,
             camera: state.camera && [state.camera.cx, state.camera.cy, state.camera.k],
             layoutVersion: LAYOUT_VERSION,
             places: layout.repositories.map(function (r) {
@@ -71,7 +77,7 @@
                 return row;
             }),
             pins: layout.pins.map(function (p) { return [p.repositoryId, p.path, p.x, p.y, p.since]; }),
-            selected: state.selected && pathRow(state.selected), lastSeen: state.lastSeen.map(commitRow),
+            selected: state.selected && pathRow(state.selected), isHolding: state.isHolding, lastSeen: state.lastSeen.map(commitRow),
             inspectorOpen: state.inspectorOpen, showAllEdges: state.showAllEdges,
             showsOutline: state.showsOutline, listsCommits: state.listsCommits, showsCommit: state.showsCommit, outlineOpen: state.outlineOpen.map(pathRow), outlineShut: state.outlineShut.map(pathRow)
         };
@@ -147,8 +153,8 @@
 
     /** The state in a parsed value of any kind. `damaged` names the parts that were not usable, whole or in part; everything else is kept. */
     function decode(raw) {
-        const state = empty(), damaged = [];
-        if (typeof raw !== 'object' || raw === null || Array.isArray(raw) || own(raw, 'schema') !== VERSION) return { state: null, damaged: ['everything'] };
+        const state = empty(), damaged = [], version = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? own(raw, 'schema') : undefined;
+        if (version !== VERSION && version !== FIRST_VERSION) return { state: null, damaged: ['everything'] };
         function take(name, read) {
             const value = read(own(raw, name));
             if (value === undefined) { damaged.push(name); return; }
@@ -172,11 +178,13 @@
         take('intent', oneOf(INTENTS));
         take('cursor', readCursor);
         take('followLive', flag);
+        if (version === FIRST_VERSION) state.isNow = state.followLive; else take('isNow', flag);
         take('isPlaying', flag);
         take('followCamera', flag);
         take('speed', oneOf(activity.playback.SPEEDS));
         take('camera', readCamera);
         take('selected', function (v) { return v === null ? null : readPath(v); });
+        if (version !== FIRST_VERSION) take('isHolding', flag);
         take('inspectorOpen', flag);
         take('showAllEdges', flag);
         take('showsOutline', flag);
@@ -349,9 +357,10 @@
             return all;
         }
         setting(['intent']);
-        setting(['cursor', 'followLive', 'isPlaying']);
+        setting(['cursor', 'followLive', 'isNow', 'isPlaying']);
         setting(['camera', 'followCamera']);
-        ['speed', 'selected', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits', 'showsCommit'].forEach(function (name) { setting([name]); });
+        setting(['selected', 'isHolding']);
+        ['speed', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits', 'showsCommit'].forEach(function (name) { setting([name]); });
         result.outlineOpen = entries('outlineOpen', pathKeyOf, function (s) { return s.outlineOpen; });
         result.outlineShut = entries('outlineShut', pathKeyOf, function (s) { return s.outlineShut; });
         result.lastSeen = entries('lastSeen', idOf, function (s) { return s.lastSeen; });
@@ -443,7 +452,7 @@
     function begin(state, model) {
         if (!activity.model.isComplete(model) || !isOf(state, model) || model.manifest.repositories.some(isAwaited)) return null;
         if (state.cursor === null && state.lastSeen.length === 0) {
-            return { how: { firstVisit: true }, notice: null, state: Object.assign({}, state, { owner: ownerOf(model), cursor: START, followLive: model.stepCount === 0, isPlaying: model.stepCount > 0, lastSeen: tipsOf(model, []) }) };
+            return { how: { firstVisit: true }, notice: null, state: Object.assign({}, state, { owner: ownerOf(model), cursor: START, followLive: model.stepCount === 0, isNow: true, isPlaying: model.stepCount > 0, lastSeen: tipsOf(model, []) }) };
         }
         return Object.assign(resume(state, model), { state: state });
     }
@@ -531,7 +540,8 @@
         const p = parts.playback, status = activity.playback.status(p), repositories = model.manifest.repositories;
         next.speed = status.speed;
         if (model.stepCount === 0 && !repositories.every(wasRead)) return; // not empty, only unknown
-        next.followLive = activity.playback.isLiveState(status.state);
+        next.followLive = status.state === 'Live' || (status.state === 'Idle' && status.live); // without commits the state does not say it
+        next.isNow = status.isNow;
         next.isPlaying = status.state === 'Playing';
         next.cursor = p.position === 0 ? START : commitOf(model, p.position - 1);
         if (parts.visible !== true || !next.followLive || p.position !== model.stepCount) return;

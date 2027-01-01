@@ -419,7 +419,7 @@ public sealed class BranchActivityTimelineTests
         Assert.Equal([1, 2, 4, 8], BranchActivityTimeline.Speeds);
         Assert.Equal(BranchActivityTimeline.Speeds, scripts.Get<double[]>("P.SPEEDS"));
         Assert.Equal(
-            new BranchActivityTimelineStatus { State = BranchActivityPlaybackState.Paused, StepCount = 9, AtStart = false, AtEnd = false, Speed = 2 },
+            new BranchActivityTimelineStatus { State = BranchActivityPlaybackState.Paused, IsNow = false, Live = false, StepCount = 9, AtStart = false, AtEnd = false, Speed = 2 },
             scripts.Get<BranchActivityTimelineStatus>("P.status(p)"));
         Assert.Equal(
             typeof(BranchActivityTimelineStatus).GetProperties().Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name)).Where(n => n != "equalityContract").Order(),
