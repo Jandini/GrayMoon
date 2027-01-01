@@ -136,7 +136,7 @@ public sealed class ActivityDimmingScriptTests
         var host = Host();
         // In Live it is not the last commit that stands out, but what is worked on (ActivityLiveScriptTests).
         Assert.False(host.Is("dims()"));
-        host.Run("host.pause();").Go(1000);
+        host.Run("host.previous();").Go(1000);
         Assert.True(host.Is("last().isFollowing && dims()"));
         host.Run("host.setFollowing(false);").Go(1000);
         Assert.False(host.Is("dims()"));
@@ -146,7 +146,7 @@ public sealed class ActivityDimmingScriptTests
         Assert.False(host.Is("dims()"));
         Assert.Equal(0, host.Number("world.frames.size"));
         // A movement by hand ends following.
-        host.Run("host.last(); host.pause();").Go(3000);
+        host.Run("host.last(); host.previous();").Go(3000);
         Assert.True(host.Is("dims()"));
         host.Run("host.zoom(1);").Go(1000);
         Assert.False(host.Is("dims()"));
@@ -177,7 +177,7 @@ public sealed class ActivityDimmingScriptTests
     [Fact]
     public void What_is_under_the_mouse_stands_out_while_something_steps_back()
     {
-        var host = Host().Run("host.pause();").Go(1000).Run("""
+        var host = Host().Run("host.previous();").Go(1000).Run("""
             function level() { var n = drawing.list.nodes; for (var i = n.under; i < n.count; i++) if (n.node[i] === gmNode(1, '')) return n.level[i]; }
             var before = level(), spot = gmScreen(1, ''); move(spot);
             """).Go(500);

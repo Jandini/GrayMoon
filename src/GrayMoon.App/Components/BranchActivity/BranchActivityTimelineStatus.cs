@@ -20,13 +20,13 @@ public sealed record BranchActivityTimelineStatus
 {
     public BranchActivityPlaybackState State { get; init; }
 
-    /// <summary>The newest commits are shown or on their way, and nothing stopped that. A branch without commits is there too.</summary>
-    public bool IsNow { get; init; } = true;
+    /// <summary>At Now, the stop after the newest commit, or on the way there in a first story or after new commits. A branch without commits is there too.</summary>
+    public bool IsNow { get; init; }
 
-    /// <summary>New commits are followed.</summary>
+    /// <summary>The choice for Live. It counts at Now, and is kept at every other stop.</summary>
     public bool Live { get; init; } = true;
 
-    /// <summary>Goes on by itself, playing or live: Space pauses it.</summary>
+    /// <summary>Goes on by itself, playing or live: Space stops a story, and switches Live off.</summary>
     public bool IsPlaying { get; init; }
 
     public int StepCount { get; init; }

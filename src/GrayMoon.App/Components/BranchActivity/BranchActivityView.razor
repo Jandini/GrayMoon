@@ -79,7 +79,7 @@
                         }
                     </div>
                     <div class="branch-activity-panel__content gm-thin-scrollbar">
-                        @if (_showsOutline && !_listsCommits && _report.HasUncommitted && WorkingChanges is not null)
+                        @if (_showsOutline && !_listsCommits && _report.ListsUncommitted && WorkingChanges is not null)
                         {
                             @WorkingChanges(_report.Selection)
                         }
@@ -108,7 +108,7 @@
             </aside>
             <div class="graymoon-splitter__handle git-changes-splitter__handle" data-activity="handle" aria-hidden="true"></div>
             <div class="graymoon-splitter__right branch-activity__stage" data-activity="stage" tabindex="0" role="application" aria-label="Map of the repositories and their files" aria-describedby="@_helpId">
-                <span id="@_helpId" class="visually-hidden">Arrows move the map, plus and minus zoom, 0 shows all of it. Space plays or pauses, the brackets go one commit back or on, Home and End go to the ends. F follows the changes, L goes live, M switches the sound, Enter reviews the moment, or shows the working changes when they are what the map shows. Slash searches. The map tools appear with the keyboard focus. The outline has all data as text.</span>
+                <span id="@_helpId" class="visually-hidden">Arrows move the map, plus and minus zoom, 0 shows all of it. Space plays or pauses, the brackets go one commit back or on, Home goes to the start, and End to Now, which comes after the newest commit and shows what is not committed. At Now Space switches Live on and off. F follows the changes, L goes to Now with Live on, M switches the sound, Enter reviews the moment, or opens Changes at Now. Slash searches. The map tools appear with the keyboard focus. The outline has all data as text.</span>
                 <div class="branch-activity__canvas" data-activity="canvas" aria-hidden="true"></div>
                 <bdi class="branch-activity__author" data-activity="author"></bdi>
                 <svg class="branch-activity__minimap" data-activity="minimap" aria-hidden="true" focusable="false" hidden>
@@ -171,11 +171,11 @@
 </section>
 
 @code {
-    /// <summary>What is on and what a press does. In Live the map has rules of its own, and the choice is for the time after it.</summary>
-    private string CommitTitle => (_report.Playback.State == BranchActivityPlaybackState.Live, _report.ShowsCommit) switch
+    /// <summary>What is on and what a press does. At Now and on the way to new commits the map has rules of its own, and the choice is for the commits.</summary>
+    private string CommitTitle => (_report.Playback is { IsNow: true, State: not BranchActivityPlaybackState.Playing }, _report.ShowsCommit) switch
     {
-        (true, true) => "Live shows what is being changed. When Live ends, only the files of the shown commit stand out. Press to show the branch up to it then.",
-        (true, false) => "Live shows what is being changed. When Live ends, the branch up to the shown commit is shown. Press for only the files of that commit then.",
+        (true, true) => "Now shows what is not committed. At a commit, only the files of that commit stand out. Press to show the branch up to it there.",
+        (true, false) => "Now shows what is not committed. At a commit, the branch up to it is shown. Press for only the files of that commit there.",
         (false, true) => "Only the files of the shown commit stand out. Press to show the branch up to it.",
         (false, false) => "The branch up to the shown commit is shown. Press to let only the files of that commit stand out."
     };

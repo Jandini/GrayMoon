@@ -56,16 +56,16 @@ public sealed class ActivityUncommittedListScriptTests
         var host = Host().Run("host.setPending([list(1, 3, ['A src/new.cs'])]);").Go(1000).Run("host.select(1, 'src/new.cs'); openAll(1, ['', 'src']);").Go(100);
         Assert.Equal("src/new.cs true", host.Text("last().selection.path + ' ' + last().selection.isThere"));
         host.Run("host.goTo(1, 'api2');").Go(3000);
-        Assert.Equal("src/new.cs false false", host.Text("last().selection.path + ' ' + last().selection.isThere + ' ' + last().selection.isShownInLive"));
+        Assert.Equal("src/new.cs false false", host.Text("last().selection.path + ' ' + last().selection.isThere + ' ' + last().selection.isShownAtNow"));
         Assert.DoesNotContain("new.cs", host.Text("gmRows()"));
         host.Run("host.goLive(); host.goLive();").Go(3000);
         Assert.Equal("src/new.cs true", host.Text("last().selection.path + ' ' + last().selection.isThere"));
 
-        // Paused at the newest commit, and with the scrubber held over an earlier one.
-        host.Run("host.pause();").Go(1000);
-        Assert.Equal("false true", host.Text("last().selection.isThere + ' ' + last().selection.isShownInLive"));
+        // At the newest commit, and with the scrubber held over an earlier one.
+        host.Run("host.previous();").Go(1000);
+        Assert.Equal("false true", host.Text("last().selection.isThere + ' ' + last().selection.isShownAtNow"));
         host.Run("timelineCalls.begin(); timelineCalls.preview(2); host.setInspectorOpen(true);").Go(1000);
-        Assert.Equal("false false", host.Text("last().selection.isThere + ' ' + last().selection.isShownInLive"));
+        Assert.Equal("false false", host.Text("last().selection.isThere + ' ' + last().selection.isShownAtNow"));
     }
 
     [Fact]

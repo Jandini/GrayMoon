@@ -447,7 +447,8 @@
      * Go on with that state and save it at once: at the first visit it says that everything which is there was seen, also when the replay is not watched to
      * its end. The notice is null or
      *   'earlier'   the commit the person was at is gone; it opens at the last one before it, by time, of that repository
-     *   'end'       it is gone and nothing says what came before it; it opens at the end
+     *   'end'       it is gone and nothing says what came before it; it opens at Now
+     * Now is there whatever became of a commit, so who was there, or in a first story on the way there, gets no notice.
      */
     function begin(state, model) {
         if (!activity.model.isComplete(model) || !isOf(state, model) || model.manifest.repositories.some(isAwaited)) return null;
@@ -459,16 +460,19 @@
 
     function resume(state, model) {
         const unseen = unseenSteps(state, model), cursor = state.cursor;
+        if (state.isNow && !state.followLive && !state.isPlaying) return { how: { live: false, unseen: unseen }, notice: null };
         if (cursor === null) return { how: { unseen: unseen }, notice: null };
         const at = cursor.repositoryId === 0 ? { position: 0, isExact: true } : findStep(model, cursor);
-        if (state.followLive) {
+        if (state.isNow && state.followLive) {
             // Everything new is animated. Without the commit the person was at, that begins at the first new one.
             const from = at && at.isExact ? at.position : unseen.length > 0 ? unseen[0] : model.stepCount;
             return { how: { position: from, live: true, unseen: unseen }, notice: null };
         }
-        if (!at) return { how: { unseen: unseen }, notice: 'end' };
-        const how = state.isPlaying ? { position: at.position, playing: true, unseen: unseen } : { position: at.position, unseen: unseen };
-        return { how: how, notice: at.isExact ? null : 'earlier' };
+        if (!at) return { how: { unseen: unseen }, notice: state.isNow ? null : 'end' };
+        const how = { position: at.position, unseen: unseen };
+        if (state.isPlaying) how.playing = true;
+        if (state.isNow) how.isNow = true; // a first story, and not a replay
+        return { how: how, notice: at.isExact || state.isNow ? null : 'earlier' };
     }
 
     function findStep(model, commit) {

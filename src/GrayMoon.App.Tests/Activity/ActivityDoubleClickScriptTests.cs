@@ -148,7 +148,7 @@ public sealed class ActivityDoubleClickScriptTests
     [InlineData(false, null, "1 a3 3  branch g")]
     public void The_button_opens_with_the_same_choice(bool showsCommit, string? path, string expected)
     {
-        var host = Host().Run($"host.pause(); host.setShowsCommit({(showsCommit ? "true" : "false")});").Go(500);
+        var host = Host().Run($"host.previous(); host.setShowsCommit({(showsCommit ? "true" : "false")});").Go(500);
         if (path is not null)
             host.Run($"go(1, '{path}');").Go(3000);
         host.Run("host.review(null, null);").Go(500);
@@ -190,7 +190,7 @@ public sealed class ActivityDoubleClickScriptTests
     }
 
     [Theory]
-    [InlineData("host.previous();", "1 a2 1 src/both.cs branch g")] // an earlier moment
+    [InlineData("host.previous(); host.previous();", "1 a2 1 src/both.cs branch g")] // an earlier moment
     [InlineData("save('TooMany');", "1 a3 3 src/both.cs branch g")] // nobody knows the files any more
     public void Without_a_list_that_counts_now_the_commits_are_reviewed(string act, string expected)
     {

@@ -1,6 +1,7 @@
 @*
     The controls of the playback. A button raises an event of the parent, which passes it to activity-playback.js. "Play" and "Pause" are one
-    button, named after what a press does; it is filled while commits are played and grey in Live. "Go live" is a switch: pressed again it stays at the commit that is shown.
+    button, named after what a press does; it is filled while commits are played and grey at Now. "Go live" is a switch: pressed again the map stays at Now and nothing moves it. Without commits there is only Now,
+    and only this switch works.
     What is marked with data-activity-timeline belongs to the browser: BranchActivityTimeline.razor.js writes the position, its text, the number of new
     commits and the density, and handles the scrubber, all without a round trip. That markup is therefore constant - nothing in it is rendered from a
     value, so a render that arrives late cannot move the scrubber under the hand of the person.
@@ -17,25 +18,25 @@
                 <BranchActivityStepIcon Step="BranchActivityStepIcon.Steps.Previous" />
             </button>
             <button type="button" class="btn btn-sm @(IsPause ? "btn-secondary active" : "btn-outline-secondary")" title="@PlayTitle" aria-label="@(IsPause ? "Pause" : "Play")"
-                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || IsLive)" aria-describedby="@(IsUpToDate ? _noteId : null)" @onclick="ShownCommand">
+                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || IsPlayUnavailable)" aria-describedby="@(IsUpToDate ? _noteId : null)" @onclick="ShownCommand">
                 <BranchActivityStepIcon Step="@(IsPause ? BranchActivityStepIcon.Steps.Pause : BranchActivityStepIcon.Steps.Play)" />
             </button>
             <button type="button" class="btn btn-sm btn-outline-secondary flex-shrink-0 branch-activity-timeline__replay" title="Play from the start" aria-label="Replay" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="() => RaiseAsync(OnReplay)">
                 <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
             </button>
-            <button type="button" class="btn btn-sm btn-outline-secondary" title="Next commit (])" aria-label="Next commit"
-                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || Status.AtEnd)" @onclick="() => RaiseAsync(OnNext)">
+            <button type="button" class="btn btn-sm btn-outline-secondary" title="Next commit, and Now after the newest (])" aria-label="Next commit"
+                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || IsAtNow)" @onclick="() => RaiseAsync(OnNext)">
                 <BranchActivityStepIcon Step="BranchActivityStepIcon.Steps.Next" />
             </button>
-            <button type="button" class="btn btn-sm btn-outline-secondary" title="To the newest commit (End)" aria-label="Last commit"
-                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || Status.AtEnd)" @onclick="() => RaiseAsync(OnLast)">
+            <button type="button" class="btn btn-sm btn-outline-secondary" title="To Now, after the newest commit (End)" aria-label="Now"
+                    disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting || IsAtNow)" @onclick="() => RaiseAsync(OnLast)">
                 <BranchActivityStepIcon Step="BranchActivityStepIcon.Steps.Last" />
             </button>
         </div>
         <BranchActivityMenu Name="Speed" Entries="SpeedTexts" Chosen="@SpeedText(Status.Speed)" IsDisabled="IsDisabled" IsWaiting="IsWaiting" OnChosen="ChooseSpeedAsync" />
         <button type="button" class="btn btn-sm text-nowrap flex-shrink-0 position-relative @(IsLive ? "btn-primary" : "btn-outline-secondary")"
-                title="@(IsLive ? "New commits appear as they are made. Press to stay at the commit that is shown." : "Go to the newest commit and follow new ones")"
-                aria-pressed="@AriaBool(IsLive)" disabled="@IsDisabled" aria-disabled="@AriaBool(IsWaiting)" @onclick="() => RaiseAsync(IsLive ? OnPause : OnGoLive)">
+                title="@(IsLive ? "New commits and saved files move the map. Press to stay at Now without that." : "Go to Now and follow new commits and saved files (L)")"
+                aria-pressed="@AriaBool(IsLive)" aria-disabled="@AriaBool(IsWaiting)" @onclick="() => RaiseAsync(IsLive ? OnPause : OnGoLive)">
             <i class="bi bi-broadcast" aria-hidden="true"></i><span class="visually-hidden">Go live</span>
             <span class="badge branch-activity-timeline__unseen" aria-hidden="true" data-activity-timeline="unseen"></span><span class="visually-hidden" data-activity-timeline="unseenText"></span>
         </button>

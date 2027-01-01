@@ -270,7 +270,7 @@ public sealed class ActivityUncommittedScriptTests
         // Thrown away a moment ago, as before: with the letter of the commits again.
         host.Run("host.setPending([list(1, 6, [])]);").Go(1000);
         Assert.Equal("1 src/api.cs A", host.Text("dots()"));
-        Assert.True(host.Is("!last().hasUncommitted && !last().opensChanges"));
+        Assert.True(host.Is("!last().hasUncommitted && last().opensChanges")); // Now is no commit to review
     }
 
     /// <summary>What was committed a moment ago is bright only when nothing else is uncommitted.</summary>

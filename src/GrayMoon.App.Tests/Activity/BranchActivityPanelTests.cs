@@ -33,7 +33,7 @@ public sealed class BranchActivityPanelTests
 
     private static BranchActivityReport Report(BranchActivityRepositoryInfo about, BranchActivityTimelineStatus? playback = null) => new()
     {
-        Phase = BranchActivityPhase.Open, StepCount = 3, RepositoryCount = 1, Playback = playback ?? Live, IsAtNow = playback is null, Moment = Moment,
+        Phase = BranchActivityPhase.Open, StepCount = 3, RepositoryCount = 1, Playback = playback ?? Live, IsNow = playback is null, Moment = Moment,
         Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = about.Name, Title = about.Name, About = about },
     };
 
@@ -157,7 +157,7 @@ public sealed class BranchActivityPanelTests
         fixture.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(1, [NewFile]));
         BranchActivityReport About(string version, BranchActivityUncommitted? uncommitted) => new()
         {
-            StepCount = 3, OutlineVersion = version, Playback = Live, IsAtNow = true,
+            StepCount = 3, OutlineVersion = version, Playback = Live, IsNow = true,
             Selection = new() { Kind = BranchActivityNodeKind.Folder, RepositoryId = 1, Repository = "api", Path = "src", Title = "src", Uncommitted = uncommitted },
         };
         var html = await InspectAsync(fixture, About("1", new(1, "Known")));
@@ -181,7 +181,7 @@ public sealed class BranchActivityPanelTests
     {
         await using var fixture = await MapFixture.CreateAsync();
         fixture.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(0, []));
-        BranchActivityReport About(string version, BranchActivityUncommittedOverview uncommitted) => new() { StepCount = 3, OutlineVersion = version, Playback = Live, IsAtNow = true, RepositoryCount = 2, Overview = new() { Uncommitted = uncommitted } };
+        BranchActivityReport About(string version, BranchActivityUncommittedOverview uncommitted) => new() { StepCount = 3, OutlineVersion = version, Playback = Live, IsNow = true, RepositoryCount = 2, Overview = new() { Uncommitted = uncommitted } };
         var html = await InspectAsync(fixture, About("1", new(2003, [new(1, "api", 2000)], [new(2, "web", 3)])));
         Assert.Contains("There is no list of these files: too many, or an unknown status.", html);
         Assert.DoesNotContain("being read", html);
@@ -190,7 +190,7 @@ public sealed class BranchActivityPanelTests
 
         await using var unknown = await MapFixture.CreateAsync();
         unknown.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(0, []));
-        html = await InspectAsync(unknown, new() { StepCount = 3, OutlineVersion = "1", Playback = Live, IsAtNow = true, Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = "api", Title = "api", Uncommitted = new(3, "Unknown") } });
+        html = await InspectAsync(unknown, new() { StepCount = 3, OutlineVersion = "1", Playback = Live, IsNow = true, Selection = new() { Kind = BranchActivityNodeKind.Repository, RepositoryId = 1, Repository = "api", Title = "api", Uncommitted = new(3, "Unknown") } });
         Assert.Contains("There is no list of these files.", html);
         Assert.DoesNotContain("being read", html);
     }
@@ -200,7 +200,7 @@ public sealed class BranchActivityPanelTests
     {
         await using var fixture = await MapFixture.CreateAsync();
         fixture.Browser.Answer("uncommitted", _ => new BranchActivityPart<BranchActivityUncommittedFile>(1, [NewFile with { IsOnMap = false }]));
-        var html = await InspectAsync(fixture, new() { StepCount = 3, OutlineVersion = "1", Playback = Live, IsAtNow = true, RepositoryCount = 1, Overview = new() { Uncommitted = new(1, [], []) } });
+        var html = await InspectAsync(fixture, new() { StepCount = 3, OutlineVersion = "1", Playback = Live, IsNow = true, RepositoryCount = 1, Overview = new() { Uncommitted = new(1, [], []) } });
         Assert.Matches("<span class=\"visually-hidden\"[^>]*>There are more new files in this folder than the map shows</span>", html);
     }
 
@@ -215,8 +215,8 @@ public sealed class BranchActivityPanelTests
         Assert.DoesNotMatch("role=\"status\"[^>]*>This file", html); // it would be read aloud again and again
 
         await using var paused = await MapFixture.CreateAsync();
-        html = await InspectAsync(paused, new() { StepCount = 3, Playback = Live with { State = BranchActivityPlaybackState.Paused, IsPlaying = false, AtEnd = true }, Selection = File with { IsThere = false, IsShownInLive = true } });
-        Assert.Contains("Uncommitted. Shown in Live.", html);
+        html = await InspectAsync(paused, new() { StepCount = 3, Playback = Live with { State = BranchActivityPlaybackState.Paused, IsPlaying = false, AtEnd = true }, Selection = File with { IsThere = false, IsShownAtNow = true } });
+        Assert.Contains("Uncommitted. Shown at Now.", html);
         Assert.DoesNotContain("was not there", html);
     }
 
@@ -224,11 +224,11 @@ public sealed class BranchActivityPanelTests
     public async Task A_file_says_what_is_not_committed_in_it()
     {
         await using var fixture = await MapFixture.CreateAsync();
-        var html = await InspectAsync(fixture, new() { StepCount = 3, Playback = Live, IsAtNow = true, Selection = File with { Net = 0, Sign = 0, UncommittedFile = NewFile } });
+        var html = await InspectAsync(fixture, new() { StepCount = 3, Playback = Live, IsNow = true, Selection = File with { Net = 0, Sign = 0, UncommittedFile = NewFile } });
         Assert.Matches("<dt>Not committed</dt>\\s*<dd><span class=\"git-changes-tree__status--added\"[^>]*>A</span>dded</dd>", html);
 
         await using var renamed = await MapFixture.CreateAsync();
-        html = await InspectAsync(renamed, new() { StepCount = 3, Playback = Live, IsAtNow = true, Selection = File with { UncommittedFile = NewFile with { Kind = "R", From = "src/old.cs", IsStaged = true, IsChanged = false } } });
+        html = await InspectAsync(renamed, new() { StepCount = 3, Playback = Live, IsNow = true, Selection = File with { UncommittedFile = NewFile with { Kind = "R", From = "src/old.cs", IsStaged = true, IsChanged = false } } });
         Assert.Matches("<dt>Not committed</dt>\\s*<dd><span class=\"git-changes-tree__status--renamed\"[^>]*>R</span>enamed, staged", html);
         Assert.Matches("from <span class=\"file-path\"[^>]*>.*?old\\.cs", html);
     }

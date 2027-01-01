@@ -198,8 +198,8 @@ public sealed class ActivitySoundHostScriptTests
         Assert.NotEmpty(host.Get<string[]>("fed.filter(function (f) { return f[0] !== '0'; })"));
 
         // The person can still ask for one of them.
-        host.Run("page.hidden = true; page.fire('visibilitychange'); server.data = gmThree('g4', 9); host.load(); page.hidden = false; page.fire('visibilitychange');").Go(5000).Run("fed = []; host.previous();").Go(300).Run("host.next();").Go(300);
-        Assert.NotEmpty(host.Get<string[]>("fed.filter(function (f) { return f === '1 Paused' || f === '1 Live'; })"));
+        host.Run("page.hidden = true; page.fire('visibilitychange'); server.data = gmThree('g4', 9); host.load(); page.hidden = false; page.fire('visibilitychange');").Go(5000).Run("host.previous(); host.previous();").Go(300).Run("fed = [];").Run("host.next();").Go(300);
+        Assert.NotEmpty(host.Get<string[]>("fed.filter(function (f) { return f === '1 Paused'; })"));
     }
 
     /// <summary>For the sound they stay made up for until they are read, also when the first try fails. After that a commit is one of now.</summary>

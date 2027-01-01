@@ -143,10 +143,20 @@ public sealed class ActivityCircleScriptTests
         return host;
     }
 
+    /// <summary>The newest commit is a stop as every other one. Now, after it, is no commit.</summary>
+    [Fact]
+    public void The_newest_commit_has_its_circles_and_now_has_none()
+    {
+        var host = Rested().Run("host.previous(); host.previous(); host.setFollowing(false); host.fit();").Go(6000).Run("seen = []; host.next();").Go(48);
+        Assert.Equal("1 35 true", host.Text("[seen.length, seen[0].step, drawing.list.pulses.count > 0].join(' ')"));
+        host.Go(6000).Run("host.next();").Go(48);
+        Assert.Equal("1 0 true", host.Text("[seen.length, drawing.list.pulses.count, last().isNow].join(' ')"));
+    }
+
     [Fact]
     public void With_a_journey_they_start_on_arrival_and_without_one_at_once()
     {
-        var host = Rested().Run("host.previous(); host.previous(); host.previous();").Go(6000).Run("host.fit(); host.setFollowing(false);").Go(6000).Run("host.setFollowing(true); seen = []; host.next(); var first = null, wrong = 0;");
+        var host = Rested().Run("host.previous(); host.previous(); host.previous(); host.previous();").Go(6000).Run("host.fit(); host.setFollowing(false);").Go(6000).Run("host.setFollowing(true); seen = []; host.next(); var first = null, wrong = 0;");
         for (var i = 0; i < 300; i++) host.Go(16).Run("if (drawing.list.pulses.count) { if (moving) wrong++; if (first === null) first = world.now; }");
         Assert.True(host.Is("seen.length === 1 && seen[0].waits && wrong === 0 && first !== null && first - seen[0].at >= 400"), host.Text("JSON.stringify([seen, wrong, first])"));
         Assert.Equal(0, host.Number("world.frames.size"));

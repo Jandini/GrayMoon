@@ -74,7 +74,7 @@
             </div>
             @if (!selection.IsThere)
             {
-                <p class="branch-activity-panel__quiet">@(selection.IsShownInLive ? "Uncommitted. Shown in Live." : $"This {(selection.Kind == BranchActivityNodeKind.File ? "file" : "folder")} was not there at this moment.")</p>
+                <p class="branch-activity-panel__quiet">@(selection.IsShownAtNow ? "Uncommitted. Shown at Now." : $"This {(selection.Kind == BranchActivityNodeKind.File ? "file" : "folder")} was not there at this moment.")</p>
             }
             else
             {

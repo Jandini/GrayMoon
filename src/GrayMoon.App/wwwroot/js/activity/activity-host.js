@@ -113,7 +113,7 @@
         let loading = null, needsLoad = false, isMakingUp = false; // the next new data is what came while the page was hidden
         let isBehind = false, away = 0; // the same for the sound, but also after a read that failed, until one does not; how often the page was hidden
         let renderer = null, rendererError = null, size = null, frameRequest = 0, mustDraw = true, drawn = null, hadPulses = false, isMovedByHand = false;
-        let ticking = false, tickAgain = false, statusRevision = -1, showsPending = false, reportedAt = -Infinity;
+        let ticking = false, tickAgain = false, statusRevision = -1, showsPending = false, wasArrived = false, reportedAt = -Infinity;
         let selectedAt = null, selected = -1; // what was chosen, by path; and its node, -1 while it is not in the data
         // commit: see ofCommit. shut: the folders that the person closed in that tree, where all are open.
         const outline = { open: new Set(), version: 0, rows: null, key: '', commit: null, shut: new Set() };
@@ -229,7 +229,7 @@
             const isOpen = scene !== null, position = isOpen ? model.position : 0;
             return {
                 phase: phase, error: error, loadError: loadError, rendererError: rendererError, notice: notice,
-                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, isAtNow: isAtNow(),
+                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, isNow: isOpen && P.status(playback).isNow,
                 repositoryCount: isOpen ? model.repoCount : 0, stepCount: isOpen ? model.stepCount : 0, playback: P.status(playback),
                 isFollowing: camera.following, isInspectorOpen: state.inspectorOpen, panel: { showsOutline: state.showsOutline, listsCommits: state.listsCommits }, showsAllDependencies: state.showAllEdges, showsCommit: state.showsCommit,
                 moment: isOpen && position > 0 ? commitRow(position - 1) : null,
@@ -239,7 +239,7 @@
                 isSoundOn: sound.isOn, soundProblem: Sound.problemOf(sound),
                 isTheatreOn: isTheatreOn, theatreProblem: problemOfTheatre(),
                 outlineVersion: isOpen ? [model.generation, position, model.nodeCount, outline.version, keyOfCommit()].join('/') : '', outlineCommit: isOpen ? keyOfCommit() : '',
-                hasUncommitted: hasUncommitted(), opensChanges: opensChanges(),
+                hasUncommitted: hasUncommitted(), listsUncommitted: listsUncommitted(), opensChanges: opensChanges(),
                 canNextFile: isOpen && walked(M.canWalk, 1), canPreviousFile: isOpen && walked(M.canWalk, -1),
                 outlineFollow: isOpen && (trail.isOn || trail.isChosen) && trail.row >= 0 && listOfOutline() ? { number: trail.number, row: trail.row, isCommits: trail.isCommits, isSelection: trail.isChosen } : null
             };
@@ -273,7 +273,7 @@
             const isThere = !M.isSilent(model, selected), key = keyOfNode(selected);
             // Commits that arrived are played: it is there again in a moment, and what is said about it stays.
             if (!isThere && isCatchingUp() && described && described.key === key) return described.selection;
-            described = { key: key, selection: Object.assign(describeNode(selected), { isThere: isThere, isShownInLive: !isThere && model.position === model.stepCount }) };
+            described = { key: key, selection: Object.assign(describeNode(selected), { isThere: isThere, isShownAtNow: !isThere && model.position === model.stepCount }) };
             return described.selection;
         }
 
@@ -288,20 +288,17 @@
             };
         }
 
-        /** The newest commits are shown, nothing is on the way to them, and the scrubber is not held over an earlier moment. Only then uncommitted changes are about what is shown. */
-        function isAtNow() {
-            const status = P.status(playback), held = playback.drag;
-            return scene !== null && P.isLiveState(status.state) && status.atEnd && (held === null || held.position === status.stepCount);
-        }
+        /** The map shows Now: nothing is on the way there, and the scrubber is not held over a commit. Only then uncommitted changes are about what is shown, with Live on and off. */
+        function arrived() { return scene !== null && P.arrived(playback); }
 
-        /** The map shows where work is going on: Live is on, at the end or on the way there. Not while the scrubber is held over an earlier moment. A branch without commits is always live. */
-        function isLive() { return scene !== null && P.status(playback).state !== 'Paused' && (isAtNow() || isCatchingUp()); }
+        /** Live is on, at Now or on the way there: what happens now moves the map. Not while the scrubber is held over a commit. */
+        function isLive() { return scene !== null && P.status(playback).live && (arrived() || isCatchingUp()); }
 
         /** Live, and commits that arrived are still played. */
         function isCatchingUp() { const status = P.status(playback); return status.state === 'Live' && !status.atEnd && playback.drag === null; }
 
         function describeRepository(r) {
-            const info = model.manifest.repositories[r], isLive = isAtNow();
+            const info = model.manifest.repositories[r], isLive = arrived();
             return {
                 repositoryId: info.id, name: clean(info.name), state: info.state, coverage: info.coverage || null, policy: info.policy || null, reason: clean(info.reason, 1000) || null, error: clean(info.error, 1000) || null,
                 branch: clean(info.branch) || null, parentRef: clean((info.parentRef || '').replace(/^refs\/(remotes|heads)\//, '')) || null, isParentDetected: info.parentSource === 'DetectedDefault',
@@ -319,7 +316,7 @@
         function nameOf(r) { return { repositoryId: model.manifest.repositories[r].id, name: clean(model.name[r]) }; }
 
         function describeAll() {
-            const totals = new Array(M.NETS).fill(0), notes = [], withoutCommits = [], isLive = isAtNow();
+            const totals = new Array(M.NETS).fill(0), notes = [], withoutCommits = [], isLive = arrived();
             for (let r = 0; r < model.repoCount; r++) {
                 totalsOf(r).forEach(function (n, i) { totals[i] += n; });
                 const info = model.manifest.repositories[r];
@@ -335,7 +332,7 @@
 
         /** All of them in short, and the repositories whose files cannot be listed. Null at an earlier moment. */
         function describeUncommitted() {
-            if (!isAtNow() || edits.model !== model) return null;
+            if (!arrived() || edits.model !== model) return null;
             const all = { count: 0, tooMany: [], unknown: [] };
             for (let r = 0; r < model.repoCount; r++) {
                 const at = uncommittedAt(r);
@@ -542,18 +539,18 @@
 
         /**
          * The steps that stand out while the camera follows: those that it shows together, so that nothing goes and comes back while they are played, or else the
-         * one that is shown. None before the first commit. In Live only those that arrived and are played, whether it follows or not: at the end it is what is live.
+         * one that is shown. None before the first commit, and none at Now: there it is what is not committed. Those that arrived in Live and are played stand out whether it follows or not.
          * With "This commit" it is the shown commit, whether it follows or not.
          */
         function litSteps() {
             const at = model.position, s = trail.steps;
             if (isAlone()) return P.stepsShown(playback, at);
-            if (at === 0 || (isLive() ? isAtNow() : !camera.following)) return [];
+            if (at === 0 || arrived() || !isCatchingUp() && !camera.following) return [];
             return s && s.generation === model.generation && s.first < at && s.last >= at ? [s.first, s.last] : [at - 1, at];
         }
 
-        /** "This commit": it stands out alone. Live has its own rules. */
-        function isAlone() { return state.showsCommit && !isLive(); }
+        /** "This commit": it stands out alone. Now and the way there in Live have their own rules. */
+        function isAlone() { return state.showsCommit && !arrived() && !isCatchingUp(); }
 
         /** The same steps in newer data, or none when one of them is gone. */
         function litIn(next) {
@@ -671,11 +668,16 @@
             r.pulses.forEach(function (s) { if (!passed.has(s)) S.pulse(scene, s, now, camera.following && C.isMoving(camera)); });
             if (statusRevision !== P.revision(playback)) { statusRevision = P.revision(playback); setPending(); note(); }
             // Only a held scrubber gets here. .NET hears that it is not now any more, or is again, and no more of the way.
-            else if (isAtNow() !== showsPending) { setPending(); noteSoon(); }
+            else if (arrived() !== showsPending) { setPending(); noteSoon(); }
+            // From Now to the newest commit the position is the same, and the outline goes to the commit all the same.
+            if (!playback.drag) {
+                if (wasArrived && !arrived() && !isCatchingUp()) trail.done = '';
+                wasArrived = arrived();
+            }
             if (r.changed && !playback.drag) { if (P.isRunning(playback)) noteSoon(); else note(); }
             if ((r.changed && !playback.drag) || r.settled) save();
             if (r.settled) { note(); lookAtSaves(); }
-            if (r.show) timeline.show(P.describe(model, r.position), { playing: status.isPlaying, now: now, unseen: r.unseen });
+            if (r.show) timeline.show(P.describe(model, r.position, r.isNow), { playing: status.isPlaying, now: now, unseen: r.unseen });
             if (status.state === 'Paused') firstCommits = null;
             const answered = model === firstCommits ? Object.assign({ isLive: true }, r) : r;
             if (sound.isOn) heard.push({ model: model, result: answered, status: status, now: now, isSilent: model === madeUp && stateBefore === 'Live' && status.state === 'Live' }); // by Next it can become Live, too
@@ -728,14 +730,14 @@
 
         /** The person goes to another moment, or on with the time: that ends the walk from file to file. `toLive`: the camera follows, and goes to what is live when there is something. */
         function travel(act, toLive) {
-            const from = hold ? playback.position : -1;
+            const from = hold ? playback.position : -1, wasNow = arrived();
             setHold(false);
             if (toLive && scene) { if (!camera.following) followFromHere(); wantsFrame = true; }
             command(act);
-            if (scene && playback.position === from && !(wantsFrame && isAtNow() && liveNodes().length > 0)) {
+            if (scene && playback.position === from && arrived() === wasNow && !(wantsFrame && arrived() && liveNodes().length > 0)) {
                 const now = clock();
                 // Files were saved during the walk: the newest commit first, for as long as after a movement, and then those.
-                if (isAtNow() && areSavesWaiting(wentTo)) { expectCommit(); movedAt = now; }
+                if (arrived() && isLive() && areSavesWaiting(wentTo)) { expectCommit(); movedAt = now; }
                 C.resume(camera, now);
             }
             lookAtSaves();
@@ -757,9 +759,9 @@
         /** Runs a command of the playback. */
         function command(act) { if (!scene) return; act(); tick(); free(); note(); save(); wake(); hear(); }
 
-        /** Uncommitted changes are about now, so they are shown at the end only. */
+        /** Uncommitted changes are about now, so they are shown at Now only. */
         function setPending() {
-            const isNow = isAtNow();
+            const isNow = arrived();
             // What came while an earlier moment was shown gets its places now.
             if (isNow && !showsPending) { if (isHeld()) findLate(); else findPlaces(); }
             const isBack = isNow && !showsPending;
@@ -769,7 +771,7 @@
                 query.isStale = true;
             }
             const now = uncommittedNow();
-            if (!isNow) S.dropSaved(scene);
+            if (!isNow || !isLive()) S.dropSaved(scene);
             S.set(scene, Object.assign({}, now, liveNow()));
             listUncommitted(now);
             if (query.isStale && query.text !== '') find(query.text); // once, after all that changed
@@ -804,11 +806,19 @@
         /** The node is a file with changes that are not committed, or something in it is. */
         function isUncommitted(node) { return edits.model === model && (edits.files.has(node) || edits.counts.get(node) > 0); }
 
-        /** Something is not committed, and the map is where that is shown. Then it is all that stands out, and the panel lists the working changes in place of the outline. */
-        function hasUncommitted() { return isAtNow() && edits.model === model && model.manifest.repositories.some(function (_, r) { return edits.counts.get(r) > 0; }); }
+        /** Something is not committed, and the map is where that is shown. Then it is all that stands out. */
+        function hasUncommitted() { return arrived() && edits.model === model && model.manifest.repositories.some(function (_, r) { return edits.counts.get(r) > 0; }); }
 
-        /** The person goes on in the Changes view, and not in a review: there is no commit to review, or the working changes are what is shown. */
-        function opensChanges() { return scene !== null && (model.stepCount === 0 || hasUncommitted()); }
+        /** The panel lists the working changes in place of the outline: also on the way to Now, where the map does not show them yet. */
+        function listsUncommitted() {
+            return scene !== null && P.status(playback).isNow && model.manifest.repositories.some(function (info) {
+                const found = uncommittedFiles.get(info.id);
+                return pending.get(info.id) > 0 || !!found && found.files.size > 0;
+            });
+        }
+
+        /** The person goes on in the Changes view, and not in a review: Now is no commit. */
+        function opensChanges() { return arrived(); }
 
         /** { count, state } of a node, or null when there is nothing to say: the state is Known, TooMany or Unknown. */
         function uncommittedAt(node) {
@@ -845,7 +855,7 @@
         /** What the map shows of them at this moment. */
         function uncommittedNow() {
             const now = { pending: new Map(), edits: new Map(), statuses: new Map(), more: new Map() };
-            if (!isAtNow()) return now;
+            if (!arrived()) return now;
             pending.forEach(function (count, id) { now.pending.set(id, count); });
             uncommitted.forEach(function (entry, id) {
                 const status = State.pendingState(entry), files = uncommittedFiles.get(id);
@@ -862,7 +872,7 @@
             return now;
         }
 
-        // Live: where work is going on.
+        // Now: where work is going on.
 
         /** The nodes with something that is not committed: the files, the folders with new files that have no place, and a repository that has too many. Not where nobody knows whether it is so now. */
         function uncommittedNodes() {
@@ -878,12 +888,13 @@
         }
 
         /**
-         * What stands out in Live, for the scene: what is not committed, and nothing else while there is any. Without it, or while commits that arrived are played, also what was
-         * committed just now: the newest commit does not stand out for being the last one, only as long as it is fresh.
+         * What stands out at Now, for the scene: what is not committed, and nothing else while there is any. Without it, or while commits that arrived are played, also what was
+         * committed just now: the newest commit does not stand out for being the last one, only as long as it is fresh. With Live off nothing is fresh.
          */
         function liveNow() {
-            if (!isLive()) return { live: null, fresh: new Set(), freshSteps: [] };
-            const now = { live: new Set(uncommittedNodes()), fresh: new Set(), freshSteps: [] }, isOnly = isAtNow() && now.live.size > 0;
+            if (!isLive() && !arrived()) return { live: null, fresh: new Set(), freshSteps: [] };
+            const now = { live: new Set(uncommittedNodes()), fresh: new Set(), freshSteps: [] }, isOnly = arrived() && now.live.size > 0;
+            if (!isLive()) return now;
             fresh.forEach(function (f) {
                 const node = nodeAt(f.id, f.path);
                 if (node < 0 || !L.placeOf(layout, node) || !f.isCommitted && State.pendingState(uncommitted.get(f.id)) === 'Unknown') return;
@@ -973,13 +984,13 @@
             if (!isHeld()) showSaves();
         }
 
-        /** Files that were saved or thrown away: the camera that follows goes to those of the last seconds, and each has a ring when it is there. What is saved while an earlier moment is shown waits too, and has no ring. */
+        /** Files that were saved or thrown away: the camera that follows goes to those of the last seconds, and each has a ring when it is there. What is saved while an earlier moment is shown waits too, and has no ring. With Live off nothing has one. */
         function showSaves() {
             if (isCatchingUp()) return; // a commit arrived and is played first
             const now = clock(), rings = new Map();
             saves.forEach(function (s, key) {
                 // One that was thrown away has its ring also when it has no place any more.
-                if (s.isNew && isAtNow()) { const node = s.isGone ? M.nodeAt(model, s.id, s.path) : savedNode(s); if (node >= 0) rings.set(node, S.together(rings.get(node), saveKind(s))); }
+                if (s.isNew && arrived() && isLive()) { const node = s.isGone ? M.nodeAt(model, s.id, s.path) : savedNode(s); if (node >= 0) rings.set(node, S.together(rings.get(node), saveKind(s))); }
                 s.isNew = false;
                 s.isShown = true;
                 if (now - s.at >= RECENT_MS) saves.delete(key);
@@ -1053,7 +1064,7 @@
             if (isLooking || disposed || !scene || !isVisible() || !camera.following) return;
             // While the person goes from file to file or holds the scrubber the camera stays, and goes there afterwards.
             // The last commit has its time too: after it the playback shows the whole map, and that would take the camera away from the save.
-            if (hold || playback.drag || !isAtNow() || P.isRunning(playback)) return;
+            if (hold || playback.drag || !arrived() || !isLive() || P.isRunning(playback)) return;
             const all = wantsFrame ? liveNodes() : [];
             wantsFrame = all.length > 0;
             if (!wantsFrame && !areSavesWaiting(wentTo)) return;
@@ -1089,7 +1100,7 @@
         /** Places for the files that no commit has, and none for those that are not listed any more. True when that changed the map. At an earlier moment nothing does. */
         function placeFiles() {
             let isChanged = false;
-            if (!isAtNow()) {
+            if (!arrived()) {
                 // Newer data: those that have a place already are known in it too, so that a selection stays.
                 uncommittedFiles.forEach(function (found, id) {
                     if (!model.listed.has(id)) M.setListed(model, id, Array.from(found.files.keys(), function (path) { return M.nodeAt(model, id, path); }));
@@ -1210,7 +1221,7 @@
             const now = clock();
             if (P.isRunning(playback)) { tick(); if (disposed) return; } // whatever a tick calls can end the view
             prepare(); // before the scene: it says how far the marks go
-            S.set(scene, { isPlaying: P.isRunning(playback), lit: litSteps(), isAlone: isAlone(), hovered: camera.following || isLive() || isAlone() ? hovered : -1 });
+            S.set(scene, { isPlaying: P.isRunning(playback), lit: litSteps(), isAlone: isAlone(), hovered: camera.following || arrived() || isLive() || isAlone() ? hovered : -1 });
             if (!isMeasured && selected >= 0) measure();
             const c = C.update(camera, now), t = c.transform;
             if (!c.moving) S.arrive(scene, now, camera.following && isLooking ? t : null);
@@ -1550,12 +1561,13 @@
 
         /** What M.walk has to know of the uncommitted files. Their list is that of the walk: a file that is saved again keeps its place, a new one comes last. */
         function uncommittedOfWalk() {
-            if (walk && !isAtNow()) return { count: walk.list.length, at: walk.at, isIn: walk.isIn }; // it was paused, or a new commit is on its way in
-            if (!isAtNow()) return { count: Array.from(uncommittedFiles.values()).some(function (found) { return found.files.size > 0; }) ? 1 : 0, at: null, isIn: false };
+            if (walk && !arrived()) return { count: walk.list.length, at: walk.at, isIn: walk.isIn }; // a new commit is on its way in
+            if (!arrived()) return { count: Array.from(uncommittedFiles.values()).some(function (found) { return found.files.size > 0; }) ? 1 : 0, at: null, isIn: false };
             if (!walk) {
-                // One that the person selected is where it goes on, unless the shown commit has it too: then it is the file of the commit.
-                const isStart = edits.files.has(selected) && !M.isInStep(model, positionOfWalk() - 1, selected);
-                return { count: edits.files.size, at: isStart ? uncommittedByTime().findIndex(function (f) { return f.key === keyOfNode(selected); }) : null, isIn: isStart };
+                // Now is the end of the list of commits, so it goes on in the list of these files: from the one that is selected, or from the start of the list. A file that only the
+                // newest commit has is that of the commit.
+                const isStart = edits.files.has(selected), isIn = isStart || edits.files.size > 0 && !M.isInStep(model, positionOfWalk() - 1, selected);
+                return { count: edits.files.size, at: isStart ? uncommittedByTime().findIndex(function (f) { return f.key === keyOfNode(selected); }) : isIn ? -0.5 : null, isIn: isIn };
             }
             if (walk.edits !== edits) {
                 const there = new Map(uncommittedByTime().map(function (f) { return [f.key, f]; })), kept = walk.list.filter(function (f) { return there.has(f.key); });
@@ -1604,9 +1616,9 @@
             if (!to) return;
             if (!hold) walkedAt = commitAt(playback.position - 1);
             setHold(true);
-            if (to.uncommitted !== undefined && !isAtNow()) {
-                // They are there only at the end, and what they are now can be another list than the one of before. The second time it goes there without the way.
-                command(function () { P.goLive(playback); if (playback.position < model.stepCount) P.goLive(playback); });
+            if (to.uncommitted !== undefined && !arrived()) {
+                // They are there only at Now, and what they are now can be another list than the one of before.
+                command(function () { P.toNow(playback, true); });
                 to = walked(M.walk, way);
                 if (!to) { setHold(false); note(); return; }
             }
@@ -1614,10 +1626,7 @@
                 if (walk && walk.isIn) { walk.at = -0.5; walk.isIn = false; } // back over the start of the list
                 walkedAt = commitAt(to.step);
                 lookAt(to.node); // before the commit is shown, so that its circles wait for the camera
-                command(function () {
-                    if (to.step + 1 !== playback.position) P.seek(playback, to.step + 1);
-                    if (playback.position < model.stepCount) P.pause(playback);
-                });
+                command(function () { P.stopAt(playback, to.step + 1); });
             } else {
                 if (!walk) walk = { list: uncommittedByTime(), at: null, edits: edits, start: commitAt(model.stepCount - 1), isIn: true };
                 walk.at = to.uncommitted;
@@ -1710,7 +1719,7 @@
             if ((parts.stage.title || '') !== title) parts.stage.title = title;
             if (node === hovered) return;
             hovered = node;
-            if (camera.following || isLive()) wake();
+            if (camera.following || arrived() || isLive()) wake();
         }
 
         function onPointerMove(e) {
@@ -1789,7 +1798,7 @@
 
         /**
          * The review of a file at this moment, as { step, node, path }: at the shown commit when that changed it, else at the last one that can have. Null when there
-         * is nothing to review: no commit here changed it, or it is again as it was. One that was renamed away is in the list with its newest path. In Live the
+         * is nothing to review: no commit here changed it, or it is again as it was. One that was renamed away is in the list with its newest path. At Now the
          * uncommitted changes of a file come before both: { repositoryId, path, isUncommitted }.
          */
         function reviewOf(node) {
@@ -1809,7 +1818,7 @@
         /** The path of a file in the list of uncommitted changes, where a renamed one has its new path. Null when it is not there, or the list says nothing about now. */
         function listedPath(repositoryId, path) {
             const entry = uncommitted.get(repositoryId);
-            if (!isAtNow() || State.pendingState(entry) !== 'Known' || !entry.files) return null;
+            if (!arrived() || State.pendingState(entry) !== 'Known' || !entry.files) return null;
             if (entry.files.has(path)) return path;
             const renamed = Array.from(entry.files.values()).find(function (f) { return f.kind === 'R' && f.oldPath === path; });
             return renamed ? renamed.path : null;
@@ -1845,12 +1854,20 @@
             return closed;
         }
 
-        /** Asks the page to open the review of a step. The playback waits there, and what the branch did up to there is known only then. */
+        /** Asks the page to open the review of a step. The playback waits there, and what the branch did up to there is known only then. That is never Now, and Live stays as it is. */
         function openReview(review) {
             const s = review.step, closed = closedInOutline();
-            command(function () { if (!review.isElsewhere && s + 1 !== playback.position) P.seek(playback, s + 1); P.pause(playback); });
+            command(function () { P.stopAt(playback, review.isElsewhere ? playback.position : s + 1); });
             saveNow();
             call('OnReview', { generation: model.generation, stepIndex: s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: model.stepSha[s], path: review.path, comparison: review.isElsewhere ? 'branch' : comparisonAt(s, review.node), isUncommitted: false, closed: closed });
+        }
+
+        /** The review of the selected file. False when that is no file, or has nothing to review. */
+        function reviewSelected() {
+            const review = selected >= 0 && kindOf(selected) === 'File' ? reviewOf(selected) : null;
+            if (!review) return false;
+            if (review.isUncommitted) openUncommitted(review); else openReview(review);
+            return true;
         }
 
         function click(p, hit, isMouse) {
@@ -2013,7 +2030,7 @@
         const keys = {
             ArrowLeft: pan(1, 0), ArrowRight: pan(-1, 0), ArrowUp: pan(0, 1), ArrowDown: pan(0, -1),
             '+': function () { api.zoom(1); }, '=': function () { api.zoom(1); }, '-': function () { api.zoom(-1); }, '0': function () { api.fit(); },
-            ' ': function () { if (P.status(playback).isPlaying) api.pause(); else api.play(); },
+            ' ': function () { const status = P.status(playback); if (status.isPlaying || status.state === 'Idle' && status.live) api.pause(); else api.play(); },
             '[': function () { api.previous(); }, ']': function () { api.next(); },
             Home: function () { api.first(); }, End: function () { api.last(); },
             f: function () { api.setFollowing(!camera.following); }, l: function () { api.goLive(); }, m: function () { api.setSound(!sound.isOn); },
@@ -2079,15 +2096,20 @@
             if (before.view) C.restore(camera, before.view, before.isFollowing);
             selectNode(before.selected ? nodeAt(before.selected.repositoryId, before.selected.path) : -1);
             const at = before.sha === '' ? 0 : stepOf(before.repositoryId, before.sha) + 1;
-            if (before.isLive) { if (P.status(playback).state !== 'Live') command(function () { P.goLive(playback); }); }
-            else if ((at > 0 || before.sha === '') && at !== playback.position) command(function () { P.seek(playback, at); });
+            const status = P.status(playback);
+            if (before.isNow) {
+                if (!status.isNow || status.live !== before.live || status.state === 'Playing') command(function () { P.setLive(playback, before.live); P.toNow(playback); });
+            } else {
+                if (status.live !== before.live) P.setLive(playback, before.live);
+                if ((at > 0 || before.sha === '') && (at !== playback.position || status.isNow && status.state !== 'Playing')) command(function () { P.seek(playback, at); });
+            }
             lookAtSaves();
         }
 
         function whereNow() {
-            const view = C.snapshot(camera), at = playback.position - 1;
+            const view = C.snapshot(camera), at = playback.position - 1, status = P.status(playback);
             return {
-                view: view.view, isFollowing: view.following, selected: selectedAt, isLive: P.status(playback).state === 'Live',
+                view: view.view, isFollowing: view.following, selected: selectedAt, isNow: status.isNow && status.state !== 'Playing', live: status.live,
                 repositoryId: at >= 0 ? model.manifest.repositories[model.stepRepo[at]].id : 0, sha: at >= 0 ? model.stepSha[at] : ''
             };
         }
@@ -2317,7 +2339,7 @@
         function setFollowing(on) {
             if (on !== camera.following) dropSaves();
             // In Live following is about what is worked on, and about the shown commit when that is nothing.
-            if (on && !camera.following && isLive() && isAtNow() && liveNodes().length > 0) { followFromHere(); wantsFrame = true; return; }
+            if (on && !camera.following && isLive() && arrived() && liveNodes().length > 0) { followFromHere(); wantsFrame = true; return; }
             if (on && !camera.following) { trail.isOn = false; if (!playback.drag) expectCommit(); }
             C.setFollowing(camera, on, clock());
         }
@@ -2480,7 +2502,7 @@
             setShown: function (on) { if (shown === on) return; shown = on; if (!on) endAsked(false); onVisibility(); if (on) onSize(); },
             dismissNotice: function () { notice = null; note(); },
 
-            play: function () { travel(function () { P.play(playback); }); if (!sound.isReplay) hearStory(); },
+            play: function () { travel(function () { P.play(playback); }, arrived()); if (!sound.isReplay) hearStory(); },
             pause: function () { command(function () { P.pause(playback); }); },
             next: function () { travel(function () { P.next(playback); }); },
             previous: function () { travel(function () { P.previous(playback); }); },
@@ -2502,8 +2524,9 @@
                 wake();
             },
             /** The start of the branch, and nothing plays. */
-            first: function () { travel(function () { P.pause(playback); P.seek(playback, 0); }); },
-            last: function () { travel(function () { P.seek(playback, model.stepCount); }); },
+            first: function () { travel(function () { P.stopAt(playback, 0); }); },
+            /** Now, with Live as it is. */
+            last: function () { travel(function () { P.toNow(playback); }); },
             goLive: function () { travel(function () { P.goLive(playback); }, true); },
             /** "This commit" in place of "Branch to here". Nothing else changes by it. */
             setShowsCommit: function (on) { state = State.capture(state, { showsCommit: on }); note(); save(); wake(); },
@@ -2531,14 +2554,14 @@
             setAllDependencies: function (on) { state = State.capture(state, { showAllEdges: on }); if (scene) S.set(scene, { showAllDependencies: on }); note(); save(); wake(); },
 
             select: function (repositoryId, path) { const node = scene ? nodeAt(repositoryId, path) : -1; if (node >= 0) goToNode(node); },
-            /** A file of another view of the page. An uncommitted one is shown at the newest moment, and no story plays on. False, or a promise of it, when it has no place on the map. */
+            /** A file of another view of the page. An uncommitted one is shown at Now, with Live as it is, and no story plays on. False, or a promise of it, when it has no place on the map. */
             showFile: function (repositoryId, path, isUncommitted, isAsked) {
                 endAsked(false);
                 if (!scene) return false;
                 // The page was left with the file that is selected here: the map stays where it was.
                 if (!isAsked && selectedAt && selectedAt.repositoryId === repositoryId && selectedAt.path === path) { showInOutline(selected); return true; }
                 if (!isUncommitted) return showFile(repositoryId, path);
-                command(function () { P.goLive(playback); if (playback.position < model.stepCount) P.goLive(playback); }); // the second time it plays nothing on the way
+                command(function () { P.toNow(playback, true); });
                 if (nodeAt(repositoryId, path) >= 0 || !isListOnItsWay(repositoryId)) return showFile(repositoryId, path);
                 return new Promise(function (resolve) { asked = { id: repositoryId, path: path, answer: resolve }; });
             },
@@ -2612,7 +2635,7 @@
                 const node = scene ? nodeAt(repositoryId, path) : -1;
                 if (node < 0) return;
                 choose(node);
-                api.review(null, null);
+                if (!reviewSelected()) api.review(null, null); // not that first: at Now it leads to Changes
             },
             /** The button of the page that leads to Changes. False when there is no map yet: then the page goes there itself. */
             leaveToChanges: function () { if (!scene) return false; openChanges(); return true; },
@@ -2682,12 +2705,11 @@
             review: function (repositoryId, sha) {
                 if (!sha && opensChanges()) { openChanges(); return; }
                 // The same as a double click on the file. One that has nothing to review leaves the commit.
-                const review = scene && !sha && selected >= 0 && kindOf(selected) === 'File' ? reviewOf(selected) : null;
-                if (review) { if (review.isUncommitted) openUncommitted(review); else openReview(review); return; }
+                if (scene && !sha && reviewSelected()) return;
                 const s = !scene ? -1 : sha ? stepOf(repositoryId, sha) : (hold ? positionOfWalk() : playback.position) - 1;
                 if (s < 0 && !(scene && sha && model.repoOfId.has(repositoryId))) return;
                 const closed = closedInOutline();
-                command(function () { if (s >= 0 && s + 1 !== playback.position) P.seek(playback, s + 1); P.pause(playback); });
+                command(function () { P.stopAt(playback, s >= 0 ? s + 1 : playback.position); });
                 saveNow();
                 const id = s < 0 ? repositoryId : model.manifest.repositories[model.stepRepo[s]].id, isFile = !!sha && selected >= 0 && kindOf(selected) === 'File' && selectedAt.repositoryId === id;
                 call('OnReview', { generation: s < 0 ? null : model.generation, stepIndex: s < 0 ? null : s, repositoryId: id, sha: s < 0 ? sha : model.stepSha[s], path: isFile ? selectedAt.path : null, comparison: comparisonAt(s, isFile && s >= 0 ? selected : -1), isUncommitted: false, closed: closed });

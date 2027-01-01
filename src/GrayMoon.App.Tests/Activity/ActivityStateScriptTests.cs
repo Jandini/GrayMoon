@@ -752,9 +752,9 @@ public sealed class ActivityStateScriptTests
             P.pause(p); var paused = again({});
             """);
 
-        Assert.Equal("""{"position":0,"playing":true,"unseen":[3]} Playing 0""", scripts.Text("atOnce"));
-        Assert.Equal("""{"position":2,"playing":true,"unseen":[3]} Playing 2""", scripts.Text("later"));
-        Assert.Equal("""{"position":2,"playing":true,"unseen":[3]} Live 4""", scripts.Text("still")); // as at a first visit: nothing moves by itself
+        Assert.Equal("""{"position":0,"unseen":[3],"playing":true,"isNow":true} Playing 0""", scripts.Text("atOnce"));
+        Assert.Equal("""{"position":2,"unseen":[3],"playing":true,"isNow":true} Playing 2""", scripts.Text("later"));
+        Assert.Equal("""{"position":2,"unseen":[3],"playing":true,"isNow":true} Live 4""", scripts.Text("still")); // as at a first visit: nothing moves by itself
         Assert.Equal("""{"position":2,"unseen":[3]} Paused 2""", scripts.Text("paused"));
         // Also when the page went before anything was captured, and one stored before this was known.
         Assert.True(scripts.Is("T.begin(first.state, model).how.playing === true && T.decode(Object.assign(T.encode(stored), { isPlaying: 1 })).state.isPlaying === false"));
@@ -1209,4 +1209,20 @@ public sealed class ActivityStateScriptTests
     public void The_intents_are_those_of_the_page() =>
         Assert.Equal(Enum.GetNames<ChangesPageIntent>(), Scripts().Get<string[]>(
             "['Auto', 'ExplicitWorking', 'ExplicitActivity', 'Historical'].filter(function (i) { var s = T.empty(); s.intent = i; return T.decode(T.encode(s)).damaged.length === 0; })"));
+
+    /// <summary>Now is there whatever became of the commits, so it opens without a notice, and with the choice for Live.</summary>
+    [Theory]
+    [InlineData("P.pause(p);", "gmTwo(['a1', 'a2', 'a3'], ['b1'])", "{\"live\":false,\"unseen\":[3]} null Paused 4 true")]
+    [InlineData("P.pause(p);", "gmTwo(['x1'], ['y1'])", "{\"live\":false,\"unseen\":[]} null Paused 2 true")]
+    [InlineData("P.previous(p);", "gmTwo(['a1', 'a2', 'a3'], ['b1'])", "{\"position\":3,\"unseen\":[3]} null Paused 3 false")]
+    [InlineData("P.pause(p); P.previous(p);", "gmTwo(['a1', 'a2', 'a3'], ['b1'])", "{\"position\":3,\"unseen\":[3]} null Paused 3 false")] // the choice is kept at Now only
+    public void The_stop_is_the_same_after_a_reload(string act, string next, string expected)
+    {
+        var scripts = Scripts().Run($$"""
+            var model = gmOf(gmTwo(['a1', 'a2'], ['b1'])), next = gmOf({{next}}), first = T.begin(T.empty(), model), p = P.create({}); P.open(p, model, {}); {{act}}
+            var left = T.decode(T.encode(T.capture(first.state, { model: model, playback: p, visible: true }))).state, start = T.begin(left, next), q = P.create({}); P.open(q, next, start.how);
+            """);
+        Assert.Equal(expected, scripts.Text("gmJson(start.how) + ' ' + start.notice + ' ' + gmState(q) + ' ' + P.arrived(q)"));
+        Assert.Equal(act == "P.pause(p);" ? "false" : "true", scripts.Text("String(P.status(q).live)"));
+    }
 }

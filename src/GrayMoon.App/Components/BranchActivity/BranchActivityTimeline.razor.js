@@ -16,7 +16,7 @@ function timeText(seconds) {
 let newest = null; // the controls that were mounted last: only they place the message corner, also while older ones are still there
 
 /**
- * `root`: the element of the component. `handlers`, all with playback positions; each returns what the function of activity-playback.js returned:
+ * `root`: the element of the component. The scrubber has one stop more than there are commits: Now. `handlers`, with playback positions, and one more for Now; each returns what the function of activity-playback.js returned:
  *   begin()            a drag or a key press on the scrubber begins       beginSeek
  *   preview(position)  it moved                                           preview; false: a command ended the drag, and what the hand still does is ignored
  *   commit()           it was let go                                      endSeek
@@ -118,14 +118,18 @@ export function mount(root, handlers) {
         end('cancel');
     }
 
+    /** The last stop is Now. Without commits it is the only one. */
+    function stopsOf(stepCount) { return stepCount > 0 ? stepCount + 1 : 0; }
+
     function setTrack(track) {
-        const width = 1000 / Math.max(1, track.levels.length);
-        range.max = String(track.stepCount);
+        // The commits end before Now: each mark is below the position of its commit.
+        const stops = Math.max(1, stopsOf(track.stepCount)), end = 1000 * track.stepCount / stops, width = end / Math.max(1, track.levels.length);
+        range.max = String(stopsOf(track.stepCount));
         parts.density.setAttribute('d', track.levels.map((level, i) => {
             const top = (100 - level * 0.08).toFixed(1); // the highest column leaves a fifth of the height free
             return level > 0 ? 'M' + (i * width).toFixed(1) + ' 100V' + top + 'H' + ((i + 1) * width).toFixed(1) + 'V100Z' : '';
         }).join(''));
-        parts.borders.setAttribute('d', track.borders.map((position) => 'M' + (position * 1000 / track.stepCount).toFixed(1) + ' 0V100').join(''));
+        parts.borders.setAttribute('d', track.borders.map((position) => 'M' + (position * 1000 / stops).toFixed(1) + ' 0V100').join(''));
     }
 
     function write(part, text) { if (part.textContent !== text) part.textContent = text; }
@@ -134,13 +138,14 @@ export function mount(root, handlers) {
 
     function show(info, options) {
         if (isGone()) return;
-        const count = info.position + ' of ' + info.stepCount, time = timeText(info.time), repository = clean(info.repository), unseen = options.unseen || 0;
-        const subject = info.position > 0 ? clean(info.subject) : info.stepCount > 0 ? 'Start of the branch' : 'No commits yet';
+        const isNow = info.isNow || info.stepCount === 0, unseen = options.unseen || 0;
+        const count = isNow ? 'Now' : info.position + ' of ' + info.stepCount, time = isNow ? '' : timeText(info.time), repository = isNow ? '' : clean(info.repository);
+        const subject = isNow ? '' : info.position > 0 ? clean(info.subject) : 'Start of the branch';
         const all = [count, time, repository, subject].filter((text) => text !== '').join(', ');
-        shown = info.position;
+        shown = isNow ? stopsOf(info.stepCount) : info.position;
         if (!dragging) {
-            range.max = String(info.stepCount);
-            range.value = String(info.position);
+            range.max = String(stopsOf(info.stepCount));
+            range.value = String(shown);
         }
         range.setAttribute('aria-valuetext', all);
         write(parts.count, count);

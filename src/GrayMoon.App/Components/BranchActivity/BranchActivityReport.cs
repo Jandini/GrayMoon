@@ -58,13 +58,16 @@ public sealed record BranchActivityReport
     public int StepCount { get; init; }
     public BranchActivityTimelineStatus Playback { get; init; } = new();
 
-    /// <summary>The newest commits are shown and nothing is on the way to them. Only then what is not committed is about what the map shows.</summary>
-    public bool IsAtNow { get; init; }
+    /// <summary>The timeline is at Now, or on the way there. The map shows what is not committed when it arrived.</summary>
+    public bool IsNow { get; init; }
 
-    /// <summary>Something is not committed and the map shows it, and nothing else in its colors. The outline is the tree of the working changes then.</summary>
+    /// <summary>Something is not committed and the map shows it, and nothing else in its colors.</summary>
     public bool HasUncommitted { get; init; }
 
-    /// <summary>The button of the panel leads to the Changes view and not to a review: there is no commit, or <see cref="HasUncommitted"/>.</summary>
+    /// <summary>Something is not committed, and <see cref="IsNow"/>: the outline is the tree of the working changes, also on the way to Now.</summary>
+    public bool ListsUncommitted { get; init; }
+
+    /// <summary>The button of the panel leads to the Changes view and not to a review: the map shows Now, which is no commit.</summary>
     public bool OpensChanges { get; init; }
     public bool IsFollowing { get; init; } = true;
     public bool IsInspectorOpen { get; init; } = true;
@@ -186,8 +189,8 @@ public sealed record BranchActivitySelection
     /// <summary>False for a file or folder that was never committed, at an earlier moment.</summary>
     public bool IsThere { get; init; } = true;
 
-    /// <summary>It is not there, and the newest commit is shown: it is not committed, and Live shows it.</summary>
-    public bool IsShownInLive { get; init; }
+    /// <summary>It is not there, and the newest commit is shown: it is not committed, and Now shows it.</summary>
+    public bool IsShownAtNow { get; init; }
 
     public int Net { get; init; }
 

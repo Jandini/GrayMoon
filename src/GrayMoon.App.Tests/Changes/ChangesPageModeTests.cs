@@ -675,7 +675,7 @@ public sealed class ChangesPageModeTests
     /// <summary>The map reports what is selected on it.</summary>
     private static Task SelectedOnMapAsync(ChangesPageFixture page, string? path) => page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport
     {
-        Phase = BranchActivityPhase.Open, RepositoryCount = 1, OutlineVersion = "a", IsInspectorOpen = true, IsAtNow = true, HasUncommitted = true, OpensChanges = true, Overview = new() { Totals = [0, 0, 0, 0, 0, 0] },
+        Phase = BranchActivityPhase.Open, RepositoryCount = 1, OutlineVersion = "a", IsInspectorOpen = true, IsNow = true, HasUncommitted = true, ListsUncommitted = true, OpensChanges = true, Overview = new() { Totals = [0, 0, 0, 0, 0, 0] },
         Selection = path is null ? null : new() { Kind = BranchActivityNodeKind.File, RepositoryId = page.Ctx.RepositoryId, Path = path, Title = path },
     }));
 

@@ -31,7 +31,7 @@ public sealed class ActivitySwitchViewScriptTests
 
     /// <summary>Paused at the newest commit, with the outline in the page and the whole map in view.</summary>
     private static HostScripts Host(string data = Data) => new HostScripts(data).Run(Helpers).Open()
-        .Run("host.setSpeed(2);").Go(8600).Run("host.last(); host.pause(); host.setFollowing(false); gmList('files', 30); host.fit();").Go(3000).Run("whole = drawing.at.k;");
+        .Run("host.setSpeed(2);").Go(8600).Run("host.last(); host.previous(); host.setFollowing(false); gmList('files', 30); host.fit();").Go(3000).Run("whole = drawing.at.k;");
 
     // The clicks on a row.
 
@@ -170,11 +170,13 @@ public sealed class ActivitySwitchViewScriptTests
     }
 
     /// <summary>It is shown at the newest moment, and what is between is not played.</summary>
-    [Fact]
-    public void An_uncommitted_file_is_shown_now()
+    [Theory]
+    [InlineData("", "Live")]
+    [InlineData("host.last(); host.pause();", "Paused")] // Live is off, and stays off
+    public void An_uncommitted_file_is_shown_now(string before, string state)
     {
-        var host = Host().Run("save('3');").Go(1000).Run("host.goTo(1, 'a1');").Go(1000).Run("show(2, 'new/reader.h', true, true);").Go(100);
-        Assert.Equal("true Live true", host.Text("shownFiles.join() + ' ' + last().playback.state + ' ' + last().playback.atEnd"));
+        var host = Host().Run(before + "save('3');").Go(1000).Run("host.goTo(1, 'a1');").Go(1000).Run("show(2, 'new/reader.h', true, true);").Go(100);
+        Assert.Equal($"true {state} true", host.Text("shownFiles.join() + ' ' + last().playback.state + ' ' + last().isNow"));
         host.Go(3000);
         Assert.Equal("file new/reader.h", host.Text("lens() + ' ' + last().selection.path"));
     }
@@ -259,14 +261,15 @@ public sealed class ActivitySwitchViewScriptTests
         Assert.Equal("src/core/one.cs", host.Text("last().selection.path"));
     }
 
-    /// <summary>In Live the tree is that of the branch. The review pauses the playback, which would be another tree.</summary>
+    /// <summary>In Live the tree is that of the branch, and the icon of a file in it opens the review. That stops at the commit, which would be another tree.</summary>
     [Fact]
     public void The_review_from_live_gets_the_tree_that_was_shown()
     {
-        var host = Host().Run("host.setShowsCommit(true); host.goLive(); host.goLive();").Go(6000).Run("host.setFollowing(false); host.toggleOutline(1, ''); host.toggleOutline(1, 'src');").Go();
+        var host = Host().Run("host.setShowsCommit(true); host.goLive(); host.goLive();").Go(6000).Run("host.setFollowing(false); host.toggleOutline(1, ''); host.toggleOutline(1, 'src'); host.toggleOutline(1, 'src/core');").Go();
         var open = host.Text("host.outline(0, 99).rows.filter(function (r) { return r.canExpand && !r.isExpanded; }).map(function (r) { return r.repositoryId + ':' + r.path; }).join(', ')");
         Assert.Contains("1:docs", open);
-        host.Run("host.review(null, null);").Go();
+        host.Run("host.reviewFile(1, 'src/core/one.cs');").Go();
+        Assert.Equal("Paused false", host.Text("last().playback.state + ' ' + last().isNow"));
         Assert.True(host.Is($"'{open}'.split(', ').every(function (one) {{ return closed().split(', ').indexOf(one) >= 0; }})"));
         Assert.True(host.Is("closed().split(', ').indexOf('1:src') < 0"));
     }
@@ -294,7 +297,7 @@ public sealed class ActivitySwitchViewScriptTests
     public void All_closed_folders_are_handed_over()
     {
         var host = new HostScripts("gmData('g1', [{ id: 1, name: 'api', commits: [{ sha: 'a1', at: 1000, files: gmRange(0, 700).map(function (i) { return 'A f' + i + '/a.cs'; }) }] }], 1000)")
-            .Run(Helpers).Open().Run("host.last(); host.pause(); host.setFollowing(false); gmList('files', 30); host.toggleOutline(1, '');").Go(1000).Run("host.review(null, null);").Go();
+            .Run(Helpers).Open().Run("host.last(); host.previous(); host.setFollowing(false); gmList('files', 30); host.toggleOutline(1, '');").Go(1000).Run("host.review(null, null);").Go();
         Assert.Equal(700, host.Number("named('OnReview')[0].closed.length"));
     }
 

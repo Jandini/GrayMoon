@@ -47,7 +47,7 @@ public sealed class ChangesPageSwitchTests
     {
         page.Browser.Answer("showFile", _ => hasPlace);
         await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.mount") > 0, "the map");
-        await page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport { Phase = BranchActivityPhase.Open, RepositoryCount = 1, IsAtNow = true, HasUncommitted = true, OpensChanges = true }));
+        await page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport { Phase = BranchActivityPhase.Open, RepositoryCount = 1, IsNow = true, HasUncommitted = true, ListsUncommitted = true, OpensChanges = true }));
         await page.UntilAsync(() => Waiting(page) is null, "the map took the file");
     }
 

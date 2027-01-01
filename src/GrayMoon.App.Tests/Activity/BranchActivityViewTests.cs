@@ -357,7 +357,7 @@ public sealed class BranchActivityViewTests
         await fixture.ReportAsync(Open with { IsInspectorOpen = true });
         await fixture.ClickAsync("Outline");
 
-        var html = await fixture.ReportAsync(Open with { IsInspectorOpen = true, HasUncommitted = true, OpensChanges = true, Selection = new() { RepositoryId = 1, Path = "src/a.cs", Title = "a.cs", Kind = BranchActivityNodeKind.File } });
+        var html = await fixture.ReportAsync(Open with { IsInspectorOpen = true, HasUncommitted = true, ListsUncommitted = true, OpensChanges = true, Selection = new() { RepositoryId = 1, Path = "src/a.cs", Title = "a.cs", Kind = BranchActivityNodeKind.File } });
         Assert.Contains("the tree of the page, src/a.cs", html);
         Assert.DoesNotContain("of the commits", html);
         await fixture.ClickAsync("Commits");
@@ -736,7 +736,7 @@ public sealed class BranchActivityViewTests
         await fixture.ReportAsync(Open with { IsFollowing = true });
         fixture.Browser.Forget();
 
-        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Next commit", "Previous commit", "First commit", "Last commit", "Replay", "Details and outline" })
+        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Next commit", "Previous commit", "First commit", "Now", "Replay", "Details and outline" })
             await fixture.Page.ClickLabelledAsync(label);
         await fixture.Page.ClickWhereAsync(a => (a.GetValueOrDefault("aria-label") as string)?.StartsWith("Speed ", StringComparison.Ordinal) == true);
         await fixture.Page.ClickAsync("4x");
@@ -770,10 +770,10 @@ public sealed class BranchActivityViewTests
         Assert.Contains(" active", Button(on), StringComparison.Ordinal);
         Assert.Contains("title=\"Only the files of the shown commit stand out. Press to show the branch up to it.\"", Button(on), StringComparison.Ordinal);
 
-        var live = await fixture.ReportAsync(Open with { ShowsCommit = true, Playback = Open.Playback with { State = BranchActivityPlaybackState.Live } });
-        Assert.Contains("title=\"Live shows what is being changed. When Live ends, only the files of the shown commit stand out. Press to show the branch up to it then.\"", Button(live), StringComparison.Ordinal);
-        Assert.Contains("title=\"Live shows what is being changed. When Live ends, the branch up to the shown commit is shown. Press for only the files of that commit then.\"", Button(await fixture.ReportAsync(Open with { Playback = Open.Playback with { State = BranchActivityPlaybackState.Live } })), StringComparison.Ordinal);
-        // Live ends, and the title is about the map again.
+        var live = await fixture.ReportAsync(Open with { ShowsCommit = true, Playback = Open.Playback with { State = BranchActivityPlaybackState.Live, IsNow = true } });
+        Assert.Contains("title=\"Now shows what is not committed. At a commit, only the files of that commit stand out. Press to show the branch up to it there.\"", Button(live), StringComparison.Ordinal);
+        Assert.Contains("title=\"Now shows what is not committed. At a commit, the branch up to it is shown. Press for only the files of that commit there.\"", Button(await fixture.ReportAsync(Open with { Playback = Open.Playback with { IsNow = true, Live = false } })), StringComparison.Ordinal); // also with Live off
+        // A commit is shown, and the title is about the map again.
         Assert.Equal(Button(off), Button(await fixture.ReportAsync(Open)));
         Assert.Equal(Button(on), Button(await fixture.ReportAsync(Open with { ShowsCommit = true })));
         Assert.DoesNotContain("branch-activity-switch", live[live.IndexOf("<div class=\"branch-activity-timeline\"", StringComparison.Ordinal)..], StringComparison.Ordinal);

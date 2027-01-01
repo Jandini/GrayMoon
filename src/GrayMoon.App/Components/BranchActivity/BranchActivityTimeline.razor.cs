@@ -38,24 +38,32 @@ public sealed partial class BranchActivityTimeline
 
     private bool IsEmpty => Status.StepCount == 0;
 
-    private bool IsLive => Status.State == BranchActivityPlaybackState.Live;
+    /// <summary>Live has an effect only at Now and on the way there. Without commits the playback is Idle, and the choice is all there is.</summary>
+    private bool IsLive => Status.State == BranchActivityPlaybackState.Live || (Status.State == BranchActivityPlaybackState.Idle && Status.IsNow && Status.Live);
+
+    /// <summary>At the last stop. A first story is on the way there until its last commit had its time.</summary>
+    private bool IsAtNow => IsPlayUnavailable && Status.AtEnd;
+
+    /// <summary>At Now no commit is left to play, and new commits on the way there are played already.</summary>
+    private bool IsPlayUnavailable => Status.IsNow && !IsPause;
 
     /// <summary>Everything was played, and the next commit appears by itself.</summary>
-    private bool IsUpToDate => IsLive && Status.AtEnd;
+    private bool IsUpToDate => IsLive && Status.AtEnd && !IsEmpty;
 
     /// <summary>The button "Play" is "Pause". Not in Live, which goes on by itself: the button would change with each new commit.</summary>
     private bool IsPause => Status.State == BranchActivityPlaybackState.Playing;
 
     private string PlayTitle =>
         IsPause ? "Pause at this commit (Space)"
-        : IsLive ? "Live shows new commits. The Live button keeps the map at this commit."
+        : IsPlayUnavailable ? "There is nothing to play here. The Live button switches Live on and off."
+        : Status.AtEnd ? "Go to Now (Space)"
         : "Play from here (Space)";
 
     /// <summary>
     /// What "Play" or "Pause" does. It is chosen by the render, not by the press: the state can change before the browser shows it, and a press does what
     /// the person read on the button.
     /// </summary>
-    private Func<Task> ShownCommand => IsPause ? PauseAsync : IsLive ? IgnoreAsync : PlayAsync;
+    private Func<Task> ShownCommand => IsPause ? PauseAsync : IsPlayUnavailable ? IgnoreAsync : PlayAsync;
 
     /// <summary>A button that is disabled loses the focus, and one that works in a moment must not.</summary>
     private bool IsDisabled => IsEmpty && !IsWaiting;
@@ -66,7 +74,7 @@ public sealed partial class BranchActivityTimeline
 
     private Task PauseAsync() => RaiseAsync(OnPause);
 
-    /// <summary>In Live there is nothing to play. "Play" would still end the walk from file to file.</summary>
+    /// <summary>At Now there is nothing to play. "Play" would still end the walk from file to file.</summary>
     private static Task IgnoreAsync() => Task.CompletedTask;
 
     private Task ChooseSpeedAsync(string text) => OnSpeedChanged.InvokeAsync(Speeds.Single(speed => SpeedText(speed) == text));

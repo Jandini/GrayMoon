@@ -283,8 +283,10 @@ public sealed class ActivityLiveScriptTests
         Assert.True(host.Is("sceneNow.state.live === null && sceneNow.state.fresh.size === 0 && !sceneNow.levels.isDark"));
         host.Run("host.goLive();").Go(6000);
         Assert.True(host.Is("sceneNow.levels.isDark"));
+        // With Live off it is still Now, and the files stand out.
         host.Run("host.pause();").Go(2000);
-        Assert.False(host.Is("sceneNow.levels.isDark"));
+        Assert.True(host.Is("sceneNow.levels.isDark && sceneNow.state.fresh.size === 0"));
+        Assert.Equal("0", host.Text("seen(1, 'src/api.cs')"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 
@@ -723,6 +725,22 @@ public sealed class ActivityLiveScriptTests
         Assert.Equal([960, 8, 992, 208, 820, 580, 988, 692], host.Get<int[]>("sceneNow.state.covered"));
         host.Run("host.fit();").Go(5000); // the whole map: there is no minimap
         Assert.Equal([960, 8, 992, 208], host.Get<int[]>("sceneNow.state.covered"));
+        Assert.Equal(0, host.Number("world.frames.size"));
+    }
+
+    /// <summary>With Live off the map still shows what is not committed, and nothing of it moves the map: no ring and no camera for a save and for a commit.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("host.select(1, 'src/api.cs'); host.setFollowing(true);")]
+    public void With_live_off_a_save_and_a_commit_only_appear(string before)
+    {
+        var host = Host().Run("host.pause();" + before).Go(8000).Run("var was = goalNow(), at = JSON.stringify(drawing.at); touched = []; looks = 0;");
+        host.Run("save(1, ['M src/api.cs']);").Go(8000);
+        Assert.Equal("0 3", host.Text("[node(1, 'src/api.cs'), node(3, 'src/lib.cs')].map(function (n) { return sceneNow.levels.to[n]; }).join(' ')"));
+        Assert.Equal("0 0 true", host.Text("[touched.length, looks, JSON.stringify(drawing.at) === at].join(' ')"));
+        host.Run("server.data = gmThree('g2', 7); host.load();").Go(8000);
+        Assert.Equal("21 lib6 0 0 true", host.Text("[last().stepCount, last().moment.sha, touched.length, looks, JSON.stringify(drawing.at) === at].join(' ')"));
+        Assert.Equal("Paused 3", host.Text("last().playback.state + ' ' + shown[shown.length - 1][1]"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 }

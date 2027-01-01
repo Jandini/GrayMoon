@@ -222,7 +222,7 @@ internal sealed class HostScripts
             parts = {}; reports = []; calls = []; shown = []; world.down.clear();
             host = window.grayMoonActivity.host.mount(root, { workspaceId: 1, contextId: id || 1, visit: visit || 'a visit', timelineElement: gmElement(), pageSpace: missing.indexOf('pageSpace') < 0 ? pageSpace : null,
                 calls: { invokeMethodAsync: function (name, number, value) { if (isCut) { world.cut = (world.cut || 0) + 1; return Promise.reject(new Error('no circuit')); } if (name === 'OnReport') { reports.push(gmCopy(value)); world.reportedAt = world.now; } else calls.push([name, value === undefined ? null : gmCopy(value)]); return Promise.resolve(); } },
-                timeline: { mount: function (_, handlers) { timelineCalls = handlers; return { setTrack: function (t) { shown.track = t; }, show: function (info, options) { shown.push([info.position, options.unseen]); }, cancel: function () { world.cutDrags = (world.cutDrags || 0) + 1; timelineCalls.cancel(); }, dispose: function () { timelineEnds++; } }; } } });
+                timeline: { mount: function (_, handlers) { timelineCalls = handlers; return { setTrack: function (t) { shown.track = t; }, show: function (info, options) { shown.push([info.position, options.unseen, info.isNow]); }, cancel: function () { world.cutDrags = (world.cutDrags || 0) + 1; timelineCalls.cancel(); }, dispose: function () { timelineEnds++; } }; } } });
         }
         function gmScreen(repositoryId, path) {
             var nodes = drawing.list.nodes, name = path.split('/').pop();
