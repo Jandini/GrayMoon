@@ -2,7 +2,7 @@
 
 Status: plan, nothing built. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
 
-The first delivery (V1, V1b, V2, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. Its implementation waits for the Feature `test-areas`.
+The first delivery (V1, V1b, V2, V2b, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. Its implementation waits for the Feature `test-areas`.
 
 ## Goal
 
@@ -29,6 +29,7 @@ All on 2027-01-01.
 13. The full screen button hides the page header, as on the map. A side panel button beside it shows and hides the tree.
 14. The Commit button stays at the right when the message has several lines.
 15. The vertical scrollbar of the trees looks as if it had a border. It should be flat and darker.
+16. Selecting a file, in the list or on the map, switches Follow on. The camera stays on that file while it is selected: new saves and commits light up but do not move it. Clearing the selection, Live or Play lets it follow the changes again. Moving or zooming the map by hand switches Follow off, as today.
 
 ## Target design
 
@@ -98,6 +99,7 @@ S, M and L are relative sizes, not times.
 | V1 | Commit button stays at the right | S | - |
 | V1b | Flat and darker scrollbar in the trees, for every scrollbar of the shared slim style | S | - |
 | V2 | The stop "Now", states that are really known, and the clean look | M-L | - |
+| V2b | A selected file switches Follow on, and the camera stays on it. One open question: a step to another commit | S-M | V2 |
 | V3 | The list does not wait for the map; "Nothing to commit" | S-M | V2, else the list shows and goes again |
 | V4 | One renderer for the trees, with actions and several selected files | M | Tests for loading while scrolling first; none were found |
 | V5 | No spinners in the list and the viewer | M | V4 |
