@@ -540,4 +540,137 @@ public sealed class ActivityHeldFileScriptTests
         Assert.InRange(host.Number("looks"), 0, 1); // to the newest commit, and not to all the files afterwards
         Assert.Equal("lib", host.Text("inPicture()"));
     }
+
+    // What the camera showed is gone.
+
+    private const string Many = "[['bulk', 3], ['tests', 2]].forEach(function (b) { var all = []; for (var d = 0; d < 20; d++) for (var f = 0; f < 15; f++) all.push('A ' + b[0] + '/d' + d + '/F' + f + '.txt'); save(b[1], all); });";
+
+    /// <summary>The marks between the panel and the right edge.</summary>
+    private const string Marks = """
+        function marks() {
+            var n = 0, v = drawing.at, model = sceneNow.model;
+            for (var i = 0; i < model.nodeCount; i++) { var at = L.placeOf(sceneNow.layout, i); if (!at || M.isUnlisted(model, i)) continue; var x = at.x * v.k + v.x, y = at.y * v.k + v.y; if (x > 0 && y > 0 && x < 1000 && y < 700) n++; }
+            return n;
+        }
+        /** The new file that is the farthest away from everything that is committed. */
+        function farthest() {
+            var model = sceneNow.model, rest = [], best = null, most = -1;
+            for (var i = 0; i < model.rowEnd; i++) { var at = L.placeOf(sceneNow.layout, i); if (at) rest.push(at); }
+            checkouts[3].forEach(function (f, path) {
+                var p = L.placeOf(sceneNow.layout, node(3, path)), least = p ? Math.min.apply(null, rest.map(function (o) { return Math.hypot(o.x - p.x, o.y - p.y); })) : -1;
+                if (least > most) { most = least; best = path; }
+            });
+            return best;
+        }
+        """;
+
+    /// <summary>One of many new files is held, in a part of the map that has nothing else, and that part goes away.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("host.pause();")]
+    public void When_the_held_file_goes_with_all_around_it_the_camera_shows_the_map(string live)
+    {
+        var host = Host(Marks + Many).Run("host.visit(3, farthest());" + live).Go(4000);
+        Assert.StartsWith("held bulk/", host.Text("follow()"), StringComparison.Ordinal);
+
+        host.Run("checkouts[3].clear(); save(3, []); checkouts[2].clear(); save(2, []);").Go(12_000);
+
+        Assert.Equal("on -", host.Text("follow()"));
+        Assert.True(host.Is("marks() > 0"), host.Text("marks() + ' ' + drawn()"));
+        var there = host.Text("drawn()");
+        host.Run(Reload).Go(2000).Run(Publish).Go(4000);
+        Assert.Equal(there, host.Text("drawn()"));
+    }
+
+    /// <summary>The same while the page was away: the stored view is of a map that is not there any more.</summary>
+    [Theory]
+    [InlineData("host.visit(3, farthest());")]
+    [InlineData("host.visit(3, farthest()); host.clearSelection();")]
+    public void A_stored_view_of_what_is_gone_is_not_kept(string before)
+    {
+        var host = Host(Marks + Many).Run(before).Go(4000);
+
+        host.Run("host.dispose(); checkouts[3].clear(); checkouts[2].clear(); gmMount();").Go(2000).Run(Publish).Go(6000);
+
+        Assert.True(host.Is("marks() > 0"), host.Text("marks() + ' ' + drawn()"));
+    }
+
+    /// <summary>After a reload the new files have no places until their lists are here. The camera waits there for them.</summary>
+    [Fact]
+    public void A_reload_waits_at_the_place_of_new_files()
+    {
+        var host = Host(Marks + Many).Run("host.visit(3, farthest());").Go(4000);
+        var there = host.Text("drawn() + ' ' + follow()");
+
+        host.Run(Reload).Go(3000).Run(Publish).Go(6000);
+
+        Assert.Equal(there, host.Text("drawn() + ' ' + follow()"));
+    }
+
+    [Fact]
+    public void A_view_that_the_person_moved_stays_where_it_is()
+    {
+        var host = Host(Marks + Many).Run("host.visit(3, farthest());").Go(4000).Run("host.zoom(1);").Go(2000);
+        var there = host.Text("drawn()");
+
+        host.Run("checkouts[3].clear(); save(3, []); checkouts[2].clear(); save(2, []);").Go(9000);
+
+        Assert.Equal(there + " off -", host.Text("drawn() + ' ' + follow()"));
+    }
+
+    /// <summary>Nothing was held: the camera followed to some new files, and they go away.</summary>
+    [Fact]
+    public void What_the_camera_followed_to_goes_away_too()
+    {
+        var host = Host(Marks).Run("save(3, ['A bulk/x/1.txt', 'A bulk/x/2.txt']);").Go(9000);
+        Assert.True(host.Is("holds(3, 'bulk/x/1.txt')"));
+
+        host.Run("checkouts[3].clear(); save(3, []);").Go(12_000);
+
+        Assert.True(host.Is("marks() > 0"), host.Text("marks() + ' ' + drawn()"));
+    }
+
+    [Theory]
+    [InlineData("commit")]
+    [InlineData("commit, and the list is here first")]
+    [InlineData("rename")]
+    public void A_held_file_that_is_committed_or_renamed_with_many_others(string what)
+    {
+        var host = Host(Marks + Many).Run("host.visit(3, 'bulk/d9/F7.txt');").Go(4000);
+
+        if (what == "rename")
+        {
+            host.Run("var old = Array.from(checkouts[3].keys()); checkouts[3].clear(); save(3, old.map(function (p) { return 'A ' + p.replace('bulk', 'moved'); }));").Go(12_000);
+        }
+        else
+        {
+            const string arrive = "host.load();", list = "checkouts[3].clear(); save(3, []);";
+            host.Run("""
+                var all = Array.from(checkouts[3].keys());
+                server.data = gmData('many', ['api', 'web', 'lib'].map(function (name, i) { return { id: i + 1, name: name, dependsOn: i === 1 ? [1] : [], commits: gmRange(0, 7).map(function (c) { return { sha: name + c, at: 1000 * c + 100 * i, by: 'Ada', files: c > 5 ? i === 2 ? all.map(function (p) { return 'A ' + p; }) : ['M src/' + name + '.cs'] : [(c ? 'M' : 'A') + ' src/' + name + '.cs', 'A docs/' + name + c + '.md'] }; }) }; }), 6);
+                server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 6; });
+                tip = 6;
+                """);
+            if (what == "commit")
+                host.Run(arrive + list).Go(20_000);
+            else
+                host.Run(list).Go(1000).Run(arrive).Go(20_000);
+        }
+
+        Assert.Equal(what == "rename" ? "on -" : "held bulk/d9/F7.txt", host.Text("follow()"));
+        Assert.True(host.Is("marks() > 0"), host.Text("marks() + ' ' + drawn()"));
+        Assert.True(host.Is(what == "rename" ? "holds(3, 'moved/d9/F7.txt')" : "holds(3, 'bulk/d9/F7.txt')"));
+    }
+
+    /// <summary>One file goes and its neighbours stay in the picture: the camera stays too.</summary>
+    [Fact]
+    public void When_only_the_held_file_goes_the_camera_stays()
+    {
+        var host = Host(Marks + "save(3, ['A src/new.cs', 'A src/other.cs']);").Run("host.visit(3, 'src/new.cs');").Go(4000);
+        var there = host.Text("drawn()");
+
+        host.Run("revert(3, 'src/new.cs');").Go(9000);
+
+        Assert.Equal(there + " on -", host.Text("drawn() + ' ' + follow()"));
+    }
 }

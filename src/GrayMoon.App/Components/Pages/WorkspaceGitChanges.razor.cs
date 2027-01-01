@@ -265,9 +265,9 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         }
 
         await ReadReportedWhileLoadingAsync(generation);
-        // What was stored since it read. After a failure the next news tries again.
-        if (generation == _loadGeneration && _errorMessage is null)
-            await FollowStoredChangesAsync();
+        // What was stored since it read.
+        if (generation == _loadGeneration)
+            await LookForNewsAsync();
     }
 
     private async Task LoadFilesAsync(int generation)
@@ -1281,7 +1281,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         WorkerConnectionTracker.RemoveStateChanged(OnDiffWorkerStateChanged);
         WorkerConnectionTracker.ConnectionReplaced -= OnDiffWorkerReplaced;
         JobService.Changed -= OnJobServiceChanged;
-        GitChangesNotifier.Changed -= OnChangesStored;
+        StopFollowing();
         ReleaseActivitySubscription();
         await UnbindDiffReviewEscListenerAsync();
     }

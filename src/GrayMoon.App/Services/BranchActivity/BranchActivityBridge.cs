@@ -56,6 +56,9 @@ public sealed record BranchActivityRepositoryStatus(int Id, string State, string
     /// <summary>Whether <c>.../pending/{repositoryId}</c> has the list of them. Unknown or NoCheckout exactly when <see cref="PendingCount"/> is null.</summary>
     public BranchActivityPendingState PendingState { get; init; }
 
+    /// <summary>It needs repair or is being removed. Its files count as uncommitted, and Changes does not list them.</summary>
+    public bool IsNotListed { get; init; }
+
     /// <summary>It has no checkout here any more, and the files of its last good read are still stored. Changes lists them.</summary>
     public bool HasOldFiles { get; init; }
 
@@ -702,6 +705,7 @@ public sealed class BranchActivityBridge(
                 link.RepositoryId,
                 link.WorkspaceRepositoryId,
                 link.Repository!.RepositoryName,
+                IsListed = FeatureMembership.Members(db, new WorkspaceFeatureContextId(contextId)).Any(m => m.WorkspaceRepositoryId == link.WorkspaceRepositoryId),
                 // Written from the answer of the Worker to a sync, for each context on its own.
                 IsNotCloned = db.WorkspaceRepositoryContextStates.Any(s => s.WorkspaceFeatureContextId == contextId
                     && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId
@@ -748,6 +752,7 @@ public sealed class BranchActivityBridge(
                     Name = r.RepositoryName,
                     ReadError = hasCheckout && r.Scan is { LastErrorCode: { } code } ? r.Scan.LastErrorMessage ?? code : null,
                     PendingState = hasCheckout ? pendingStates[r.RepositoryId] : BranchActivityPendingState.NoCheckout,
+                    IsNotListed = !r.IsListed,
                     HasOldFiles = !hasCheckout && r.Scan is { PathCount: > 0 },
                     PendingVersion = hasCheckout ? PendingFiles.ToBrowserVersion(r.Scan?.ContentVersion) : null,
                     Gap = hasCheckout ? listening.GapOf(contextId, r.RepositoryId, r.Scan?.SnapshotVersion) : null,

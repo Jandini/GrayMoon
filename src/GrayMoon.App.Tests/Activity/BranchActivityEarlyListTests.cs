@@ -125,6 +125,27 @@ public sealed class BranchActivityEarlyListTests
         }
     }
 
+    /// <summary>What the browser remembers is read by a script too, so it can be missing. Without a map the files are all that the panel has.</summary>
+    [Theory]
+    [InlineData("script")]
+    [InlineData("history")]
+    [InlineData("phase")]
+    public async Task Without_a_map_the_panel_opens_on_the_files(string failure)
+    {
+        foreach (var remembered in new[] { BranchActivityRemembered.Nothing, Files with { ListsCommits = true } })
+        {
+            var (fixture, _) = await StartAsync(remembered, isHistoryFailed: failure == "history", prepare: failure == "script" ? NoMap : null);
+            await using var _f = fixture;
+            if (failure == "phase")
+                await fixture.ReportAsync(new() { Phase = BranchActivityPhase.Failed, Panel = new(remembered.ShowsOutline, remembered.ListsCommits) });
+
+            Assert.Contains(Tree, await PanelOf(fixture));
+            Assert.DoesNotContain("keepPanel", string.Join(' ', fixture.Browser.Commands)); // nobody chose it
+            if (failure == "phase") // the next attempt worked
+                Assert.DoesNotContain(Tree, PanelOf(await fixture.ReportAsync(Open with { Panel = new(remembered.ShowsOutline, remembered.ListsCommits) })));
+        }
+    }
+
     [Theory]
     [InlineData(false, "The map is loading.")]
     [InlineData(true, "There is no map")]
@@ -134,6 +155,8 @@ public sealed class BranchActivityEarlyListTests
         {
             var (fixture, _) = await StartAsync(remembered, prepare: hasFailed ? NoMap : null);
             await using var _f = fixture;
+            if (hasFailed)
+                await fixture.ClickAsync(remembered.ListsCommits ? "Commits" : "Details");
             var panel = await PanelOf(fixture);
             Assert.Contains(text, panel);
             Assert.DoesNotContain(Tree, panel);
@@ -353,8 +376,12 @@ public sealed class BranchActivityEarlyListTests
         var said = BranchActivityNowText.Of(status, BranchActivityWorkingFiles.Some, false);
         Assert.Equal("Could not be read: api. " + new string('x', 160) + "...", said.Text);
         Assert.Contains("second", said.Tooltip);
+        Assert.Equal("Could not be read: api. " + error.Trim(), said.Tooltip); // whole, and once
         Assert.Contains("second", await SayAsync(status));
         Assert.Equal("Could not be read: api. bad HEAD", BranchActivityNowText.Of(Status(Repository(1, "api", BranchActivityUnknownReason.ReadFailed, "bad HEAD\nmore")), BranchActivityWorkingFiles.None, false).Text);
+        // With several, each error has its name.
+        status = Status(Repository(1, "api", BranchActivityUnknownReason.ReadFailed, "bad"), Repository(2, "web", BranchActivityUnknownReason.ReadFailed, "worse"));
+        Assert.Equal(string.Join(Environment.NewLine, "Could not be read: api, web.", "api: bad", "web: worse"), BranchActivityNowText.Of(status, BranchActivityWorkingFiles.Some, false).Tooltip);
     }
 
     /// <summary>A button inside would be spoken with the text.</summary>

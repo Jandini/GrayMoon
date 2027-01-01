@@ -467,6 +467,12 @@
         return true;
     }
 
+    /** One of these places is where nothing covers it, now or at the end of the way. */
+    function shows(c, places) {
+        const view = goal(c), safe = safeArea(c), x = c.width / 2 - view.cx * view.k, y = c.height / 2 - view.cy * view.k;
+        return places.some(function (p) { const px = p.x * view.k + x, py = p.y * view.k + y; return px >= safe.left && px <= safe.right && py >= safe.top && py <= safe.bottom; });
+    }
+
     function setReducedMotion(c, on) {
         c.reducedMotion = on;
         if (on && c.travel) { c.view = c.travel.to; c.travel = null; }
@@ -474,7 +480,7 @@
 
     activity.camera = {
         create: create, setWorld: setWorld, resize: resize, restore: restore, setReducedMotion: setReducedMotion, target: target, overview: overview, follow: follow, setFollowing: setFollowing,
-        panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, lookAtWhole: lookAtWhole, stay: stay, expect: expect, resume: resume, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, isClose: isClose, boundsFor: boundsFor, boundsForSaves: boundsForSaves, join: join, isWithin: isWithin, isWholeMap: isWholeMap, limits: limits,
+        panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, lookAtWhole: lookAtWhole, stay: stay, expect: expect, resume: resume, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, isClose: isClose, shows: shows, boundsFor: boundsFor, boundsForSaves: boundsForSaves, join: join, isWithin: isWithin, isWholeMap: isWholeMap, limits: limits,
         PAN_LIMIT: PAN_LIMIT, ZOOM_LIMIT: ZOOM_LIMIT
     };
 })();

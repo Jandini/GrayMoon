@@ -32,7 +32,7 @@ public enum BranchActivityNowKind
 /// files <see cref="Text"/> is one line, or null when there is nothing to add.
 /// </summary>
 /// <param name="Text">The reason, or what follows from the title.</param>
-/// <param name="Details">The whole errors of the repositories, for a tooltip.</param>
+/// <param name="Details">The text with the whole errors of the repositories, for a tooltip. Null when <paramref name="Text"/> is all.</param>
 /// <param name="Unknown">How many repositories are not known.</param>
 public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? Title = null, string? Text = null, string? Details = null, int Unknown = 0)
 {
@@ -54,7 +54,7 @@ public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? T
     public string? Label => Kind is not (BranchActivityNowKind.NotKnown or BranchActivityNowKind.HistoryFailed) ? null : Unknown > 0 ? $"{Unknown} not known" : "Not known";
 
     /// <summary>The text with all that is known of the errors.</summary>
-    public string? Tooltip => Details is null ? Text : Text + Environment.NewLine + Details;
+    public string? Tooltip => Details ?? Text;
 
     /// <param name="status">What the bridge knows; null until it has read the context.</param>
     /// <param name="files">What the page has.</param>
@@ -70,7 +70,7 @@ public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? T
         if (known is not null && DoubtOf(known) is { } doubt)
             return doubt;
         if (hasFiles)
-            return OldFilesOf(known) ?? new(BranchActivityNowKind.Files) { Status = known };
+            return OldFilesOf(known) ?? NotListedOf(known) ?? new(BranchActivityNowKind.Files) { Status = known };
         if (known is null || files == BranchActivityWorkingFiles.Reading)
             return before is { Kind: BranchActivityNowKind.Clean } && known is not { IsClean: false } ? before : Reading;
         if (known.Repositories.Count == 0)
@@ -82,8 +82,16 @@ public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? T
         // The page had files a moment ago: it knows of the commit, and the next answer of the bridge will.
         if (before is { Kind: BranchActivityNowKind.Files or BranchActivityNowKind.Between } && ReferenceEquals(before.Status, known))
             return new(BranchActivityNowKind.Between) { Status = known };
-        return new(BranchActivityNowKind.FilesToCome, Text: known.UncommittedFiles == 1 ? "1 uncommitted file is not shown yet" : $"{known.UncommittedFiles} uncommitted files are not shown yet");
+        var toCome = known.Repositories.Where(r => !r.IsNotListed).Sum(r => r.PendingCount);
+        return toCome == 0 && NotListedOf(known) is { } notListed ? notListed
+            : new(BranchActivityNowKind.FilesToCome, Text: toCome == 1 ? "1 uncommitted file is not shown yet" : $"{toCome} uncommitted files are not shown yet");
     }
+
+    /// <summary>Changes leaves a repository out that needs repair or is being removed, so its files will not come.</summary>
+    private static BranchActivityNowText? NotListedOf(BranchActivityStatus? status) =>
+        status?.Repositories.Where(r => r is { IsNotListed: true, PendingCount: > 0 }).Select(r => r.Name).ToList() is { Count: > 0 } names
+            ? new(BranchActivityNowKind.NotKnown, "Not all uncommitted files are listed", $"Not listed, because it needs repair or is being removed: {NamesOf(names)}.", Unknown: names.Count)
+            : null;
 
     /// <summary>The files of a repository stay stored when it has no checkout any more.</summary>
     private static BranchActivityNowText? OldFilesOf(BranchActivityStatus? status)
@@ -115,13 +123,13 @@ public sealed record BranchActivityNowText(BranchActivityNowKind Kind, string? T
 
         var failed = unknown.Count(r => r.Reason == BranchActivityUnknownReason.ReadFailed);
         var reason = failed == unknown.Count ? "Could not be read" : failed == 0 ? "No read since the last interruption" : "Could not be read, or not since the last interruption";
-        return NotKnown($"{reason}: {NamesOf([.. unknown.Select(r => r.Name)])}." + (unknown is [{ Error: { } error }] ? " " + FirstLineOf(error) : ""));
+        var said = $"{reason}: {NamesOf([.. unknown.Select(r => r.Name)])}.";
+        if (unknown is [{ Error: { } error }])
+            return NotKnown($"{said} {FirstLineOf(error)}", $"{said} {error.Trim()}");
+        var errors = unknown.Where(r => r.Error is not null).Select(r => $"{r.Name}: {r.Error}").ToList();
+        return NotKnown(said, errors.Count > 0 ? string.Join(Environment.NewLine, errors.Prepend(said)) : null);
 
-        BranchActivityNowText NotKnown(string text)
-        {
-            var errors = unknown.Where(r => r.Error is not null).Select(r => $"{r.Name}: {r.Error}").ToList();
-            return new(BranchActivityNowKind.NotKnown, TitleNotKnown, text, errors.Count > 0 ? string.Join(Environment.NewLine, errors) : null, unknown.Count);
-        }
+        BranchActivityNowText NotKnown(string text, string? details = null) => new(BranchActivityNowKind.NotKnown, TitleNotKnown, text, details, unknown.Count);
     }
 
     private static string FirstLineOf(string error)

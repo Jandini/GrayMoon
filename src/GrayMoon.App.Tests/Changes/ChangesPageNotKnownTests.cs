@@ -377,6 +377,26 @@ public sealed class ChangesPageNotKnownTests
         Assert.Contains("1 not known", Summary(html));
     }
 
+    /// <summary>Changes does not list a repository that needs repair, and the bridge counts its files. They will not come, so "not shown yet" is wrong.</summary>
+    [Fact]
+    public async Task Files_of_a_repository_that_needs_repair_are_not_promised()
+    {
+        await using var page = await CreateAsync();
+        var feature = await page.AddFeatureAsync("other");
+        await page.ScanAsync(feature, files: [Changed("src/a.cs"), Changed("src/b.cs")]);
+        await using (var db = await page.Ctx.Resolve<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+            await db.WorkspaceFeatureRepositories.ExecuteUpdateAsync(s => s.SetProperty(r => r.State, WorkspaceFeatureRepositoryState.NeedsRepair));
+        await page.OpenListAsync();
+
+        await page.ChooseAsync(feature);
+        await page.WhenKnownAsync(s => s.ContextId == feature.Value && s.UncommittedFiles == 2, "the files");
+
+        var html = await page.WhenAsync(h => h.Contains("needs repair"));
+        AssertNotClean(html);
+        Assert.DoesNotContain("not shown yet", html);
+        Assert.Contains("graymoon-api", html);
+    }
+
     /// <summary>A failed load with no file on the page: what the page has is old.</summary>
     [Fact]
     public async Task Changes_that_could_not_be_loaded_are_not_called_clean()

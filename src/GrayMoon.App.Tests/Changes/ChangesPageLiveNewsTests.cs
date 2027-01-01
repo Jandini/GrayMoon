@@ -163,6 +163,121 @@ public sealed class ChangesPageLiveNewsTests
         Assert.Null(page.Field<string?>("_errorMessage"));
     }
 
+    /// <summary>The look failed, and while the whole load runs in its place something else is stored. That load has read already.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task What_is_stored_while_a_failed_look_is_repaired_is_shown(bool isLoadGood)
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: Changed("src/a.cs"));
+        await page.OpenListAsync();
+        await ShowsAsync(page, "src/a.cs");
+        await page.WaitForEarlierJobsAsync();
+        await page.UntilAsync(() => !page.Field<bool>("_isFollowing"), "the look");
+        var (hasRead, held) = (page.Hold(), page.Hold());
+        page.Reads.Answers["GetContextStampsAsync"] = _ => throw new InvalidOperationException("locked");
+        page.Reads.Answers["GetContextAsync"] = args => ReadAsync(args);
+        await page.ScanAsync(files: Changed("src/b.cs"));
+        await hasRead.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        page.Reads.Answers.Remove("GetContextStampsAsync");
+        page.Reads.Answers.Remove("GetContextAsync");
+        await page.ScanAsync(files: Changed("src/c.cs"));
+        await page.OnPageAsync(() => Task.CompletedTask);
+        held.SetResult();
+
+        await ShowsAsync(page, "src/c.cs");
+
+        async Task<WorkspaceGitChangesView> ReadAsync(object?[] args)
+        {
+            var read = await page.Get<WorkspaceGitChangesReadService>().GetContextAsync((int)args[0]!, (WorkspaceFeatureContextId)args[1]!, CancellationToken.None);
+            hasRead.SetResult();
+            await held.Task;
+            return isLoadGood ? read : throw new InvalidOperationException("locked");
+        }
+    }
+
+    /// <summary>The files could not be loaded, and the next try fails too. What is stored during that one is tried again.</summary>
+    [Fact]
+    public async Task What_is_stored_during_another_failed_load_is_shown()
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: Changed("src/a.cs"));
+        await page.OpenListAsync();
+        await ShowsAsync(page, "src/a.cs");
+        await page.WaitForEarlierJobsAsync();
+        page.Reads.Answers["GetContextStampsAsync"] = page.Reads.Answers["GetContextSummariesAsync"] = _ => throw new InvalidOperationException("locked");
+        await page.ScanAsync(files: Changed("src/b.cs"));
+        await page.UntilAsync(() => page.Field<string?>("_errorMessage") is not null && !page.Field<bool>("_isFollowing"), "the failure");
+        var (begun, held) = (page.Hold(), page.Hold());
+        page.Reads.Answers["GetContextSummariesAsync"] = _ => FailAsync();
+        await page.ScanAsync(files: Changed("src/c.cs"));
+        await begun.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        page.Reads.Answers.Remove("GetContextStampsAsync");
+        page.Reads.Answers.Remove("GetContextSummariesAsync");
+        await page.ScanAsync(files: Changed("src/d.cs"));
+        await page.OnPageAsync(() => Task.CompletedTask);
+        held.SetResult();
+
+        await ShowsAsync(page, "src/d.cs");
+
+        async Task<WorkspaceGitChangesSummariesView> FailAsync()
+        {
+            begun.SetResult();
+            await held.Task;
+            throw new InvalidOperationException("locked");
+        }
+    }
+
+    [Fact]
+    public async Task A_look_that_keeps_failing_is_not_repeated_without_news()
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: Changed("src/a.cs"));
+        await page.OpenListAsync();
+        await ShowsAsync(page, "src/a.cs");
+        await page.WaitForEarlierJobsAsync();
+        await page.UntilAsync(() => !page.Field<bool>("_isFollowing"), "the look");
+        page.Reads.Answers["GetContextStampsAsync"] = _ => throw new InvalidOperationException("locked");
+        var looks = page.Reads.Named("GetContextStampsAsync").Count;
+
+        await page.ScanAsync(files: Changed("src/b.cs"));
+        await ShowsAsync(page, "src/b.cs");
+        await page.UntilAsync(() => !page.Field<bool>("_isFollowing"), "the look");
+
+        Assert.Equal(looks + 1, page.Reads.Named("GetContextStampsAsync").Count);
+    }
+
+    [Fact]
+    public async Task A_look_that_hangs_ends_with_the_page()
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: Changed("src/a.cs"));
+        await page.OpenListAsync();
+        await ShowsAsync(page, "src/a.cs");
+        await page.WaitForEarlierJobsAsync();
+        await page.UntilAsync(() => !page.Field<bool>("_isFollowing"), "the look");
+        var token = new TaskCompletionSource<CancellationToken>();
+        page.Reads.Answers["GetContextStampsAsync"] = args => HangAsync((CancellationToken)args[2]!);
+        await page.ScanAsync(files: Changed("src/b.cs"));
+        var given = await token.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.False(given.IsCancellationRequested);
+        page.Reads.Answers.Remove("GetContextStampsAsync");
+
+        await page.ReplacePageAsync();
+
+        Assert.True(given.IsCancellationRequested);
+
+        async Task<IReadOnlyList<GitChangesRepositoryStamp>> HangAsync(CancellationToken cancellationToken)
+        {
+            token.TrySetResult(cancellationToken);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return [];
+        }
+    }
+
     [Fact]
     public async Task A_page_that_is_gone_listens_no_more()
     {

@@ -102,7 +102,7 @@ public sealed partial class BranchActivityView(
     private string? _refreshError;
     private bool _showsOutline;
     private bool _listsCommits;
-    private int _panelNumber = -1; // the map whose tabs were taken
+    private BranchActivityPanelTabs? _tabsOfMap; // what the map that runs had at its start
     private bool _hasNews;
     private bool _isShownThere = true;
     private string _searchThere = "";
@@ -201,9 +201,9 @@ public sealed partial class BranchActivityView(
         if (!ReferenceEquals(_rememberedTaken, Remembered))
         {
             _rememberedTaken = Remembered;
-            if (!_isPanelChosen && _panelNumber != _mapNumber)
-                (_showsOutline, _listsCommits) = (Stored.ShowsOutline, Stored.ListsCommits);
         }
+
+        TakeTabs();
 
         if (IsHistoryFailed && _startedNumber == _mapNumber)
             await EndMapAsync(ContextId);
@@ -258,6 +258,7 @@ public sealed partial class BranchActivityView(
             if (number != _mapNumber || _isDisposed)
                 return;
             _startError = "A script of this page is missing or failed. Reload the page if it happens again.";
+            TakeTabs();
             StateHasChanged();
             return;
         }
@@ -286,6 +287,7 @@ public sealed partial class BranchActivityView(
         var (script, number, last) = (_script, _mapNumber, _report);
         _script = null;
         _mapNumber++;
+        _tabsOfMap = null;
         _report = new BranchActivityReport();
         _status = null;
         _startError = _refreshError = null;
@@ -393,6 +395,13 @@ public sealed partial class BranchActivityView(
         return ChoosePanelAsync();
     }
 
+    /// <summary>The tabs that nobody chose here: the files when there is no map, since the others would be empty, else those of the last visit.</summary>
+    private void TakeTabs()
+    {
+        if (!_isPanelChosen)
+            (_showsOutline, _listsCommits) = HasFailed ? (true, false) : _tabsOfMap is { } tabs ? (tabs.ShowsOutline, tabs.ListsCommits) : (Stored.ShowsOutline, Stored.ListsCommits);
+    }
+
     private Task ChoosePanelAsync()
     {
         _isPanelChosen = true;
@@ -468,12 +477,8 @@ public sealed partial class BranchActivityView(
         var before = _report.Search;
         var steps = StepsOf(_report);
         _report = report;
-        if (report.Panel is { } panel && _panelNumber != number)
-        {
-            _panelNumber = number;
-            if (!_isPanelChosen)
-                (_showsOutline, _listsCommits) = (panel.ShowsOutline, panel.ListsCommits);
-        }
+        _tabsOfMap ??= report.Panel;
+        TakeTabs();
 
         StateHasChanged();
         var isSame = before is null || report.Search is null

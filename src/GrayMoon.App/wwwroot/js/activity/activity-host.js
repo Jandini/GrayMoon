@@ -698,7 +698,7 @@
             }
             if (r.changed && !playback.drag) { if (P.isRunning(playback)) noteSoon(); else note(); }
             if ((r.changed && !playback.drag) || r.settled) save();
-            if (r.settled) { note(); lookAtSaves(); }
+            if (r.settled) { note(); lookAtSaves(); leaveEmptyPlace(); }
             if (r.show) timeline.show(P.describe(model, r.position, r.isNow), { playing: status.isPlaying, now: now, unseen: r.unseen });
             if (status.state === 'Paused') firstCommits = null;
             const answered = model === firstCommits ? Object.assign({ isLive: true }, r) : r;
@@ -796,7 +796,7 @@
             listUncommitted(now);
             if (query.isStale && query.text !== '') find(query.text); // once, after all that changed
             checkHeld();
-            if (isBack && !isHeld()) showSaves();
+            if (isBack && !isHeld()) { showSaves(); leaveEmptyPlace(); }
         }
 
         /**
@@ -1012,6 +1012,7 @@
             keepLook(wasClean);
             setPending();
             if (!isHeld()) showSaves();
+            leaveEmptyPlace();
         }
 
         /** Files that were saved or thrown away: the camera that follows goes to those of the last seconds, and each has a ring when it is there. What is saved while an earlier moment is shown waits too, and has no ring. With Live off nothing has one. */
@@ -1600,6 +1601,25 @@
             if (isReopened && isInFront(selected)) { rememberNear(selected, C.boundsFor(layout, [selected])); near.isRestored = true; }
             isReopened = false;
             if (isStillThere(selected) && !isSamePlace(C.boundsFor(layout, [selected]))) lookAt(selected);
+        }
+
+        let lookedAt = null; // the places that the camera was last known to show some of: { layout, revision }
+
+        /**
+         * After a change of the places. What a camera that follows was at can be gone with all around it: a held file, what was saved, or a view that was stored
+         * before. Then nothing is there to stay at, and it shows the whole map. What the person moved stays, and so does the camera while something is still to come.
+         */
+        function leaveEmptyPlace() {
+            if (!scene || !camera.following || isHeld() || !isVisible() || P.isRunning(playback) || isCatchingUp()) return;
+            if (lookedAt && lookedAt.layout === layout && lookedAt.revision === layout.revision) return;
+            if (model.manifest.repositories.some(function (r) { return isListOnItsWay(r.id); })) return;
+            lookedAt = { layout: layout, revision: layout.revision };
+            const places = [];
+            for (let node = 0; node < model.nodeCount; node++) { const at = M.isUnlisted(model, node) ? null : L.placeOf(layout, node); if (at) places.push(at); }
+            if (places.length === 0 || C.shows(camera, places)) return;
+            C.lookAtWhole(camera, clock());
+            save();
+            wake();
         }
 
         /** The whole map, with the selection. When the camera follows, it goes on with the next commit or save. */

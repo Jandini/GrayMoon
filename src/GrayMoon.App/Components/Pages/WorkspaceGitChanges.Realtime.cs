@@ -1,4 +1,5 @@
 using GrayMoon.App.Services.GitChanges;
+using GrayMoon.Application.Features;
 using Microsoft.AspNetCore.Components;
 
 namespace GrayMoon.App.Components.Pages;
@@ -13,6 +14,7 @@ public sealed partial class WorkspaceGitChanges
 
     private bool _isFollowing;
     private bool _isNewsWaiting;
+    private readonly CancellationTokenSource _followingEnd = new();
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -49,13 +51,25 @@ public sealed partial class WorkspaceGitChanges
         }
     }
 
-    /// <summary>
-    /// Reads the repositories that are stored differently than they are shown. One look at a time: what is stored during one is found by the one after it. A load
-    /// ends with a look, so nothing is done while one runs.
-    /// </summary>
-    private async Task FollowStoredChangesAsync()
+    private Task FollowStoredChangesAsync()
     {
         _isNewsWaiting = true;
+        return LookForNewsAsync();
+    }
+
+    private void StopFollowing()
+    {
+        GitChangesNotifier.Changed -= OnChangesStored;
+        _followingEnd.Cancel();
+        _followingEnd.Dispose();
+    }
+
+    /// <summary>
+    /// Reads the repositories that are stored differently than they are shown. One look at a time: what is stored during one is found by the one after it. Each
+    /// load ends with this, so nothing is done while one runs. Without news there is no look, so one that keeps failing is not repeated.
+    /// </summary>
+    private async Task LookForNewsAsync()
+    {
         if (_isFollowing)
             return;
 
@@ -69,30 +83,40 @@ public sealed partial class WorkspaceGitChanges
                 if (_view is null || !IsTreeOfShownContext || _errorMessage is not null)
                 {
                     await LoadAsync();
-                    if (_errorMessage is not null)
-                        return;
                     continue;
                 }
 
-                var stored = (await ReadService.GetContextStampsAsync(WorkspaceId, contextId, CancellationToken.None)).ToDictionary(s => s.RepositoryId);
-                if (_disposed || _isLoadRunning || _selectedContextId != contextId || !IsTreeOfShownContext || _view is not { } view)
-                    continue;
-
-                var shown = view.Repositories.ToDictionary(r => r.RepositoryId, r => new GitChangesRepositoryStamp(r.RepositoryId, r.ContentDigest, r.LastErrorCode, r.LastErrorMessage));
-                foreach (var repositoryId in stored.Keys.Union(shown.Keys).Where(id => stored.GetValueOrDefault(id) != shown.GetValueOrDefault(id)).ToList())
-                    await PatchRepositoryLiveAsync(WorkspaceId, contextId.Value, repositoryId);
+                try
+                {
+                    await TakeNewsAsync(contextId);
+                }
+                catch (Exception) when (_disposed)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, "What is stored of the changes of workspace {WorkspaceId} could not be compared", WorkspaceId);
+                    // The whole load reads the same database, and says what is wrong.
+                    await LoadAsync();
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "What is stored of the changes of workspace {WorkspaceId} could not be compared", WorkspaceId);
-            // The whole load reads the same database, and says what is wrong.
-            if (!_disposed)
-                await LoadAsync();
         }
         finally
         {
             _isFollowing = false;
         }
+    }
+
+    private async Task TakeNewsAsync(WorkspaceFeatureContextId contextId)
+    {
+        var stored = (await ReadService.GetContextStampsAsync(WorkspaceId, contextId, _followingEnd.Token)).ToDictionary(s => s.RepositoryId);
+        // A load that began meanwhile reads all of it.
+        if (_disposed || _isLoadRunning || _selectedContextId != contextId || !IsTreeOfShownContext || _view is not { } view)
+            return;
+
+        var shown = view.Repositories.ToDictionary(r => r.RepositoryId, r => new GitChangesRepositoryStamp(r.RepositoryId, r.ContentDigest, r.LastErrorCode, r.LastErrorMessage));
+        foreach (var repositoryId in stored.Keys.Union(shown.Keys).Where(id => stored.GetValueOrDefault(id) != shown.GetValueOrDefault(id)).ToList())
+            await PatchRepositoryLiveAsync(WorkspaceId, contextId.Value, repositoryId);
     }
 }
