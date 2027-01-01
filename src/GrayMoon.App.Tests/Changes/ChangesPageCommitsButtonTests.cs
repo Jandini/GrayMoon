@@ -277,7 +277,7 @@ public sealed class ChangesPageCommitsButtonTests
         await page.ScanAsync();
         page.Histories.Answers["add_UnstoredReadsChanged"] = _ => throw new InvalidOperationException("no");
         await page.OpenListAsync();
-        await page.WhenAsync(h => h.Contains("could not be opened"));
+        await page.UntilAsync(() => page.Field<bool>("_hasActivityFailed"), "the failure");
 
         await page.StoreCommitsAsync(3);
         await page.WhenKnownAsync(s => s.HasCommits, "the commits");

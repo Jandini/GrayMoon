@@ -47,7 +47,7 @@ public sealed class ChangesPageSwitchTests
     {
         page.Browser.Answer("showFile", _ => hasPlace);
         await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.mount") > 0, "the map");
-        await page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport { Phase = BranchActivityPhase.Open, RepositoryCount = 1, IsNow = true, HasUncommitted = true, ListsUncommitted = true, OpensChanges = true }));
+        await page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport { Phase = BranchActivityPhase.Open, RepositoryCount = 1, IsNow = true, HasUncommitted = true, OpensChanges = true }));
         await page.UntilAsync(() => Waiting(page) is null, "the map took the file");
     }
 
@@ -298,6 +298,172 @@ public sealed class ChangesPageSwitchTests
         await LeaveMapAsync(page, null);
 
         Assert.Equal("half a mess", page.Field<string>("_workspaceCommitMessage"));
+    }
+
+    // ---- the list before the map
+
+    private static void RememberPanel(ChangesPageFixture page, string? selected = null, bool isNow = true, bool isOpen = true) => page.Browser.Answer("grayMoonActivity.host.remembered", _ => new
+    {
+        intent = "Auto", lastSeen = Array.Empty<object>(), isNow, inspectorOpen = isOpen, showsOutline = true, listsCommits = false,
+        selected = selected is null ? null : new { repositoryId = page.Ctx.RepositoryId, path = selected },
+    });
+
+    private static async Task<ChangesPageFixture> OpenEarlyAsync(string? selected, params GitChangeEntry[] files)
+    {
+        var page = await CreateAsync();
+        await page.ScanAsync(files: files);
+        RememberPanel(page, selected);
+        await page.OpenAsync();
+        await page.WhenAsync(h => ShowsActivity(h) && h.Contains("git-changes-tree__row--section"));
+        return page;
+    }
+
+    private static Task SelectRowAsync(ChangesPageFixture page, string path) => page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(RowOf(page, path), false, false)));
+
+    [Fact]
+    public async Task The_remembered_file_is_marked_before_the_map_is_open()
+    {
+        await using var page = await OpenEarlyAsync(B, Changed(A), Changed(B));
+        await page.UntilAsync(() => page.Tree.SelectedRow?.FilePath == B, "the mark");
+        Assert.True(page.Tree.IsReadOnly);
+    }
+
+    /// <summary>The choice counts more than what was remembered, and the map gets it when it opens.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_row_that_is_selected_early_is_marked_at_once_and_reaches_the_map(bool hasPlace)
+    {
+        await using var page = await OpenEarlyAsync(B, Changed(A), Changed(B));
+
+        await SelectRowAsync(page, A);
+
+        Assert.Equal(A, page.Tree.SelectedRow?.FilePath);
+        Assert.Empty(page.Toasts.Toasts);
+        Assert.Equal(0, page.Browser.Count("visit"));
+        var held = page.Hold();
+        page.Browser.Answer("showFile", _ => hasPlace);
+        page.Browser.Wait = name => name == "showFile" ? held.Task : Task.CompletedTask;
+        await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.mount") > 0, "the map");
+        await ReportAsync(B); // as it was left
+        Assert.Equal(A, page.Tree.SelectedRow?.FilePath);
+        Assert.Equal(new object?[] { page.Ctx.RepositoryId, A, true, true }, Assert.Single(page.Browser.Calls, c => c.Name == "showFile").Args);
+        await ReportAsync(hasPlace ? A : null);
+        held.SetResult();
+        await page.UntilAsync(() => Waiting(page) is null, "the answer");
+
+        await page.OnPageAsync(() => Task.CompletedTask);
+        Assert.Equal(A, page.Tree.SelectedRow?.FilePath);
+        Assert.Equal(hasPlace ? 0 : 1, page.Toasts.Toasts.Count);
+
+        Task ReportAsync(string? selected) => page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport
+        {
+            Phase = BranchActivityPhase.Open, RepositoryCount = 1, IsNow = true, HasUncommitted = true, OpensChanges = true, Panel = new(true, false),
+            Selection = selected is null ? null : new() { Kind = BranchActivityNodeKind.File, RepositoryId = page.Ctx.RepositoryId, Path = selected },
+        }));
+    }
+
+    /// <summary>The tree is the same one and is not asked to scroll again.</summary>
+    [Fact]
+    public async Task The_list_stays_where_it_is_when_the_map_is_ready()
+    {
+        await using var page = await OpenEarlyAsync(A, Changed(A), Changed(B));
+        await page.UntilAsync(() => page.Tree.SelectedRow?.FilePath == A, "the mark");
+        var (tree, reveal) = (page.Tree, page.Tree.Reveal);
+
+        await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.mount") > 0, "the map");
+        await page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport
+        {
+            Phase = BranchActivityPhase.Open, RepositoryCount = 1, IsNow = true, HasUncommitted = true, OpensChanges = true, Panel = new(true, false),
+            Selection = new() { Kind = BranchActivityNodeKind.File, RepositoryId = page.Ctx.RepositoryId, Path = A },
+        }));
+
+        Assert.Same(tree, page.Tree);
+        Assert.Equal(reveal, page.Tree.Reveal);
+    }
+
+    [Fact]
+    public async Task Folders_search_and_the_icon_work_without_a_map()
+    {
+        await using var page = await OpenEarlyAsync(null, Changed(A), Changed(C));
+        await ToggleFolderAsync(page, "src");
+        Assert.DoesNotContain(page.Tree.Rows, r => r.FilePath == A);
+        await page.TypeInSearchAsync("c.md");
+        await page.UntilAsync(() => page.Tree.Rows.Count(r => r.FilePath is not null) == 1, "the search");
+        await page.TypeInSearchAsync("nowhere");
+        await page.WhenAsync(h => h.Contains("No changes match the current filter."));
+        await page.TypeInSearchAsync("");
+
+        await page.OnPageAsync(() => page.Tree.OnShowOnMap.InvokeAsync(RowOf(page, C)));
+
+        await page.WhenAsync(ShowsWorking);
+        await page.UntilAsync(() => page.Tree.SelectedRow?.FilePath == C, "the file");
+    }
+
+    /// <summary>Above the limit the files come by folder, in pages.</summary>
+    [Fact]
+    public async Task More_rows_load_beside_a_map_that_is_not_ready()
+    {
+        await using var page = await CreateAsync();
+        var options = page.Ctx.Resolve<Microsoft.Extensions.Options.IOptions<GitChangesOptions>>().Value;
+        (options.FullHydrationMaxEntries, options.TreePageSize) = (0, 2);
+        await page.ScanAsync(files: [.. Enumerable.Range(1, 5).Select(i => Changed($"src/f{i}.cs"))]);
+        RememberPanel(page);
+        await page.OpenAsync();
+        await page.WhenAsync(h => ShowsActivity(h) && h.Contains("git-changes-tree__row--section"));
+        // A page is asked for when its last row comes into view. Here the test does it where no browser scrolls.
+        for (var i = 0; i < 200 && page.Tree.Rows.Count(r => r.FilePath is not null) < 5; i++)
+        {
+            await page.OnPageAsync(() => page.Tree.Rows.LastOrDefault(r => r.Kind == GitChangesTreeRowKind.More) is { } more ? page.Tree.OnLoadMore.InvokeAsync(more)
+                : page.Tree.Rows.FirstOrDefault(r => r is { HasChildren: true, IsExpanded: false }) is { } closed ? page.Tree.OnToggleExpand.InvokeAsync(closed) : Task.CompletedTask);
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(5, page.Tree.Rows.Count(r => r.FilePath is not null));
+    }
+
+    /// <summary>The map keeps its record while it ends, so the page reads it again for the next one.</summary>
+    [Fact]
+    public async Task What_the_panel_shows_first_is_as_the_map_was_left_last()
+    {
+        await using var page = await OpenEarlyAsync(null, Changed(A));
+        RememberPanel(page, isOpen: false);
+        await page.ToggleAsync();
+        await page.WhenAsync(ShowsWorking);
+        await page.ToggleAsync();
+        var html = await page.WhenAsync(h => ShowsActivity(h) && h.Contains("activity-splitter"));
+        Assert.Contains("git-changes-splitter--review-expanded", html);
+    }
+
+    [Fact]
+    public async Task The_list_of_another_context_has_no_file_of_the_one_before()
+    {
+        await using var page = await OpenEarlyAsync(A, Changed(A));
+        var feature = await page.AddFeatureAsync("other");
+        await page.ScanAsync(feature, files: Changed(B));
+        var old = page.Map;
+        await page.ChooseAsync(feature);
+        await page.WhenAsync(h => ShowsActivity(h) && h.Contains("b.cs"));
+        await page.OnPageAsync(() => old.OnReport(0, new BranchActivityReport { Phase = BranchActivityPhase.Open, IsNow = false }));
+        Assert.DoesNotContain(page.Tree.Rows, r => r.FilePath == A);
+        Assert.Contains("b.cs", await page.Renderer.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task The_list_works_when_the_history_cannot_be_opened()
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: [Changed(A), Changed(B)]);
+        RememberPanel(page, isNow: false);
+        page.HistoryNews.Answers["add_Changed"] = _ => throw new InvalidOperationException("no");
+        await page.OpenAsync();
+        await page.WhenAsync(h => h.Contains("Branch Activity could not be opened.") && h.Contains("git-changes-tree__row--section"));
+        await SelectRowAsync(page, B);
+        Assert.Equal(B, page.Tree.SelectedRow?.FilePath);
+        Assert.Empty(page.Toasts.Toasts);
+        await page.TypeInSearchAsync("a.cs");
+        await page.UntilAsync(() => page.Tree.Rows.All(r => r.FilePath != B), "the search");
+        Assert.Equal(0, page.Browser.Count("grayMoonActivity.host.mount"));
     }
 
     // ---- a review and the map

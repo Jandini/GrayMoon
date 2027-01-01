@@ -61,7 +61,7 @@
         else if (Report.StepCount > 0 && Report.OpensChanges)
         {
             <h3 class="branch-activity-panel__title">Now</h3>
-            <p class="branch-activity-panel__quiet">This is the state after the newest commit, with what is not committed yet.</p>
+            <p class="branch-activity-panel__quiet">@(IsClean ? "This is the state after the newest commit." : "This is the state after the newest commit, with what is not committed yet.")</p>
         }
         else
         {

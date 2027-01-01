@@ -61,6 +61,21 @@ public sealed partial class BranchActivityView(
     /// </summary>
     [Parameter] public RenderFragment<BranchActivitySelection?>? WorkingChanges { get; set; }
 
+    /// <summary>What the browser remembers of this context. It says what the panel shows until the map is open.</summary>
+    [Parameter] public BranchActivityRemembered? Remembered { get; set; }
+
+    /// <summary>What the page has of the files that <see cref="WorkingChanges"/> shows.</summary>
+    [Parameter] public BranchActivityWorkingFiles WorkingFiles { get; set; }
+
+    /// <summary>The histories of the context could not be opened. No map starts then, and the panel has the uncommitted files.</summary>
+    [Parameter] public bool IsHistoryFailed { get; set; }
+
+    /// <summary>"Try again" after <see cref="IsHistoryFailed"/>.</summary>
+    [Parameter] public EventCallback OnRetryHistory { get; set; }
+
+    /// <summary>"Changes" while there is no map that knows what is selected.</summary>
+    [Parameter] public EventCallback OnChangesWithoutMap { get; set; }
+
     private readonly string _helpId = "branch-activity-help-" + Guid.NewGuid().ToString("N");
     private readonly string _visit = Guid.NewGuid().ToString("N"); // the maps of one visit share what they know about the speed of the machine
     private ElementReference _root;
@@ -86,15 +101,45 @@ public sealed partial class BranchActivityView(
     private bool _isShownThere = true;
     private string _searchThere = "";
     private BranchActivityFileToShow? _fileTaken;
+    private BranchActivityRemembered? _rememberedTaken;
+    private bool _isPanelChosen; // the person chose a tab here, which counts more than what is remembered
     private bool _isDisposed;
+
+    /// <summary>The button that tries the histories again.</summary>
+    public const string RetryHistoryId = "git-changes-retry-activity";
+
+    /// <summary>The map is open and takes a selection. Until then the page keeps one in <see cref="FileToShow"/>.</summary>
+    public bool IsMapReady => !_isDisposed && IsOpen && _script is not null;
 
     private bool IsOpen => _report.Phase is BranchActivityPhase.Open;
 
     /// <summary>The map is on its way. One that could not start is not, whatever the last report says.</summary>
-    private bool IsWaiting => _startError is null && _report.Phase is (BranchActivityPhase.Loading or BranchActivityPhase.Waiting);
+    private bool IsWaiting => !HasNoMap && _report.Phase is (BranchActivityPhase.Loading or BranchActivityPhase.Waiting);
 
-    /// <summary>The panel is there, or comes as soon as the data is loaded: its place is kept then, so that the map does not change its size at once.</summary>
-    private bool HasPanel => _report.IsInspectorOpen && _report.Phase is BranchActivityPhase.Open or BranchActivityPhase.Loading or BranchActivityPhase.Waiting;
+    /// <summary>No map was started, or could be.</summary>
+    private bool HasNoMap => IsHistoryFailed || _startError is not null;
+
+    /// <summary>There is no timeline, and none is on its way.</summary>
+    private bool HasFailed => HasNoMap || _report.Phase is BranchActivityPhase.Failed;
+
+    private BranchActivityRemembered Stored => Remembered ?? BranchActivityRemembered.Nothing;
+
+    /// <summary>The panel does not wait for the map. Only without repositories, or without the Feature, there is nothing for it.</summary>
+    private bool HasPanel => (IsOpen ? _report.IsInspectorOpen : Stored.IsInspectorOpen) && _report.Phase is not (BranchActivityPhase.Empty or BranchActivityPhase.Gone);
+
+    /// <summary>At Now or on the way there. Without a timeline the uncommitted files are all that there is, wherever the person was.</summary>
+    private bool IsAtNow => IsOpen ? _report.IsNow : HasFailed || Stored.IsNow;
+
+    private bool LeadsToChanges => IsOpen ? _report.OpensChanges : IsAtNow;
+
+    private bool ShowsFiles => _showsOutline && !_listsCommits && IsAtNow && WorkingChanges is not null;
+
+    /// <summary>What the tree of the page marks. Until the map is open it is what was selected on it last, if that is still a row there.</summary>
+    private BranchActivitySelection? Selection => IsOpen ? _report.Selection
+        : Stored.Selected is { Path.Length: > 0 } file ? new() { Kind = BranchActivityNodeKind.File, RepositoryId = file.RepositoryId, Path = file.Path, Title = file.Path } : null;
+
+    /// <summary>Why a tab that needs the map is empty.</summary>
+    private string NoMapText => HasFailed ? "There is no map, so this cannot be shown." : _report.Phase is BranchActivityPhase.Waiting && NotReadTitle is not null ? "The map waits for the histories of the repositories." : "The map is loading.";
 
     /// <summary>One failed repository is said where it is; when it is all of them the page has nothing else to show.</summary>
     private bool HasFailedCompletely => IsOpen && _report.RepositoryCount > 0 && _status is { Repositories.Count: > 0 } status && status.Repositories.All(r => r.State == "Failed");
@@ -135,18 +180,28 @@ public sealed partial class BranchActivityView(
         {
             var before = _context;
             _context = context;
+            _isPanelChosen = false;
             var ending = before is { } old ? EndMapAsync(old.Item2) : Task.CompletedTask;
             // The bridge can have been told of the context before this component was.
             _status = _latest is not null && IsOfThisContext(_latest) ? _latest : null;
             await ending;
         }
 
+        if (!ReferenceEquals(_rememberedTaken, Remembered))
+        {
+            _rememberedTaken = Remembered;
+            if (!_isPanelChosen && _panelNumber != _mapNumber)
+                (_showsOutline, _listsCommits) = (Stored.ShowsOutline, Stored.ListsCommits);
+        }
+
+        if (IsHistoryFailed && _startedNumber == _mapNumber)
+            await EndMapAsync(ContextId);
         await TellAsync();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_startedNumber == _mapNumber || _isDisposed)
+        if (_startedNumber == _mapNumber || _isDisposed || IsHistoryFailed)
             return;
         _startedNumber = _mapNumber;
         await StartMapAsync(_mapNumber);
@@ -204,6 +259,8 @@ public sealed partial class BranchActivityView(
 
         _script = script;
         (_isShownThere, _searchThere) = (true, "");
+        if (_isPanelChosen)
+            await KeepPanelAsync(); // chosen before there was anybody to keep it
         if (_status is { } status)
             await TellPendingAsync(status);
         if (_hasNews)
@@ -314,10 +371,25 @@ public sealed partial class BranchActivityView(
     private async Task ShowOutlineAsync()
     {
         _showsOutline = true;
-        await KeepPanelAsync();
+        await ChoosePanelAsync();
         if (!_report.IsInspectorOpen)
             await RunAsync("setInspectorOpen", true);
     }
+
+    private Task ShowFilesAsync()
+    {
+        (_showsOutline, _listsCommits) = (true, false);
+        return ChoosePanelAsync();
+    }
+
+    private Task ChoosePanelAsync()
+    {
+        _isPanelChosen = true;
+        return KeepPanelAsync();
+    }
+
+    /// <summary>"Changes" or "Review". Without a map the page goes to the list by itself.</summary>
+    private Task LeaveAsync() => IsMapReady ? RunAsync("review", null, null) : OnChangesWithoutMap.InvokeAsync();
 
     /// <summary>The browser keeps the tabs of the panel for this context.</summary>
     private Task KeepPanelAsync() => RunAsync("keepPanel", _showsOutline, _listsCommits);
@@ -388,7 +460,8 @@ public sealed partial class BranchActivityView(
         if (report.Panel is { } panel && _panelNumber != number)
         {
             _panelNumber = number;
-            (_showsOutline, _listsCommits) = (panel.ShowsOutline, panel.ListsCommits);
+            if (!_isPanelChosen)
+                (_showsOutline, _listsCommits) = (panel.ShowsOutline, panel.ListsCommits);
         }
 
         StateHasChanged();

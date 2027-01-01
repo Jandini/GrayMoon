@@ -801,9 +801,9 @@ public sealed class ChangesPageMemoryTests
 
     // ---- a map that could not be opened, and links
 
-    /// <summary>The header of a map that is not there offers no search, and Refresh scans the files and asks no map.</summary>
+    /// <summary>The search is that of the list beside the message, and Refresh scans the files and asks no map.</summary>
     [Fact]
-    public async Task After_the_history_failed_the_header_works_for_no_map()
+    public async Task After_the_history_failed_the_header_works_for_the_list()
     {
         await using var page = await CreateAsync();
         var feature = await page.AddFeatureAsync("one");
@@ -816,7 +816,7 @@ public sealed class ChangesPageMemoryTests
         await page.ChooseAsync(feature);
         await page.WhenAsync(h => h.Contains("Branch Activity could not be opened."));
 
-        Assert.True(page.Header.IsFilterDisabled);
+        Assert.False(page.Header.IsFilterDisabled);
         var asked = page.Histories.Calls.Count;
         await page.OnPageAsync(() => page.Header.OnRefresh.InvokeAsync());
         await page.UntilAsync(() => page.Scanner.Named("ScanWorkspaceAsync").Count == 1, "the scan");

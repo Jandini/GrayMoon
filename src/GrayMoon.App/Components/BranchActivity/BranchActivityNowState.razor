@@ -1,0 +1,102 @@
+@using GrayMoon.App.Services.BranchActivity
+@* What is known of the uncommitted files at Now, above everything that scrolls in the panel. Without a file it is what the panel has to say; beside files it is one line about the
+   repositories whose state is not known. "Nothing to commit" is only said when that is proven (BranchActivityStatus.IsClean). *@
+@if (WorkingFiles == BranchActivityWorkingFiles.Some)
+{
+    @if (Doubt is { } doubt)
+    {
+        <div class="branch-activity-panel__now" role="status">
+            <p class="branch-activity-panel__quiet" title="@Errors">@doubt</p>
+        </div>
+    }
+}
+else if (Say() is var (title, text, action))
+{
+    <div class="branch-activity-panel__now" role="status">
+        @if (title is not null)
+        {
+            <h3 class="branch-activity-panel__title">@title</h3>
+        }
+        @if (text is not null)
+        {
+            <p class="branch-activity-panel__quiet" title="@Errors">@text</p>
+        }
+        @if (action == Action.Review)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="@(IsMapReady ? "Show what it changed" : "The map has to be open for it")" disabled="@(!IsMapReady)" @onclick="OnReviewNewest">Review the newest commit</button>
+        }
+        else if (action == Action.Retry)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="OnRetryHistory">Try again</button>
+        }
+    </div>
+}
+
+@code {
+    private const string NotKnown = "It is not known what is uncommitted";
+    private const int MostNames = 3;
+
+    private enum Action { None, Review, Retry }
+
+    /// <summary>Null until the bridge has read the context.</summary>
+    [Parameter] public BranchActivityStatus? Status { get; set; }
+    [Parameter] public BranchActivityWorkingFiles WorkingFiles { get; set; }
+    [Parameter] public bool IsHistoryFailed { get; set; }
+
+    /// <summary>The branch has a newest commit to review.</summary>
+    [Parameter] public bool HasCommits { get; set; }
+
+    /// <summary>The map is open: it leads to the review, and the way back is to that commit.</summary>
+    [Parameter] public bool IsMapReady { get; set; }
+    [Parameter] public EventCallback OnReviewNewest { get; set; }
+    [Parameter] public EventCallback OnRetryHistory { get; set; }
+
+    private (string? Title, string? Text, Action Action) Say()
+    {
+        const string reading = "Reading the uncommitted files";
+        if (WorkingFiles == BranchActivityWorkingFiles.Reading)
+            return (null, reading, Action.None);
+        if (IsHistoryFailed)
+            return (NotKnown, "Branch Activity could not be opened.", Action.Retry);
+        if (WorkingFiles == BranchActivityWorkingFiles.Failed)
+            return (NotKnown, "The working changes could not be loaded.", Action.None);
+        if (Status is not { } status)
+            return (null, reading, Action.None);
+        if (Doubt is { } doubt)
+            return (NotKnown, doubt, Action.None);
+        if (status.IsReadFailed)
+            return (NotKnown, "The state of the repositories could not be read.", Action.None);
+        if (status is { HasCheckout: false, Repositories.Count: > 0 })
+            return ("No repository has a checkout here", "So there are no uncommitted files.", Action.None);
+        // The page and the bridge read the same, one of them a moment later.
+        return status.IsClean ? ("Nothing to commit", null, HasCommits ? Action.Review : Action.None) : (null, reading, Action.None);
+    }
+
+    /// <summary>Why the state of some or all repositories is not known; null when each one is.</summary>
+    private string? Doubt
+    {
+        get
+        {
+            switch (Status?.Monitoring)
+            {
+                case BranchActivityMonitoring.Paused:
+                    return "Monitoring is paused while GrayMoon creates or removes folders.";
+                case BranchActivityMonitoring.WorkerAway when Status.HasCheckout:
+                    return "The Worker is not connected.";
+            }
+
+            if (Unknown is not { Count: > 0 } unknown)
+                return null;
+            var others = unknown.Count - MostNames;
+            var names = string.Join(", ", unknown.Take(MostNames).Select(r => r.Name)) + (others > 0 ? $" and {others} {(others == 1 ? "other" : "others")}" : "");
+            var failed = unknown.Count(r => r.Reason == BranchActivityUnknownReason.ReadFailed);
+            var reason = failed == unknown.Count ? "Could not be read" : failed == 0 ? "No read since the last interruption" : "Could not be read, or not since the last interruption";
+            return $"{reason}: {names}." + (unknown is [{ Error: { } error }] ? " " + error : "");
+        }
+    }
+
+    /// <summary>Those with a failed read first: only they have something to do.</summary>
+    private List<BranchActivityUnknownRepository>? Unknown => Status?.UnknownRepositories.OrderBy(r => r.Reason == BranchActivityUnknownReason.ReadFailed ? 0 : 1).ToList();
+
+    private string? Errors => Unknown?.Where(r => r.Error is not null).Select(r => $"{r.Name}: {r.Error}").ToList() is { Count: > 0 } errors ? string.Join(Environment.NewLine, errors) : null;
+}

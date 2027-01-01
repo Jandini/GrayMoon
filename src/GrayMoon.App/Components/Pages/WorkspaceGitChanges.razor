@@ -33,7 +33,7 @@
                            OnFilterKeyDown="OnSearchKeyDownAsync"
                            ActivityMatches="_activityMatches"
                            FocusFilter="@(!_hasViewChanged)"
-                           IsFilterDisabled="@(!IsViewKnown || (IsWorkingShown && _view == null) || (IsActivityShown && _hasActivityFailed))"
+                           IsFilterDisabled="@(!IsViewKnown || (IsWorkingShown && _view == null))"
                            OnRefresh="RefreshAsync"
                            OnPreviousChange="GoToPreviousChangeAsync"
                            OnNextChange="GoToNextChangeAsync"
@@ -51,22 +51,13 @@
     {
         <Callout Severity="MessageSeverity.Error" Text="@_errorMessage" Class="m-2" />
     }
-    else if (_errorMessage != null || _hasActivityFailed)
+    else if (_errorMessage != null)
     {
         <div class="gm-strips">
-            @if (_errorMessage != null)
-            {
-                <Callout Severity="MessageSeverity.Error" Title="The working changes could not be loaded." Text="Refresh to try again. The log has the reason." Strip="true" />
-            }
-            @if (_hasActivityFailed)
-            {
-                <Callout Severity="MessageSeverity.Error" Title="Branch Activity could not be opened." Text="The log has the reason." Strip="true">
-                    <Actions><button type="button" id="@RetryActivityId" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="RetryActivityAsync">Try again</button></Actions>
-                </Callout>
-            }
+            <Callout Severity="MessageSeverity.Error" Title="The working changes could not be loaded." Text="Refresh to try again. The log has the reason." Strip="true" />
         </div>
     }
-    @if (IsMapKept && !_hasActivityFailed && _modeContext is { } activityContext)
+    @if (IsMapKept && _remembered is not null && _modeContext is { } activityContext)
     {
         <div class="git-changes-activity" style="@(IsActivityShown ? null : "display:none")">
             @if (_activityStatus is { HasCheckFailed: true })
@@ -87,6 +78,11 @@
                                 OnSearchChanged="OnActivityMatchesChanged"
                                 OnFileStepsChanged="OnActivityFileStepsChanged"
                                 OnSearchRequested="FocusSearchAsync"
+                                Remembered="_remembered"
+                                WorkingFiles="FilesOfPanel"
+                                IsHistoryFailed="_hasActivityFailed"
+                                OnRetryHistory="RetryActivityAsync"
+                                OnChangesWithoutMap="SwitchViewAsync"
                                 FileToShow="_fileToShow"
                                 OnFileShown="OnFileShownOnMap"
                                 OnReviewRequested="ReviewMomentAsync"

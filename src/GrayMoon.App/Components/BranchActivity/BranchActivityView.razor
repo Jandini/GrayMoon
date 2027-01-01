@@ -61,39 +61,56 @@
         @* The splitter of Changes (git-changes-splitter.js), with a width that Changes and the review share (data-width-of). The panel stays in the page when it is hidden: the script knows its element. *@
         <div class="graymoon-splitter git-changes-splitter branch-activity__body @(HasPanel ? "" : "git-changes-splitter--review-expanded")" id="activity-splitter" data-workspace-id="@WorkspaceId" data-width-of="activity" data-min-width-percent="10">
             <aside class="graymoon-splitter__left git-changes-splitter__left branch-activity-panel" data-activity="panel" aria-label="Details and outline">
-                @if (_script is not null && IsOpen && _report.IsInspectorOpen)
+                @if (HasPanel)
                 {
                     <div class="branch-activity-panel__switches">
-                        <BranchActivitySwitch Label="What the panel shows" First="Details" Second="Outline" @bind-IsSecond="_showsOutline" @bind-IsSecond:after="KeepPanelAsync" />
+                        <BranchActivitySwitch Label="What the panel shows" First="Details" Second="Outline" @bind-IsSecond="_showsOutline" @bind-IsSecond:after="ChoosePanelAsync" />
                         @if (_showsOutline)
                         {
-                            <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" @bind-IsSecond="_listsCommits" @bind-IsSecond:after="KeepPanelAsync" />
+                            <BranchActivitySwitch Label="What the outline lists" First="Files" Second="Commits" @bind-IsSecond="_listsCommits" @bind-IsSecond:after="ChoosePanelAsync" />
                         }
-                        @if (_report.OpensChanges)
+                        @if (LeadsToChanges)
                         {
-                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="Show the working changes (Enter)" @onclick="@(() => RunAsync("review", null, null))">Changes</button>
+                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="Show the working changes (Enter)" @onclick="LeaveAsync">Changes</button>
                         }
                         else
                         {
-                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(_report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(_report.Moment is null)" @onclick="@(() => RunAsync("review", null, null))">Review</button>
+                            <button type="button" class="btn btn-primary branch-activity-switch__action text-nowrap" title="@(!IsMapReady ? "The map is not ready" : _report.Moment is null ? "There is no commit at this moment" : "Review this moment (Enter)")" disabled="@(!IsMapReady || _report.Moment is null)" @onclick="LeaveAsync">Review</button>
                         }
                     </div>
+                    @if (IsAtNow && WorkingChanges is not null)
+                    {
+                        <BranchActivityNowState Status="_status" WorkingFiles="WorkingFiles" IsHistoryFailed="IsHistoryFailed" HasCommits="@(IsOpen ? _report.StepCount > 0 : _status is { HasCommits: true })" IsMapReady="IsMapReady"
+                                                OnReviewNewest="@(() => RunAsync("reviewNewest"))" OnRetryHistory="OnRetryHistory" />
+                    }
                     <div class="branch-activity-panel__content gm-thin-scrollbar">
-                        @if (_showsOutline && !_listsCommits && _report.ListsUncommitted && WorkingChanges is not null)
+                        @if (ShowsFiles)
                         {
-                            @WorkingChanges(_report.Selection)
+                            @* At Now the files of the commits are not listed here: they would look as if they were not committed. *@
+                            @if (WorkingFiles == BranchActivityWorkingFiles.Some)
+                            {
+                                @WorkingChanges!(Selection)
+                            }
+                        }
+                        else if (!IsMapReady)
+                        {
+                            <p class="branch-activity-panel__quiet" role="status">@NoMapText</p>
+                            @if (IsAtNow && WorkingChanges is not null)
+                            {
+                                <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="ShowFilesAsync">Show the files</button>
+                            }
                         }
                         else if (_showsOutline)
                         {
-                            <BranchActivityOutline Script="_script" Version="@_report.OutlineVersion" Follow="_report.OutlineFollow" ShowsCommits="_listsCommits" Commit="@_report.OutlineCommit" Search="_report.Search" />
+                            <BranchActivityOutline Script="_script!" Version="@_report.OutlineVersion" Follow="_report.OutlineFollow" ShowsCommits="_listsCommits" Commit="@_report.OutlineCommit" Search="_report.Search" />
                         }
                         else
                         {
                             @if (_report.Search is { } search)
                             {
-                                <BranchActivitySearchResults Search="search" Script="_script" ContextId="ContextId" />
+                                <BranchActivitySearchResults Search="search" Script="_script!" ContextId="ContextId" />
                             }
-                            <BranchActivityInspector Report="_report" Script="_script" Monitoring="_status?.Monitoring" OnRefresh="id => RefreshAsync(id)" />
+                            <BranchActivityInspector Report="_report" IsClean="@(_status is { IsClean: true })" Script="_script!" Monitoring="_status?.Monitoring" OnRefresh="id => RefreshAsync(id)" />
                         }
                         @if (_report.StorageProblem is not null)
                         {
@@ -119,7 +136,15 @@
                     <p class="branch-activity__state-text" role="status" data-activity="progressText"></p>
                     <div class="branch-activity__progress" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100"><div class="branch-activity__progress-bar" data-activity="progress"></div></div>
                 </div>
-                @if (!ShowsProgress && _report.Phase is not (BranchActivityPhase.Loading or BranchActivityPhase.Open))
+                @if (IsHistoryFailed)
+                {
+                    <div class="branch-activity__state">
+                        <Callout Severity="MessageSeverity.Error" Title="Branch Activity could not be opened." Text="The log has the reason." ActionsBelow="true">
+                            <Actions><button type="button" id="@RetryHistoryId" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="OnRetryHistory">Try again</button></Actions>
+                        </Callout>
+                    </div>
+                }
+                else if (!ShowsProgress && _report.Phase is not (BranchActivityPhase.Loading or BranchActivityPhase.Open))
                 {
                     <div class="branch-activity__state">
                         @switch (_report.Phase)

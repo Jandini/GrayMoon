@@ -52,6 +52,15 @@ public sealed class ActivityPreviewFadeScriptTests
         Assert.True(host.Go(OneFrame).Is("isFaded()"));
     }
 
+    /// <summary>A selected file switches Follow on, and then the map needs no preview.</summary>
+    [Fact]
+    public void A_file_that_is_selected_fades_it_at_once()
+    {
+        var host = Shown();
+        Assert.False(host.Is("last().isFollowing"));
+        Assert.True(host.Run("host.select(2, 'src/web.cs');").Go(2 * OneFrame).Is("last().isFollowing && isFaded()"));
+    }
+
     private static void Stays(HostScripts host) => Assert.False(host.Go(20_000).Is("isFaded()"));
 
     // CTL-4.1.

@@ -352,12 +352,12 @@ public sealed class BranchActivityViewTests
     public async Task The_outline_lists_the_working_changes_while_the_map_shows_them()
     {
         RenderFragment<BranchActivitySelection?> tree = selected => builder => builder.AddContent(0, "the tree of the page, " + (selected?.Path ?? "nothing"));
-        var (fixture, _) = await StartAsync(f => f.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [new() { RepositoryId = 1, Name = "of the commits", Kind = BranchActivityNodeKind.Repository, State = "Ready" }])), new() { [nameof(BranchActivityView.WorkingChanges)] = tree });
+        var (fixture, _) = await StartAsync(f => f.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [new() { RepositoryId = 1, Name = "of the commits", Kind = BranchActivityNodeKind.Repository, State = "Ready" }])), new() { [nameof(BranchActivityView.WorkingChanges)] = tree, [nameof(BranchActivityView.WorkingFiles)] = BranchActivityWorkingFiles.Some });
         await using var _f = fixture;
         await fixture.ReportAsync(Open with { IsInspectorOpen = true });
         await fixture.ClickAsync("Outline");
 
-        var html = await fixture.ReportAsync(Open with { IsInspectorOpen = true, HasUncommitted = true, ListsUncommitted = true, OpensChanges = true, Selection = new() { RepositoryId = 1, Path = "src/a.cs", Title = "a.cs", Kind = BranchActivityNodeKind.File } });
+        var html = await fixture.ReportAsync(Open with { IsInspectorOpen = true, IsNow = true, HasUncommitted = true, OpensChanges = true, Selection = new() { RepositoryId = 1, Path = "src/a.cs", Title = "a.cs", Kind = BranchActivityNodeKind.File } });
         Assert.Contains("the tree of the page, src/a.cs", html);
         Assert.DoesNotContain("of the commits", html);
         await fixture.ClickAsync("Commits");

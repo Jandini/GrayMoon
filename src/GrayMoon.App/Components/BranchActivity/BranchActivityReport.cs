@@ -58,14 +58,11 @@ public sealed record BranchActivityReport
     public int StepCount { get; init; }
     public BranchActivityTimelineStatus Playback { get; init; } = new();
 
-    /// <summary>The timeline is at Now, or on the way there. The map shows what is not committed when it arrived.</summary>
+    /// <summary>The timeline is at Now, or on the way there. The outline lists the working changes then; the map shows them when it arrived.</summary>
     public bool IsNow { get; init; }
 
     /// <summary>Something is not committed and the map shows it, and nothing else in its colors.</summary>
     public bool HasUncommitted { get; init; }
-
-    /// <summary>Something is not committed, and <see cref="IsNow"/>: the outline is the tree of the working changes, also on the way to Now.</summary>
-    public bool ListsUncommitted { get; init; }
 
     /// <summary>The button of the panel leads to the Changes view and not to a review: the map shows Now, which is no commit.</summary>
     public bool OpensChanges { get; init; }

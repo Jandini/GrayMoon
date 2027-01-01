@@ -675,7 +675,7 @@ public sealed class ChangesPageModeTests
     /// <summary>The map reports what is selected on it.</summary>
     private static Task SelectedOnMapAsync(ChangesPageFixture page, string? path) => page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport
     {
-        Phase = BranchActivityPhase.Open, RepositoryCount = 1, OutlineVersion = "a", IsInspectorOpen = true, IsNow = true, HasUncommitted = true, ListsUncommitted = true, OpensChanges = true, Overview = new() { Totals = [0, 0, 0, 0, 0, 0] },
+        Phase = BranchActivityPhase.Open, RepositoryCount = 1, OutlineVersion = "a", IsInspectorOpen = true, IsNow = true, HasUncommitted = true, OpensChanges = true, Overview = new() { Totals = [0, 0, 0, 0, 0, 0] },
         Selection = path is null ? null : new() { Kind = BranchActivityNodeKind.File, RepositoryId = page.Ctx.RepositoryId, Path = path, Title = path },
     }));
 
@@ -1265,7 +1265,7 @@ public sealed class ChangesPageModeTests
         Assert.DoesNotContain(text, await page.Renderer.HtmlAsync());
     }
 
-    /// <summary>The page does not go over to the list by itself: it says what is wrong, once, over the empty place of the map.</summary>
+    /// <summary>The page does not go over to the list by itself: the view says what is wrong in the place of the map, and its panel has the files.</summary>
     [Fact]
     public async Task An_activity_that_cannot_be_opened_is_said_and_can_be_tried_again()
     {
@@ -1275,18 +1275,18 @@ public sealed class ChangesPageModeTests
         await page.OpenAsync();
 
         var html = await page.WhenAsync(h => h.Contains("could not be opened"));
-        // Once for a screen reader: the strip is the alert, and nothing else says it.
+        // Once for a screen reader: the message is the alert, and nothing else says it.
         Assert.Single(Regex.Matches(html, ">Branch Activity could not be opened"));
-        Assert.Matches("role=\"alert\" title=\"Branch Activity could not be opened", html);
+        Assert.Matches("role=\"alert\"[^>]*>\\s*<div class=\"gm-callout__body\">\\s*<div class=\"gm-callout__title\">Branch Activity could not be opened", html);
         Assert.False(ShowsWorking(html));
-        Assert.Equal(0, page.Maps);
+        Assert.Equal(0, page.Browser.Count("grayMoonActivity.host.mount"));
         // The way to the files is there, and no number that nobody knows.
         Assert.Equal("", Waiting(html));
         await page.ToggleAsync();
         await page.WhenAsync(ShowsWorking);
         await page.ToggleAsync();
         await page.WhenAsync(h => !ShowsWorking(h) && h.Contains("could not be opened"));
-        Assert.Equal(0, page.Maps);
+        Assert.Equal(0, page.Browser.Count("grayMoonActivity.host.mount"));
 
         // The button that was pressed is gone after it: the focus is not lost with it.
         page.Browser.Forget();
@@ -1297,8 +1297,8 @@ public sealed class ChangesPageModeTests
         page.HistoryNews.Answers.Remove("add_Changed");
         page.Browser.Forget();
         await page.Renderer.ClickAsync("Try again");
-        html = await page.WhenAsync(ShowsActivity);
-        Assert.DoesNotContain("could not be opened", html);
+        await page.WhenAsync(h => ShowsActivity(h) && !h.Contains("could not be opened"));
+        await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.mount") == 1, "the map");
         Assert.Equal("git-changes-filter", Focused(page));
         await KnowsAsync(page, 1);
         Assert.Equal(3, page.HistoryNews.Named("add_Changed").Count); // It listens now, and does not only look as if it did.

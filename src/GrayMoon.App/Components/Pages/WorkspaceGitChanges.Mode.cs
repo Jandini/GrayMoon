@@ -25,7 +25,6 @@ public sealed partial class WorkspaceGitChanges
     [Inject] private IUncommittedChangesReadService UncommittedChanges { get; set; } = default!;
 
     private const string FilterInputId = "git-changes-filter";
-    private const string RetryActivityId = "git-changes-retry-activity";
 
     private ChangesPageMode _mode = ChangesPageMode.For();
 
@@ -46,8 +45,13 @@ public sealed partial class WorkspaceGitChanges
     private BranchActivityView? _activityView;
     private bool _areHistoriesShown;
 
-    /// <summary>Nothing is known about the context but its working files. The place of the map stays empty below the message; the list is one click away.</summary>
+    /// <summary>Nothing is known about the context but its working files. The view says it in the place of the map, and its panel has the files.</summary>
     private bool _hasActivityFailed;
+
+    /// <summary>What the browser remembers of the map, for the panel before the map is open. Null until it was read, and then there is no view. It is read again for each map: the last one changed it.</summary>
+    private BranchActivityRemembered? _remembered;
+
+    private bool _isRecordAsked;
 
     /// <summary>The removed context the page is leaving, or could not leave.</summary>
     private (int WorkspaceId, WorkspaceFeatureContextId ContextId)? _leavingContext;
@@ -133,7 +137,7 @@ public sealed partial class WorkspaceGitChanges
     }
 
     /// <summary>The map that is there. After the history could not be opened the field still has the one before.</summary>
-    private BranchActivityView? OpenMap => IsActivityShown && !_hasActivityFailed ? _activityView : null;
+    private BranchActivityView? OpenMap => IsActivityShown && !_hasActivityFailed && _remembered is not null ? _activityView : null;
 
     private async Task OnSearchKeyDownAsync(KeyboardEventArgs e)
     {
@@ -200,8 +204,9 @@ public sealed partial class WorkspaceGitChanges
             return;
 
         _modeContext = context;
-        _outlineRow = null;
+        _outlineRow = _rowOnItsWay = null;
         _fileToShow = null;
+        _remembered = null;
         _isRestoreOwed = false;
         _mode = _mode.SwitchContext();
         CloseQuestions();
@@ -246,8 +251,10 @@ public sealed partial class WorkspaceGitChanges
                 _isIntentKnown = review is null;
             }
 
+            _remembered = _mode.View == ChangesPageView.Working ? null : remembered.Map;
             ActivityBridge.Open(context.WorkspaceId, context.ContextId);
             _isBridgeOpen = true;
+            _hasActivityFailed = false;
             ActivityBridge.SetLastSeen(context.ContextId, remembered.LastSeen);
             // Away and back before the bridge followed: it has nothing new to say about a context that it never left.
             if (_activityStatus is null && _latestActivityStatus is { } latest && IsOf(context, latest))
@@ -262,6 +269,8 @@ public sealed partial class WorkspaceGitChanges
             if (_disposed || _openedContext != context)
                 return;
             _hasActivityFailed = _isIntentKnown = true;
+            if (_mode.View != ChangesPageView.Working)
+                _remembered ??= BranchActivityRemembered.Nothing;
         }
 
         StateHasChanged();
@@ -271,12 +280,12 @@ public sealed partial class WorkspaceGitChanges
     {
         // The bridge may have opened halfway, and would take a second Open for the same.
         ActivityBridge.Close();
-        _hasActivityFailed = _isBridgeOpen = _areHistoriesShown = false;
+        _isBridgeOpen = _areHistoriesShown = false; // it failed until it is open: a map would start else
         _openedContext = null;
         await OpenActivityAsync();
         // The button that was pressed is gone. When it failed again there is a new one.
         if (!_disposed)
-            await FocusAsync(_hasActivityFailed ? RetryActivityId : FilterInputId);
+            await FocusAsync(_hasActivityFailed ? BranchActivityView.RetryHistoryId : FilterInputId);
     }
 
     private static bool IsOf((int WorkspaceId, WorkspaceFeatureContextId ContextId) context, BranchActivityStatus status) =>
@@ -376,7 +385,13 @@ public sealed partial class WorkspaceGitChanges
     {
         var filter = TreeFilter;
         if (next.View != ChangesPageView.Activity)
+        {
             _fileToShow = null;
+            _rowOnItsWay = null;
+        }
+
+        if (next.View == ChangesPageView.Working)
+            _remembered = null;
         _mode = next;
         if (TreeFilter != filter)
             ApplyTreeFilter();
@@ -415,6 +430,9 @@ public sealed partial class WorkspaceGitChanges
             else
                 ActivityBridge.HideActivity();
         }
+
+        if (IsMapKept && _remembered is null && !_isRecordAsked && (_isBridgeOpen || _hasActivityFailed))
+            _ = ReadRecordAsync();
 
         // "Commits" has to know whether there are some, also where Activity was never opened.
         if (_isBridgeOpen && IsEmptyBodyShown && !IsScanRunning && _modeContext is { } context)
@@ -829,19 +847,45 @@ public sealed partial class WorkspaceGitChanges
 
     private const string BranchComparison = "branch";
 
-    private sealed record RememberedMode(ChangesPageIntent Intent, IReadOnlyList<BranchActivityLastSeen> LastSeen)
+    private sealed record RememberedMode(ChangesPageIntent Intent, IReadOnlyList<BranchActivityLastSeen> LastSeen, BranchActivityRemembered Map)
     {
-        public static readonly RememberedMode Nothing = new(ChangesPageIntent.Auto, []);
+        public static readonly RememberedMode Nothing = new(ChangesPageIntent.Auto, [], BranchActivityRemembered.Nothing);
     }
 
-    private sealed record RememberedJson(string? Intent, List<BranchActivityLastSeen>? LastSeen);
+    private sealed record RememberedJson(
+        string? Intent, List<BranchActivityLastSeen>? LastSeen, bool IsNow = true, BranchActivityPlace? Selected = null, bool InspectorOpen = true, bool ShowsOutline = false, bool ListsCommits = false);
+
+    /// <summary>For a map that opens after the list was shown.</summary>
+    private async Task ReadRecordAsync()
+    {
+        if (_modeContext is not { } context)
+            return;
+
+        _isRecordAsked = true;
+        var record = BranchActivityRemembered.Nothing;
+        try
+        {
+            record = (await ReadRememberedAsync(context.WorkspaceId, context.ContextId)).Map;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "What the browser remembers of the map of context {ContextId} could not be read", context.ContextId.Value);
+        }
+
+        _isRecordAsked = false;
+        if (_disposed || _modeContext != context || !IsMapKept)
+            return;
+        _remembered ??= record;
+        StateHasChanged();
+    }
 
     private async Task<RememberedMode> ReadRememberedAsync(int workspaceId, WorkspaceFeatureContextId contextId)
     {
         try
         {
             var json = await Js.InvokeAsync<RememberedJson?>("grayMoonActivity.host.remembered", workspaceId, contextId.Value);
-            return new RememberedMode(Enum.TryParse<ChangesPageIntent>(json?.Intent, out var intent) ? intent : ChangesPageIntent.Auto, json?.LastSeen ?? []);
+            return new RememberedMode(Enum.TryParse<ChangesPageIntent>(json?.Intent, out var intent) ? intent : ChangesPageIntent.Auto, json?.LastSeen ?? [],
+                json is null ? BranchActivityRemembered.Nothing : new(json.IsNow, json.Selected, json.InspectorOpen, json.ShowsOutline, json.ListsCommits));
         }
         catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or OperationCanceledException)
         {

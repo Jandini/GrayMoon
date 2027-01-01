@@ -1163,7 +1163,7 @@ public sealed class ActivityHostScriptTests
         Assert.Equal("docs", host.Text("gmGoal()"));
         // The row that was pressed is in view: the list does not move below the pointer. A file switches following on.
         host.Run("var was = last().outlineFollow.number; host.visit(1, 'docs/guide.md');").Go();
-        Assert.True(host.Is("last().isFollowing && last().selection.path === 'docs/guide.md' && (!last().outlineFollow || last().outlineFollow.number === was)"));
+        Assert.True(host.Is("last().isFollowing && last().selection.path === 'docs/guide.md' && last().outlineFollow.number === was"));
         // What was selected elsewhere is said to be that: the keyboard of the list goes on from it.
         host.Run("host.select(1, 'docs/guide.md');").Go();
         Assert.True(host.Is("last().outlineFollow.number !== was && last().outlineFollow.isSelection"));
@@ -1762,6 +1762,29 @@ public sealed class ActivityHostScriptTests
     {
         var host = Rested().Run("window.grayMoonActivity.host.remember(1, 1, { intent: 'ExplicitActivity' }); host.goTo(1, 'api1');").Go(2000);
         Assert.Equal("ExplicitActivity", host.Text("window.grayMoonActivity.host.remembered(1, 1).intent"));
+    }
+
+    /// <summary>The panel is drawn from it before there is a map.</summary>
+    [Fact]
+    public void The_page_learns_what_the_panel_shows_without_a_map()
+    {
+        const string told = "JSON.stringify(window.grayMoonActivity.host.remembered(1, 1))";
+        const string first = "{\"intent\":\"Auto\",\"lastSeen\":[],\"isNow\":true,\"selected\":null,\"inspectorOpen\":true,\"showsOutline\":false,\"listsCommits\":false}";
+        Assert.Equal(first, new HostScripts().Text(told));
+        var host = Rested().Run("host.goTo(1, 'api1'); host.select(1, 'src/api.cs'); host.setInspectorOpen(false); host.keepPanel(true, true); host.dispose();");
+        Assert.EndsWith("\"isNow\":false,\"selected\":{\"repositoryId\":1,\"path\":\"src/api.cs\"},\"inspectorOpen\":false,\"showsOutline\":true,\"listsCommits\":true}", host.Text(told));
+    }
+
+    /// <summary>At Now and on the way there, where the commit that was shown last is another one.</summary>
+    [Fact]
+    public void The_newest_commit_is_reviewed_from_now_and_is_the_stop_to_come_back_to()
+    {
+        foreach (var before in new[] { "", "host.pause();", "host.visit(1, 'src/api.cs');" })
+        {
+            var host = Rested().Run(before + "calls = []; host.reviewNewest();").Go(1000);
+            Assert.Equal(host.Text("last().moment.sha"), host.Text("named('OnReview')[0].sha"));
+            Assert.Equal("false true", host.Text("last().isNow + ' ' + (last().moment.position === last().stepCount)"));
+        }
     }
 
     // The stars behind the map (activity-sky.js). `placeOfStars()`: where they are in the last picture.
@@ -2473,17 +2496,17 @@ public sealed class ActivityHostScriptTests
     [Fact]
     public void On_the_way_to_now_the_panel_lists_the_uncommitted_files_and_the_button_reviews()
     {
-        const string shown = "[last().listsUncommitted, last().hasUncommitted, last().opensChanges, last().isNow].join(' ')";
+        const string shown = "[last().hasUncommitted, last().opensChanges, last().isNow].join(' ')";
         var host = Rested().Run("host.setPending([{ repositoryId: 1, count: 4 }]);").Go(1000);
-        Assert.Equal("true true true true", host.Text(shown));
+        Assert.Equal("true true true", host.Text(shown));
         host.Run("server.data = gmThree('g2', 9); host.load();").Go(1500);
         Assert.Equal("Live false", host.Text("last().playback.state + ' ' + last().playback.atEnd"));
-        Assert.Equal("true false false true", host.Text(shown));
+        Assert.Equal("false false true", host.Text(shown));
         host.Go(60_000);
-        Assert.Equal("true true true true", host.Text(shown));
-        Assert.Equal("false false false false", host.Run("host.previous();").Go(1000).Text(shown));
+        Assert.Equal("true true true", host.Text(shown));
+        Assert.Equal("false false false", host.Run("host.previous();").Go(1000).Text(shown));
         // A replay is not on the way to Now.
-        Assert.Equal("false false false false", host.Run("host.replay();").Go(1000).Text(shown));
+        Assert.Equal("false false false", host.Run("host.replay();").Go(1000).Text(shown));
     }
 
     [Theory]

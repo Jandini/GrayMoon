@@ -16,15 +16,24 @@ public sealed partial class WorkspaceGitChanges
 
     private bool _isOutlineRowOnMap;
 
+    /// <summary>The pressed row, until the open map answered. It is marked at once.</summary>
+    private GitChangesTreeRow? _rowOnItsWay;
+
+    /// <summary>What the panel beside the map can say about the files of the shown context.</summary>
+    private BranchActivityWorkingFiles FilesOfPanel =>
+        IsTreeOfShownContext && _view is not null ? ChangedRepositoryCount > 0 ? BranchActivityWorkingFiles.Some : BranchActivityWorkingFiles.None
+        : _errorMessage is not null ? BranchActivityWorkingFiles.Failed : BranchActivityWorkingFiles.Reading;
+
     /// <summary>What the map takes over from the view before, until it is open and has it. It belongs to the shown context, and ends when the map is left.</summary>
     private BranchActivityFileToShow? _fileToShow;
 
     /// <summary>What filters the tree: the search of the list, or that of the map while the map is there.</summary>
     private string TreeFilter => _mode.View == ChangesPageView.Working ? _filterQuery : _activitySearch;
 
-    /// <summary>The file that the outline shows as selected: that of the map, or a pressed one that has no place there.</summary>
+    /// <summary>The file that the outline shows as selected: one that the map did not take yet, else that of the map, or a pressed one that has no place there.</summary>
     private WorkingChangesFile? OutlineFileOf(BranchActivitySelection? selected) =>
-        selected is null ? FileWithoutPlace
+        (FileOf(_rowOnItsWay) ?? FileThatWaits) is { } chosen ? chosen
+        : selected is null ? FileWithoutPlace
         : selected.Kind == BranchActivityNodeKind.File ? WorkingFileOf(selected.RepositoryId, selected.Path) : null;
 
     private WorkingChangesFile? FileWithoutPlace => _outlineRow is { } pressed && !_isOutlineRowOnMap ? FileOf(pressed) : null;
@@ -102,13 +111,24 @@ public sealed partial class WorkspaceGitChanges
 
     private async Task SelectOnMapAsync(GitChangesTreeRow row)
     {
-        if (!IsTreeOfShownContext || OpenMap is not { } map || MapFileOf(row) is not { } file)
+        if (!IsActivityShown || !IsTreeOfShownContext || MapFileOf(row) is not { } file)
             return;
 
-        _fileToShow = null; // this one was chosen later
         (_outlineRow, _isOutlineRowOnMap) = (row, true);
+        if (OpenMap is not { IsMapReady: true } map)
+        {
+            _rowOnItsWay = null;
+            _fileToShow = new(file.RepositoryId, file.Path, IsUncommitted: true); // the map takes it when it opens
+            return;
+        }
+
+        _fileToShow = null; // this one was chosen later
+        _rowOnItsWay = row;
         var isOnMap = await map.SelectFileAsync(file.RepositoryId, file.Path);
-        if (_disposed || !ReferenceEquals(_outlineRow, row) || isOnMap)
+        if (ReferenceEquals(_rowOnItsWay, row))
+            _rowOnItsWay = null;
+        // A map that ended meanwhile has no answer.
+        if (_disposed || !ReferenceEquals(_outlineRow, row) || !ReferenceEquals(OpenMap, map) || isOnMap)
             return;
 
         _isOutlineRowOnMap = false;
@@ -145,7 +165,7 @@ public sealed partial class WorkspaceGitChanges
             return;
 
         // There is no map that knows it. The list is as the person left it, unless a file was asked for meanwhile.
-        if ((FileThatWaits ?? FileWithoutPlace) is { } file)
+        if ((FileThatWaits ?? FileWithoutPlace ?? RememberedFile) is { } file)
             await OpenChangesAsync(file, () => ToggleModeAsync());
         else
             await ToggleModeAsync();
@@ -153,6 +173,10 @@ public sealed partial class WorkspaceGitChanges
 
     /// <summary>The uncommitted file that the map did not take yet.</summary>
     private WorkingChangesFile? FileThatWaits => _fileToShow is { IsUncommitted: true } waiting ? WorkingFileOf(waiting.RepositoryId, waiting.Path) : null;
+
+    /// <summary>The file that was selected on the map last, while the outline marks it without a map.</summary>
+    private WorkingChangesFile? RememberedFile =>
+        _remembered is { Selected: { Path.Length: > 0 } place } && (_remembered.IsNow || _hasActivityFailed) && WorkingFileOf(place.RepositoryId, place.Path) is { } file && _rows.Any(r => FileOf(r) == file) ? file : null;
 
     /// <summary>"Changes" beside the map: the list with the file that is selected and its diff. Without one none is selected there either.</summary>
     private Task ShowChangesAsync(BranchActivityWorkingFile selected) =>

@@ -334,6 +334,16 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     transform: rotate(90deg);
 }
 
+/* What is known of the uncommitted files at Now: above the part that scrolls, so that it is seen first and moves no row. */
+.branch-activity-panel__now {
+    flex-shrink: 0;
+    padding: 0.25rem 0.5rem 0.75rem;
+}
+
+.branch-activity-panel__now > .branch-activity-panel__title {
+    font-size: 1rem;
+}
+
 .branch-activity-panel__content {
     flex: 1 1 auto;
     min-height: 0;

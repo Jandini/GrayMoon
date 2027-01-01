@@ -193,6 +193,124 @@ public sealed class ActivityHeldFileScriptTests
         Assert.Equal("on src/lib.cs", host.Text("follow()"));
     }
 
+    /// <summary>At Now there is nothing to go to but what is not committed: as with Follow, and never the newest commit.</summary>
+    [Theory]
+    [InlineData("host.last();", true)]
+    [InlineData("host.last();", false)]
+    [InlineData("host.goLive();", true)]
+    [InlineData("host.goLive();", false)]
+    public void Now_and_live_pressed_at_now_go_to_all_that_is_not_committed_or_stay(string press, bool isLive)
+    {
+        const string select = "host.goTo(3, 'lib5'); host.last(); host.visit(1, 'src/api.cs');";
+        var host = Host(isLive ? "" : "host.pause();").Run(select).Go(4000);
+        var there = host.Text("drawn()");
+        host.Run(press).Go(6000);
+        Assert.Equal(there + " on src/api.cs", host.Text("drawn() + ' ' + follow()"));
+
+        host = Host("save(2, ['M src/web.cs']); save(3, ['M src/lib.cs']);" + (isLive ? "" : "host.pause();")).Run(select).Go(40_000).Run(press).Go(6000);
+        Assert.Equal("true true on src/api.cs", host.Text("holds(2, 'src/web.cs') + ' ' + holds(3, 'src/lib.cs') + ' ' + follow()"));
+    }
+
+    /// <summary>Keys and buttons that change nothing at Now: the file is let go, and the camera stays when everything is committed.</summary>
+    [Theory]
+    [InlineData("key('End');")]
+    [InlineData("key(']');")]
+    [InlineData("host.next();")]
+    [InlineData("host.play();")]
+    public void What_changes_nothing_at_now_does_not_go_to_the_newest_commit(string press)
+    {
+        var host = Host().Run("host.goTo(3, 'lib5'); host.last(); host.visit(1, 'src/api.cs');").Go(4000);
+        var there = host.Text("drawn()");
+        host.Run(press).Go(6000);
+        Assert.Equal(there + " on src/api.cs true", host.Text("drawn() + ' ' + follow() + ' ' + last().isNow"));
+    }
+
+    /// <summary>At the start there is no commit: the map is shown whole there, and not what the camera was to go to before.</summary>
+    [Theory]
+    [InlineData("key('[');")]
+    [InlineData("key('Home');")]
+    [InlineData("host.first();")]
+    public void What_changes_nothing_at_the_start_shows_the_start(string press)
+    {
+        var host = Host().Run("host.first();").Go(4000);
+        var start = host.Text("drawn()");
+        host.Run("host.setFollowing(false); host.zoom(1); host.goTo(3, 'lib5'); host.first(); host.visit(1, 'src/api.cs');").Go(4000);
+        Assert.NotEqual(start, host.Text("drawn()"));
+        host.Run(press).Go(6000);
+        Assert.Equal(start + " on src/api.cs", host.Text("drawn() + ' ' + follow()"));
+    }
+
+    /// <summary>A new map followed nothing yet, and has no target from before.</summary>
+    [Theory]
+    [InlineData("host.first();", "key('[');")]
+    [InlineData("host.first();", "key('Home');")]
+    [InlineData("host.goTo(1, 'api5');", "host.goTo(1, 'api5');")]
+    public void After_a_reload_it_goes_to_what_is_shown(string stop, string press)
+    {
+        var host = Host().Run(stop).Go(4000);
+        var there = host.Text("drawn()");
+        host.Run("host.visit(3, 'src/lib.cs');").Go(4000).Run(Reload).Go(2000).Run(Publish).Go(3000);
+        Assert.Equal("held src/lib.cs", host.Text("follow()"));
+        host.Run(press).Go(6000);
+        Assert.Equal(there + " on src/lib.cs", host.Text("drawn() + ' ' + follow()"));
+    }
+
+    /// <summary>They are played after the reload, behind the held file.</summary>
+    [Fact]
+    public void Commits_from_the_time_away_are_gone_to_at_the_end_of_the_hold()
+    {
+        var host = Host("host.visit(3, 'src/lib.cs');").Run("host.dispose(); commitApi(8); gmMount();").Go(2000).Run(Publish).Go(40_000);
+        Assert.Equal("true held src/lib.cs", host.Text("last().isNow + ' ' + follow()"));
+        var there = host.Text("drawn()");
+        host.Run("host.clearSelection();").Go(6000);
+        Assert.NotEqual(there, host.Text("drawn()"));
+    }
+
+    [Fact]
+    public void A_file_that_is_gone_when_its_search_ends_is_not_held()
+    {
+        var host = Host("save(3, ['A new/file.cs']);").Run("host.visit(3, 'new/file.cs');").Go(3000);
+        Assert.Equal("held new/file.cs", host.Text("follow()"));
+        host.Run("host.search('web');").Go(1000).Run("revert(3, 'new/file.cs');").Go(6000).Run("host.search('');").Go(3000);
+        Assert.StartsWith("on ", host.Text("follow()"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_commit_that_is_shown_already_is_gone_to()
+    {
+        var host = Host().Run("host.goTo(1, 'api5');").Go(4000);
+        var commit = host.Text("drawn()");
+        host.Run("host.visit(3, 'src/lib.cs');").Go(4000).Run("host.goTo(1, 'api5');").Go(4000);
+        Assert.Equal(commit + " on src/lib.cs", host.Text("drawn() + ' ' + follow()"));
+    }
+
+    /// <summary>The map goes to Now for the file that was asked for, over commits that are long there. Nothing came meanwhile.</summary>
+    [Theory]
+    [InlineData("host.goTo(1, 'api5'); host.visit(1, 'src/api.cs');", "host.showFile(2, 'src/web.cs', true, true);")]
+    [InlineData("host.goTo(3, 'lib5'); host.stepFile(1); host.stepFile(1);", "host.stepFile(1);")]
+    public void A_way_to_now_of_the_map_itself_is_nothing_that_came(string before, string way)
+    {
+        var host = Host("save(2, ['M src/web.cs']);").Run(before).Go(3000);
+        Assert.False(host.Is("last().isNow"));
+        host.Run(way).Go(4000);
+        Assert.Equal("true held src/web.cs", host.Text("last().isNow + ' ' + follow()"));
+        var there = host.Text("drawn()");
+        host.Run("host.clearSelection();").Go(6000);
+        Assert.Equal(there, host.Text("drawn()"));
+    }
+
+    /// <summary>The commits have it under its old name, which keeps its mark; a new file has only the new one.</summary>
+    [Theory]
+    [InlineData("src/lib.cs", "save(3, ['R src/renamed.cs'], { oldPath: 'src/lib.cs' });", "held src/lib.cs")]
+    [InlineData("new/file.cs", "revert(3, 'new/file.cs'); save(3, ['A new/renamed.cs']);", "on -")]
+    public void A_held_file_that_is_renamed(string path, string rename, string expected)
+    {
+        var host = Host("save(3, ['A new/file.cs']);").Run($"host.visit(3, '{path}');").Go(3000);
+        Assert.Equal("held " + path, host.Text("follow()"));
+        host.Run(rename).Go(6000);
+        Assert.Equal(expected, host.Text("follow()"));
+    }
+
     [Fact]
     public void A_step_shows_its_commit()
     {
