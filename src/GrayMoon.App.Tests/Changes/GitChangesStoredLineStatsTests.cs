@@ -234,6 +234,14 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
 
         public IDisposable Subscribe(int workspaceId) => throw new NotSupportedException();
 
+        public bool IsCounting(int workspaceId, int repositoryId, WorkspaceFeatureContextId contextId) => false;
+
+        public event Action<GitChangesCountingChange>? CountingChanged
+        {
+            add { }
+            remove { }
+        }
+
         public void RequestWorkspace(int workspaceId) => throw new NotSupportedException();
 
         public void RequestRepository(int workspaceId, int repositoryId, WorkspaceFeatureContextId? contextId = null) =>

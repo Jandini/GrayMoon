@@ -99,6 +99,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     public Recorder<IHistoricalChangesReadService> Reviews { get; }
     public Recorder<IWorkspaceGitChangesReadService> Reads { get; }
     public Recorder<IBranchHistoryNotifier> HistoryNews { get; }
+    public Recorder<IGitChangesLineStatsRefresh> LineCounts { get; }
     public ToastService Toasts { get; }
     public WorkspaceFeatureContextId Workspace { get; private set; }
 
@@ -128,6 +129,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         Reviews = Of<IHistoricalChangesReadService>();
         Reads = Of<IWorkspaceGitChangesReadService>();
         HistoryNews = Of<IBranchHistoryNotifier>();
+        LineCounts = Of<IGitChangesLineStatsRefresh>();
         _activator = (Activator)Get<IComponentActivator>();
         Renderer = new ComponentTestRenderer(_scope.ServiceProvider)
         {
@@ -551,7 +553,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         }
     }
 
-    /// <summary>The list, or what the page says in its place. Not while a scan has that place.</summary>
+    /// <summary>The list with its commit box, or the empty body, whatever it says: "No changes", what is not known, or that it reads. Not while a scan has that place.</summary>
     public static bool ShowsWorking(string html) => html.Contains("git-changes-commit-message") || (html.Contains("git-changes-empty ") && !html.Contains(">Loading...<"));
     public static bool ShowsActivity(string html) => html.Contains("git-changes-activity") && !html.Contains("display:none\">") && !html.Contains("historical-marker");
     public static bool ShowsReview(string html) => html.Contains("historical-marker");

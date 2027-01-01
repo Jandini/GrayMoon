@@ -1,6 +1,7 @@
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
 using GrayMoon.Common.Git;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -8,6 +9,11 @@ namespace GrayMoon.App.Tests.Changes;
 
 public sealed class GitChangesLineStatsRefreshTests
 {
+    private const int DebounceMilliseconds = 10;
+
+    /// <summary>The time of the debounce. It only goes by when a test says so.</summary>
+    private readonly ManualClock _clock = new();
+
     [Fact]
     public void RequestWorkspace_without_subscribe_does_not_scan()
     {
@@ -81,13 +87,183 @@ public sealed class GitChangesLineStatsRefreshTests
         scanner.PausedContextId = null;
         refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(11));
         refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(11));
+        scanner.Release.SetResult();
+
+        await EndOfCountsAsync(refresh, 3, 10, 11, 12);
+        Assert.Equal([(10, null), (11, null), (12, null), (11, 3)], scanner.Scans);
+    }
+
+    /// <summary>
+    /// A file changed after the running refresh had counted its context. This test expected until now that the request is dropped, because the
+    /// refresh had been at that context. That left old numbers; now a change removes the numbers of before, and a dropped request would leave the
+    /// repository without any until its next change.
+    /// </summary>
+    [Fact]
+    public async Task A_request_after_the_running_refresh_scanned_its_context_is_made_again()
+    {
+        var scanner = new PerContextScanner { BlockedContextId = 12 };
+        var refresh = CreateRefresh(scanner, new FakeContextCatalog().With(8, 10).With(8, 12));
+        using var lease = refresh.Subscribe(8);
+
+        refresh.RequestWorkspace(8);
+        await scanner.Blocked.Task;
         refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(10));
         scanner.Release.SetResult();
 
-        await WaitUntilAsync(() => scanner.Scans.Count >= 4);
-        await Task.Delay(50);
-        // Context 10 was covered by the refresh, so its request is dropped as before.
-        Assert.Equal([(10, null), (11, null), (12, null), (11, 3)], scanner.Scans);
+        await EndOfCountsAsync(refresh, 3, 10, 12);
+        Assert.Equal([(10, null), (12, null), (10, 3)], scanner.Scans);
+    }
+
+    /// <summary>The refresh has not reached the context yet: its scan sees what the request is about.</summary>
+    [Fact]
+    public async Task A_request_before_the_running_refresh_scans_its_context_is_covered_by_it()
+    {
+        var scanner = new PerContextScanner { BlockedContextId = 10 };
+        var refresh = CreateRefresh(scanner, new FakeContextCatalog().With(8, 10).With(8, 12));
+        using var lease = refresh.Subscribe(8);
+
+        refresh.RequestWorkspace(8);
+        await scanner.Blocked.Task;
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(12));
+        scanner.Release.SetResult();
+
+        await EndOfCountsAsync(refresh, 3, 10, 12);
+        Assert.Equal([(10, null), (12, null)], scanner.Scans);
+    }
+
+    /// <summary>The scan that would have covered the request could not be done. It was paused, or it failed.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_request_that_the_scan_did_not_cover_after_all_is_made_again(bool hasFailed)
+    {
+        var scanner = new PerContextScanner { BlockedContextId = 10 };
+        if (hasFailed)
+            scanner.FailingContextId = 12;
+        else
+            scanner.PausedContextId = 12;
+        var refresh = CreateRefresh(scanner, new FakeContextCatalog().With(8, 10).With(8, 12));
+        using var lease = refresh.Subscribe(8);
+
+        refresh.RequestWorkspace(8);
+        await scanner.Blocked.Task;
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(12));
+        scanner.Release.SetResult();
+
+        await EndOfCountsAsync(refresh, 3, 10, 12);
+        Assert.Equal([(10, null), (12, null), (12, 3)], scanner.Scans);
+    }
+
+    [Fact]
+    public async Task A_repository_is_counting_from_the_request_until_the_count_has_ended()
+    {
+        var (entered, release) = (new TaskCompletionSource(), new TaskCompletionSource());
+        var (refresh, _) = CreateRefresh(() =>
+        {
+            entered.SetResult();
+            return release.Task;
+        });
+        using var lease = refresh.Subscribe(8);
+        var news = new List<(GitChangesCountingChange Change, bool IsCounting)>();
+        refresh.CountingChanged += change => news.Add((change, IsCounting(refresh, 3)));
+        Assert.False(IsCounting(refresh, 3));
+
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(1));
+        Assert.True(IsCounting(refresh, 3)); // it waits
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(1));
+        Assert.False(IsCounting(refresh, 4));
+        Assert.False(refresh.IsCounting(8, 3, new WorkspaceFeatureContextId(2)));
+        Assert.False(refresh.IsCounting(9, 3, new WorkspaceFeatureContextId(1)));
+        PassDebounce();
+        await entered.Task;
+        Assert.True(IsCounting(refresh, 3)); // it runs
+
+        release.SetResult();
+        await EndOfCountsAsync(refresh, 3, 1);
+        var change = new GitChangesCountingChange(8, 3, 1);
+        Assert.Equal([(change, true), (change, false)], news);
+    }
+
+    [Fact]
+    public async Task Each_repository_is_counting_while_the_workspace_is_counted()
+    {
+        var (entered, release) = (new TaskCompletionSource(), new TaskCompletionSource());
+        var (refresh, _) = CreateRefresh(() =>
+        {
+            entered.SetResult();
+            return release.Task;
+        });
+        using var lease = refresh.Subscribe(8);
+        var news = new List<(GitChangesCountingChange Change, bool IsCounting)>();
+        refresh.CountingChanged += change => news.Add((change, IsCounting(refresh, 3)));
+
+        refresh.RequestWorkspace(8);
+        await entered.Task;
+        Assert.True(IsCounting(refresh, 3));
+        Assert.True(IsCounting(refresh, 4));
+        Assert.False(refresh.IsCounting(9, 3, new WorkspaceFeatureContextId(1)));
+
+        release.SetResult();
+        await EndOfCountsAsync(refresh, 3, 1);
+        Assert.Equal([(new GitChangesCountingChange(8), true), (new GitChangesCountingChange(8), false)], news);
+    }
+
+    /// <summary>Otherwise "counting lines" would stay for good. Nothing counts again by itself, and the log says it once.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_count_that_fails_has_ended_and_is_one_warning(bool isWorkspace)
+    {
+        var log = new Warnings();
+        var (refresh, scanner) = CreateRefresh(() => throw new InvalidOperationException("no"), log: log);
+        using var lease = refresh.Subscribe(8);
+
+        if (isWorkspace)
+            refresh.RequestWorkspace(8);
+        else
+            refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(1));
+        PassDebounce();
+
+        await EndOfCountsAsync(refresh, 3, 1);
+        Assert.Equal(1, scanner.Calls);
+        Assert.Equal(0, _clock.ArmedTimers);
+        Assert.Contains(isWorkspace ? "workspace 8" : "repository 3 in workspace 8", Assert.Single(log.Texts));
+    }
+
+    [Fact]
+    public void A_request_that_is_cancelled_has_ended()
+    {
+        var (refresh, _) = CreateRefresh();
+        var lease = refresh.Subscribe(8);
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(1));
+        var news = new List<GitChangesCountingChange>();
+        refresh.CountingChanged += news.Add;
+
+        lease.Dispose();
+
+        Assert.False(IsCounting(refresh, 3));
+        Assert.Equal([new GitChangesCountingChange(8)], news);
+    }
+
+    /// <summary>The request waits for its turn behind the running refresh: between the two the header must not say that nobody counts.</summary>
+    [Fact]
+    public async Task A_request_that_is_made_again_is_counting_without_a_break()
+    {
+        var scanner = new PerContextScanner { BlockedContextId = 12 };
+        var refresh = CreateRefresh(scanner, new FakeContextCatalog().With(8, 10).With(8, 12), DebounceMilliseconds);
+        using var lease = refresh.Subscribe(8);
+        refresh.RequestWorkspace(8);
+        await scanner.Blocked.Task;
+        refresh.RequestRepository(8, 3, new WorkspaceFeatureContextId(10));
+        var answers = new List<bool>();
+        refresh.CountingChanged += _ => answers.Add(refresh.IsCounting(8, 3, new WorkspaceFeatureContextId(10)));
+
+        scanner.Release.SetResult();
+        await EndOfCountsAsync(refresh, 4, 10);
+        PassDebounce();
+        await EndOfCountsAsync(refresh, 3, 10);
+
+        Assert.Equal([true, true, false], answers);
     }
 
     [Fact]
@@ -97,6 +273,7 @@ public sealed class GitChangesLineStatsRefreshTests
         using var lease = refresh.Subscribe(8);
 
         refresh.RequestRepository(8, 3);
+        PassDebounce();
 
         await scanner.WaitForCallAsync();
         Assert.Equal(8, scanner.LastWorkspaceId);
@@ -113,9 +290,11 @@ public sealed class GitChangesLineStatsRefreshTests
         refresh.RequestRepository(8, 3);
         refresh.RequestRepository(8, 3);
         refresh.RequestRepository(8, 3);
+        Assert.Equal(1, _clock.ArmedTimers);
+        Assert.Equal(0, scanner.Calls);
+        PassDebounce();
 
-        await scanner.WaitForCallAsync();
-        await Task.Delay(30);
+        await EndOfCountsAsync(refresh, 3, 1);
         Assert.Equal(1, scanner.Calls);
         Assert.Equal(3, scanner.LastRepositoryId);
     }
@@ -123,8 +302,8 @@ public sealed class GitChangesLineStatsRefreshTests
     [Fact]
     public async Task Concurrent_requests_for_one_repository_still_run_one_scan()
     {
-        // A long debounce keeps every request of a burst inside one window even on a slow machine.
-        var (refresh, scanner) = CreateRefresh(debounceMilliseconds: 1500);
+        // The debounce does not end before all requests of the burst are made.
+        var (refresh, scanner) = CreateRefresh();
         using var lease = refresh.Subscribe(8);
         const int repositories = 40;
 
@@ -141,42 +320,69 @@ public sealed class GitChangesLineStatsRefreshTests
             threads.ForEach(t => t.Join());
         }
 
-        await WaitUntilAsync(() => scanner.Calls >= repositories);
-        await Task.Delay(300);
-        // A source that was overwritten without being cancelled runs its own numstat: more scans than repositories.
+        // A source that was overwritten without being cancelled still waits, and runs its own numstat.
+        Assert.Equal(repositories, _clock.ArmedTimers);
+        PassDebounce();
+        for (var repositoryId = 1; repositoryId <= repositories; repositoryId++)
+            await EndOfCountsAsync(refresh, repositoryId, 1);
         Assert.Equal(repositories, scanner.Calls);
     }
 
     [Fact]
-    public async Task Dispose_unsubscribes_and_cancels_pending_repository_fill()
+    public void Dispose_unsubscribes_and_cancels_pending_repository_fill()
     {
         var (refresh, scanner) = CreateRefresh();
         var lease = refresh.Subscribe(8);
 
         refresh.RequestRepository(8, 3);
+        Assert.Equal(1, _clock.ArmedTimers);
         lease.Dispose();
 
-        await Task.Delay(30);
+        // Nothing waits any more, so no time that goes by can start the scan.
+        Assert.Equal(0, _clock.ArmedTimers);
+        PassDebounce();
         Assert.Equal(0, scanner.Calls);
     }
 
-    private static GitChangesLineStatsRefresh CreateRefresh(
-        IGitChangesWorkspaceScanner scanner, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory scopeFactory) => new(
+    private void PassDebounce() => _clock.Advance(TimeSpan.FromMilliseconds(DebounceMilliseconds));
+
+    private static bool IsCounting(GitChangesLineStatsRefresh refresh, int repositoryId) => refresh.IsCounting(8, repositoryId, new WorkspaceFeatureContextId(1));
+
+    /// <summary>Waits until no count of the repository waits or runs in these contexts. What was scanned for it is all there then.</summary>
+    private static async Task EndOfCountsAsync(GitChangesLineStatsRefresh refresh, int repositoryId, params int[] contextIds)
+    {
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Look(GitChangesCountingChange _)
+        {
+            if (!contextIds.Any(id => refresh.IsCounting(8, repositoryId, new WorkspaceFeatureContextId(id))))
+                ended.TrySetResult();
+        }
+
+        refresh.CountingChanged += Look;
+        Look(default);
+        await ended.Task.WaitAsync(TimeSpan.FromMinutes(2));
+        refresh.CountingChanged -= Look;
+    }
+
+    private GitChangesLineStatsRefresh CreateRefresh(
+        IGitChangesWorkspaceScanner scanner, Microsoft.Extensions.DependencyInjection.IServiceScopeFactory scopeFactory, int debounceMilliseconds = 0) => new(
         scanner,
         scopeFactory,
-        Options.Create(new GitChangesOptions { WatcherDebounceMilliseconds = 0 }),
-        NullLogger<GitChangesLineStatsRefresh>.Instance);
+        Options.Create(new GitChangesOptions { WatcherDebounceMilliseconds = debounceMilliseconds }),
+        NullLogger<GitChangesLineStatsRefresh>.Instance,
+        _clock);
 
-    private static (GitChangesLineStatsRefresh Refresh, RecordingScanner Scanner) CreateRefresh(
+    private (GitChangesLineStatsRefresh Refresh, RecordingScanner Scanner) CreateRefresh(
         Func<Task>? onScan = null,
-        int debounceMilliseconds = 10)
+        ILogger<GitChangesLineStatsRefresh>? log = null)
     {
         var scanner = new RecordingScanner(onScan);
         var refresh = new GitChangesLineStatsRefresh(
             scanner,
             new FakeFeatureContextScopeFactory(new WorkspaceFeatureContextId(1)),
-            Options.Create(new GitChangesOptions { WatcherDebounceMilliseconds = debounceMilliseconds }),
-            NullLogger<GitChangesLineStatsRefresh>.Instance);
+            Options.Create(new GitChangesOptions { WatcherDebounceMilliseconds = DebounceMilliseconds }),
+            log ?? NullLogger<GitChangesLineStatsRefresh>.Instance,
+            _clock);
         return (refresh, scanner);
     }
 
@@ -194,11 +400,27 @@ public sealed class GitChangesLineStatsRefreshTests
         }
     }
 
+    private sealed class Warnings : ILogger<GitChangesLineStatsRefresh>
+    {
+        public List<string> Texts { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(logLevel))
+                Texts.Add(formatter(state, exception));
+        }
+    }
+
     private sealed class PerContextScanner : IGitChangesWorkspaceScanner
     {
         private readonly List<(int ContextId, int? RepositoryId)> _scans = [];
 
         public int? PausedContextId { get; set; }
+        public int? FailingContextId { get; set; }
         public int BlockedContextId { get; init; }
         public TaskCompletionSource Blocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -229,6 +451,9 @@ public sealed class GitChangesLineStatsRefreshTests
                 Blocked.TrySetResult();
                 await Release.Task;
             }
+
+            if (FailingContextId == contextId.Value && repositoryId is null)
+                throw new InvalidOperationException("no");
 
             return paused ? GitChangesScanOutcome.Paused : GitChangesScanOutcome.Scanned;
         }
@@ -278,6 +503,14 @@ public sealed class GitChangesLineStatsRefreshTests
 
 internal sealed class NoopGitChangesLineStatsRefresh : IGitChangesLineStatsRefresh
 {
+    public bool IsCounting(int workspaceId, int repositoryId, WorkspaceFeatureContextId contextId) => false;
+
+    public event Action<GitChangesCountingChange>? CountingChanged
+    {
+        add { }
+        remove { }
+    }
+
     public IDisposable Subscribe(int workspaceId) => new NoopLease();
 
     public void RequestWorkspace(int workspaceId)

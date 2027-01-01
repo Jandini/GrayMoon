@@ -325,12 +325,14 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>Called whenever a job changes, also after its end.</summary>
     private void StartAskedScan()
     {
-        if (!_isScanAsked || _disposed || IsLocalGitChangesWorkRunning)
-            return;
+        if (_isScanAsked && !_disposed && !IsLocalGitChangesWorkRunning)
+        {
+            _isScanAsked = false;
+            if (!IsShownContextPaused && !_mode.IsContextRemoved && WorkerBridge.IsWorkerConnected)
+                StartScanJob("Refreshing repositories...");
+        }
 
-        _isScanAsked = false;
-        if (!IsShownContextPaused && !_mode.IsContextRemoved && WorkerBridge.IsWorkerConnected)
-            StartScanJob("Refreshing repositories...");
+        RequestOwedCount();
     }
 
     private void SafeInvoke(Action callback)

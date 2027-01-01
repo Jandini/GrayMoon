@@ -689,6 +689,14 @@ public class GitChangesSnapshotPushHandlerTests
 
         public IDisposable Subscribe(int workspaceId) => new NoopGitChangesLineStatsRefresh().Subscribe(workspaceId);
 
+        public bool IsCounting(int workspaceId, int repositoryId, WorkspaceFeatureContextId contextId) => false;
+
+        public event Action<GitChangesCountingChange>? CountingChanged
+        {
+            add { }
+            remove { }
+        }
+
         public void RequestWorkspace(int workspaceId)
         {
         }

@@ -51,6 +51,9 @@ public sealed partial class WorkspaceGitChanges
         }
     }
 
+    /// <summary>Counts the live reads of each repository.</summary>
+    private readonly Dictionary<int, int> _patchVersions = [];
+
     private CancellationTokenSource? _filterReloadCts;
 
     /// <summary>Delay before a filter edit that needs a hydration-mode switch triggers a reload.</summary>
@@ -63,6 +66,7 @@ public sealed partial class WorkspaceGitChanges
     /// <returns>False when a newer load took over: nothing more may be done for this one.</returns>
     private async Task<bool> LoadProjectionAsync(int generation)
     {
+        _countNewsBeforeLoad = Volatile.Read(ref _countNews);
         if (_selectedContextId is not WorkspaceFeatureContextId ctxId)
         {
             var workspaceView = await ReadService.GetWorkspaceAsync(WorkspaceId, CancellationToken.None);
@@ -148,6 +152,7 @@ public sealed partial class WorkspaceGitChanges
         _treeContextId = contextId;
         _hydrationMode = mode;
         _view = view;
+        ShowCountsOfLoad();
         _treeNodeCache.Clear();
         _prefixFetchInFlight.Clear();
         _summaryFoldersSeeded.Clear();
@@ -198,6 +203,10 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
+        // Several reads of one repository can run at a time. The newest began last, so an older one that ends after it has nothing to add.
+        var read = _patchVersions[repositoryId] = _patchVersions.GetValueOrDefault(repositoryId) + 1;
+        // Asked before the row is read. A count that ends during the read is heard of after this, and reads the row again.
+        var isCounting = LineStatsRefresh.IsCounting(workspaceId, repositoryId, ctx);
         try
         {
             var summaryMode = _hydrationMode == GitChangesHydrationMode.Summary;
@@ -206,6 +215,9 @@ public sealed partial class WorkspaceGitChanges
                 : await ReadService.GetRepositoryAsync(workspaceId, ctx, repositoryId, CancellationToken.None);
             if (_selectedContextId != ctx || _treeContextId != ctx)
                 return; // Another context is shown by now, and its files are read as a whole.
+
+            if (_patchVersions.GetValueOrDefault(repositoryId) != read)
+                return;
 
             // The mode can change underneath us while we awaited a full reload.
             if (summaryMode != (_hydrationMode == GitChangesHydrationMode.Summary) || _view == null)
@@ -220,6 +232,7 @@ public sealed partial class WorkspaceGitChanges
                 if (removed is not null)
                     InvalidateRepositoryCaches(removed.WorkspaceRepositoryId);
 
+                _countingRepositoryIds.Remove(repositoryId);
                 _view = _view with
                 {
                     Repositories = _view.Repositories
@@ -230,6 +243,10 @@ public sealed partial class WorkspaceGitChanges
             else
             {
                 ReplaceRepositoryInView(patched);
+                if (isCounting)
+                    _countingRepositoryIds.Add(repositoryId);
+                else
+                    _countingRepositoryIds.Remove(repositoryId);
             }
 
             if (ShouldSwitchHydrationMode())

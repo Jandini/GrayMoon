@@ -25,6 +25,7 @@
                            UnseenCommits="@(_activityStatus?.UnseenCommits ?? 0)"
                            UncommittedFiles="@_activityStatus?.UncommittedFiles"
                            Now="@Now"
+                           LineCount="@LineCount"
                            OnToggleActivity="SwitchViewAsync"
                            Moment="_moment"
                            MomentSummary="_momentSummary"

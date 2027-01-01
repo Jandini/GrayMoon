@@ -95,7 +95,7 @@ public class GitChangesSummaryStatsTests
     }
 
     [Fact]
-    public void Line_totals_sum_across_repositories_and_treat_null_as_zero()
+    public void Line_totals_sum_across_repositories_and_leave_out_one_without_changed_files()
     {
         var view = new WorkspaceGitChangesView
         {
@@ -113,6 +113,29 @@ public class GitChangesSummaryStatsTests
         Assert.Equal(11, stats.Insertions);
         Assert.Equal(6, stats.Deletions);
         Assert.True(stats.HasLineStats);
+    }
+
+    /// <summary>The header added 0 for a repository that nobody had counted, and the sum was too low (C1-1, C1-4).</summary>
+    [Fact]
+    public void One_repository_without_numbers_removes_the_sum()
+    {
+        var stats = GitChangesSummaryStats.From(View(
+            RepoWithLines(1, "a", 10, 2, changedCount: 1),
+            RepoWithLines(2, "b", null, null, changedCount: 1)));
+
+        Assert.False(stats.HasLineStats);
+        Assert.Equal((0, 0), (stats.Insertions, stats.Deletions));
+    }
+
+    /// <summary>Numbers of files that are not there any more belong to nothing that the header shows.</summary>
+    [Fact]
+    public void Leftover_lines_of_a_repository_without_changed_files_are_not_added()
+    {
+        var stats = GitChangesSummaryStats.From(View(
+            RepoWithLines(1, "a", 10, 2, changedCount: 1),
+            RepoWithLines(2, "b", 100, 100)));
+
+        Assert.Equal((10, 2), (stats.Insertions, stats.Deletions));
     }
 
     [Fact]
@@ -149,6 +172,7 @@ public class GitChangesSummaryStatsTests
         Assert.Equal(0, stats.Deletions);
     }
 
+    /// <summary>The two numbers were 10 and 2 here, and only hidden. They belong to no file that is shown, so they are not in the sum either.</summary>
     [Fact]
     public void Leftover_line_stats_are_hidden_when_nothing_is_changed()
     {
@@ -161,8 +185,105 @@ public class GitChangesSummaryStatsTests
         var stats = GitChangesSummaryStats.From(view);
 
         Assert.False(stats.HasLineStats);
-        Assert.Equal(10, stats.Insertions);
-        Assert.Equal(2, stats.Deletions);
+        Assert.Equal(0, stats.Insertions);
+        Assert.Equal(0, stats.Deletions);
+        Assert.Null(stats.LinesNote);
+    }
+
+    [Fact]
+    public void While_one_repository_is_counted_the_header_says_that_and_names_only_it()
+    {
+        var stats = GitChangesSummaryStats.From(
+            View(Without(1, "a", reason: GitLineStatsReasons.NumstatFailed), Without(2, "b"), RepoWithLines(3, "c", 5, 5, changedCount: 1)),
+            Counting(2, 3));
+
+        Assert.Equal(new GitChangesLinesNote("counting lines", "The lines are being counted: b"), stats.LinesNote);
+        Assert.False(stats.HasLineStats);
+    }
+
+    /// <summary>Numbers that are there stay while the repository is counted again, and files that are staged need no numbers.</summary>
+    [Fact]
+    public void A_count_of_a_repository_that_needs_none_is_not_said()
+    {
+        var stats = GitChangesSummaryStats.From(View(RepoWithLines(1, "a", 5, 1, changedCount: 1), RepoWithLines(2, "b", null, null)), Counting(1, 2));
+
+        Assert.Equal((5, 1, true), (stats.Insertions, stats.Deletions, stats.HasLineStats));
+        Assert.Null(stats.LinesNote);
+    }
+
+    [Fact]
+    public void All_zero_says_nothing() =>
+        Assert.Null(GitChangesSummaryStats.From(View(RepoWithLines(1, "a", 0, 0, changedCount: 1))).LinesNote);
+
+    /// <summary>The first reason that is true is said: that of the count itself, then the read, then what keeps a count from starting.</summary>
+    [Theory]
+    [InlineData(GitLineStatsReasons.NewFileNotRead, true, true, true, "A new file could not be read")]
+    [InlineData(GitLineStatsReasons.LineCountTimedOut, true, true, true, "The count of the new files took too long")]
+    [InlineData(GitLineStatsReasons.NumstatFailed, true, true, true, "The count failed")]
+    [InlineData(null, true, true, true, "The repository could not be read")]
+    [InlineData(null, false, true, true, "Monitoring is paused while GrayMoon creates or removes folders")]
+    [InlineData(null, false, false, true, "The Worker is not connected")]
+    [InlineData(null, false, false, false, "Not counted yet")]
+    public void The_reason_is_in_the_title(string? reason, bool hasReadFailed, bool isPaused, bool isWorkerAway, string expected)
+    {
+        var status = GitChangesLineCountStatus.Idle with { IsPaused = isPaused, IsWorkerAway = isWorkerAway };
+
+        var note = GitChangesSummaryStats.From(View(Without(1, "a", reason, hasReadFailed ? "Failed" : null)), status).LinesNote;
+
+        Assert.Equal(new GitChangesLinesNote("lines not read", expected + ": a"), note);
+    }
+
+    /// <summary>"1 not known" in the same header has the same reason in its tooltip. What only the count knows is still said.</summary>
+    [Fact]
+    public void A_reason_that_the_header_gives_already_is_not_said_again()
+    {
+        var away = GitChangesLineCountStatus.Idle with { IsWorkerAway = true, IsDoubtShown = true };
+        Assert.Null(GitChangesSummaryStats.From(View(Without(1, "a")), away).LinesNote);
+        Assert.Null(GitChangesSummaryStats.From(View(Without(1, "a")), away with { IsPaused = true }).LinesNote);
+
+        var failed = View(Without(1, "a", error: "Failed"));
+        Assert.Null(GitChangesSummaryStats.From(failed, GitChangesLineCountStatus.Idle with { IsDoubtShown = true }).LinesNote);
+        Assert.False(GitChangesSummaryStats.From(failed, GitChangesLineCountStatus.Idle with { IsDoubtShown = true }).HasLineStats);
+
+        var both = View(Without(1, "a", error: "Failed"), Without(2, "b", GitLineStatsReasons.NumstatFailed));
+        Assert.Equal("The count failed: b", GitChangesSummaryStats.From(both, away).LinesNote?.Title);
+        Assert.Equal("Not counted yet: a", GitChangesSummaryStats.From(View(Without(1, "a")), GitChangesLineCountStatus.Idle with { IsDoubtShown = true }).LinesNote?.Title);
+    }
+
+    [Theory]
+    [InlineData(3, "Not counted yet: r1, r2, r3")]
+    [InlineData(4, "Not counted yet: r1, r2, r3 and 1 other")]
+    [InlineData(6, "Not counted yet: r1, r2, r3 and 3 others")]
+    public void At_most_three_repositories_are_named(int repositories, string expected)
+    {
+        var view = View([.. Enumerable.Range(1, repositories).Select(i => Without(i, $"r{i}"))]);
+
+        Assert.Equal(expected, GitChangesSummaryStats.From(view).LinesNote?.Title);
+        Assert.Equal(expected.Replace("Not counted yet", "The lines are being counted"),
+            GitChangesSummaryStats.From(view, Counting([.. Enumerable.Range(1, repositories)])).LinesNote?.Title);
+    }
+
+    [Fact]
+    public void Each_reason_has_its_line()
+    {
+        var view = View(
+            Without(1, "a", GitLineStatsReasons.NumstatFailed), Without(2, "b"), Without(3, "c", GitLineStatsReasons.NumstatFailed),
+            Without(4, "d", GitLineStatsReasons.NewFileNotRead));
+
+        Assert.Equal(
+            string.Join(Environment.NewLine, "The count failed: a, c", "Not counted yet: b", "and 1 other"),
+            GitChangesSummaryStats.From(view).LinesNote?.Title);
+    }
+
+    [Fact]
+    public void The_kinds_of_files_stay_without_numbers()
+    {
+        var view = View(Repo(1, "a", Entry("a.cs", worktree: GitChangeKind.Modified)) with { ChangedCount = 1 });
+
+        var stats = GitChangesSummaryStats.From(view);
+
+        Assert.Equal("M", Assert.Single(stats.Kinds).Letter);
+        Assert.Equal("lines not read", stats.LinesNote?.Text);
     }
 
     [Fact]
@@ -175,6 +296,14 @@ public class GitChangesSummaryStatsTests
         Assert.Equal("modified", stats.Kinds.Single(k => k.Letter == "C").StatusClass);
         Assert.Equal("deleted", stats.Kinds.Single(k => k.Letter == "D").StatusClass);
     }
+
+    private static WorkspaceGitChangesView View(params WorkspaceGitChangesRepositoryView[] repositories) =>
+        new() { WorkspaceId = 1, Repositories = repositories };
+
+    private static WorkspaceGitChangesRepositoryView Without(int id, string name, string? reason = null, string? error = null) =>
+        RepoWithLines(id, name, null, null, changedCount: 1) with { LineStatsReason = reason, LastErrorCode = error };
+
+    private static GitChangesLineCountStatus Counting(params int[] repositoryIds) => new(repositoryIds.ToHashSet());
 
     private static GitChangesSummaryStats FromEntries(params WorkspaceGitChangeEntryView[] entries)
     {

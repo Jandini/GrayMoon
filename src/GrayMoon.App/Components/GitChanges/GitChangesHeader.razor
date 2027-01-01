@@ -63,6 +63,10 @@
                         <span class="git-changes-tree__status git-changes-tree__status--deleted">-@stats.Deletions</span>
                     </span>
                 }
+                else if (stats.LinesNote is { } note)
+                {
+                    <span class="git-changes-header__summary-item" title="@note.Title">@note.Text</span>
+                }
             }
             @if (Moment is { } moment)
             {
@@ -151,6 +155,9 @@
     /// <summary>What is known of the uncommitted files. A zero is only shown when it is a fact.</summary>
     [Parameter] public BranchActivityNowText? Now { get; set; }
 
+    /// <summary>Whether the lines that are missing are being counted, or cannot be.</summary>
+    [Parameter] public GitChangesLineCountStatus LineCount { get; set; } = GitChangesLineCountStatus.Idle;
+
     /// <summary>Gates the change-nav controls of Working Changes - hidden while there are no changes anywhere in
     /// the workspace, so the empty state is only its message instead. The Feature context
     /// selector, the filter box, the Activity toggle and Refresh remain visible regardless.</summary>
@@ -232,7 +239,9 @@
 
     private int ChangedCount => View?.Repositories.Sum(r => r.ChangedCount) ?? 0;
 
-    private GitChangesSummaryStats? Stats => Moment is null ? GitChangesSummaryStats.From(View) : MomentSummary?.Stats;
+    private GitChangesSummaryStats? Stats => Moment is null
+        ? GitChangesSummaryStats.From(View, LineCount with { IsDoubtShown = Now is { Kind: BranchActivityNowKind.NotKnown } })
+        : MomentSummary?.Stats;
 
     private string BranchLabel
     {
