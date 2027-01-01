@@ -133,9 +133,11 @@ public sealed class CodeSymbolWorkerClientTests
     public async Task One_question_at_a_time_and_a_cancelled_one_lets_the_next_through()
     {
         var running = 0;
+        var isSecondRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _bridge.RespondAsync(WorkerHubMethods.QueryCodeSymbols, async (_, token) =>
         {
-            Interlocked.Increment(ref running);
+            if (Interlocked.Increment(ref running) == 2)
+                isSecondRunning.SetResult();
             await Task.Delay(Timeout.Infinite, token);
             return new WorkerCommandResponse(false, null, null);
         });
@@ -150,7 +152,8 @@ public sealed class CodeSymbolWorkerClientTests
 
         await firstCancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
-        SpinWait.SpinUntil(() => Volatile.Read(ref running) == 2, TimeSpan.FromSeconds(5));
+        // Awaited, not blocked: the second question needs a thread to go on, and this can be the only free one.
+        await isSecondRunning.Task.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(2, Volatile.Read(ref running));
 
         await secondCancel.CancelAsync();

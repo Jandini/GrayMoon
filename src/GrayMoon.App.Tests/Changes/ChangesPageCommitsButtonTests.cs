@@ -317,12 +317,9 @@ public sealed class ChangesPageCommitsButtonTests
         var html = await page.WhenAsync(ShowsActivity);
         Assert.False(HasButton(html));
         await page.UntilAsync(() => page.Browser.Count("focusElement") == 1, "the focus");
-        lock (page.Browser.Calls)
-        {
-            Assert.Contains("intent = Auto", Assert.Single(page.Browser.Calls, c => c.Name == "grayMoonActivity.host.remember").Args[2]!.ToString());
-            var focused = (string)Assert.Single(page.Browser.Calls, c => c.Name == "focusElement").Args[0]!;
-            Assert.Matches($"<button[^>]* id=\"{focused}\"[^>]*aria-label=\"Branch Activity\"", html);
-        }
+        Assert.Contains("intent = Auto", Assert.Single(page.Browser.Calls, c => c.Name == "grayMoonActivity.host.remember").Args[2]!.ToString());
+        var focused = (string)Assert.Single(page.Browser.Calls, c => c.Name == "focusElement").Args[0]!;
+        Assert.Matches($"<button[^>]* id=\"{focused}\"[^>]*aria-label=\"Branch Activity\"", html);
 
         // As after the Activity button of the header, which leads back.
         await page.ToggleAsync();

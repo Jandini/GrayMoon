@@ -110,8 +110,7 @@ public sealed class ChangesPageMemoryTests
         await page.WhenAsync(h => ShowsReview(h) && h.Contains("2 files"));
         // It is about this review: the map hears nothing of it.
         Assert.Equal(HistoricalComparison.BranchToHere, page.Review.Comparison);
-        lock (page.Browser.Calls)
-            Assert.DoesNotContain(page.Browser.Calls, c => c.Name.StartsWith("grayMoonActivity.", StringComparison.Ordinal));
+        Assert.DoesNotContain(page.Browser.Calls, c => c.Name.StartsWith("grayMoonActivity.", StringComparison.Ordinal));
         await page.OnPageAsync(() => page.Tree.OnToggleExpand.InvokeAsync(page.Tree.Rows.Single(r => r.Label == "docs")));
         await page.TypeInSearchAsync("cs");
         Assert.DoesNotContain(page.Tree.Rows, r => r.FilePath == "docs/y.cs");

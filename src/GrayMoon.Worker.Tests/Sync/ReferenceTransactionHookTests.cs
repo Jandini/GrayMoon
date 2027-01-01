@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Sockets;
 using System.Text.Json;
 using GrayMoon.Common;
 using GrayMoon.Common.Git;
@@ -20,19 +19,21 @@ namespace GrayMoon.Worker.Tests.Sync;
 public sealed class ReferenceTransactionHookTests : IDisposable
 {
     private readonly TempGitRepositoryFixture _repo = new();
-    private readonly HttpListener _listener;
+    private readonly ReservedPort _port = ReservedPort.Take();
+    private readonly HttpListener _listener = new();
     private readonly ConcurrentQueue<(string Path, string Body)> _posts = new();
     private readonly Task _listen;
 
     public ReferenceTransactionHookTests()
     {
-        (_listener, var port) = StartListener();
+        _listener.Prefixes.Add($"http://127.0.0.1:{_port.Port}/");
+        _listener.Start();
         _listen = Task.Run(ListenAsync);
 
         var inner = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
         var runner = new GitProcessRunner(inner, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
         var reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        var git = new GitService(Options.Create(new WorkerOptions { ListenPort = port }), NullLogger<GitService>.Instance, runner, reader, new LibGit2SharpGitIgnoreService());
+        var git = new GitService(Options.Create(new WorkerOptions { ListenPort = _port.Port }), NullLogger<GitService>.Instance, runner, reader, new LibGit2SharpGitIgnoreService());
 
         // The first commit creates the unborn branch, which is itself a reported create, so hooks go in afterwards.
         _repo.CommitInitial();
@@ -43,40 +44,8 @@ public sealed class ReferenceTransactionHookTests : IDisposable
     {
         _listener.Close();
         try { _listen.GetAwaiter().GetResult(); } catch { /* listener closed */ }
+        _port.Dispose();
         _repo.Dispose();
-    }
-
-    /// <summary>
-    /// Picks a free port and binds the listener to it. Probing then releasing a port leaves a window in which another test
-    /// running in parallel (or any process) can take it, so a failed bind retries on a new port instead of failing the test.
-    /// </summary>
-    private static (HttpListener Listener, int Port) StartListener()
-    {
-        const int attempts = 20;
-        for (var attempt = 1; ; attempt++)
-        {
-            var port = FreePort();
-            var listener = new HttpListener();
-            listener.Prefixes.Add($"http://127.0.0.1:{port}/");
-            try
-            {
-                listener.Start();
-                return (listener, port);
-            }
-            catch (HttpListenerException) when (attempt < attempts)
-            {
-                listener.Close();
-            }
-        }
-    }
-
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
     }
 
     private async Task ListenAsync()

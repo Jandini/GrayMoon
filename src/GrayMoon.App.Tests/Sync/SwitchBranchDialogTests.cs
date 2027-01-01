@@ -698,7 +698,7 @@ public sealed class SwitchBranchDialogTests
 
         private sealed class Created : IComponentActivator
         {
-            public List<IComponent> All { get; } = [];
+            public CreatedComponents All { get; } = new();
 
             public IComponent CreateInstance(Type componentType)
             {

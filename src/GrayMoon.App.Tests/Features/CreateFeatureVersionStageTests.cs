@@ -406,23 +406,10 @@ public sealed class CreateFeatureVersionStageTests
 
     private static object? Arg(object args, string name) => args.GetType().GetProperty(name)?.GetValue(args);
 
-    private static List<bool> HoldCalls(SyncStateTestContext ctx)
-    {
-        // The stage adds to the list from another thread: a snapshot taken during an add is taken again.
-        while (true)
-        {
-            try
-            {
-                return ctx.WorkerBridge.Calls.ToArray()
-                    .Where(c => c.Command == WorkerHubMethods.HoldWorktreeHookSyncs)
-                    .Select(c => Arg(c.Args, "hold") is true)
-                    .ToList();
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
-            {
-            }
-        }
-    }
+    private static List<bool> HoldCalls(SyncStateTestContext ctx) => ctx.WorkerBridge.Calls
+        .Where(c => c.Command == WorkerHubMethods.HoldWorktreeHookSyncs)
+        .Select(c => Arg(c.Args, "hold") is true)
+        .ToList();
 
     /// <summary>A Workspace of one repository whose host runs the version stage in the background, as production does.</summary>
     /// <param name="release">When given, the Worker answers the release of the hold only once this completes.</param>

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -502,15 +503,16 @@ public sealed class AiCliRunnerTests : IDisposable
 
     private sealed class RecordingRunner(IBoundedProcessRunner inner) : IBoundedProcessRunner
     {
-        public List<BoundedProcessRequest> Requests { get; } = [];
+        /// <summary>A probe asks all CLIs at the same time.</summary>
+        public ConcurrentQueue<BoundedProcessRequest> Requests { get; } = [];
 
-        public List<BoundedProcessResult> Results { get; } = [];
+        public ConcurrentQueue<BoundedProcessResult> Results { get; } = [];
 
         public async Task<BoundedProcessResult> RunAsync(BoundedProcessRequest request, CancellationToken cancellationToken)
         {
-            Requests.Add(request);
+            Requests.Enqueue(request);
             var result = await inner.RunAsync(request, cancellationToken);
-            Results.Add(result);
+            Results.Enqueue(result);
             return result;
         }
     }

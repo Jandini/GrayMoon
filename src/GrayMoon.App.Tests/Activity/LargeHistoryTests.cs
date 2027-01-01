@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using GrayMoon.Application.BranchActivity;
+using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.Common.Git;
@@ -9,14 +10,9 @@ using Microsoft.EntityFrameworkCore;
 namespace GrayMoon.App.Tests.Activity;
 
 /// <summary>The largest size the design was made for, in a database file as the App has it: 200 repositories, 2,000 commits, 50,000 paths.</summary>
-[Collection(nameof(MeasuresTheProcess))]
 [Trait("Category", "Slow")]
 public sealed class LargeHistoryTests(ITestOutputHelper output)
 {
-    /// <summary>Alone: the memory is that of the whole process.</summary>
-    [CollectionDefinition(nameof(MeasuresTheProcess), DisableParallelization = true)]
-    public sealed class MeasuresTheProcess;
-
     [Fact]
     public async Task Two_hundred_repositories_stay_within_every_limit()
     {
@@ -27,17 +23,21 @@ public sealed class LargeHistoryTests(ITestOutputHelper output)
         var (workspaceId, contextId) = await SeedAsync(file, Repositories, CommitsEach, BigCommit);
         using var store = new BranchActivityProjectionStore(file.Factory, TimeProvider.System);
 
-        async Task<(CurrentActivity Activity, TimeSpan Time, long Memory)> LoadAsync()
+        async Task<(CurrentActivity Activity, TimeSpan Time)> LoadAsync()
         {
-            var memory = GC.GetTotalMemory(forceFullCollection: true);
             var watch = Stopwatch.StartNew();
             var activity = (await store.GetCurrentAsync(workspaceId, contextId, default))!;
-            return (activity, watch.Elapsed, GC.GetTotalMemory(forceFullCollection: true) - memory);
+            return (activity, watch.Elapsed);
         }
 
-        var (activity, cold, held) = await LoadAsync();
+        // What the store was given; the timer is in a list with all timers of the process.
+        static bool IsOfTheApp(object one) => one is IDbContextFactory<AppDbContext> or TimeProvider or ITimer;
+
+        var before = HeldMemory.Of(IsOfTheApp, store);
+        var (activity, cold) = await LoadAsync();
+        var held = HeldMemory.Of(IsOfTheApp, store, activity) - before;
         var projection = activity.Projection;
-        var (_, warm, _) = await LoadAsync();
+        var (_, warm) = await LoadAsync();
         await using (var db = file.Open())
         {
             // One repository moved: everything else is taken over.
@@ -46,7 +46,7 @@ public sealed class LargeHistoryTests(ITestOutputHelper output)
             await db.SaveChangesAsync();
         }
 
-        var (_, oneChanged, _) = await LoadAsync();
+        var (_, oneChanged) = await LoadAsync();
         var watch = Stopwatch.StartNew();
         var rebuilt = BranchActivityProjectionBuilder.Build("g", projection.Repositories);
         var merge = watch.Elapsed;

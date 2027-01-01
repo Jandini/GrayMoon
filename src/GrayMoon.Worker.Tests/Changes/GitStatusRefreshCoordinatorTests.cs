@@ -30,7 +30,7 @@ public class GitStatusRefreshCoordinatorTests
     [Fact]
     public async Task Concurrent_refreshes_for_32_repositories_never_exceed_the_configured_parallelism()
     {
-        var fake = new FakeRepositoryGitChangesService { Delay = TimeSpan.FromMilliseconds(75) };
+        var fake = new FakeRepositoryGitChangesService { Delay = TimeSpan.FromMilliseconds(75), HoldUntilActive = 4 };
         var options = new GitChangesOptions { MaxParallelRepositoryOperations = 4 };
         using var coordinator = CreateCoordinator(fake, options);
 
@@ -61,7 +61,7 @@ public class GitStatusRefreshCoordinatorTests
     [Fact]
     public async Task Different_repositories_scan_concurrently()
     {
-        var fake = new FakeRepositoryGitChangesService { Delay = TimeSpan.FromMilliseconds(100) };
+        var fake = new FakeRepositoryGitChangesService { Delay = TimeSpan.FromMilliseconds(100), HoldUntilActive = 2 };
         using var coordinator = CreateCoordinator(fake);
 
         var task1 = coordinator.RefreshNowAsync(@"C:\repo-x", CancellationToken.None);

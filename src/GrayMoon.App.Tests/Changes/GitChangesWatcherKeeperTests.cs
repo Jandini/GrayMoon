@@ -17,7 +17,7 @@ public sealed class GitChangesWatcherKeeperTests
         using var lease = rig.Activity.Subscribe(1);
 
         // Starting the keeper while the Worker is online runs one reconnect pass (Ensure, then audit); settle it first.
-        await rig.Keeper.StartAsync(CancellationToken.None);
+        await rig.StartKeeperAsync();
         await Wait.UntilAsync(() => rig.Ensurer.Calls.Count == 2 && rig.Audit.Requests.Count == 2);
         await rig.Keeper.WhenReconnectIdleAsync();
         rig.Ensurer.Clear();
@@ -40,7 +40,7 @@ public sealed class GitChangesWatcherKeeperTests
         var logger = new CapturingLogger<GitChangesWatcherKeeper>();
         var rig = new KeeperRig(new FakeContextCatalog().With(1, 10), logger);
         using var lease = rig.Activity.Subscribe(1);
-        await rig.Keeper.StartAsync(CancellationToken.None);
+        await rig.StartKeeperAsync();
         await Wait.UntilAsync(() => rig.Ensurer.Calls.Count == 1);
         await rig.Keeper.WhenReconnectIdleAsync();
         rig.Ensurer.Clear();
@@ -190,7 +190,7 @@ public sealed class GitChangesWatcherKeeperTests
             await first.Task;
             return KeeperRig.Ok("a");
         };
-        await rig.Keeper.StartAsync(CancellationToken.None);
+        await rig.StartKeeperAsync();
         await Wait.UntilAsync(() => rig.Ensurer.Calls.Count == 2);
         if (!isDuringTheFirstRun)
             await rig.Keeper.WhenReconnectIdleAsync();
@@ -214,14 +214,13 @@ public sealed class GitChangesWatcherKeeperTests
     {
         var rig = new KeeperRig(new FakeContextCatalog().With(1, 10));
         using var lease = rig.Activity.Subscribe(1);
-        var connections = new List<long>();
+        var connections = new Recorded<long>();
         rig.Ensurer.Handler = (_, _, _) =>
         {
-            lock (connections)
-                connections.Add(rig.Tracker.ConnectionNumber);
+            connections.Add(rig.Tracker.ConnectionNumber);
             return Task.FromResult(KeeperRig.Ok("a"));
         };
-        await rig.Keeper.StartAsync(CancellationToken.None);
+        await rig.StartKeeperAsync();
         await Wait.UntilAsync(() => connections.Count == 1);
         await rig.Keeper.WhenReconnectIdleAsync();
         rig.Clock.Advance(TimeSpan.FromMinutes(1));
@@ -295,6 +294,16 @@ public sealed class GitChangesWatcherKeeperTests
         public RecordingAuditScheduler Audit { get; } = new();
         public FakeEnsurer Ensurer { get; } = new();
         public GitChangesWatcherKeeper Keeper { get; }
+
+        /// <summary>
+        /// Starts the keeper and waits until it listens and its timer is armed. StartAsync returns before that, and so does the first
+        /// run: time that moves or a Worker that connects earlier is missed.
+        /// </summary>
+        public async Task StartKeeperAsync()
+        {
+            await Keeper.StartAsync(CancellationToken.None);
+            await Wait.UntilAsync(() => Clock.TimerDelays.Contains(TimeSpan.FromMinutes(new GitChangesOptions().WatcherRenewalIntervalMinutes)));
+        }
 
         public static GitChangesEnsureResult Ok(string instance) => new()
         {

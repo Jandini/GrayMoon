@@ -280,7 +280,7 @@ Recipe:
 3. Collect results per item and merge them in input order.
 4. Use per-item try/catch so one repository's failure is attributed to it; let `OperationCanceledException` through.
 5. Persist once at the end through one context (or each item through its own factory context).
-6. Test with `FakeWorkerBridge` + `ConcurrencyProbe` (`WorkspaceGitServiceParallelismTests`), including a limit of 1.
+6. Test with `FakeWorkerBridge` + `ConcurrencyProbe(limit)` (`WorkspaceGitServiceParallelismTests`; the limit makes the calls wait for each other), including a limit of 1.
 
 Must stay sequential:
 

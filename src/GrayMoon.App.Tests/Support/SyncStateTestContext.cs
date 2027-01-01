@@ -540,10 +540,9 @@ public sealed class FakeWorkerBridge : IWorkerBridge
 {
     private readonly Dictionary<string, Func<object, WorkerCommandResponse>> _handlers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Func<object, CancellationToken, Task<WorkerCommandResponse>>> _asyncHandlers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _callsLock = new();
 
     public bool IsWorkerConnected { get; set; } = true;
-    public List<(string Command, object Args)> Calls { get; } = [];
+    public Recorded<(string Command, object Args)> Calls { get; } = new();
 
     public void Respond(string command, object? data, bool success = true, string? error = null)
         => _handlers[command] = _ => new WorkerCommandResponse(success, data, error);
@@ -560,8 +559,7 @@ public sealed class FakeWorkerBridge : IWorkerBridge
 
     public async Task<WorkerCommandResponse> SendCommandAsync(string command, object args, CancellationToken cancellationToken = default)
     {
-        lock (_callsLock)
-            Calls.Add((command, args));
+        Calls.Add((command, args));
         if (_asyncHandlers.TryGetValue(command, out var asyncHandler))
             return await asyncHandler(args, cancellationToken);
         if (_handlers.TryGetValue(command, out var handler))

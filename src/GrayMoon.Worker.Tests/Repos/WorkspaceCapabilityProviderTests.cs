@@ -47,7 +47,8 @@ public sealed class WorkspaceCapabilityProviderTests
     [Fact]
     public async Task An_unreachable_app_is_not_gone()
     {
-        var provider = Create($"http://127.0.0.1:{FakeAppApi.FindClosedPort()}");
+        using var closed = new ClosedPort();
+        var provider = Create(closed.Url);
 
         Assert.False(await provider.IsWorkspaceGoneAsync(42));
     }
@@ -139,7 +140,8 @@ public sealed class WorkspaceCapabilityProviderTests
     [Fact]
     public async Task A_refused_connection_falls_back_to_full_enrichment()
     {
-        var provider = Create($"http://127.0.0.1:{FakeAppApi.FindClosedPort()}");
+        using var closed = new ClosedPort();
+        var provider = Create(closed.Url);
 
         var capabilities = await provider.GetAsync(42);
 

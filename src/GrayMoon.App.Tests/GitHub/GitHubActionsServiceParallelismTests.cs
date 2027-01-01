@@ -27,13 +27,14 @@ public sealed class GitHubActionsServiceParallelismTests
     public async Task GetLatestActions_processes_all_repositories_in_order_within_the_concurrency_limit(int limit)
     {
         await using var context = await ActionsTestContext.CreateAsync(limit, repositoryCount: ItemCount);
+        context.Http.Overlap = new ConcurrencyProbe(limit);
 
         var actions = await context.Service.GetLatestActionsAsync();
 
         var expectedOrder = (await context.RepositoryService.GetRepositoriesAsync()).Select(r => r.RepositoryName).ToList();
         Assert.Equal(ItemCount, actions.Count);
         Assert.Equal(expectedOrder, actions.Select(a => a.RepositoryName).ToList());
-        AssertPeakBounded(context.Http.PeakConcurrency, limit);
+        context.Http.Overlap.AssertBoundedBy(limit);
     }
 
     [Fact]
@@ -59,6 +60,7 @@ public sealed class GitHubActionsServiceParallelismTests
     public async Task GetWorkflowStatusesForBranch_loads_workflow_metadata_in_order_within_the_concurrency_limit(int limit)
     {
         await using var context = await ActionsTestContext.CreateAsync(limit, repositoryCount: 1);
+        context.Http.Overlap = new ConcurrencyProbe(limit);
         context.Http.WorkflowCount = ItemCount;
 
         var statuses = await context.Service.GetWorkflowStatusesForBranchAsync(context.Repository, "main");
@@ -68,7 +70,7 @@ public sealed class GitHubActionsServiceParallelismTests
         // Runs are ordered by workflow name, which is zero-padded so the expected order is the id order.
         Assert.Equal(Enumerable.Range(1, ItemCount).Select(i => (long?)i).ToList(), statuses.Select(s => s.WorkflowId).ToList());
         Assert.All(statuses, s => Assert.True(s.SupportsWorkflowDispatch));
-        AssertPeakBounded(context.Http.PeakConcurrency, limit);
+        context.Http.Overlap.AssertBoundedBy(limit);
     }
 
     [Fact]
@@ -281,18 +283,9 @@ public sealed class GitHubActionsServiceParallelismTests
         ]}
         """;
 
-    private static void AssertPeakBounded(int peak, int limit)
-    {
-        Assert.True(peak <= limit, $"Peak concurrency {peak} exceeded limit {limit}.");
-        Assert.True(peak >= limit, $"Peak concurrency {peak} never reached limit {limit}.");
-    }
-
     private sealed class FakeActionsHandler : HttpMessageHandler
     {
-        private int _current;
-        private int _peak;
-
-        public int PeakConcurrency => Volatile.Read(ref _peak);
+        public ConcurrencyProbe Overlap { get; set; } = new();
         public string? FailRepository { get; set; }
         public int WorkflowCount { get; set; }
         public bool HasActiveWorkflow { get; set; }
@@ -335,44 +328,31 @@ public sealed class GitHubActionsServiceParallelismTests
                 return Json($$"""{"workflow_runs":[{{runs}}]}""");
             }
 
-            var inFlight = Interlocked.Increment(ref _current);
-            try
+            // Varied latency so completion order differs from start order.
+            var delay = 40 + (uri.GetHashCode(StringComparison.Ordinal) & 3) * 15;
+            await Overlap.RunAsync(cancellationToken, TimeSpan.FromMilliseconds(delay));
+
+            if (uri.Contains("/actions/runs?per_page=1", StringComparison.Ordinal))
             {
-                int seen;
-                while (inFlight > (seen = Volatile.Read(ref _peak)) && Interlocked.CompareExchange(ref _peak, inFlight, seen) != seen)
-                {
-                }
-
-                // Varied latency so completion order differs from start order.
-                var delay = 40 + (uri.GetHashCode(StringComparison.Ordinal) & 3) * 15;
-                await Task.Delay(delay, cancellationToken);
-
-                if (uri.Contains("/actions/runs?per_page=1", StringComparison.Ordinal))
-                {
-                    var repo = uri.Split('/')[3];
-                    if (repo == FailRepository)
-                        return new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") };
-                    return Json($$"""{"workflow_runs":[{"id":1,"workflow_id":1,"name":"{{repo}}","event":"push","head_branch":"main","status":"completed","conclusion":"success","updated_at":"2026-10-06T00:00:00Z","html_url":""}]}""");
-                }
-
-                if (uri.Contains("/contents/", StringComparison.Ordinal))
-                {
-                    var yaml = Convert.ToBase64String(Encoding.UTF8.GetBytes("on:\n  workflow_dispatch:\n"));
-                    return Json($$"""{"type":"file","encoding":"base64","content":"{{yaml}}"}""");
-                }
-
-                if (uri.Contains("/actions/workflows/", StringComparison.Ordinal))
-                {
-                    var id = uri[(uri.LastIndexOf('/') + 1)..];
-                    return Json($$"""{"id":{{id}},"name":"wf{{id}}","path":".github/workflows/wf{{id}}.yml","html_url":"","state":"active"}""");
-                }
-
-                return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
+                var repo = uri.Split('/')[3];
+                if (repo == FailRepository)
+                    return new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("{}") };
+                return Json($$"""{"workflow_runs":[{"id":1,"workflow_id":1,"name":"{{repo}}","event":"push","head_branch":"main","status":"completed","conclusion":"success","updated_at":"2026-10-06T00:00:00Z","html_url":""}]}""");
             }
-            finally
+
+            if (uri.Contains("/contents/", StringComparison.Ordinal))
             {
-                Interlocked.Decrement(ref _current);
+                var yaml = Convert.ToBase64String(Encoding.UTF8.GetBytes("on:\n  workflow_dispatch:\n"));
+                return Json($$"""{"type":"file","encoding":"base64","content":"{{yaml}}"}""");
             }
+
+            if (uri.Contains("/actions/workflows/", StringComparison.Ordinal))
+            {
+                var id = uri[(uri.LastIndexOf('/') + 1)..];
+                return Json($$"""{"id":{{id}},"name":"wf{{id}}","path":".github/workflows/wf{{id}}.yml","html_url":"","state":"active"}""");
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{}") };
         }
 
         private static HttpResponseMessage Json(string body) =>

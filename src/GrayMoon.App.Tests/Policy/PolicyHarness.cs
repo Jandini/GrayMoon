@@ -286,16 +286,10 @@ internal static class PolicyHarness
     }
 
     /// <summary>The arguments of every call of one Worker command, in the order they were sent.</summary>
-    public static List<JsonElement> Calls(SyncStateTestContext ctx, string command)
-    {
-        lock (ctx.WorkerBridge.Calls)
-        {
-            return ctx.WorkerBridge.Calls.ToList()
-                .Where(c => string.Equals(c.Command, command, StringComparison.OrdinalIgnoreCase))
-                .Select(c => JsonSerializer.SerializeToElement(c.Args))
-                .ToList();
-        }
-    }
+    public static List<JsonElement> Calls(SyncStateTestContext ctx, string command) => ctx.WorkerBridge.Calls
+        .Where(c => string.Equals(c.Command, command, StringComparison.OrdinalIgnoreCase))
+        .Select(c => JsonSerializer.SerializeToElement(c.Args))
+        .ToList();
 
     /// <summary>The repository names one Worker command was sent for.</summary>
     public static List<string?> RepositoryNames(SyncStateTestContext ctx, string command)

@@ -84,8 +84,9 @@ public sealed class HookSyncCapabilitiesTests : IDisposable
         // The real provider, pointed at a port nothing is listening on. Never fail a hook sync because
         // capabilities could not be resolved: an existing .NET workspace losing its version because the app
         // was briefly down is worse than one wasted probe in a Basic one.
+        using var closed = new ClosedPort();
         var capabilityProvider = new WorkspaceCapabilityProvider(
-            Options.Create(new WorkerOptions { AppApiBaseUrl = $"http://127.0.0.1:{FakeAppApi.FindClosedPort()}" }),
+            Options.Create(new WorkerOptions { AppApiBaseUrl = closed.Url }),
             new FakeWorkerSecretProvider("worker-secret-value"),
             NullLogger<WorkspaceCapabilityProvider>.Instance);
 

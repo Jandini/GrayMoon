@@ -91,9 +91,7 @@ public sealed class ChangesPageSwitchTests
         Assert.Equal(new BranchActivityFileToShow(page.Ctx.RepositoryId, B, IsUncommitted: true, IsAsked: true), page.Map.FileToShow);
         await MapOpensAsync(page);
         // Not from Commands, which writes the arguments of all calls: some of the list are disposed by now.
-        object?[] shown;
-        lock (page.Browser.Calls)
-            shown = Assert.Single(page.Browser.Calls, c => c.Name == "showFile").Args;
+        var shown = Assert.Single(page.Browser.Calls, c => c.Name == "showFile").Args;
         Assert.Equal(new object?[] { page.Ctx.RepositoryId, B, true, true }, shown);
         Assert.Empty(page.Toasts.Toasts);
 

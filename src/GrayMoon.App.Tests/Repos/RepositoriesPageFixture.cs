@@ -369,7 +369,7 @@ internal sealed class RepositoriesPageFixture : IAsyncDisposable
         {
             string[] reads = ["GetUpdatePlanAsync", "GetPlanAsync", "AnalyzeReturnToDefaultAsync", "GetCommonBranchesAsync", "GetMergeMethodsAsync", "GetRepositoryIdsNeedingPushAsync"];
             object[] services = [Updates, Pushes, Syncs, PullRequests, Of<IWorkspaceBranchOperations>(), Of<IWorkspaceFileOperations>(), Of<IWorkspacePreparationOperations>(), Of<IWorkspaceUpdateAndPushOperations>()];
-            var calls = services.SelectMany(s => ((List<(string Name, object?[] Args)>)s.GetType().GetProperty("Calls")!.GetValue(s)!).ToList())
+            var calls = services.SelectMany(s => ((Recorded<(string Name, object?[] Args)>)s.GetType().GetProperty("Calls")!.GetValue(s)!).ToList())
                 .Where(c => !reads.Contains(c.Name))
                 .Select(c => (c.Name, c.Args.OfType<WorkspaceFeatureContextId?>().FirstOrDefault() ?? c.Args.OfType<UpdateAndPushCommand>().FirstOrDefault()?.ContextId));
             var worker = Ctx.WorkerBridge.Calls.ToList().Where(c => c.Command is "CreateBranch" or "CheckoutBranch" or "FetchRepository")

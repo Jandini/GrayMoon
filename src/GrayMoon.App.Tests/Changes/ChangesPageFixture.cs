@@ -42,7 +42,7 @@ namespace GrayMoon.App.Tests.Changes;
 /// </summary>
 public class Recorder<T> : DispatchProxy where T : class
 {
-    public List<(string Name, object?[] Args)> Calls { get; } = [];
+    public Recorded<(string Name, object?[] Args)> Calls { get; } = new();
     public Dictionary<string, Func<object?[], object?>> Answers { get; } = [];
     public T? Inner { get; set; }
     public T Service => (T)(object)this;
@@ -54,16 +54,11 @@ public class Recorder<T> : DispatchProxy where T : class
         return recorder;
     }
 
-    public List<object?[]> Named(string name)
-    {
-        lock (Calls)
-            return Calls.Where(c => c.Name == name).Select(c => c.Args).ToList();
-    }
+    public List<object?[]> Named(string name) => Calls.Where(c => c.Name == name).Select(c => c.Args).ToList();
 
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
-        lock (Calls)
-            Calls.Add((method!.Name, args ?? []));
+        Calls.Add((method!.Name, args ?? []));
         if (Answers.TryGetValue(method.Name, out var answer))
             return answer(args ?? []);
         if (Inner is not null)
@@ -590,9 +585,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         get
         {
             string[] names = ["StageAsync", "UnstageAsync", "CommitAsync", "DiscardAsync"];
-            lock (Operations.Calls)
-                lock (Worker.Calls)
-                    return [.. Operations.Calls.Concat(Worker.Calls).Select(c => c.Name).Where(names.Contains)];
+            return [.. Operations.Calls.Concat(Worker.Calls).Select(c => c.Name).Where(names.Contains)];
         }
     }
 

@@ -6,7 +6,7 @@ namespace GrayMoon.App.Tests;
 /// records every broadcast so tests can assert on what was sent without a real SignalR connection.</summary>
 public sealed class FakeClientProxy : IClientProxy
 {
-    public List<(string Method, object?[] Args)> Sent { get; } = [];
+    public Recorded<(string Method, object?[] Args)> Sent { get; } = new();
 
     /// <summary>Runs once, at the next send, before it is recorded. Lets a test drop the connection or fail that send.</summary>
     public Action? OnNextSend { get; set; }

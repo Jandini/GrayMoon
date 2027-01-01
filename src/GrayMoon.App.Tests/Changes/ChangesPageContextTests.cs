@@ -260,11 +260,7 @@ public sealed class ChangesPageContextTests
 
         Task SelectAsync(string path) => page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == path), false, false)));
 
-        string Shown()
-        {
-            lock (page.Browser.Calls)
-                return page.Browser.Calls.LastOrDefault(c => c.Name.EndsWith("setHtml", StringComparison.Ordinal)).Args?[1] as string ?? "";
-        }
+        string Shown() => page.Browser.Calls.LastOrDefault(c => c.Name.EndsWith("setHtml", StringComparison.Ordinal)).Args?[1] as string ?? "";
     }
 
     /// <summary>The preview is empty until the document is drawn. "No change" in that time would take the person past it.</summary>

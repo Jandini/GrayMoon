@@ -54,16 +54,6 @@ internal sealed class FakeAppApi : IDisposable
         }
     }
 
-    /// <summary>A port nothing is listening on, for the App-unreachable case.</summary>
-    public static int FindClosedPort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
-    }
-
     private async Task AcceptLoopAsync()
     {
         while (!_cts.IsCancellationRequested)

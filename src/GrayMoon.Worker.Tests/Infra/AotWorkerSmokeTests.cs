@@ -1,7 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -69,7 +67,8 @@ public sealed class AotWorkerSmokeTests
         var hub = app.Services.GetRequiredService<IHubContext<TestWorkerHub>>();
 
         var output = new StringBuilder();
-        using var worker = StartWorker(exe, address + "/hub/worker", FreePort(), output);
+        using var hooks = ReservedPort.Take();
+        using var worker = StartWorker(exe, address + "/hub/worker", hooks.Port, output);
         try
         {
             // Version reporting: the App compares this value to decide whether the Worker must be updated.
@@ -327,13 +326,6 @@ public sealed class AotWorkerSmokeTests
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         return process;
-    }
-
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     public sealed class HubState

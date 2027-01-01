@@ -15,17 +15,16 @@ namespace GrayMoon.App.Tests.Sync;
 public sealed class FileVersionUpdateFanOutTests
 {
     private const int FileCount = 12;
-    private static readonly TimeSpan CommandDelay = TimeSpan.FromMilliseconds(60);
 
     [Fact]
     public async Task Distinct_files_fan_out_up_to_the_limit_and_never_beyond()
     {
         await using var ctx = await SyncStateTestContext.CreateAsync(); // MaxParallelOperations = 4
         await SeedFilesAsync(ctx, FileCount);
-        var probe = new FileVersionFanOutProbe();
-        ctx.WorkerBridge.RespondAsync("UpdateFileVersions", async (args, ct) =>
+        var probe = new ConcurrencyProbe(4);
+        ctx.WorkerBridge.RespondAsync("UpdateFileVersions", async (_, ct) =>
         {
-            await probe.RunAsync(FilePathOf(args), CommandDelay, ct);
+            await probe.RunAsync(ct, TimeSpan.FromMilliseconds(60));
             return Updated(2);
         });
 
@@ -34,8 +33,8 @@ public sealed class FileVersionUpdateFanOutTests
         Assert.Null(result.Error);
         Assert.Equal(FileCount * 2, result.Updated);
         Assert.Equal(0, result.Failed);
-        Assert.Equal(FileCount, probe.Started);
-        Assert.Equal(4, probe.MaxActive);
+        Assert.Equal(FileCount, probe.Calls);
+        Assert.Equal(4, probe.Peak);
     }
 
     [Fact]
@@ -44,17 +43,17 @@ public sealed class FileVersionUpdateFanOutTests
         await using var ctx = await SyncStateTestContext.CreateAsync(
             configureServices: s => s.Configure<WorkspaceOptions>(o => o.MaxParallelOperations = 1));
         await SeedFilesAsync(ctx, 5);
-        var probe = new FileVersionFanOutProbe();
-        ctx.WorkerBridge.RespondAsync("UpdateFileVersions", async (args, ct) =>
+        var probe = new ConcurrencyProbe();
+        ctx.WorkerBridge.RespondAsync("UpdateFileVersions", async (_, ct) =>
         {
-            await probe.RunAsync(FilePathOf(args), TimeSpan.FromMilliseconds(20), ct);
+            await probe.RunAsync(ct, TimeSpan.FromMilliseconds(20));
             return Updated(1);
         });
 
         var result = await UpdateAsync(ctx);
 
         Assert.Equal(5, result.Updated);
-        Assert.Equal(1, probe.MaxActive);
+        Assert.Equal(1, probe.Peak);
     }
 
     [Fact]
@@ -62,11 +61,11 @@ public sealed class FileVersionUpdateFanOutTests
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
         await SeedFilesAsync(ctx, FileCount);
-        var probe = new FileVersionFanOutProbe();
+        var probe = new ConcurrencyProbe();
         ctx.WorkerBridge.RespondAsync("UpdateFileVersions", async (args, ct) =>
         {
             var path = FilePathOf(args);
-            await probe.RunAsync(path, TimeSpan.FromMilliseconds(20), ct);
+            await probe.RunAsync(ct, TimeSpan.FromMilliseconds(20));
             return path switch
             {
                 "docs/file-03.txt" => new WorkerCommandResponse(false, null, "boom"),
@@ -90,13 +89,13 @@ public sealed class FileVersionUpdateFanOutTests
         Assert.Equal(expectedPaths, result.UpdatedFiles.Select(f => f.FilePath).Order(StringComparer.Ordinal).ToList());
         Assert.Equal(expectedPaths, callbacks.Order(StringComparer.Ordinal).ToList());
         Assert.All(result.UpdatedFiles, f => Assert.Equal("graymoon-api", f.RepoName));
-        Assert.Equal(FileCount, probe.Started);
+        Assert.Equal(FileCount, probe.Calls);
     }
 
     [Fact]
     public async Task Groups_run_concurrently_but_items_of_one_group_never_overlap()
     {
-        var probe = new FileVersionFanOutProbe();
+        var probe = new ConcurrencyProbe(3);
         IReadOnlyList<IReadOnlyList<string>> groups =
         [
             ["a/1", "a/2", "a/3"],
@@ -106,17 +105,23 @@ public sealed class FileVersionUpdateFanOutTests
             ["e/1", "e/2"],
         ];
         var processed = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var runningGroups = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+        var overlapping = new System.Collections.Concurrent.ConcurrentBag<string>();
 
         await WorkspaceFileVersionService.RunGroupsBoundedAsync(groups, 3, async (item, ct) =>
         {
-            await probe.RunAsync(item[..1], TimeSpan.FromMilliseconds(30), ct); // key = group letter
+            var group = item[..1];
+            if (!runningGroups.TryAdd(group, item))
+                overlapping.Add(item);
+            await probe.RunAsync(ct, TimeSpan.FromMilliseconds(30));
+            runningGroups.TryRemove(group, out _);
             processed.Add(item);
         }, CancellationToken.None);
 
         Assert.Equal(groups.Sum(g => g.Count), processed.Count);
         Assert.Equal(processed.Count, processed.Distinct().Count());
-        Assert.Equal(1, probe.MaxActivePerKey);
-        Assert.Equal(3, probe.MaxActive);
+        Assert.Empty(overlapping);
+        Assert.Equal(3, probe.Peak);
     }
 
     [Fact]
@@ -171,42 +176,5 @@ public sealed class FileVersionUpdateFanOutTests
         }
 
         await db.SaveChangesAsync();
-    }
-
-    /// <summary>Tracks how many calls overlap, overall and per key.</summary>
-    private sealed class FileVersionFanOutProbe
-    {
-        private readonly object _gate = new();
-        private readonly Dictionary<string, int> _activePerKey = new(StringComparer.Ordinal);
-        private int _active;
-
-        public int Started { get; private set; }
-        public int MaxActive { get; private set; }
-        public int MaxActivePerKey { get; private set; }
-
-        public async Task RunAsync(string key, TimeSpan duration, CancellationToken ct)
-        {
-            lock (_gate)
-            {
-                Started++;
-                _active++;
-                MaxActive = Math.Max(MaxActive, _active);
-                _activePerKey[key] = _activePerKey.GetValueOrDefault(key) + 1;
-                MaxActivePerKey = Math.Max(MaxActivePerKey, _activePerKey[key]);
-            }
-
-            try
-            {
-                await Task.Delay(duration, ct);
-            }
-            finally
-            {
-                lock (_gate)
-                {
-                    _active--;
-                    _activePerKey[key]--;
-                }
-            }
-        }
     }
 }

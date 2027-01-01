@@ -1016,9 +1016,7 @@ public sealed class ChangesPageModeTests
         await (how == "page" ? page.ReplacePageAsync() : page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(feature)));
         await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.mount") == 1, "the next map");
 
-        List<string> calls;
-        lock (page.Browser.Calls)
-            calls = [.. page.Browser.Calls.Select(c => c.Name)];
+        List<string> calls = [.. page.Browser.Calls.Select(c => c.Name)];
         Assert.InRange(calls.IndexOf("dispose"), 0, calls.IndexOf("grayMoonActivity.host.remembered") - 1);
     }
 
@@ -1305,11 +1303,7 @@ public sealed class ChangesPageModeTests
         await KnowsAsync(page, 1);
         Assert.Equal(3, page.HistoryNews.Named("add_Changed").Count); // It listens now, and does not only look as if it did.
 
-        static string Focused(ChangesPageFixture page)
-        {
-            lock (page.Browser.Calls)
-                return (string)Assert.Single(page.Browser.Calls, c => c.Name == "focusElement").Args[0]!;
-        }
+        static string Focused(ChangesPageFixture page) => (string)Assert.Single(page.Browser.Calls, c => c.Name == "focusElement").Args[0]!;
     }
 
     [Theory]
@@ -1476,12 +1470,9 @@ public sealed class ChangesPageModeTests
         return page;
     }
 
-    private static List<string?> Remembered(ChangesPageFixture page)
-    {
-        lock (page.Browser.Calls)
-            return page.Browser.Calls.Where(c => c.Name == "grayMoonActivity.host.remember")
-                .Select(c => (string?)c.Args[2]!.GetType().GetProperty("intent")!.GetValue(c.Args[2])).ToList();
-    }
+    private static List<string?> Remembered(ChangesPageFixture page) =>
+        page.Browser.Calls.Where(c => c.Name == "grayMoonActivity.host.remember")
+            .Select(c => (string?)c.Args[2]!.GetType().GetProperty("intent")!.GetValue(c.Args[2])).ToList();
 
     private static string Button(string html, string label) => Regex.Match(html, $"<button[^>]*aria-label=\"{label}\"[^>]*>").Value;
 }

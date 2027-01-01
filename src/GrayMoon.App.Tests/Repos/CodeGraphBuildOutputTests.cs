@@ -659,7 +659,7 @@ public sealed class CodeGraphBuildOutputTests
         private readonly Setup _setup;
         private readonly ServiceProvider _provider;
         private readonly Recorder<IWorkspaceRepositoryOperations> _operations = Recorder<IWorkspaceRepositoryOperations>.Create();
-        private readonly List<IComponent> _created = [];
+        private readonly CreatedComponents _created = new();
 
         public ComponentTestRenderer Renderer { get; }
 

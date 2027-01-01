@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using GrayMoon.Common;
 using GrayMoon.Common.Ai;
@@ -264,11 +265,12 @@ public sealed class AiCliEnvironmentTests
 
     private sealed class RecordingRunner(BoundedProcessResult result) : IBoundedProcessRunner
     {
-        public List<BoundedProcessRequest> Requests { get; } = [];
+        /// <summary>A probe asks all CLIs at the same time.</summary>
+        public ConcurrentQueue<BoundedProcessRequest> Requests { get; } = [];
 
         public Task<BoundedProcessResult> RunAsync(BoundedProcessRequest request, CancellationToken cancellationToken)
         {
-            Requests.Add(request);
+            Requests.Enqueue(request);
             return Task.FromResult(result);
         }
     }

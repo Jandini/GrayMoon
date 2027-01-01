@@ -168,7 +168,7 @@ public sealed class BatchLookupTests
         }
 
         var resolverProbe = new BatchLookupPathProbe();
-        var clientProbe = new BatchLookupStatusProbe(TimeSpan.FromMilliseconds(40));
+        var clientProbe = new BatchLookupStatusProbe(limit);
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IWorkerBridge>(new BatchLookupConnectedWorker { UnavailableReason = workerUnavailableReason });
@@ -196,7 +196,7 @@ public sealed class BatchLookupTests
         }
 
         Assert.Equal(requested.OrderBy(i => i), clientProbe.ScannedRepositoryIds.OrderBy(i => i));
-        Assert.Equal(limit, clientProbe.MaxConcurrent);
+        Assert.Equal(limit, clientProbe.Overlap.Peak);
         Assert.Equal(1, resolverProbe.BatchCalls);
         Assert.Equal(0, resolverProbe.SingleCalls);
     }
@@ -229,12 +229,9 @@ public sealed class BatchLookupTests
             => Task.FromResult(new WorkerWorkspaceArgs(@"C:\gm", "ws", null));
     }
 
-    private sealed class BatchLookupStatusProbe(TimeSpan hold) : IGitChangesWorkerClient
+    private sealed class BatchLookupStatusProbe(int limit) : IGitChangesWorkerClient
     {
-        private readonly object _gate = new();
-        private int _running;
-
-        public int MaxConcurrent { get; private set; }
+        public ConcurrencyProbe Overlap { get; } = new(limit);
 
         public List<int> ScannedRepositoryIds { get; } = [];
 
@@ -242,22 +239,9 @@ public sealed class BatchLookupTests
             string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
             int workspaceId, int repositoryId, CancellationToken cancellationToken, bool includeLineStats = false)
         {
-            lock (_gate)
-            {
-                _running++;
-                MaxConcurrent = Math.Max(MaxConcurrent, _running);
+            lock (ScannedRepositoryIds)
                 ScannedRepositoryIds.Add(repositoryId);
-            }
-
-            try
-            {
-                await Task.Delay(hold, cancellationToken);
-            }
-            finally
-            {
-                lock (_gate)
-                    _running--;
-            }
+            await Overlap.RunAsync(cancellationToken, TimeSpan.FromMilliseconds(40));
 
             return new GitChangesStatusResult
             {

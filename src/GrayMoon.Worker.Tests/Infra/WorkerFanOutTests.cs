@@ -43,7 +43,7 @@ public sealed class WorkerFanOutTests : IDisposable
         updates.Add(("src/P00/P00.csproj", new Dictionary<string, string>())); // nothing to update
 
         // Projects whose name ends in 0 (P00, P10) report "not modified".
-        var probe = new CsProjUpdateFanOutProbe(path => !Path.GetFileNameWithoutExtension(path).EndsWith('0'));
+        var probe = new CsProjUpdateFanOutProbe(path => !Path.GetFileNameWithoutExtension(path).EndsWith('0'), expected: CsProjLimit);
         var service = CreateService(probe);
 
         var count = await service.UpdatePackageVersionsAsync(repo, updates);
@@ -69,7 +69,7 @@ public sealed class WorkerFanOutTests : IDisposable
             updates.Add(($"src/P{i}/../P{i}/P{i}.csproj", new Dictionary<string, string> { ["C"] = "1.0.0" }));
         }
 
-        var probe = new CsProjUpdateFanOutProbe(_ => true);
+        var probe = new CsProjUpdateFanOutProbe(_ => true, expected: 2);
         var service = CreateService(probe);
 
         var count = await service.UpdatePackageVersionsAsync(repo, updates);
@@ -101,7 +101,7 @@ public sealed class WorkerFanOutTests : IDisposable
         // An unmarked folder is not even considered.
         Directory.CreateDirectory(Path.Combine(storageRoot, "unmarked"));
 
-        var access = new SweepAccessProbe();
+        var access = new SweepAccessProbe(expected: SweepLimit);
         var command = new SweepPendingFeatureFoldersCommand(new FeatureFolderCleaner(NullLogger<FeatureFolderCleaner>.Instance, access));
 
         var response = await command.ExecuteAsync(new SweepPendingFeatureFoldersRequest { FeatureStorageRoot = storageRoot });
@@ -136,6 +136,16 @@ public sealed class WorkerFanOutTests : IDisposable
     private static CsProjFileService CreateService(ICsProjFileParser parser) =>
         new(parser, new LibGit2SharpGitIgnoreService(), new WorkspaceManifestFile(), new RepositoryAccess(NullLogger<RepositoryAccess>.Instance), NullLogger<CsProjFileService>.Instance);
 
+    /// <summary>
+    /// Holds a call until the others it must overlap with are there too. It stays a moment longer, so one more than the limit would
+    /// be seen. When the others never come, the hold ends and the test fails at its count.
+    /// </summary>
+    private static async Task HoldAsync(Task allActive, TimeSpan longer, CancellationToken cancellationToken)
+    {
+        await Task.WhenAny(allActive, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken));
+        await Task.Delay(longer, cancellationToken);
+    }
+
     private static void WriteFile(string root, string relativePath)
     {
         var path = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
@@ -156,8 +166,10 @@ public sealed class WorkerFanOutTests : IDisposable
     }
 
     /// <summary>Parser stand-in whose UpdateAsync tracks how many calls overlap, overall and per file.</summary>
-    private sealed class CsProjUpdateFanOutProbe(Func<string, bool> modifies) : ICsProjFileParser
+    /// <param name="expected">So many calls wait for each other: how many overlap does not depend on how fast they start.</param>
+    private sealed class CsProjUpdateFanOutProbe(Func<string, bool> modifies, int expected = 1) : ICsProjFileParser
     {
+        private readonly TaskCompletionSource _allActive = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly object _gate = new();
         private readonly Dictionary<string, int> _activePerFile = new(StringComparer.OrdinalIgnoreCase);
         private int _active;
@@ -175,13 +187,15 @@ public sealed class WorkerFanOutTests : IDisposable
                 Calls++;
                 _active++;
                 MaxActive = Math.Max(MaxActive, _active);
+                if (_active == expected)
+                    _allActive.TrySetResult();
                 _activePerFile[csprojPath] = _activePerFile.GetValueOrDefault(csprojPath) + 1;
                 MaxActivePerFile = Math.Max(MaxActivePerFile, _activePerFile[csprojPath]);
             }
 
             try
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(60), cancellationToken);
+                await HoldAsync(_allActive.Task, TimeSpan.FromMilliseconds(60), cancellationToken);
             }
             finally
             {
@@ -206,8 +220,10 @@ public sealed class WorkerFanOutTests : IDisposable
     }
 
     /// <summary>Access broker stand-in: tracks how many folder removals hold an exclusive claim at once.</summary>
-    private sealed class SweepAccessProbe : IRepositoryAccess
+    /// <param name="expected">So many claims wait for each other: how many overlap does not depend on how fast they start.</param>
+    private sealed class SweepAccessProbe(int expected = 1) : IRepositoryAccess
     {
+        private readonly TaskCompletionSource _allActive = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly object _gate = new();
         private int _active;
 
@@ -222,9 +238,11 @@ public sealed class WorkerFanOutTests : IDisposable
                 Calls++;
                 _active++;
                 MaxActive = Math.Max(MaxActive, _active);
+                if (_active == expected)
+                    _allActive.TrySetResult();
             }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(80), cancellationToken);
+            await HoldAsync(_allActive.Task, TimeSpan.FromMilliseconds(80), cancellationToken);
             return new Scope(this);
         }
 

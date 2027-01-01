@@ -21,6 +21,11 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
 
     public string ErrorCode = "Simulated";
 
+    /// <summary>A scan waits until this many have run together, so one that starts late on a busy machine is waited for. Then comes <see cref="Delay"/>.</summary>
+    public int HoldUntilActive { get; init; } = 1;
+
+    private readonly TaskCompletionSource _allActive = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private TaskCompletionSource? _held;
 
     /// <summary>Scans do not end until the result is disposed.</summary>
@@ -56,12 +61,23 @@ public sealed class FakeRepositoryGitChangesService : IRepositoryGitChangesServi
 
         var globalActive = Interlocked.Increment(ref _activeCalls);
         InterlockedMax(ref _maxConcurrentCalls, globalActive);
+        if (globalActive == HoldUntilActive)
+        {
+            _allActive.TrySetResult();
+        }
 
         var repoActive = _activeCallsPerRepo.AddOrUpdate(repoPath, 1, (_, c) => c + 1);
         _maxConcurrentCallsPerRepo.AddOrUpdate(repoPath, repoActive, (_, existing) => Math.Max(existing, repoActive));
 
         try
         {
+            // Only a safety limit: when the others never come, no scan waits any more and the test fails at its count.
+            if (!_allActive.Task.IsCompleted
+                && await Task.WhenAny(_allActive.Task, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken)) != _allActive.Task)
+            {
+                _allActive.TrySetResult();
+            }
+
             await Task.Delay(Delay, cancellationToken);
             if (_held is { } held)
             {

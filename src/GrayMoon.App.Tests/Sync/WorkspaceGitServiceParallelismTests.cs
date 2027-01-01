@@ -30,7 +30,7 @@ public sealed class WorkspaceGitServiceParallelismTests
         var repositoryIds = await SeedExtraRepositoriesAsync(ctx);
         repositoryIds.Add(ctx.RepositoryId);
 
-        var probe = new ConcurrencyProbe();
+        var probe = new ConcurrencyProbe(maxParallel);
         ctx.WorkerBridge.RespondAsync("GetRepositoryVersion", async (_, ct) =>
         {
             await probe.RunAsync(ct);
@@ -84,7 +84,7 @@ public sealed class WorkspaceGitServiceParallelismTests
         var extraIds = await SeedExtraRepositoriesAsync(ctx);
         var featureContextId = await SeedFeatureWithMergedPullRequestsAsync(ctx);
 
-        var probe = new ConcurrencyProbe();
+        var probe = new ConcurrencyProbe(maxParallel);
         ctx.WorkerBridge.Respond("SyncRepository", new
         {
             success = true,
@@ -231,39 +231,5 @@ public sealed class WorkspaceGitServiceParallelismTests
 
         await db.SaveChangesAsync();
         return new WorkspaceFeatureContextId(context.WorkspaceFeatureContextId);
-    }
-}
-
-/// <summary>Records how many callers are inside <see cref="RunAsync"/> at once.</summary>
-internal sealed class ConcurrencyProbe
-{
-    private int _inFlight;
-    private int _peak;
-
-    public int Peak => Volatile.Read(ref _peak);
-
-    public async Task RunAsync(CancellationToken cancellationToken)
-    {
-        var now = Interlocked.Increment(ref _inFlight);
-        int seen;
-        while (now > (seen = Volatile.Read(ref _peak)) && Interlocked.CompareExchange(ref _peak, now, seen) != seen)
-        {
-        }
-
-        try
-        {
-            await Task.Delay(75, cancellationToken);
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _inFlight);
-        }
-    }
-
-    /// <summary>The limit is never exceeded, and (when it allows overlap) it is actually reached.</summary>
-    public void AssertBoundedBy(int limit)
-    {
-        Assert.True(Peak <= limit, $"Peak concurrency {Peak} exceeded the limit {limit}.");
-        Assert.True(Peak == limit, $"Peak concurrency {Peak} never reached the limit {limit}; the calls are not running in parallel.");
     }
 }

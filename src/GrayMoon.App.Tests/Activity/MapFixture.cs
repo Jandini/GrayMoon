@@ -19,10 +19,10 @@ internal sealed class MapBrowser : IJSRuntime, IJSObjectReference
 {
     private readonly Dictionary<string, Func<object?[], object?>> _answers = [];
 
-    public List<(string Name, object?[] Args)> Calls { get; } = [];
+    public Recorded<(string Name, object?[] Args)> Calls { get; } = new();
 
     /// <summary>The calls without a token of their own: Blazor gives those up after a minute.</summary>
-    public List<string> Limited { get; } = [];
+    public Recorded<string> Limited { get; } = new();
 
     /// <summary>What the calls of a name throw.</summary>
     public Dictionary<string, Exception> Failures { get; } = [];
@@ -44,34 +44,23 @@ internal sealed class MapBrowser : IJSRuntime, IJSObjectReference
     {
         get
         {
-            lock (Calls)
-                return Calls.Where(c => c.Name is not ("import" or "grayMoonActivity.host.mount" or "grayMoonVirtualScroll.attach" or "gmAiMenu.watch" or "Blazor._internal.domWrapper.focus")).Select(c => $"{c.Name}({string.Join(", ", c.Args.Select(a => JsonSerializer.Serialize(a)))})").ToList();
+            return Calls.Where(c => c.Name is not ("import" or "grayMoonActivity.host.mount" or "grayMoonVirtualScroll.attach" or "gmAiMenu.watch" or "Blazor._internal.domWrapper.focus")).Select(c => $"{c.Name}({string.Join(", ", c.Args.Select(a => JsonSerializer.Serialize(a)))})").ToList();
         }
     }
 
-    public int Count(string name)
-    {
-        lock (Calls)
-            return Calls.Count(c => c.Name == name);
-    }
+    public int Count(string name) => Calls.Count(c => c.Name == name);
 
-    public void Forget()
-    {
-        lock (Calls)
-            Calls.Clear();
-    }
+    public void Forget() => Calls.Clear();
 
     public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
     {
-        lock (Calls)
-            Limited.Add(identifier);
+        Limited.Add(identifier);
         return InvokeAsync<TValue>(identifier, default, args);
     }
 
     public async ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
     {
-        lock (Calls)
-            Calls.Add((identifier, args ?? []));
+        Calls.Add((identifier, args ?? []));
         if (identifier == "grayMoonActivity.host.mount" && HeldMount is { } held)
             await held.Task;
         if (Wait is { } wait)

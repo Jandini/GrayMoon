@@ -33,7 +33,7 @@ internal sealed class FakeCheckout
 
     /// <summary>Replaces the whole answer when set. The number is the call, from 1.</summary>
     public Func<GitBranchHistoryRequest, int, Task<object>>? Override { get; set; }
-    public List<GitBranchHistoryRequest> Requests { get; } = [];
+    public Recorded<GitBranchHistoryRequest> Requests { get; } = new();
 
     public string? HeadSha => Head ?? Commits.FirstOrDefault()?.Sha;
 

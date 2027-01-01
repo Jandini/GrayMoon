@@ -8,13 +8,14 @@ namespace GrayMoon.App.Tests.Repos;
 internal sealed class SentCommands : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
 {
     private readonly AppDbContext _of;
+    private readonly IDisposable _all;
     private readonly List<IDisposable> _ends = [];
     private readonly List<string> _texts = [];
 
     public SentCommands(AppDbContext of)
     {
         _of = of;
-        _ends.Add(DiagnosticListener.AllListeners.Subscribe(this));
+        _all = DiagnosticListener.AllListeners.Subscribe(this);
     }
 
     /// <summary>Runs while a command is on its way.</summary>
@@ -61,6 +62,9 @@ internal sealed class SentCommands : IObserver<DiagnosticListener>, IObserver<Ke
 
     public void Dispose()
     {
+        // Before the lock and not inside it: the runtime gives a new listener of any parallel test to OnNext under one lock for the
+        // whole process, and this end takes that lock too. After it no listener arrives.
+        _all.Dispose();
         lock (_ends)
             _ends.ForEach(end => end.Dispose());
     }

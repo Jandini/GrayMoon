@@ -197,8 +197,12 @@ public sealed class CommandJobCancellationRegistryTests
 }
 
 /// <summary>A connection that closes while the Worker stops must not start reconnecting, and a running reconnect loop must end.</summary>
-public sealed class SignalRReconnectShutdownTests
+public sealed class SignalRReconnectShutdownTests : IDisposable
 {
+    private readonly ClosedPort _app = new();
+
+    public void Dispose() => _app.Dispose();
+
     [Fact]
     public async Task A_close_after_stop_starts_no_reconnect_loop()
     {
@@ -245,9 +249,9 @@ public sealed class SignalRReconnectShutdownTests
         await connect.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
-    private static SignalRConnectionHostedService NewService()
+    private SignalRConnectionHostedService NewService()
     {
-        var options = Options.Create(new WorkerOptions { AppHubUrl = $"http://127.0.0.1:{FakeAppApi.FindClosedPort()}/hub/worker" });
+        var options = Options.Create(new WorkerOptions { AppHubUrl = $"{_app.Url}/hub/worker" });
         var queue = new StubQueue();
         return new SignalRConnectionHostedService(
             new HubConnectionProvider(),

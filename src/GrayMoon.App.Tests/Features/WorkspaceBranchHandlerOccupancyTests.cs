@@ -125,7 +125,7 @@ public sealed class WorkspaceBranchHandlerOccupancyTests
     [InlineData(3)]
     public async Task CheckoutBranchForWorkspaceAsync_runs_occupancy_checks_in_parallel_bounded_by_MaxParallelOperations(int maxParallel)
     {
-        var probe = new ConcurrencyProbe();
+        var probe = new ConcurrencyProbe(maxParallel);
         var occupancy = new FakeBranchOccupancyService { Probe = probe };
         occupancy.SetBadge(workspaceRepositoryId: 10, branchName: BranchName, new BranchOccupancyBadge
         {

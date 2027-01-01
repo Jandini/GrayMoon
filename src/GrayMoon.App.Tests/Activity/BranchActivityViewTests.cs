@@ -263,9 +263,8 @@ public sealed class BranchActivityViewTests
         await using var _f = fixture;
         List<(string Section, string? PageSpace)> Mounts()
         {
-            lock (fixture.Browser.Calls)
-                return fixture.Browser.Calls.Where(c => c.Name == "grayMoonActivity.host.mount")
-                    .Select(c => (((ElementReference)c.Args[0]!).Id, (c.Args[1]!.GetType().GetProperty("pageSpace")?.GetValue(c.Args[1]) as ElementReference?)?.Id)).ToList();
+            return fixture.Browser.Calls.Where(c => c.Name == "grayMoonActivity.host.mount")
+                .Select(c => (((ElementReference)c.Args[0]!).Id, (c.Args[1]!.GetType().GetProperty("pageSpace")?.GetValue(c.Args[1]) as ElementReference?)?.Id)).ToList();
         }
 
         Assert.False(string.IsNullOrEmpty(Assert.Single(Mounts()).PageSpace));

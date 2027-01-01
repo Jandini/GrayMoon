@@ -19,12 +19,12 @@ public sealed class MarkdownImageEmbedderFanOutTests
     [Fact]
     public async Task Images_load_concurrently_up_to_the_limit_and_all_are_embedded()
     {
-        var (embedder, probe) = Create(maxParallel: 3);
+        var (embedder, probe) = Create(maxParallel: 3, together: 3);
 
         var result = await EmbedAsync(embedder, Html(10));
 
         Assert.Equal(10, probe.Calls);
-        Assert.Equal(3, probe.MaxActive);
+        Assert.Equal(3, probe.Peak);
         for (var i = 0; i < 10; i++)
         {
             Assert.Contains($"src=\"data:image/png;base64,{PngBase64}\"", result);
@@ -55,7 +55,7 @@ public sealed class MarkdownImageEmbedderFanOutTests
         await EmbedAsync(embedder, Html(5));
 
         Assert.Equal(5, probe.Calls);
-        Assert.Equal(1, probe.MaxActive);
+        Assert.Equal(1, probe.Peak);
     }
 
     [Fact]
@@ -80,7 +80,7 @@ public sealed class MarkdownImageEmbedderFanOutTests
         var result = await EmbedAsync(embedder, Html(MaxImages + 6));
 
         Assert.Equal(MaxImages, probe.Calls);
-        Assert.True(probe.MaxActive <= 8);
+        Assert.True(probe.Peak <= 8);
         for (var i = 0; i < MaxImages; i++)
         {
             Assert.DoesNotContain($"src=\"img{i}.png\"", result);
@@ -129,15 +129,15 @@ public sealed class MarkdownImageEmbedderFanOutTests
     private static Task<string> EmbedAsync(MarkdownImageEmbedder embedder, string html) =>
         embedder.EmbedAsync(html, @"C:\ws", "ws", "repo", null, "README.md");
 
-    private static (MarkdownImageEmbedder Embedder, ImageEmbedFanOutProbe Probe) Create(
-        int maxParallel, string[]? failing = null, string[]? throwing = null)
+    private static (MarkdownImageEmbedder Embedder, ConcurrencyProbe Probe) Create(
+        int maxParallel, string[]? failing = null, string[]? throwing = null, int together = 1)
     {
-        var probe = new ImageEmbedFanOutProbe();
+        var probe = new ConcurrencyProbe(together);
         var bridge = new FakeWorkerBridge();
         bridge.RespondAsync("GetFileContents", async (args, ct) =>
         {
             var path = (string)args.GetType().GetProperty("filePath")!.GetValue(args)!;
-            await probe.RunAsync(TimeSpan.FromMilliseconds(40), ct);
+            await probe.RunAsync(ct, TimeSpan.FromMilliseconds(40));
             if (throwing?.Contains(path) == true)
             {
                 throw new InvalidOperationException("worker exploded");
@@ -159,37 +159,5 @@ public sealed class MarkdownImageEmbedderFanOutTests
     private sealed class NoHttpClientFactory : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => throw new InvalidOperationException("No HTTP expected.");
-    }
-
-    /// <summary>Counts calls and tracks how many overlap.</summary>
-    private sealed class ImageEmbedFanOutProbe
-    {
-        private readonly object _gate = new();
-        private int _active;
-
-        public int Calls { get; private set; }
-        public int MaxActive { get; private set; }
-
-        public async Task RunAsync(TimeSpan duration, CancellationToken ct)
-        {
-            lock (_gate)
-            {
-                Calls++;
-                _active++;
-                MaxActive = Math.Max(MaxActive, _active);
-            }
-
-            try
-            {
-                await Task.Delay(duration, ct);
-            }
-            finally
-            {
-                lock (_gate)
-                {
-                    _active--;
-                }
-            }
-        }
     }
 }

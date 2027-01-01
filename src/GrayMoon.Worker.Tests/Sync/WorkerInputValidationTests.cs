@@ -402,7 +402,8 @@ public sealed class HookListenerHostedServiceTests : IAsyncLifetime
     private readonly HttpClient _http = new();
     private HookListenerHostedService _listener = null!;
     private string _repo = null!;
-    private int _port;
+    private readonly ReservedPort _reserved = ReservedPort.Take();
+    private int Port => _reserved.Port;
 
     public async ValueTask InitializeAsync()
     {
@@ -412,31 +413,20 @@ public sealed class HookListenerHostedServiceTests : IAsyncLifetime
         var known = new KnownWorkspaceRoots();
         known.Add(roots);
 
-        // The port is free when probed; retry on the rare race with another process taking it first.
-        for (var attempt = 0; ; attempt++)
-        {
-            _port = FreePort();
-            _listener = new HookListenerHostedService(
-                _queue,
-                new NeverDefer(),
-                Options.Create(new WorkerOptions { ListenPort = _port }),
-                NullLogger<HookListenerHostedService>.Instance,
-                new HookRepositoryPathPolicy(known));
-            try
-            {
-                await _listener.StartAsync(CancellationToken.None);
-                return;
-            }
-            catch (HttpListenerException) when (attempt < 5)
-            {
-            }
-        }
+        _listener = new HookListenerHostedService(
+            _queue,
+            new NeverDefer(),
+            Options.Create(new WorkerOptions { ListenPort = Port }),
+            NullLogger<HookListenerHostedService>.Instance,
+            new HookRepositoryPathPolicy(known));
+        await _listener.StartAsync(CancellationToken.None);
     }
 
     public async ValueTask DisposeAsync()
     {
         await _listener.StopAsync(CancellationToken.None);
         await _listener.DisposeAsync();
+        _reserved.Dispose();
         _http.Dispose();
         TestDirectory.Delete(_root);
     }
@@ -452,20 +442,11 @@ public sealed class HookListenerHostedServiceTests : IAsyncLifetime
         await _listener.DisposeAsync();
     }
 
-    private static int FreePort()
-    {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        return port;
-    }
-
     private static string Payload(string repositoryPath) =>
         $"{{\"repositoryId\":2,\"workspaceId\":1,\"repositoryPath\":\"{repositoryPath.Replace("\\", "\\\\")}\"}}";
 
     private Task<HttpResponseMessage> PostAsync(HttpContent content, string hook = "commit") =>
-        _http.PostAsync($"http://127.0.0.1:{_port}/hook/{hook}", content);
+        _http.PostAsync($"http://127.0.0.1:{Port}/hook/{hook}", content);
 
     private static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");
 
@@ -500,10 +481,10 @@ public sealed class HookListenerHostedServiceTests : IAsyncLifetime
     private async Task<string> RawPostStatusLineAsync(string bodyHeader, byte[] bodyBytes)
     {
         using var client = new TcpClient();
-        await client.ConnectAsync(IPAddress.Loopback, _port);
+        await client.ConnectAsync(IPAddress.Loopback, Port);
         await using var stream = client.GetStream();
         await stream.WriteAsync(Encoding.ASCII.GetBytes(
-            $"POST /hook/commit HTTP/1.1\r\nHost: 127.0.0.1:{_port}\r\nContent-Type: application/json\r\n{bodyHeader}\r\n\r\n"));
+            $"POST /hook/commit HTTP/1.1\r\nHost: 127.0.0.1:{Port}\r\nContent-Type: application/json\r\n{bodyHeader}\r\n\r\n"));
         await stream.WriteAsync(bodyBytes);
         await stream.FlushAsync();
 
