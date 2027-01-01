@@ -1,4 +1,5 @@
-﻿using GrayMoon.Worker.Abstractions;
+﻿using System.ComponentModel;
+using GrayMoon.Worker.Abstractions;
 using Microsoft.Extensions.Logging;
 
 namespace GrayMoon.Worker.Services.GitChanges;
@@ -295,7 +296,10 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     /// a worktree after it was watched, or its <c>.git</c> file points somewhere else now. Returns whether it did.
     /// What happened before is unseen, so <see cref="Recovered"/> is raised, or <see cref="Overflowed"/> when no git folder is watched afterwards.
     /// </summary>
-    public bool FollowGitFolder()
+    public bool FollowGitFolder() => FollowGitFolder(deletedIn: null);
+
+    /// <param name="deletedIn">The work-tree watcher that reported that <c>.git</c> was deleted; null when something else asks.</param>
+    private bool FollowGitFolder(object? deletedIn)
     {
         bool hasGitFolder;
         lock (_lifecycleLock)
@@ -311,7 +315,11 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             var isBeingWritten = gitDir is null
                 ? Path.Exists(Path.Combine(_repoPath, ".git"))
                 : folders.Common is null && File.Exists(Path.Combine(gitDir, "commondir")) && gitDir == _folders.Git;
-            if (folders == _folders || isBeingWritten)
+            // The .git that is watched was deleted and there is one again. It can be in another folder at the same path, and only this tells:
+            // Linux raises no error for a folder that went.
+            var isReplaced = deletedIn is not null && ReferenceEquals(deletedIn, _workTreeWatcher)
+                && _folders.Git is not null && Path.Exists(Path.Combine(_repoPath, ".git"));
+            if (!isReplaced && (folders == _folders || isBeingWritten))
             {
                 return false;
             }
@@ -319,7 +327,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             Restart_NoLock();
             // What counts is what the restart found: the .git file can be the first thing that goes when the whole folder is removed, and it
             // can be back since it was looked for above.
-            hasGitFolder = WaitForReturn_NoLock() || (IsWorkTreeWatching && _folders.Git is not null);
+            hasGitFolder = WaitForReturn_NoLock() || IsWatchingGitFolder;
         }
 
         (hasGitFolder ? Recovered : Overflowed)?.Invoke();
@@ -350,20 +358,22 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
 
     private readonly object _lifecycleLock = new();
 
+    private bool IsWatchingGitFolder => IsWorkTreeWatching && _folders.Git is not null;
+
     /// <summary>The git directory of the work tree, and the one it shares with other worktrees when that is another one.</summary>
     private sealed record GitFolders(string? Git, string? Common);
 
     private void OnWorkTreeChanged(object sender, FileSystemEventArgs e) =>
-        HandleWorkTreeEvent(e, GitRepositoryObservedChangeKind.Changed, oldPath: null);
+        HandleWorkTreeEvent(sender, e, GitRepositoryObservedChangeKind.Changed, oldPath: null);
 
     private void OnWorkTreeCreated(object sender, FileSystemEventArgs e) =>
-        HandleWorkTreeEvent(e, GitRepositoryObservedChangeKind.Created, oldPath: null);
+        HandleWorkTreeEvent(sender, e, GitRepositoryObservedChangeKind.Created, oldPath: null);
 
     private void OnWorkTreeDeleted(object sender, FileSystemEventArgs e) =>
-        HandleWorkTreeEvent(e, GitRepositoryObservedChangeKind.Deleted, oldPath: null);
+        HandleWorkTreeEvent(sender, e, GitRepositoryObservedChangeKind.Deleted, oldPath: null);
 
     private void OnWorkTreeRenamed(object sender, RenamedEventArgs e) =>
-        HandleWorkTreeEvent(e, GitRepositoryObservedChangeKind.Renamed, oldPath: e.OldFullPath);
+        HandleWorkTreeEvent(sender, e, GitRepositoryObservedChangeKind.Renamed, oldPath: e.OldFullPath);
 
     /// <summary>
     /// Classifies a work-tree FS event into an observation (or null when ignored). Internal for unit tests
@@ -404,7 +414,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
         };
     }
 
-    private void HandleWorkTreeEvent(FileSystemEventArgs e, GitRepositoryObservedChangeKind kind, string? oldPath)
+    private void HandleWorkTreeEvent(object sender, FileSystemEventArgs e, GitRepositoryObservedChangeKind kind, string? oldPath)
     {
         if (Volatile.Read(ref _pausedBy) > 0)
         {
@@ -421,7 +431,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             && Path.GetDirectoryName(e.FullPath) is { } parent
             && IsSamePath(parent, _repoPath))
         {
-            FollowGitFolder();
+            FollowGitFolder(kind == GitRepositoryObservedChangeKind.Deleted ? sender : null);
             return;
         }
 
@@ -635,6 +645,7 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
     {
         var error = e.GetException();
         var isBack = false;
+        WatcherErrorAction action;
         lock (_lifecycleLock)
         {
             // An error of a watcher that was replaced meanwhile says nothing about the ones that run now.
@@ -657,10 +668,10 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
                 return;
             }
 
-            var action = _restarts.Decide(error);
+            action = _restarts.Decide(error);
             if (action == WatcherErrorAction.KeepRunning)
             {
-                // The one thing that is kept from events; one that was lost can have been a nested repository.
+                // What is kept from events: one that was lost can have been a nested repository, or the git folder (below).
                 RefreshNestedRepoRoots();
             }
             else
@@ -668,8 +679,21 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
                 _logger.LogWarning(error, "[GCDiag] Git repository watcher overflow/failure for {RepoPath}", _repoPath);
                 if (action == WatcherErrorAction.Restart)
                 {
+                    var before = _folders;
                     Restart_NoLock();
                     isBack = WaitForReturn_NoLock();
+                    if (!isBack && IsWatchingGitFolder)
+                    {
+                        // The folder, or its git folder, went and is back before the loss was handled. Nobody else reports that: the
+                        // watchers that would have are stopped now.
+                        var hasOtherGitFolder = _folders != before;
+                        if (hasOtherGitFolder)
+                        {
+                            _restarts.Reset();
+                        }
+
+                        isBack = hasOtherGitFolder || IsOfDeletedFolder(error);
+                    }
                 }
                 else
                 {
@@ -687,9 +711,20 @@ public sealed class GitRepositoryWatcher : IDisposable, IReleasable, IRepository
             }
         }
 
+        if (action == WatcherErrorAction.KeepRunning && FollowGitFolder())
+        {
+            return;
+        }
+
         // Reported after the restart, whatever its outcome: a scan that began before it could miss what nobody watched.
         (isBack ? Recovered : Overflowed)?.Invoke();
     }
+
+    /// <summary>
+    /// Windows ends the watch of a folder that is deleted with "access denied". It says nothing about the folder that is at the path now,
+    /// and a system that refuses a watch again and again reports the same, so it does not start the count of failures over.
+    /// </summary>
+    private static bool IsOfDeletedFolder(Exception error) => OperatingSystem.IsWindows() && error is Win32Exception { NativeErrorCode: 5 };
 
     /// <summary>
     /// The watched folder was removed by somebody else, and it often comes back (a worktree that is removed and added

@@ -66,8 +66,11 @@ public sealed class EnsureGitChangesWatchersCommandTests : IDisposable
     {
         MakeRepo("a");
         await _command.ExecuteAsync(Request((1, "a")));
-        await Task.Delay(400);
+        // The scan of the created watcher. On a busy machine it can come later than its debounce window.
+        for (var i = 0; i < 800 && Volatile.Read(ref _service.CallCount) == 0; i++)
+            await Task.Delay(25);
         var scans = _service.CallCount;
+        Assert.Equal(1, scans);
 
         var second = await _command.ExecuteAsync(Request((1, "a")));
         await Task.Delay(300);

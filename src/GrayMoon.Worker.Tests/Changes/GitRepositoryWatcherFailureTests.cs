@@ -287,6 +287,173 @@ public sealed class GitRepositoryWatcherFailureTests : IDisposable
         AssertNothingIsLeft();
     }
 
+    /// <summary>Counts what the watcher reports, and holds back every handler of it while a test arranges what it finds.</summary>
+    private sealed class Reports
+    {
+        private readonly object _lifecycle;
+        private int _recovered;
+        private int _overflowed;
+
+        public Reports(GitRepositoryWatcher watcher)
+        {
+            _lifecycle = typeof(GitRepositoryWatcher).GetField("_lifecycleLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(watcher)!;
+            watcher.Recovered += () => Interlocked.Increment(ref _recovered);
+            watcher.Overflowed += () => Interlocked.Increment(ref _overflowed);
+        }
+
+        public (int Recovered, int Overflowed) Counts => (Volatile.Read(ref _recovered), Volatile.Read(ref _overflowed));
+
+        public void WhileNothingIsHandled(Action act)
+        {
+            lock (_lifecycle)
+                act();
+        }
+    }
+
+    /// <summary>
+    /// On a busy machine git is done with the new worktree before the error of the old folder is handled. That restart finds all of it and
+    /// stops the watcher of the parent, so nobody else reports the return. It is no failure that counts either.
+    /// </summary>
+    [Fact]
+    public void A_folder_that_is_back_with_its_git_folder_before_its_loss_is_handled_is_a_recovery()
+    {
+        using var watcher = Watch();
+        File.Delete(Path.Combine(_worktree, ".git"));
+        WaitFor(watcher, () => Started().Count(w => w.Path == _worktree) == 2 && watcher.IsHealthy);
+        Git(_main, "worktree prune");
+        var lost = Last(_worktree);
+        // What they would report arrives too late to count.
+        lost.EnableRaisingEvents = false;
+        Last(_root).EnableRaisingEvents = false;
+        Directory.Delete(_worktree, recursive: true);
+        Git(_main, $"worktree add -q \"{_worktree}\" feature");
+        var reports = new Reports(watcher);
+
+        Fail(lost);
+
+        Assert.True(watcher.IsHealthy);
+        Assert.True(watcher.IsMetadataWatching);
+        Assert.Equal((1, 0), reports.Counts);
+
+        Fail(Last(_worktree));
+        Assert.True(watcher.IsHealthy);
+        Assert.Equal((1, 1), reports.Counts);
+    }
+
+    /// <summary>The new worktree has the git folder of the old one, so only the loss itself tells them apart. The events are the real ones.</summary>
+    [Fact]
+    public void A_worktree_that_is_replaced_before_any_event_is_handled_is_a_recovery()
+    {
+        using var watcher = Watch();
+        var reports = new Reports(watcher);
+        reports.WhileNothingIsHandled(() =>
+        {
+            Git(_main, $"worktree remove --force \"{_worktree}\"");
+            Git(_main, $"worktree add -q \"{_worktree}\" feature");
+        });
+
+        WaitFor(watcher, () => watcher.IsMetadataWatching && watcher.IsHealthy && reports.Counts.Recovered > 0);
+
+        var changes = 0;
+        watcher.Changed += () => Interlocked.Increment(ref changes);
+        File.WriteAllText(Path.Combine(_worktree, "new.txt"), "new");
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref changes) > 0, TimeSpan.FromSeconds(20)));
+        Assert.Equal(1, reports.Counts.Recovered);
+    }
+
+    /// <summary>The error that the next test raises is the one that the system gives.</summary>
+    [WindowsFact]
+    public void Windows_answers_access_denied_for_a_folder_that_was_deleted_while_it_was_watched()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "deleted")).FullName;
+        Exception? error = null;
+        using var watcher = new FileSystemWatcher(folder);
+        watcher.Error += (_, e) => Volatile.Write(ref error, e.GetException());
+        watcher.EnableRaisingEvents = true;
+
+        Directory.Delete(folder);
+
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref error) is not null, TimeSpan.FromSeconds(20)));
+        Assert.Equal(5, Assert.IsType<System.ComponentModel.Win32Exception>(error).NativeErrorCode);
+    }
+
+    [WindowsFact]
+    public void The_error_of_a_deleted_folder_is_a_recovery_when_there_is_one_again()
+    {
+        using var watcher = Watch();
+        var reports = new Reports(watcher);
+        var lost = Last(_worktree);
+        foreach (var started in Started())
+            started.EnableRaisingEvents = false;
+        Git(_main, $"worktree remove --force \"{_worktree}\"");
+        Git(_main, $"worktree add -q \"{_worktree}\" feature");
+
+        Fail(lost, new System.ComponentModel.Win32Exception(5));
+
+        Assert.True(watcher.IsMetadataWatching);
+        Assert.Equal((1, 0), reports.Counts);
+    }
+
+    /// <summary>Linux raises no error for a folder that went: the deletion of its .git file is all there is, and the watcher would stay on the old folder.</summary>
+    [Fact]
+    public void A_git_file_that_was_deleted_and_is_there_again_starts_the_watcher_again()
+    {
+        using var watcher = Watch();
+        var reports = new Reports(watcher);
+        var pointer = Path.Combine(_worktree, ".git");
+        var text = File.ReadAllText(pointer);
+        var before = Last(_worktree);
+        reports.WhileNothingIsHandled(() =>
+        {
+            File.Delete(pointer);
+            File.WriteAllText(pointer, text);
+        });
+
+        WaitFor(watcher, () => watcher.IsMetadataWatching && watcher.IsHealthy && reports.Counts.Recovered > 0);
+        Assert.NotSame(before, Last(_worktree));
+        Assert.Equal((1, 0), reports.Counts);
+    }
+
+    /// <summary>Events are lost right after a restart for the same reason, and the one of the .git file is among them.</summary>
+    [Fact]
+    public void A_git_file_whose_event_is_lost_without_a_restart_is_found()
+    {
+        using var watcher = Watch();
+        var pointer = Path.Combine(_worktree, ".git");
+        var text = File.ReadAllText(pointer);
+        File.Delete(pointer);
+        WaitFor(watcher, () => Started().Count(w => w.Path == _worktree) == 2 && watcher.IsHealthy);
+        Fail(Last(_worktree), new InternalBufferOverflowException());
+        Assert.False(watcher.IsMetadataWatching);
+        var reports = new Reports(watcher);
+        reports.WhileNothingIsHandled(() =>
+        {
+            File.WriteAllText(pointer, text);
+
+            Fail(Last(_worktree), new InternalBufferOverflowException());
+
+            Assert.True(watcher.IsMetadataWatching);
+            Assert.Equal((1, 0), reports.Counts);
+        });
+    }
+
+    /// <summary>Nothing was lost but events: what made scans fail before is still there.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_restart_for_an_error_with_the_same_folder_is_no_recovery(bool isOverflow)
+    {
+        using var watcher = Watch();
+        var reports = new Reports(watcher);
+        var before = Last(_worktree);
+
+        Fail(before, isOverflow ? new InternalBufferOverflowException() : new IOException("The limit is reached."));
+
+        Assert.NotSame(before, Last(_worktree));
+        Assert.True(watcher.IsHealthy);
+        Assert.Equal((0, 1), reports.Counts);
+    }
+
     [Fact]
     public void An_error_while_waiting_for_the_folder_ends_the_waiting()
     {
