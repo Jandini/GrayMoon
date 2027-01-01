@@ -2,7 +2,7 @@
 
 Status: plan, nothing built. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
 
-The first delivery (V1, V2, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. Its implementation waits for the Feature `test-areas`.
+The first delivery (V1, V1b, V2, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. Its implementation waits for the Feature `test-areas`.
 
 ## Goal
 
@@ -28,6 +28,7 @@ All on 2027-01-01.
 12. The line counts in the header must be correct. The header counts only files that are not staged; that staged files show no line counts is expected.
 13. The full screen button hides the page header, as on the map. A side panel button beside it shows and hides the tree.
 14. The Commit button stays at the right when the message has several lines.
+15. The vertical scrollbar of the trees looks as if it had a border. It should be flat and darker.
 
 ## Target design
 
@@ -95,6 +96,7 @@ S, M and L are relative sizes, not times.
 | Step | Content | Size | Needs |
 |---|---|---|---|
 | V1 | Commit button stays at the right | S | - |
+| V1b | Flat and darker scrollbar in the trees, for every scrollbar of the shared slim style | S | - |
 | V2 | The stop "Now", states that are really known, and the clean look | M-L | - |
 | V3 | The list does not wait for the map; "Nothing to commit" | S-M | V2, else the list shows and goes again |
 | V4 | One renderer for the trees, with actions and several selected files | M | Tests for loading while scrolling first; none were found |
