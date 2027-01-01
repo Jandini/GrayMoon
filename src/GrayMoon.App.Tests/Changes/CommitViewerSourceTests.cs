@@ -71,6 +71,69 @@ public sealed class CommitViewerSourceTests
         Assert.Equal(("not changed here", $"({Commit[..7]})"), (document.Label, document.AfterLabel));
     }
 
+    /// <summary>The stop is a commit of "api". Nobody finds a file of "web" there.</summary>
+    [Fact]
+    public async Task The_note_names_the_commit_of_the_repository_of_the_file()
+    {
+        _history.Put(Parent, "a.cs", "old").Put(Commit, "a.cs", "new").Put(Web, "w.cs", "web").Put(WebStart, "w.cs", "web before").Changed(ApiRange, Change("a.cs"));
+
+        var web = await OpenAsync(Source(), "w.cs", WebId);
+        Assert.Equal((Web[..7], $"({Web[..7]})"), (web.StopName, web.AfterLabel));
+        Assert.Equal(Commit[..7], (await OpenAsync(Source(), "a.cs")).StopName);
+
+        _history.Changed(WebRange, Change("w.cs"));
+        Assert.Equal((null, Web[..7]), ((web = await OpenAsync(Source(comparison: HistoricalComparison.BranchToHere), "w.cs", WebId)).Label, web.StopName));
+
+        // It had no commit of its own yet.
+        var moment = Moment();
+        moment = moment with { Repositories = [.. moment.Repositories.Select(r => r.RepositoryId == WebId ? r with { Sha = null, AnchorSha = null, StartSha = WebStart } : r)] };
+        Assert.Equal("the start of the branch", (await OpenAsync(Source(moment), "w.cs", WebId)).StopName);
+    }
+
+    // ---- before the first commit
+
+    private StartViewerSource AtStart() => new(1, new(3), _history, new HistoricalMarkdownRenderer(_history, new MarkdownProseDiffService()));
+
+    private Task<ViewerAnswer<ViewerDocument>> OpenAtStartAsync(string path) => AtStart().OpenAsync(File(path), isRetry: false, CancellationToken.None);
+
+    [Fact]
+    public async Task At_the_start_of_the_branch_a_file_is_the_one_that_its_repository_starts_from()
+    {
+        _history.Put(Parent, "a.md", "[b](b.md) [gone](gone.md)").Put(Parent, "b.md", "b").Put(Commit, "a.md", "new").Changed(ApiRange, Change("a.md"));
+        var source = AtStart();
+
+        var document = (await OpenAtStartAsync("a.md")).Value!;
+
+        Assert.Equal(("[b](b.md) [gone](gone.md)", "[b](b.md) [gone](gone.md)"), Texts(document));
+        Assert.Equal(("not changed here", $"({Parent[..7]})", Parent), (document.Label, document.AfterLabel, document.File.Sha));
+        Assert.True(document.IsIsolated);
+        Assert.Equal("the start of the branch", document.StopName);
+        Assert.Equal(("the start of the branch", true, null), (source.Name, source.IsFixed, source.Comparison));
+        Assert.Null(await source.FindNewsAsync(document.File, Commit, CancellationToken.None));
+        Assert.Equal(0, _history.TreeReads);
+
+        Assert.Contains("href=\"b.md\"", (await document.RenderAsync(MarkdownProsePreviewMode.After, CancellationToken.None)).Value!.Html);
+        async Task<ViewerLink> FollowAsync(string href) => (await document.FollowLinkAsync(href, MarkdownProsePreviewMode.After, CancellationToken.None)).Value!;
+        var linked = (await FollowAsync("b.md")).Document!;
+        Assert.Equal(("b", "not changed here"), (linked.Diff.ModifiedContent, linked.Label));
+        Assert.Equal($"gone.md is not in commit {Parent[..7]}.", (await FollowAsync("gone.md")).Message);
+    }
+
+    [Fact]
+    public async Task A_file_that_is_not_there_at_the_start_of_the_branch_says_why()
+    {
+        Assert.Equal((HistoricalOutcome.FileMissing, "Not in this commit"), Said(await OpenAtStartAsync("new.cs")));
+
+        _history.Starts[ApiId] = new(HistoricalOutcome.FileMissing, Error: "The branch started without files.");
+        Assert.Equal((HistoricalOutcome.FileMissing, "Not in this commit"), Said(await OpenAtStartAsync("new.cs")));
+        _history.Starts[ApiId] = new(HistoricalOutcome.NotFound, Error: "Its history was not read yet.");
+        Assert.Equal((HistoricalOutcome.FileMissing, "Not known at the start of the branch"), Said(await OpenAtStartAsync("new.cs")));
+        _history.Starts[ApiId] = new(HistoricalOutcome.Failed, Error: "broken");
+        Assert.Equal((HistoricalOutcome.Failed, "broken"), Said(await OpenAtStartAsync("new.cs")));
+
+        static (HistoricalOutcome, string?) Said(ViewerAnswer<ViewerDocument> answer) => (answer.Outcome, answer.Error);
+    }
+
     /// <summary>"This commit" compares one repository. The open file can be in another one.</summary>
     [Fact]
     public async Task A_file_of_another_repository_is_shown_as_it_was_at_that_moment()

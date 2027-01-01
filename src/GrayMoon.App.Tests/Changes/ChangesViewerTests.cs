@@ -81,6 +81,64 @@ public sealed class ChangesViewerTests
         Assert.Equal(2, page.Js.Named("setDiff").Count);
     }
 
+    /// <summary>The text stays while the map goes on. A step alone is not settled for a moment too, and says nothing.</summary>
+    [Fact]
+    public async Task While_the_timeline_plays_the_line_says_from_which_stop_the_text_is()
+    {
+        await using var page = await Page.OpenAsync(new Stop("one").Has("a.cs", "1", label: "not changed here"), "a.cs");
+        await page.SetAsync(p => p.IsSettled = false);
+        Assert.Contains(">Not changed here</span>", await page.HtmlAsync());
+
+        await page.SetAsync(p => p.IsPlaying = true);
+        Assert.Contains(">Shown as at one while playing</span>", await page.HtmlAsync());
+
+        await page.SetAsync(p => (p.Source, p.IsSettled, p.IsPlaying) = (new Stop("two").Has("a.cs", "2"), true, false));
+        Assert.DoesNotContain("Shown as at", await page.HtmlAsync());
+        Assert.Equal(("before", "2", true), page.LastDiff);
+    }
+
+    [Fact]
+    public async Task The_note_of_a_text_from_another_stop_names_what_its_document_says()
+    {
+        await using var page = await Page.OpenAsync(new Stop("api commit").Has("w.cs", "1", stopName: "web commit"), "w.cs");
+        await page.SetAsync(p => p.IsPlaying = true);
+        Assert.Contains(">Shown as at web commit while playing</span>", await page.HtmlAsync());
+
+        await page.SetAsync(p => (p.Source, p.IsPlaying) = (new Stop("two"), false));
+
+        Assert.Contains(">Not in this commit - shown as at web commit</span>", await page.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task What_became_of_the_changes_stays_said_while_the_timeline_plays()
+    {
+        var now = new Stop("Now").Has("a.cs", "1", readAt: "head");
+        await using var page = await Page.OpenAsync(now, "a.cs");
+        now.News = new("This file was committed", ViewerNewsKind.Committed, "sha");
+        await page.SetAsync(p => p.Revision++);
+
+        await page.SetAsync(p => (p.IsSettled, p.IsPlaying) = (false, true));
+
+        Assert.Contains(">This file was committed. Shown as at Now while playing</span>", await page.HtmlAsync());
+    }
+
+    /// <summary>After a reload the text is one without changes already, which would be said for a moment.</summary>
+    [Fact]
+    public async Task While_it_is_not_known_what_became_of_the_changes_nothing_is_said()
+    {
+        var now = new Stop("Now") { News = new("", ViewerNewsKind.NotKnownYet) }.Has("a.cs", "1", label: "not changed here");
+        await using var page = await Page.OpenAsync(now, "a.cs", readAt: "old head");
+        Assert.DoesNotContain("ot changed here", await page.HtmlAsync());
+        Assert.DoesNotContain("Close</button>", await page.HtmlAsync());
+
+        now.News = new("This file was committed", ViewerNewsKind.Committed, "sha");
+        await page.SetAsync(p => p.Revision++);
+
+        Assert.Contains(">This file was committed</span>", await page.HtmlAsync());
+        Assert.Equal(["old head", "old head"], now.Asked);
+        Assert.Single(now.Opened);
+    }
+
     /// <summary>A replay ends where it began: nothing is given to the editor again.</summary>
     [Fact]
     public async Task The_same_text_at_another_stop_is_not_set_again()
@@ -877,13 +935,13 @@ public sealed class ChangesViewerTests
 
         public Stop Has(
             string path, string text, string? label = null, string before = "before", string? readAt = null, string? newPath = null, bool isStaged = false,
-            GitDiffContentState state = GitDiffContentState.Normal)
+            GitDiffContentState state = GitDiffContentState.Normal, string? stopName = null)
         {
             Files[path] = () => new(HistoricalOutcome.Ok, new TestDocument(this)
             {
                 File = new(7, newPath ?? path, newPath is null ? null : path, isStaged, null),
                 Diff = new() { Path = newPath ?? path, Comparison = GitDiffComparison.Revision, State = state, OriginalContent = before, ModifiedContent = text },
-                Label = label, ReadAt = readAt, BeforeLabel = "(before)", AfterLabel = isStaged ? "(Index)" : $"({name})",
+                Label = label, StopName = stopName, ReadAt = readAt, BeforeLabel = "(before)", AfterLabel = isStaged ? "(Index)" : $"({name})",
             });
             // Under its new path it is the same file.
             if (newPath is not null)
@@ -956,6 +1014,7 @@ public sealed class ChangesViewerTests
         public ViewerFile? File { get; set; }
         public int Revision { get; set; }
         public bool IsSettled { get; set; } = true;
+        public bool IsPlaying { get; set; }
         public string? ReadAt { get; init; }
     }
 
@@ -1119,6 +1178,7 @@ public sealed class ChangesViewerTests
                 }));
                 builder.AddAttribute(8, "OnShowCommit", EventCallback.Factory.Create<ViewerNews>(this, page.Commits.Add));
                 builder.AddAttribute(9, "OnClose", EventCallback.Factory.Create(this, () => page.Closed++));
+                builder.AddAttribute(10, "IsPlaying", values.IsPlaying);
                 builder.CloseComponent();
             }
         }

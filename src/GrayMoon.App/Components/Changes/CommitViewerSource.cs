@@ -5,22 +5,35 @@ using GrayMoon.Common.Git;
 namespace GrayMoon.App.Components.Changes;
 
 /// <summary>
-/// The files as one commit has them, compared as <paramref name="changes"/> says. It reads commits only, and never the folder: what it asks
+/// The files as one commit has them, compared as its changes say. It reads commits only, and never the folder: what it asks
 /// names full commit ids.
 /// </summary>
-public sealed class CommitViewerSource(CommitChangesReader changes, IHistoricalChangesReadService reader, HistoricalMarkdownRenderer documents) : IFileViewerSource
+/// <param name="changes">Null only for <see cref="WithoutChanges"/>.</param>
+public sealed class CommitViewerSource(CommitChangesReader? changes, IHistoricalChangesReadService reader, HistoricalMarkdownRenderer documents) : IFileViewerSource
 {
-    private HistoricalMoment Moment => changes.Moment;
+    private HistoricalMoment Moment { get; init; } = changes?.Moment!;
     private HistoricalMarkdownRenderer Documents { get; } = documents;
+
+    /// <summary>The files as the commit has them, and nothing of what it changed.</summary>
+    internal static CommitViewerSource WithoutChanges(HistoricalMoment moment, IHistoricalChangesReadService reader, HistoricalMarkdownRenderer documents) =>
+        new(null, reader, documents) { Moment = moment };
 
     public string Name => Short(Moment.Commit.Sha);
     public bool IsFixed => true;
-    public string? Comparison => changes.Comparison == HistoricalComparison.BranchToHere ? "Branch to here" : "This commit";
+    public string? Comparison => changes is null ? null : changes.Comparison == HistoricalComparison.BranchToHere ? "Branch to here" : "This commit";
 
     public event Action<int>? Renewed
     {
-        add => changes.Renewed += value;
-        remove => changes.Renewed -= value;
+        add
+        {
+            if (changes is not null)
+                changes.Renewed += value;
+        }
+        remove
+        {
+            if (changes is not null)
+                changes.Renewed -= value;
+        }
     }
 
     public Task<ViewerNews?> FindNewsAsync(ViewerFile file, string? readAt, CancellationToken cancellationToken) => Task.FromResult<ViewerNews?>(null);
@@ -28,8 +41,8 @@ public sealed class CommitViewerSource(CommitChangesReader changes, IHistoricalC
     public async Task<ViewerAnswer<ViewerDocument>> OpenAsync(ViewerFile file, bool isRetry, CancellationToken cancellationToken)
     {
         if (isRetry)
-            _ = changes.RetryAsync(file.RepositoryId);
-        if (await changes.GetAsync(file.RepositoryId, cancellationToken) is { } answer)
+            _ = changes?.RetryAsync(file.RepositoryId);
+        if (await ChangesOfAsync(file.RepositoryId, cancellationToken) is { } answer)
         {
             if (answer.Outcome != HistoricalOutcome.Ok)
                 return new(answer.Outcome, Error: answer.Error);
@@ -51,7 +64,15 @@ public sealed class CommitViewerSource(CommitChangesReader changes, IHistoricalC
         return Missing(repository?.Notice is null ? NotInThisCommit : "Not known at this commit");
     }
 
-    private const string NotInThisCommit = "Not in this commit";
+    internal const string NotInThisCommit = "Not in this commit";
+    internal const string StartOfTheBranch = "the start of the branch";
+
+    private string StopNameOf(int repositoryId, string sha) =>
+        changes is null || Moment.Repositories.Any(r => r.RepositoryId == repositoryId && r.Sha is null) ? StartOfTheBranch : Short(sha);
+
+    /// <summary>Null for a repository that takes no part in the comparison.</summary>
+    private Task<HistoricalRepositoryChanges?> ChangesOfAsync(int repositoryId, CancellationToken cancellationToken) =>
+        changes?.GetAsync(repositoryId, cancellationToken) ?? Task.FromResult<HistoricalRepositoryChanges?>(null);
 
     private static ViewerAnswer<ViewerDocument> Missing(string error) => new(HistoricalOutcome.FileMissing, Error: error);
 
@@ -66,8 +87,9 @@ public sealed class CommitViewerSource(CommitChangesReader changes, IHistoricalC
             File = FileAt(file.Range.RepositoryId, file.Change.Path, file.Change.OriginalPath),
             Diff = diff.Document,
             Note = diff.Note,
+            StopName = StopNameOf(file.Range.RepositoryId, file.Range.ToSha),
             BeforeLabel = file.Range.FromSha is not { } from ? "(nothing before)"
-                : changes.Comparison == HistoricalComparison.ThisCommit ? $"({Short(from)}, parent)"
+                : changes?.Comparison == HistoricalComparison.ThisCommit ? $"({Short(from)}, parent)"
                 : $"({Short(from)}, start of the branch)",
             AfterLabel = $"({Short(file.Range.ToSha)})",
         });
@@ -86,6 +108,7 @@ public sealed class CommitViewerSource(CommitChangesReader changes, IHistoricalC
             File = FileAt(side.RepositoryId, side.Path, null),
             Diff = text.Document,
             Note = text.Note,
+            StopName = StopNameOf(side.RepositoryId, side.Sha),
             // At the end of a shallow clone the commit has a parent that nobody here can read.
             Label = Moment.Commit.IsParentMissing && side.Sha == Moment.Commit.Sha ? "its changes are not known" : "not changed here",
             BeforeLabel = $"({Short(side.Sha)})",
@@ -139,12 +162,12 @@ public sealed class CommitViewerSource(CommitChangesReader changes, IHistoricalC
     /// <summary>On the side of the document with the link: the changed file that has this side, or the file as that commit has it.</summary>
     private async Task<ViewerAnswer<ViewerLink>> OpenLinkedAsync(HistoricalSide side, string? heading, CancellationToken cancellationToken)
     {
-        var answer = await changes.GetAsync(side.RepositoryId, cancellationToken);
+        var answer = await ChangesOfAsync(side.RepositoryId, cancellationToken);
         if (answer is { Outcome: not HistoricalOutcome.Ok })
         {
             // A click asks again, the one on Retry too.
-            _ = changes.RetryAsync(side.RepositoryId);
-            answer = await changes.GetAsync(side.RepositoryId, cancellationToken);
+            _ = changes?.RetryAsync(side.RepositoryId);
+            answer = await ChangesOfAsync(side.RepositoryId, cancellationToken);
             if (answer is { Outcome: HistoricalOutcome.WorkerUnavailable })
                 return new(answer.Outcome, Error: answer.Error);
             if (answer is { Outcome: not HistoricalOutcome.Ok })

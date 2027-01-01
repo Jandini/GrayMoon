@@ -118,6 +118,17 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
     public Task<HistoricalAnswer<HistoricalMoment>> OpenCommitAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
+    /// <summary>What the repositories start from. One that is not in it starts at <see cref="Parent"/>.</summary>
+    public Dictionary<int, HistoricalAnswer<HistoricalMoment>> Starts { get; } = [];
+
+    public Task<HistoricalAnswer<HistoricalMoment>> OpenStartAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(Starts.GetValueOrDefault(repositoryId) ?? new(HistoricalOutcome.Ok, new HistoricalMoment
+        {
+            WorkspaceId = workspaceId, ContextId = contextId, Repositories = [],
+            Commit = new HistoricalCommit { RepositoryId = repositoryId, RepositoryName = "api", Sha = Parent, Subject = "Start of the branch", Author = "" },
+        }));
+
     public Task<HistoricalAnswer<HistoricalMoment>> OpenSideCommitAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
@@ -180,8 +191,8 @@ internal sealed class FakeUncommitted : IUncommittedChangesReadService
 
     public Task<HistoricalAnswer<HistoricalMoment>> OpenAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-    public Task<UncommittedEnd?> FindEndAsync(HistoricalMoment moment, string path, string? fromSha, string? toSha, CancellationToken cancellationToken = default) =>
-        Task.FromResult(fromSha == toSha ? null : End);
+    public Task<UncommittedEndAnswer> FindEndAsync(HistoricalMoment moment, string path, string? fromSha, string? toSha, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new UncommittedEndAnswer(fromSha == toSha ? null : End));
 
     public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
         HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)

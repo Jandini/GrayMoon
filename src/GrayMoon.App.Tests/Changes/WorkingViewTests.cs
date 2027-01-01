@@ -260,17 +260,44 @@ public sealed class WorkingViewTests : IAsyncLifetime
         Assert.Equal((Sha("two"), "a.cs"), (Assert.Single(_commits).Sha, _commits[0].Path));
     }
 
-    /// <summary>A scan can be newer than the history that is read.</summary>
+    /// <summary>A scan is newer than the history that is read, for a moment after every commit. To say that the changes are gone would be a guess.</summary>
     [Fact]
-    public async Task A_commit_that_is_not_known_yet_is_not_guessed()
+    public async Task Until_the_history_of_a_commit_was_read_nothing_is_said_about_the_changes()
     {
         await OpenAsync("a.cs");
         _files.Remove("a.cs");
         _head = Sha("two");
         await ScanAsync();
 
-        Assert.Equal("No uncommitted changes any more", await SaidAsync());
+        Assert.Equal("", await SaidAsync());
+        Assert.DoesNotContain(">Close</button>", await _renderer.HtmlAsync());
         Assert.Equal([("before", "one")], _js.Diffs);
+
+        await CommitAsync("two", Committed("a.cs"));
+        await SetAsync(() => _revision++);
+        Assert.Equal("This file was committed", await SaidAsync());
+        Assert.Equal([("before", "one")], _js.Diffs);
+
+        // The commit after it says nothing new about the text, also not for the moment until its history is read.
+        _head = Sha("three");
+        await ScanAsync();
+        Assert.Equal("This file was committed", await SaidAsync());
+    }
+
+    [Fact]
+    public async Task When_the_history_of_a_commit_cannot_be_read_only_that_the_changes_are_gone_is_said()
+    {
+        await OpenAsync("a.cs");
+        _files.Remove("a.cs");
+        _rig.WorkspaceCheckout.Override = (_, _) => throw new InvalidOperationException("broken");
+        await CommitAsync("two", Committed("a.cs"));
+        await ScanAsync();
+        Assert.Equal("No uncommitted changes any more", await SaidAsync());
+
+        _rig.WorkspaceCheckout.Override = null;
+        await CommitAsync("three", Committed("other.cs"));
+        await SetAsync(() => _revision++);
+        Assert.Equal("This file was committed", await SaidAsync());
     }
 
     [Fact]

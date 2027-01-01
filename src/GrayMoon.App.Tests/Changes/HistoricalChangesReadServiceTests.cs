@@ -103,6 +103,30 @@ public sealed class HistoricalChangesReadServiceTests
     }
 
     [Fact]
+    public async Task Before_the_first_commit_every_repository_is_at_the_commit_that_its_branch_starts_from()
+    {
+        var (reading, web) = await TwoRepositoriesAsync();
+        await using var _ = reading;
+        var api = reading.Server.Rig.Ctx.RepositoryId;
+        Task<HistoricalAnswer<HistoricalMoment>> StartAsync(int repository, int? context = null) =>
+            reading.Service.OpenStartAsync(reading.Server.Rig.Ctx.WorkspaceId, context is { } other ? new(other) : reading.Server.Rig.Workspace, repository);
+
+        var unread = await StartAsync(api);
+        Assert.Equal((HistoricalOutcome.NotFound, "Its history was not read yet."), (unread.Outcome, unread.Error));
+
+        await reading.OpenAsync(0);
+        foreach (var (repository, start) in new[] { (api, "base"), (web, "wbase") })
+        {
+            var moment = (await StartAsync(repository)).Value!;
+            Assert.Equal((repository, Sha(start)), (moment.Commit.RepositoryId, moment.Commit.Sha));
+            Assert.Empty(moment.Repositories);
+        }
+
+        Assert.Equal(HistoricalOutcome.NotFound, (await StartAsync(9999)).Outcome);
+        Assert.Equal(HistoricalOutcome.NotFound, (await StartAsync(api, context: 9999)).Outcome);
+    }
+
+    [Fact]
     public async Task This_commit_and_Branch_to_here_compare_only_full_commit_ids()
     {
         var (reading, _) = await TwoRepositoriesAsync();
@@ -608,6 +632,8 @@ public sealed class HistoricalChangesReadServiceTests
         var moment = (await reading.OpenAsync(0)).Value!;
 
         Assert.Equal((story["c1"], null, false), (moment.Commit.Sha, moment.Commit.ParentSha, moment.Commit.IsParentMissing));
+        var rig = reading.Server.Rig;
+        Assert.Equal(HistoricalOutcome.FileMissing, (await reading.Service.OpenStartAsync(rig.Ctx.WorkspaceId, rig.Workspace, rig.Ctx.RepositoryId)).Outcome);
         foreach (var comparison in Enum.GetValues<HistoricalComparison>())
             await reading.TreeAsync(moment, comparison);
         Assert.Equal((JsonValueKind.Null, story["c1"]), (Assert.Single(reading.Compared).GetProperty("fromSha").ValueKind, reading.Compared[0].GetProperty("toSha").GetString()));

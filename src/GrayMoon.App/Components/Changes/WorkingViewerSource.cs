@@ -88,9 +88,12 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
         // Without a scan nothing says that a change is gone.
         if (readAt is null || await Reader.FindAsync(workspaceId, contextId, file.RepositoryId, file.Path, cancellationToken) is not { IsKnown: true } state)
             return null;
-        if (await Reader.FindEndAsync(workspaceId, contextId, file.RepositoryId, file.Path, readAt, state.HeadSha, cancellationToken) is { } end)
+        var answer = await Reader.FindEndAsync(workspaceId, contextId, file.RepositoryId, file.Path, readAt, state.HeadSha, cancellationToken);
+        if (answer.End is { } end)
             return new(state.Change is null ? "This file was committed" : "This file was committed, and it has new changes", ViewerNewsKind.Committed, end.Sha, end.Path);
-        return state.Change is null ? new("No uncommitted changes any more", ViewerNewsKind.NoChanges) : null;
+        return state.Change is not null ? null
+            : answer.IsKnown ? new("No uncommitted changes any more", ViewerNewsKind.NoChanges)
+            : new(string.Empty, ViewerNewsKind.NotKnownYet);
     }
 
     private sealed class Document(WorkingViewerSource source) : ViewerDocument

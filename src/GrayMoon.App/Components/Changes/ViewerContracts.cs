@@ -10,7 +10,7 @@ namespace GrayMoon.App.Components.Changes;
 /// </summary>
 public interface IFileViewerSource
 {
-    /// <summary>For "shown as at": "Now", or the short id of the commit.</summary>
+    /// <summary>Tells one stop from another: "Now", or the short id of the commit. Also for "shown as at", unless <see cref="ViewerDocument.StopName"/> says something else.</summary>
     string Name { get; }
 
     /// <summary>What a commit is compared with, as its button says. Null at Now.</summary>
@@ -51,6 +51,12 @@ public abstract class ViewerDocument
     /// <summary>"not changed here", or null for a file that has changes here. Without changes there is no mode "Changes" and no "Before".</summary>
     public string? Label { get; init; }
 
+    /// <summary>
+    /// For "shown as at": where the repository of the file was at this stop. The stop itself can be a commit of another repository, in which nobody finds the file.
+    /// Null when the name of the stop says it.
+    /// </summary>
+    public string? StopName { get; init; }
+
     public required string BeforeLabel { get; init; }
     public required string AfterLabel { get; init; }
 
@@ -90,6 +96,9 @@ public enum ViewerNewsKind
 
     /// <summary>Discarded, or gone in another way. The button is "Close".</summary>
     NoChanges,
+
+    /// <summary>The changes are gone, and whether a commit took them is still being read. Nothing is said, and the next revision of the page asks again.</summary>
+    NotKnownYet,
 }
 
 /// <param name="Text">For a person.</param>

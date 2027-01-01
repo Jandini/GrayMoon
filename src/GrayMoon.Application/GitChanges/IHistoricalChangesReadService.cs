@@ -41,6 +41,13 @@ public interface IHistoricalChangesReadService : IReviewSource
     Task<HistoricalAnswer<HistoricalMoment>> OpenSideCommitAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Freezes one repository before the first commit of its branch, as the history is stored now. The commit of the moment is the one that had its files then, and
+    /// it belongs to no step. FileMissing when the branch started without files, and NotFound also when it is not known where it starts.
+    /// </summary>
+    Task<HistoricalAnswer<HistoricalMoment>> OpenStartAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default);
+
     /// <summary>Whether the stored history of the branch still has the commit of the moment. False after a rewrite.</summary>
     Task<bool> IsOnBranchAsync(HistoricalMoment moment, CancellationToken cancellationToken = default);
 }

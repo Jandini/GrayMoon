@@ -110,11 +110,11 @@ public sealed class WorkingFileReader(
 
     /// <summary>The newest commit that took the changes of the file, when one did since <paramref name="readAt"/>.</summary>
     /// <param name="readAt">The last commit when the file was read, empty before the first one.</param>
-    public async Task<UncommittedEnd?> FindEndAsync(
+    public async Task<UncommittedEndAnswer> FindEndAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string path, string readAt, string headSha, CancellationToken cancellationToken) =>
         (await uncommitted.OpenAsync(workspaceId, contextId, repositoryId, cancellationToken)).Value is { } moment
             ? await uncommitted.FindEndAsync(moment, path, CommitOrNone(readAt), CommitOrNone(headSha), cancellationToken)
-            : null;
+            : new(null);
 
     private static string? CommitOrNone(string sha) => sha.Length == 0 ? null : sha;
 

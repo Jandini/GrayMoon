@@ -123,6 +123,33 @@ public sealed class HistoricalChangesReadService(
         });
     }
 
+    public async Task<HistoricalAnswer<HistoricalMoment>> OpenStartAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default)
+    {
+        var current = await projections.GetCurrentAsync(workspaceId, contextId.Value, cancellationToken);
+        if (current?.Projection.Repositories.FirstOrDefault(r => r.RepositoryId == repositoryId) is not { } timeline)
+            return NoRepository<HistoricalMoment>();
+
+        if (timeline.AnchorSha is not { } start)
+        {
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var history = timeline.Source is { } source
+                ? await db.WorkspaceGitContextBranchHistories.AsNoTracking().FirstOrDefaultAsync(h => h.Id == source.HistoryId, cancellationToken)
+                : null;
+            return NoticeFor(history) is { } notice
+                ? new(HistoricalOutcome.NotFound, Error: notice)
+                : new(HistoricalOutcome.FileMissing, Error: "The branch started without files.");
+        }
+
+        return new(HistoricalOutcome.Ok, new HistoricalMoment
+        {
+            WorkspaceId = workspaceId,
+            ContextId = contextId,
+            Repositories = [],
+            Commit = new HistoricalCommit { RepositoryId = repositoryId, RepositoryName = timeline.Name, Sha = start, Subject = "Start of the branch", Author = "" },
+        });
+    }
+
     public async Task<bool> IsOnBranchAsync(HistoricalMoment moment, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);

@@ -21,6 +21,7 @@ public sealed class HistoricalChangesIsolationConventionTests
     [
         "Components/Changes/CommitChangesReader.cs",
         "Components/Changes/CommitViewerSource.cs",
+        "Components/Changes/StartViewerSource.cs",
         "Components/GitChanges/HistoricalChangesRows.razor",
         "Components/GitChanges/HistoricalChangesRows.razor.cs",
         "Components/GitChanges/HistoricalChangesView.razor",
@@ -108,7 +109,7 @@ public sealed class HistoricalChangesIsolationConventionTests
         Assert.Equal(["BranchActivityProjectionStore", "IDbContextFactory`1", "GitRevisionWorkerClient", "RevisionComparisonCache"], Dependencies<HistoricalChangesReadService>());
         // A new member of the contract is a new thing a person can do from history: decide here that it only reads.
         Assert.Equal(
-            ["GetChangeTreeAsync", "GetFileAsync", "GetFileDiffAsync", "IsOnBranchAsync", "OpenCommitAsync", "OpenSideCommitAsync", "OpenStepAsync"],
+            ["GetChangeTreeAsync", "GetFileAsync", "GetFileDiffAsync", "IsOnBranchAsync", "OpenCommitAsync", "OpenSideCommitAsync", "OpenStartAsync", "OpenStepAsync"],
             Members<IHistoricalChangesReadService>());
     }
 
@@ -120,6 +121,7 @@ public sealed class HistoricalChangesIsolationConventionTests
         Assert.Empty(new[] { "ChangesViewer.razor", "ChangesViewer.razor.cs", "ViewerContracts.cs", "WorkingViewerSource.cs" }.SelectMany(f => Violations(Read("Components/Changes/" + f))));
         Assert.Equal(["FindNewsAsync", "OpenAsync", "add_Renewed", "get_Comparison", "get_IsFixed", "get_Name", "remove_Renewed"], Members<IFileViewerSource>().Order(StringComparer.Ordinal));
         Assert.Equal(["CommitChangesReader", "IHistoricalChangesReadService", "HistoricalMarkdownRenderer"], Dependencies<CommitViewerSource>());
+        Assert.Equal(["Int32", "WorkspaceFeatureContextId", "IHistoricalChangesReadService", "HistoricalMarkdownRenderer"], Dependencies<StartViewerSource>());
         Assert.Equal(["IReviewSource", "HistoricalMoment", "HistoricalComparison", "ILogger"], Dependencies<CommitChangesReader>());
         Assert.Equal(["Int32", "WorkspaceFeatureContextId", "WorkingFileReader"], Dependencies<WorkingViewerSource>());
 
@@ -255,7 +257,7 @@ public sealed class HistoricalChangesIsolationConventionTests
         Assert.Single(Regex.Matches(script, "Editable"));
         Assert.DoesNotMatch(@"monaco\.editor\.create\(", script);
         // Later only these: the options of a caller are taken over one by one, never as they are.
-        Assert.Equal(["{ renderSideBySide: sideBySide }", "update"], Regex.Matches(script, @"updateOptions\((?<what>[^)]*)\)").Select(m => m.Groups["what"].Value));
+        Assert.Equal(["{ occurrencesHighlight: 'off' }", "{ occurrencesHighlight: 'singleFile' }", "{ renderSideBySide: sideBySide }", "update"], Regex.Matches(script, @"updateOptions\((?<what>[^)]*)\)").Select(m => m.Groups["what"].Value));
         Assert.Equal(["ignoreTrimWhitespace", "renderSideBySide", "wordWrap"], Regex.Matches(script, @"\bupdate\.(\w+) =").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal));
     }
 

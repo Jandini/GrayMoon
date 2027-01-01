@@ -37,6 +37,9 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
     /// <summary>False while the playback, a replay, the first story or a catch-up runs. The viewer follows when it is true again.</summary>
     [Parameter] public bool IsSettled { get; set; } = true;
 
+    /// <summary>The timeline goes past stops that the viewer does not follow, and the line above the text says so. Not for a single step.</summary>
+    [Parameter] public bool IsPlaying { get; set; }
+
     /// <summary>For the first file after the page was loaded again: <see cref="ViewerDocument.ReadAt"/> of the text that was on screen before.</summary>
     [Parameter] public string? ReadAt { get; set; }
 
@@ -68,13 +71,16 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
     /// <param name="Html">The preview. Null when the source is shown.</param>
     /// <param name="PreviewNote">Why the source is shown in the place of a preview.</param>
     /// <param name="At">The stop that the text is from, and what it was compared with there.</param>
-    private sealed record Screen(ViewerDocument Document, string Key, MarkdownProsePreviewMode Mode, string? Html, string? PreviewNote, (string Name, string? Comparison) At);
+    private sealed record Screen(ViewerDocument Document, string Key, MarkdownProsePreviewMode Mode, string? Html, string? PreviewNote, (string Name, string? Comparison) At)
+    {
+        public string ShownAt => $"shown as at {Document.StopName ?? At.Name}";
+    }
 
     private static (string Name, string? Comparison) PlaceOf(IFileViewerSource source) => (source.Name, source.Comparison);
 
     /// <summary>What is different about the stop that the text is from. Null when it is this one.</summary>
     private static string? ShownAs(Screen screen, IFileViewerSource source) => screen.At == PlaceOf(source) ? null
-        : screen.At.Name != source.Name ? $"shown as at {screen.At.Name}"
+        : screen.At.Name != source.Name ? screen.ShownAt
         : $"shown as in {screen.At.Comparison}";
 
     /// <param name="Retry">Does the same again.</param>
@@ -147,7 +153,11 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
 
     /// <summary>What the line above the text says: what became of the file, or how it is at this stop, and what to know about its content.</summary>
     private string? Said => _screen is null && _news is null ? null
-        : string.Join(". ", new[] { _news?.Text ?? _stale ?? UpperFirst(_screen?.Document.Label), _screen?.PreviewNote, _screen?.Document.Note }.OfType<string>().Select(t => t.TrimEnd('.')));
+        : string.Join(". ", SaidOfStop.Append(_screen?.PreviewNote).Append(_screen?.Document.Note).Where(t => !string.IsNullOrEmpty(t)).Select(t => t!.TrimEnd('.')));
+
+    /// <summary>What became of the changes is about the text, so it stays while the timeline plays.</summary>
+    private string?[] SaidOfStop => IsPlaying && _screen is { } screen ? [_news?.Text, $"{UpperFirst(screen.ShownAt)} while playing"]
+        : [_news is not null ? _news.Text : _stale ?? UpperFirst(_screen?.Document.Label)];
 
     protected override void OnInitialized() => WorkerNotice.Changed += OnWorkerChanged;
 
@@ -245,6 +255,9 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         var (source, revision) = (Source, Revision);
         Hear(source);
         (_wanted, _isReading, _linkRead) = ((file, way), true, null);
+        // Back at the stop that the text is from: it is what this stop has until the read says something else.
+        if (way == Way.OtherStop && _screen is { } screen && ShownAs(screen, source) is null)
+            _stale = null;
         var readAt = way == Way.Newer ? _readAt : _reloaded?.ReadAt;
 
         ViewerNews? news = null;
@@ -296,7 +309,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         else if (answer is null)
         {
             // The changes are not there any more, so there is nothing newer to read of them. What the person reads stays.
-            (_news, _wanted, _failure) = (news, null, null);
+            (_news, _wanted, _failure) = (news is { Kind: ViewerNewsKind.NotKnownYet } ? _news ?? news : news, null, null);
         }
         else if (way is Way.Asked or Way.Back)
         {

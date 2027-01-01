@@ -876,7 +876,7 @@ public sealed partial class HistoricalChangesView
         var file = now.Uncommitted.GetValueOrDefault(path);
         var sha = now.Range.FromSha;
         // Nobody read a missed file without a commit, so any old commit of it could be meant.
-        var end = selected is null && _seen.Sha is null ? null : await Uncommitted.FindEndAsync(moment, path, _seen.Sha, sha, cancellationToken);
+        var end = selected is null && _seen.Sha is null ? null : (await Uncommitted.FindEndAsync(moment, path, _seen.Sha, sha, cancellationToken)).End;
         if (end is not null)
             return file is null ? new("This file was committed.", Sha: end.Sha, Path: end.Path) : new("This file was committed, and it has new changes.", "Show the new changes", end.Sha, end.Path);
         if (file is null)

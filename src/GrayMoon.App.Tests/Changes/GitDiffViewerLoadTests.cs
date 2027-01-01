@@ -259,6 +259,67 @@ public sealed class GitDiffViewerLoadTests
         Assert.Equal(0, engine.Evaluate("models").AsNumber());
     }
 
+    /// <summary>
+    /// Monaco ends only a comparison that was given to it, and one that runs while its texts go is an error in the console. That is so with quick steps.
+    /// </summary>
+    [Fact]
+    public void A_comparison_ends_after_the_next_one_is_shown_and_before_its_texts_go()
+    {
+        var engine = Script();
+        engine.Execute("""
+            var log = [];
+            monaco.editor.createModel = (value) => ({ getValue: () => value, dispose() { log.push(value + ' gone'); } });
+            monaco.editor.createDiffEditor = () => ({
+                getLineChanges: () => [], onDidUpdateDiff: () => null, getOriginalEditor: () => gmPane, getModifiedEditor: () => gmPane, dispose() { log.push('editor gone'); },
+                createViewModel: ({ original, modified }) => ({ name: original.getValue() + modified.getValue(), dispose() { log.push(this.name + ' ended'); } }),
+                setModel(comparison) { log.push((comparison?.name ?? 'nothing') + ' shown'); },
+            });
+            """);
+        engine.Evaluate("init('viewer', {})").UnwrapIfPromise();
+        string Log(string act)
+        {
+            engine.Execute("log = [];");
+            engine.Evaluate(act).UnwrapIfPromise();
+            return engine.Evaluate("log.join(', ')").AsString();
+        }
+
+        Assert.Equal("ab shown", Log("setDiff('viewer', 'a', 'b')"));
+        Assert.Equal("cd shown, ab ended, a gone, b gone", Log("setDiff('viewer', 'c', 'd')"));
+        Assert.Equal("nothing shown, cd ended, c gone, d gone", Log("clear('viewer')"));
+        Assert.Equal("ef shown", Log("setDiff('viewer', 'e', 'f')"));
+        Assert.Equal("nothing shown, ef ended, e gone, f gone, editor gone", Log("dispose('viewer')"));
+    }
+
+    /// <summary>
+    /// Monaco looks for other places of the word at the cursor 50 ms after it moved, and ends that with an uncaught "Canceled" when another text comes before.
+    /// The moves of the script do not start it, and the click of a person still does.
+    /// </summary>
+    [Fact]
+    public void A_move_of_the_cursor_by_the_script_does_not_make_the_editor_look_for_its_word()
+    {
+        var engine = Script();
+        engine.Execute("""
+            var updated, looked = [], highlight = 'singleFile', shown;
+            monaco.editor.createModel = (value) => ({ getValue: () => value, dispose() {} });
+            Object.assign(gmPane, {
+                getVisibleRanges: () => [], getScrollTop: () => 0, getTopForLineNumber: () => 0, getScrollLeft: () => 0, setScrollLeft() {}, setScrollTop() {}, revealLineInCenter() {},
+                getPosition: () => ({ lineNumber: 1, column: 1 }), getModel: () => shown.modified,
+                updateOptions(options) { highlight = options.occurrencesHighlight ?? highlight; }, setPosition() { looked.push(highlight); },
+            });
+            monaco.editor.createDiffEditor = () => ({
+                getLineChanges: () => [{ modifiedStartLineNumber: 1 }, { modifiedStartLineNumber: 2 }], onDidUpdateDiff(handler) { updated = handler; return null; }, dispose() {},
+                createViewModel: comparison, setModel(m) { shown = m; }, getOriginalEditor: () => gmPane, getModifiedEditor: () => gmPane,
+            });
+            """);
+        engine.Evaluate("init('viewer', {})").UnwrapIfPromise();
+        engine.Evaluate("setDiff('viewer', '', 'a')").UnwrapIfPromise();
+        engine.Execute("updated(); goToNextChange('viewer');");
+        engine.Evaluate("setDiff('viewer', '', 'b', null, false, true)").UnwrapIfPromise();
+        engine.Execute("updated();");
+
+        Assert.Equal("off,off,off,off|singleFile", engine.Evaluate("looked + '|' + highlight").AsString());
+    }
+
     /// <summary>An editor with the text "old", on panes that only know their texts and what is selected.</summary>
     private static Engine Editor()
     {
@@ -268,7 +329,7 @@ public sealed class GitDiffViewerLoadTests
             monaco.editor.createModel = (value) => ({ getValue: () => value, dispose() {} });
             monaco.editor.createDiffEditor = () => ({
                 getLineChanges: () => [], onDidUpdateDiff: () => null, dispose() {}, getOriginalEditor: () => gmPane, getModifiedEditor: () => gmPane,
-                setModel(m) { if (m) { shown.push(m.modified.getValue()); gmPane.getModel = () => m.modified; } },
+                createViewModel: comparison, setModel(m) { if (m) { shown.push(m.modified.getValue()); gmPane.getModel = () => m.modified; } },
             });
             Object.assign(gmPane, { getVisibleRanges: () => [], getScrollTop: () => 0, getTopForLineNumber: () => 0, getScrollLeft: () => 0, getPosition: () => null, setScrollLeft() {}, setScrollTop() {} });
             """);
@@ -354,12 +415,12 @@ public sealed class GitDiffViewerLoadTests
             // Lines are ten high, and the first one in view is cut by four.
             const pane = {
                 getVisibleRanges: () => [{ startLineNumber: 3 }], getScrollTop: () => 24, getTopForLineNumber: (n) => (n - 1) * 10, getScrollLeft: () => 7,
-                getPosition: () => position, setPosition(p) { position = p; }, setScrollLeft() {}, setScrollTop: (y) => scrolls.push(y),
+                getPosition: () => position, setPosition(p) { position = p; }, updateOptions() {}, setScrollLeft() {}, setScrollTop: (y) => scrolls.push(y),
                 getModel: () => shown.modified, revealLineInCenter: (n) => revealed.push(n), getLayoutInfo: () => ({ width: 1 }), onDidLayoutChange: () => null,
             };
             monaco.editor.createDiffEditor = () => ({
                 getLineChanges: () => [{ modifiedStartLineNumber: 1 }, { modifiedStartLineNumber: 9 }], onDidUpdateDiff(handler) { updated = handler; return null; },
-                setModel(m) { shown = m; }, getModifiedEditor: () => pane, getOriginalEditor: () => pane, dispose() {},
+                createViewModel: comparison, setModel(m) { shown = m; }, getModifiedEditor: () => pane, getOriginalEditor: () => pane, dispose() {},
             });
             """);
         engine.Evaluate("init('viewer', {})").UnwrapIfPromise();
@@ -394,7 +455,7 @@ public sealed class GitDiffViewerLoadTests
             monaco.editor.createModel = (value) => ({ getValue: () => value, dispose() {} });
             const pane = (side) => ({
                 top: 0, getVisibleRanges: () => [{ startLineNumber: 3 }], getScrollTop() { return this.top; }, getTopForLineNumber: (n) => (n - 1) * 10, getScrollLeft: () => 0,
-                getPosition: () => null, setScrollLeft() {}, getLayoutInfo: () => ({ width: 1 }), onDidLayoutChange: () => null, getModel: () => shown[side], revealLineInCenter() {}, setPosition() {},
+                getPosition: () => null, setScrollLeft() {}, getLayoutInfo: () => ({ width: 1 }), onDidLayoutChange: () => null, getModel: () => shown[side], revealLineInCenter() {}, setPosition() {}, updateOptions() {},
                 setScrollTop(y) {
                     const top = side === 'original' && !zones ? 0 : y;
                     if (top !== this.top) { this.top = top; (side === 'original' ? modified : original).setScrollTop(top); }
@@ -402,7 +463,7 @@ public sealed class GitDiffViewerLoadTests
             });
             const original = pane('original'), modified = pane('modified');
             monaco.editor.createDiffEditor = () => ({
-                getLineChanges: () => [], onDidUpdateDiff(handler) { updated = handler; return null; }, setModel(m) { shown = m; original.top = 0; },
+                getLineChanges: () => [], onDidUpdateDiff(handler) { updated = handler; return null; }, createViewModel: comparison, setModel(m) { shown = m; original.top = 0; },
                 getModifiedEditor: () => modified, getOriginalEditor: () => original, dispose() {},
             });
             """);
@@ -523,8 +584,8 @@ public sealed class GitDiffViewerLoadTests
             var changes = null, told, lines = [];
             function compare(found) { changes = found && found.map(line => ({ modifiedStartLineNumber: line })); told(); }
             monaco.editor.createDiffEditor = () => ({
-                getLineChanges: () => changes, onDidUpdateDiff: (tell) => { told = tell; return null; }, setModel() {}, dispose() {},
-                getModifiedEditor: () => ({ revealLineInCenter(line) { lines.push(line); }, setPosition() {} }),
+                getLineChanges: () => changes, onDidUpdateDiff: (tell) => { told = tell; return null; }, createViewModel: comparison, setModel() {}, dispose() {},
+                getModifiedEditor: () => ({ revealLineInCenter(line) { lines.push(line); }, setPosition() {}, updateOptions() {} }),
             });
             init('viewer', {});
             """);
@@ -548,10 +609,11 @@ public sealed class GitDiffViewerLoadTests
                 onDidChangeCursorSelection(handler) { listening.push(handler); return { dispose() { listening = listening.filter((h) => h !== handler); } }; },
             };
             function select(...texts) { selected = texts; for (const handler of [...listening]) if (listening.includes(handler)) handler(); }
+            var comparison = (texts) => ({ ...texts, dispose() {} });
             var monaco = { editor: {
                 setTheme() {},
                 createModel() { models++; return { dispose() {} }; },
-                createDiffEditor() { created++; return { getLineChanges: () => [], onDidUpdateDiff: () => null, setModel() {}, dispose() {}, getOriginalEditor: () => gmPane, getModifiedEditor: () => gmPane }; },
+                createDiffEditor() { created++; return { getLineChanges: () => [], onDidUpdateDiff: () => null, createViewModel: comparison, setModel() {}, dispose() {}, getOriginalEditor: () => gmPane, getModifiedEditor: () => gmPane }; },
             } };
             """);
         engine.Execute(script.Replace("\nexport ", "\n", StringComparison.Ordinal));

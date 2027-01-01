@@ -333,6 +333,11 @@ public sealed class WorkingViewerSourceTests : IAsyncLifetime
 
         await ScanAsync(Sha("three"), Entry("a.cs", GitChangeKind.None, GitChangeKind.Modified));
         Assert.Equal(new ViewerNews("This file was committed, and it has new changes", ViewerNewsKind.Committed, Sha("two"), "a.cs"), await NewsAsync("a.cs", Sha("one")));
+
+        // The history of the newest commit was not read yet. New changes are shown all the same.
+        await ScanAsync(Sha("four"), Entry("again.cs", GitChangeKind.None, GitChangeKind.Modified));
+        Assert.Equal(new ViewerNews("", ViewerNewsKind.NotKnownYet), await NewsAsync("a.cs", Sha("one")));
+        Assert.Null(await NewsAsync("again.cs", Sha("one")));
     }
 
     private static GitRevisionFileChange File2(string path) => new() { Kind = GitChangeKind.Modified, Path = path };
