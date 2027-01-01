@@ -14,6 +14,14 @@ public sealed class CommitViewerSource(CommitChangesReader changes, IHistoricalC
     private HistoricalMarkdownRenderer Documents { get; } = documents;
 
     public string Name => Short(Moment.Commit.Sha);
+    public bool IsFixed => true;
+    public string? Comparison => changes.Comparison == HistoricalComparison.BranchToHere ? "Branch to here" : "This commit";
+
+    public event Action<int>? Renewed
+    {
+        add => changes.Renewed += value;
+        remove => changes.Renewed -= value;
+    }
 
     public Task<ViewerNews?> FindNewsAsync(ViewerFile file, string? readAt, CancellationToken cancellationToken) => Task.FromResult<ViewerNews?>(null);
 
@@ -132,6 +140,17 @@ public sealed class CommitViewerSource(CommitChangesReader changes, IHistoricalC
     private async Task<ViewerAnswer<ViewerLink>> OpenLinkedAsync(HistoricalSide side, string? heading, CancellationToken cancellationToken)
     {
         var answer = await changes.GetAsync(side.RepositoryId, cancellationToken);
+        if (answer is { Outcome: not HistoricalOutcome.Ok })
+        {
+            // A click asks again, the one on Retry too.
+            _ = changes.RetryAsync(side.RepositoryId);
+            answer = await changes.GetAsync(side.RepositoryId, cancellationToken);
+            if (answer is { Outcome: HistoricalOutcome.WorkerUnavailable })
+                return new(answer.Outcome, Error: answer.Error);
+            if (answer is { Outcome: not HistoricalOutcome.Ok })
+                return new(answer.Outcome, Error: $"Whether {side.Path} changed here is not known. {answer.Error}".TrimEnd());
+        }
+
         var changed = answer?.Files.Select(f => new HistoricalFile(answer.Range, f)).FirstOrDefault(f => (side.Kind == HistoricalSideKind.Before ? f.Before : f.After) == side);
         var opened = changed is not null ? await OpenChangedAsync(changed, cancellationToken) : await OpenUnchangedAsync(side, cancellationToken);
         if (opened.Value is { } document)

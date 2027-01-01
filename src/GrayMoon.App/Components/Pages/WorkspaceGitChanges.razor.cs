@@ -655,6 +655,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             await HydrateAncestorsForSelectionAsync(filePath, workspaceRepositoryId, isStagedSection);
             // Fetch seeds newly seen folders as collapsed; re-open the path we need for this file.
             ExpandAncestorKeys(filePath, workspaceRepositoryId, isStagedSection);
+            // What else is open below the folders that opened can have lost its pages.
+            await HydrateSectionAsync(isStagedSection);
             await RefreshTreeAsync();
         }
 

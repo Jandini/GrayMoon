@@ -114,6 +114,12 @@ public sealed partial class WorkspaceGitChanges
                 if (generation != _loadGeneration)
                     return false;
             }
+            catch when (generation == _loadGeneration)
+            {
+                // The pages of the rows before are not in memory any more.
+                RebuildRows();
+                throw;
+            }
             finally
             {
                 if (before is not null)
@@ -386,48 +392,41 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
-        if (!_collapsedKeys.Contains(row.Key))
+        if (_collapsedKeys.Contains(row.Key) || IsNotRead(row))
         {
-            _collapsedKeys.Add(row.Key);
-            await RefreshTreeAsync();
-        }
-        else if (!HasPagesToRead(row))
-        {
-            _collapsedKeys.Remove(row.Key);
-            await RefreshTreeAsync();
-            if (_hydrationMode == GitChangesHydrationMode.Summary)
-                await EnsurePrefixHydratedAsync(row);
-        }
-        else if (_treeNodeCache.Opening.Remove(row.Key))
-        {
-            await RefreshTreeAsync(); // a second press takes the first one back
+            await OpenAsync(row);
         }
         else
         {
-            await OpenWhenReadAsync(row);
+            // Also while its first page is read: a second press takes the first one back.
+            _collapsedKeys.Add(row.Key);
+            await RefreshTreeAsync();
         }
 
         await PersistTreeStateAsync();
     }
 
-    /// <summary>The folder opens when its first page is there, see <see cref="FetchPrefixPageAsync"/>. Until then the rows stay as they are, with a sign at the folder.</summary>
-    private async Task OpenWhenReadAsync(GitChangesTreeRow row)
+    /// <summary>It is drawn open when its first page is there, see <see cref="GitChangesTreeBuilder.BuildFromCache"/>.</summary>
+    private async Task OpenAsync(GitChangesTreeRow row)
     {
-        _treeNodeCache.Opening.Add(row.Key);
+        _collapsedKeys.Remove(row.Key);
         await RefreshTreeAsync();
-        await EnsurePrefixHydratedAsync(row);
+        if (_hydrationMode != GitChangesHydrationMode.Summary || row.IsDirectoryEntry)
+            return;
+        if (row.Kind == GitChangesTreeRowKind.Section)
+            await HydrateSectionAsync(row.IsStagedSection, readsFailedAgain: true);
+        else
+            await HydrateExpandedTreeAsync(row.WorkspaceRepositoryId, row.IsStagedSection, PrefixOf(row), readsFailedAgain: true);
     }
 
-    private bool HasPagesToRead(GitChangesTreeRow row) =>
+    /// <summary>The first page could not be read, so the row is drawn closed also when the person opened it.</summary>
+    private bool IsNotRead(GitChangesTreeRow row) =>
         _hydrationMode == GitChangesHydrationMode.Summary
-        && row is { Kind: GitChangesTreeRowKind.Repository or GitChangesTreeRowKind.Folder, IsDirectoryEntry: false }
-        && _treeNodeCache.TryGet(row.WorkspaceRepositoryId, row.IsStagedSection, PrefixOf(row)) is not { HasLoaded: true };
+        && row.Kind is GitChangesTreeRowKind.Repository or GitChangesTreeRowKind.Folder
+        && _treeNodeCache.TryGet(row.WorkspaceRepositoryId, row.IsStagedSection, PrefixOf(row)) is { HasLoaded: false, LoadFailed: true };
 
     private static string PrefixOf(GitChangesTreeRow row) =>
         row.Kind == GitChangesTreeRowKind.Repository ? string.Empty : GitChangesTreeBuilder.FolderRelativePathOf(row);
-
-    /// <summary>Closed, and not only until its first page is there.</summary>
-    private bool IsKeptClosed(string key) => _collapsedKeys.Contains(key) && !_treeNodeCache.Opening.Contains(key);
 
     /// <summary>"Try again" in a row: of a folder or a repository, of the next page of one, or of the search.</summary>
     private async Task RetryListRowAsync(GitChangesTreeRow row)
@@ -444,25 +443,10 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
-        if (!HasPagesToRead(row))
+        if (!IsNotRead(row))
             return;
-        if (_collapsedKeys.Contains(row.Key))
-            await OpenWhenReadAsync(row);
-        else
-            await EnsurePrefixHydratedAsync(row);
+        await OpenAsync(row);
         await PersistTreeStateAsync();
-    }
-
-    private async Task EnsurePrefixHydratedAsync(GitChangesTreeRow row)
-    {
-        if (row.Kind is not (GitChangesTreeRowKind.Repository or GitChangesTreeRowKind.Folder))
-            return;
-        if (row.IsDirectoryEntry)
-            return;
-
-        // First page of this node, plus first pages of any descendant folders that are already open
-        // (they lost their cache while an ancestor was collapsed or after a live update).
-        await HydrateExpandedTreeAsync(row.WorkspaceRepositoryId, row.IsStagedSection, PrefixOf(row));
     }
 
     /// <summary>Raised by a "Loading more..." sentinel row: fetches the next page of its prefix.</summary>
@@ -482,12 +466,14 @@ public sealed partial class WorkspaceGitChanges
 
     /// <summary>
     /// Ensures the first page of <paramref name="pathPrefix"/> is cached, then does the same for every child
-    /// folder the user has open. Never fetches closed folders and never fetches beyond a first page.
+    /// folder the user has open (they lost their cache while an ancestor was collapsed or after a live update).
+    /// Never fetches closed folders, and beyond a first page only what failed.
     /// </summary>
-    private async Task HydrateExpandedTreeAsync(int workspaceRepositoryId, bool isStagedSection, string pathPrefix)
+    /// <param name="readsFailedAgain">Only when the person asked for it: what failed is not read again by itself.</param>
+    private async Task HydrateExpandedTreeAsync(int workspaceRepositoryId, bool isStagedSection, string pathPrefix, bool readsFailedAgain = false)
     {
         var cache = _treeNodeCache.TryGet(workspaceRepositoryId, isStagedSection, pathPrefix);
-        if (cache is null || !cache.HasLoaded)
+        if (cache is null or { HasLoaded: false, LoadFailed: false } || (readsFailedAgain && cache.LoadFailed))
             await FetchPrefixPageAsync(workspaceRepositoryId, isStagedSection, pathPrefix);
 
         cache = _treeNodeCache.TryGet(workspaceRepositoryId, isStagedSection, pathPrefix);
@@ -498,11 +484,32 @@ public sealed partial class WorkspaceGitChanges
         {
             if (!child.IsFolder || child.IsDirectoryEntry)
                 continue;
-            if (IsKeptClosed(NodeKeyOf(workspaceRepositoryId, isStagedSection, child.Path)))
+            if (_collapsedKeys.Contains(NodeKeyOf(workspaceRepositoryId, isStagedSection, child.Path)))
                 continue;
 
-            await HydrateExpandedTreeAsync(workspaceRepositoryId, isStagedSection, child.Path);
+            await HydrateExpandedTreeAsync(workspaceRepositoryId, isStagedSection, child.Path, readsFailedAgain);
         }
+    }
+
+    /// <summary>The same for every repository of a section that is open. A closed section reads nothing.</summary>
+    private async Task HydrateSectionAsync(bool isStagedSection, bool readsFailedAgain = false)
+    {
+        foreach (var repo in _view?.Repositories.ToList() ?? [])
+        {
+            if (_disposed)
+                return;
+            await HydrateOpenRepositoryAsync(repo, isStagedSection, readsFailedAgain);
+        }
+    }
+
+    private async Task HydrateOpenRepositoryAsync(WorkspaceGitChangesRepositoryView repo, bool isStagedSection, bool readsFailedAgain = false)
+    {
+        if ((isStagedSection ? repo.StagedCount : repo.ChangedCount) <= 0)
+            return;
+        if (_collapsedKeys.Contains(SectionKeyOf(isStagedSection)) || _collapsedKeys.Contains(NodeKeyOf(repo.WorkspaceRepositoryId, isStagedSection, string.Empty)))
+            return;
+
+        await HydrateExpandedTreeAsync(repo.WorkspaceRepositoryId, isStagedSection, string.Empty, readsFailedAgain);
     }
 
     /// <summary>Re-opens every section of one repository that is currently expanded after its caches were dropped.</summary>
@@ -513,14 +520,7 @@ public sealed partial class WorkspaceGitChanges
             return;
 
         foreach (var staged in new[] { true, false })
-        {
-            if ((staged ? repo.StagedCount : repo.ChangedCount) <= 0)
-                continue;
-            if (_collapsedKeys.Contains(SectionKeyOf(staged)) || IsKeptClosed(NodeKeyOf(workspaceRepositoryId, staged, string.Empty)))
-                continue;
-
-            await HydrateExpandedTreeAsync(workspaceRepositoryId, staged, string.Empty);
-        }
+            await HydrateOpenRepositoryAsync(repo, staged);
     }
 
     /// <summary>
@@ -547,8 +547,6 @@ public sealed partial class WorkspaceGitChanges
         cache.LoadFailed = false;
         if (cache.Children.Count == 0 || cache.IsRetrying)
             await RefreshTreeAsync();
-
-        var key = NodeKeyOf(workspaceRepositoryId, isStagedSection, pathPrefix);
 
         bool IsCurrent() =>
             ReferenceEquals(_treeNodeCache.TryGet(workspaceRepositoryId, isStagedSection, pathPrefix), cache)
@@ -594,15 +592,12 @@ public sealed partial class WorkspaceGitChanges
             cache.ApplyPage(page);
             SeedCollapsedFolderChildren(workspaceRepositoryId, isStagedSection, pathPrefix, page);
             _arrivals++;
-            if (_treeNodeCache.Opening.Remove(key))
-                _collapsedKeys.Remove(key);
         }
         catch (Exception ex)
         {
             if (IsCurrent())
             {
                 cache.LoadFailed = true;
-                _treeNodeCache.Opening.Remove(key);
                 Logger.LogWarning(ex,
                     "Git Changes prefix page fetch failed for repo {WorkspaceRepositoryId} prefix depth {PrefixDepth}",
                     workspaceRepositoryId, pathPrefix.Count(c => c == '/') + (pathPrefix.Length == 0 ? 0 : 1));
@@ -639,7 +634,7 @@ public sealed partial class WorkspaceGitChanges
             await FetchPrefixPageAsync(workspaceRepositoryId, isStagedSection, pathPrefix);
 
             var after = _treeNodeCache.TryGet(workspaceRepositoryId, isStagedSection, pathPrefix);
-            if (after is null || (after.Children.Count == before && after.HasLoaded == loadedBefore))
+            if (after is null or { LoadFailed: true } || (after.Children.Count == before && after.HasLoaded == loadedBefore))
                 return;
         }
     }
@@ -682,7 +677,8 @@ public sealed partial class WorkspaceGitChanges
         if (_treeNodeCache.TotalCachedChildren <= budget)
             return;
 
-        _treeNodeCache.Evict((key, cache) => !cache.IsLoading && !cache.LoadFailed && !IsPrefixPathExpanded(key));
+        // One without a page holds no rows, only that it failed, which its row says.
+        _treeNodeCache.Evict((key, cache) => !cache.IsLoading && cache.HasLoaded && !IsPrefixPathExpanded(key));
     }
 
     private bool IsPrefixPathExpanded(GitChangesTreeNodeCache.PrefixKey key)
@@ -691,13 +687,13 @@ public sealed partial class WorkspaceGitChanges
             return false;
 
         var current = NodeKeyOf(key.WorkspaceRepositoryId, key.IsStagedSection, string.Empty);
-        if (IsKeptClosed(current))
+        if (_collapsedKeys.Contains(current))
             return false;
 
         foreach (var segment in key.PathPrefix.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             current = $"{current}/{segment}";
-            if (IsKeptClosed(current))
+            if (_collapsedKeys.Contains(current))
                 return false;
         }
 

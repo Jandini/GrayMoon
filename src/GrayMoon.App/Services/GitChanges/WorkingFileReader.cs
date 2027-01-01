@@ -37,6 +37,11 @@ public sealed class WorkingFileReader(
     MarkdownImageEmbedder images,
     ILogger<WorkingFileReader> logger)
 {
+    private readonly MarkdownBeforeLinks _beforeLinks = new();
+
+    /// <param name="href">Of a document of <see cref="RenderAsync"/> that shows both sides of a renamed file.</param>
+    public bool IsBeforeLink(string href) => _beforeLinks.IsBefore(href);
+
     /// <summary>Null when the context has no such repository.</summary>
     /// <param name="path">Also the path from before a rename that is staged.</param>
     public async Task<WorkingFileState?> FindAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string path, CancellationToken cancellationToken)
@@ -115,11 +120,12 @@ public sealed class WorkingFileReader(
 
     /// <summary>The preview. Its images are those of the folder, and those of the web with the token of the repository.</summary>
     /// <param name="path">Of the document that the images are named in.</param>
+    /// <param name="originalPath">Of the side before, when it had another path: where both sides are shown its links are marked, and its images are read from there.</param>
     public async Task<MarkdownProseDiffResult> RenderAsync(
-        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string path, GitDiffDocument diff, MarkdownProsePreviewMode mode, CancellationToken cancellationToken)
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string path, GitDiffDocument diff, MarkdownProsePreviewMode mode, string? originalPath, CancellationToken cancellationToken)
     {
         // The text can be large, and the circuit goes on meanwhile.
-        var result = await Task.Run(() => documents.Render(diff.OriginalContent, diff.ModifiedContent, mode), cancellationToken);
+        var result = await Task.Run(() => Render(), cancellationToken);
         if (!result.Success || string.IsNullOrEmpty(result.Html))
             return result;
         if (await FindRepositoryAsync(workspaceId, contextId, repositoryId, cancellationToken) is not { } repository)
@@ -133,6 +139,14 @@ public sealed class WorkingFileReader(
             Html = await images.EmbedAsync(
                 result.Html, workspace.WorkspaceRoot, workspace.WorkspaceFolderName, repository.Name, workspace.WorkspaceRepositoryName, path, TokenOf(repository.Connector), cancellationToken),
         };
+
+        MarkdownProseDiffResult Render()
+        {
+            var html = documents.Render(diff.OriginalContent, diff.ModifiedContent, mode);
+            return originalPath is null || originalPath == path || mode != MarkdownProsePreviewMode.Changes || string.IsNullOrEmpty(html.Html)
+                ? html
+                : new() { Success = true, Html = MarkdownProseDiffService.CreateSanitizer().Sanitize(MarkdownBeforeLinks.PlaceImages(_beforeLinks.Mark(html.Html), originalPath, path)) };
+        }
     }
 
     private string? TokenOf(Connector? connector)

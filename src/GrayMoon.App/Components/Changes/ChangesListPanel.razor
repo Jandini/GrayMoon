@@ -69,6 +69,7 @@
             }
             @if (_shown is { } shown)
             {
+                var marked = Marked;
                 @if (HasNoMatch)
                 {
                     <div class="branch-activity-panel__content gm-thin-scrollbar">
@@ -84,20 +85,20 @@
                     @* The rows of the stop before are only looked at until the new ones are there: a press would be about the wrong commit. *@
                     <div class="changes-list-panel__list mx-2" inert="@_isKept" aria-busy="@(_isKept ? "true" : null)">
                         <GitChangesTree @key="_shownFiles"
-                                        Actions="@(Stop.IsNow && !_isKept ? Actions : ChangeListActions.None)"
-                                        Rows="@([.. shown.Rows])"
+                                        Actions="@(CanChangeFiles ? Actions : ChangeListActions.None)"
+                                        Rows="shown.Rows"
                                         Arrivals="shown.Arrivals"
                                         StaysAtStart="@(SelectedRow is null && !_isTouched)"
                                         Reveal="Reveal"
-                                        SelectedRow="SelectedRow"
-                                        OpenFileKey="@OpenFileKey"
+                                        SelectedRow="marked"
+                                        OpenFileKey="@(OpenFileKey == SelectedRow?.Key ? marked?.Key : OpenFileKey)"
                                         IsFilterActive="IsSearch"
                                         HasChanges="@(Files is not CommitListSource commit || commit.HasFiles)"
                                         SearchSummary="@(Stop.IsNow ? SearchSummary : null)"
                                         IsSearching="IsSearching"
                                         IsMutating="IsMutating"
                                         IsRowMutating="IsRowMutating"
-                                        IsMultiSelected="@(Stop.IsNow ? IsMultiSelected : _ => false)"
+                                        IsMultiSelected="@(CanChangeFiles ? IsMultiSelected : _ => false)"
                                         MultiSelectionCount="MultiSelectionCount"
                                         OnToggleExpand="ToggleAsync"
                                         OnLoadMore="row => Files?.LoadMoreAsync(row) ?? Task.CompletedTask"

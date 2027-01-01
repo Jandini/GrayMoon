@@ -1,7 +1,7 @@
 @using GrayMoon.App.Components.GitChanges
 @using GrayMoon.Common.Git
 @* The open file: its diff in Monaco, or a markdown document as it reads. It follows the stop that the page is at, and only the page closes it. *@
-<div class="changes-viewer" aria-busy="@(_wanted is not null && _failure is null && _missing is null ? "true" : "false")">
+<div class="changes-viewer" aria-busy="@(_isReading && _wanted is not null && _failure is null && _missing is null ? "true" : "false")">
     @if (File is null)
     {
         <div class="git-changes-diff-placeholder text-muted"><div>Select a file to view its diff</div></div>
@@ -72,7 +72,7 @@
             {
                 <div class="git-changes-diff-placeholder text-muted"><div>@_missing</div></div>
             }
-            else if (_failure is null)
+            else if (_isReading && _failure is null)
             {
                 @* Seen only when it takes a while. *@
                 <div class="git-diff-viewer-loading text-muted">Reading the file...</div>

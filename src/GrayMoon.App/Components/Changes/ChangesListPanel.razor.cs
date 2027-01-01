@@ -105,6 +105,21 @@ public sealed partial class ChangesListPanel : IDisposable
     private bool _isTouched; // the person opened or closed something in this list
     private bool _isDisposed;
 
+    /// <summary>The stop and the list come one after the other, in any order, so both have to say it.</summary>
+    private bool CanChangeFiles => Stop.IsNow && !_isKept && _shownFiles is { CanBeChanged: true };
+
+    /// <summary>The selected file in the rows that are shown. The page can still have its row of another stop: then it is the same file of the same repository.</summary>
+    private GitChangesTreeRow? Marked
+    {
+        get
+        {
+            if (SelectedRow is not { Kind: GitChangesTreeRowKind.File } selected || _shown is null || selected.IsOfCommit != _shownFiles?.CanBeChanged)
+                return SelectedRow;
+            var same = _shown.Rows.Where(r => r.Kind == GitChangesTreeRowKind.File && r.RepositoryId == selected.RepositoryId && r.FilePath == selected.FilePath).ToList();
+            return same.Find(r => r.IsStagedSection == selected.IsStagedSection) ?? same.FirstOrDefault() ?? selected;
+        }
+    }
+
     private bool IsSearch => !string.IsNullOrWhiteSpace(SearchText);
     private bool HasNoMatch => Stop.IsNow && IsSearch && !IsSearching && !_isKept && _shown is { Phase: ChangeListPhase.Ready, Rows.Count: 0 };
 

@@ -261,6 +261,8 @@ public sealed class CommitViewerSourceTests
         _history.Changed(WebRange, Change("w.cs"));
         var held = _history.Hold("repo:web");
 
+        var renewed = new List<int>();
+        new CommitViewerSource(reader, _history, new HistoricalMarkdownRenderer(_history, new MarkdownProseDiffService())).Renewed += renewed.Add;
         var retry = reader.RetryAsync();
         Assert.Equal([WebId], _history.Asked);
         Assert.Equal((HistoricalOutcome.Failed, true), (reader.AnswerOf(WebId)!.Outcome, reader.IsReading));
@@ -271,6 +273,7 @@ public sealed class CommitViewerSourceTests
         await retry;
         await reader.RetryAsync();
         Assert.Equal(2, _history.TreeReads);
+        Assert.Equal([WebId], renewed);
     }
 
     [Fact]
@@ -287,5 +290,80 @@ public sealed class CommitViewerSourceTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         await left.ReadAsync();
         Assert.False(left.IsReading);
+    }
+
+    // ---- a listener that fails, and a reader that ended
+
+    [Fact]
+    public async Task A_listener_that_fails_stops_neither_the_read_nor_the_others()
+    {
+        _history.Changed(ApiRange, Change("a.cs")).Changed(WebRange, Change("w.cs"));
+        var log = new CapturingLogger<CommitChangesReader>();
+        using var reader = new CommitChangesReader(_history, Moment(), HistoricalComparison.BranchToHere, log);
+        var heard = 0;
+        reader.Changed += () => throw new InvalidOperationException("The list is gone");
+        reader.Changed += () => heard++;
+
+        await reader.ReadAsync().WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal((3, false), (heard, reader.IsReading));
+        Assert.Equal(HistoricalOutcome.Ok, (await reader.GetAsync(WebId, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)))!.Outcome);
+        Assert.Contains(log.Entries, e => e.Message.Contains("The list is gone"));
+    }
+
+    [Fact]
+    public async Task A_reader_that_ended_before_a_repository_answered_is_cancelled_and_says_so()
+    {
+        _history.Changed(ApiRange, Change("a.cs"));
+        var never = Reader();
+        never.Dispose();
+        await Assert.ThrowsAsync<MomentEndedException>(() => never.GetAsync(ApiId, CancellationToken.None));
+
+        _history.Hold("repo:api");
+        var left = Reader();
+        var waiting = left.GetAsync(ApiId, CancellationToken.None);
+        left.Dispose();
+        await Assert.ThrowsAsync<MomentEndedException>(() => waiting);
+        await Assert.ThrowsAsync<MomentEndedException>(() => left.GetAsync(ApiId, CancellationToken.None));
+    }
+
+    /// <summary>A file of a repository whose changes are not known: nothing says that it did not change, and the next click asks again.</summary>
+    [Fact]
+    public async Task A_link_into_changes_that_could_not_be_read_does_not_say_that_the_file_did_not_change()
+    {
+        _history.Put(Parent, "a.md", "a").Put(Commit, "a.md", "b").Put(Parent, "b.md", "old").Put(Commit, "b.md", "new");
+        var source = new ForgetfulSource(_history);
+        using var reader = new CommitChangesReader(source, Moment(), HistoricalComparison.ThisCommit, NullLogger.Instance);
+        var document = await OpenAsync(new(reader, _history, new HistoricalMarkdownRenderer(_history, new MarkdownProseDiffService())), "a.md");
+        source.Forget.SetResult();
+        await reader.ReadAsync();
+
+        var failed = await document.FollowLinkAsync("b.md", MarkdownProsePreviewMode.After, CancellationToken.None);
+        Assert.Equal((HistoricalOutcome.Failed, null), (failed.Outcome, failed.Value));
+        Assert.Contains("is not known", failed.Error);
+
+        source.IsBroken = false;
+        Assert.Equal(("old", "new"), Texts((await FollowAsync(document, "b.md")).Document!));
+    }
+
+    /// <summary>Takes a good answer back.</summary>
+    private sealed class ForgetfulSource(IReviewSource files) : IReviewSource
+    {
+        public TaskCompletionSource Forget { get; } = new();
+        public bool IsBroken { get; set; } = true;
+
+        public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
+            HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            if (!Forget.Task.IsCompleted || !IsBroken)
+                yield return new(ApiRange, HistoricalOutcome.Ok, [Change("a.md"), Change("b.md")]);
+            await Forget.Task;
+            if (IsBroken)
+                yield return new(ApiRange, HistoricalOutcome.Failed, [], "no");
+        }
+
+        public Task<HistoricalAnswer<GitRevisionFileDiff>> GetFileDiffAsync(HistoricalMoment moment, HistoricalFile file, CancellationToken cancellationToken = default) => files.GetFileDiffAsync(moment, file, cancellationToken);
+        public Task<HistoricalAnswer<HistoricalFileContent>> GetFileAsync(HistoricalMoment moment, HistoricalSide side, CancellationToken cancellationToken = default) => files.GetFileAsync(moment, side, cancellationToken);
     }
 }

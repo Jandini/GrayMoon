@@ -102,8 +102,9 @@ public sealed partial class WorkspaceGitChanges
                     _searchCollapsedKeys.Clear();
                     _arrivals++;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested && !_disposed)
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested && !_disposed)
                 {
+                    // Also a cancellation that the page did not ask for: a database that gives up.
                     // The list says it: the files of the search before are no answer to this one.
                     Logger.LogWarning(ex, "Git Changes search failed for workspace {WorkspaceId}", WorkspaceId);
                     state.LoadFailed = true;
@@ -120,7 +121,7 @@ public sealed partial class WorkspaceGitChanges
                 _workingList?.Raise();
             });
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Superseded by a newer keystroke.
         }
@@ -252,7 +253,7 @@ public sealed partial class WorkspaceGitChanges
             await reading;
             _arrivals++;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             return;
         }

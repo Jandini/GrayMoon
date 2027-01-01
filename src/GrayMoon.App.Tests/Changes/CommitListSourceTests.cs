@@ -169,6 +169,58 @@ public sealed class CommitListSourceTests
         Assert.Null(await list.FindAsync(WebId, "src/a.cs", null));
     }
 
+    /// <summary>The ids are of two kinds: the number of a repository can be that of another one in the Workspace.</summary>
+    [Fact]
+    public async Task No_row_has_the_key_or_the_number_of_a_repository_of_the_working_changes()
+    {
+        _history.Changed(ApiRange, Change("src/a.cs"), Change("b.cs")).Changed(WebRange);
+        using var list = Open(HistoricalComparison.BranchToHere);
+        await UntilAsync(() => list.State.Arrivals == 2);
+        var working = GitChangesTreeBuilder.Build(new WorkspaceGitChangesView
+        {
+            WorkspaceId = 1,
+            Repositories =
+            [
+                new WorkspaceGitChangesRepositoryView { WorkspaceRepositoryId = ApiId, RepositoryId = 1, RepositoryName = "other", Changes = [.. new[] { "src/a.cs", "b.cs" }.Select(p => new WorkspaceGitChangeEntryView { Path = p, WorktreeChange = GrayMoon.Common.Git.GitChangeKind.Modified })] },
+            ],
+        }, filterQuery: null);
+
+        Assert.Equal(5, list.State.Rows.Count);
+        Assert.Empty(list.State.Rows.Select(r => r.Key).Intersect(working.Select(r => r.Key)));
+        Assert.All([.. list.State.Rows, .. await list.FilesInOrderAsync(CancellationToken.None), (await list.FindAsync(ApiId, "b.cs", null))!], r => Assert.Equal(0, r.WorkspaceRepositoryId));
+    }
+
+    [Fact]
+    public async Task After_the_stop_was_left_no_file_is_found()
+    {
+        _history.Changed(ApiRange, Change("src/a.cs"));
+        var held = _history.Hold("repo:api");
+        var left = new CommitChangesReader(_history, Moment(), HistoricalComparison.ThisCommit, NullLogger.Instance);
+        var list = new CommitListSource(left, _notice);
+        var waiting = list.FindAsync(ApiId, "src/a.cs", null);
+        list.Dispose();
+        left.Dispose();
+        Assert.Null(await waiting);
+        Assert.Null(await list.FindAsync(ApiId, "src/a.cs", null));
+
+        // The list ends before its reader does, and then the answer comes.
+        using var goesOn = new CommitChangesReader(_history, Moment(), HistoricalComparison.ThisCommit, NullLogger.Instance);
+        var ended = new CommitListSource(goesOn, _notice);
+        var late = ended.FindAsync(ApiId, "src/a.cs", null);
+        ended.Dispose();
+        held.SetResult();
+        Assert.Null(await late);
+
+        // Also when the answer was there already: nobody shows its row.
+        var read = Open(closed: ["changed/7/src"]);
+        await UntilAsync(() => read.State.Arrivals == 1);
+        var heard = 0;
+        read.Changed += () => heard++;
+        read.Dispose();
+        Assert.Null(await read.FindAsync(ApiId, "src/a.cs", null));
+        Assert.Equal(0, heard);
+    }
+
     [Fact]
     public async Task The_search_keeps_what_it_finds_and_the_count_says_of_how_many()
     {

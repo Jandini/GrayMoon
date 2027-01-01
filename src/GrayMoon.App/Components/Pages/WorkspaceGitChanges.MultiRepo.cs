@@ -207,14 +207,20 @@ public sealed partial class WorkspaceGitChanges
         var started = WorkspaceCommitMessageFirst.TryStart(
             CommitGeneration,
             key,
-            ct => WorkspaceCommitMessageFirst.WithOverlayAsync(
-                JobService,
-                jobKey,
-                $"Writing the commit message with {writer.Label}...",
-                AiTerminalLabel,
-                (progress, writeToken) => WriteCommitMessageAsync(generation, progress, writeToken),
-                ct,
-                isShownInPlace: true),
+            async ct =>
+            {
+                var outcome = await WorkspaceCommitMessageFirst.WithOverlayAsync(
+                    JobService,
+                    jobKey,
+                    $"Writing the commit message with {writer.Label}...",
+                    AiTerminalLabel,
+                    (progress, writeToken) => WriteCommitMessageAsync(generation, progress, writeToken),
+                    ct,
+                    isShownInPlace: true);
+                if (outcome.Error is not null)
+                    await SayWhereNoStripIsAsync(mutation, JobService.GetJob(jobKey), $"{writer.Label} could not write the commit message, so nothing was committed.");
+                return outcome;
+            },
             message => InvokeAsync(() =>
                 StartCommitJob(mutation, jobKey, descriptor, mode, pushAfterCommit, clickedTargets, message, writer.Label)),
             Logger);
@@ -410,21 +416,23 @@ public sealed partial class WorkspaceGitChanges
 
             // The message is only consumed when every repository was handled. If any repository failed it stays in the
             // box and in memory, so the same message can be committed again after the cause is fixed.
-            // Another text in the box was written while the commit ran.
-            if (succeeded.Count > 0 && failedCount == 0 && CommitMessageMemory.Get(mutation.WorkspaceId, mutation.ContextId.Value) == message)
+            if (succeeded.Count > 0 && failedCount == 0)
             {
-                // Clear this context's message even if the page was disposed (user navigated away mid-commit).
-                // SafeInvoke no-ops when disposed, which previously left the message in memory so it
-                // came back the next time Git Changes was opened. Another context's message stays.
-                CommitMessageMemory.Clear(mutation.WorkspaceId, mutation.ContextId.Value);
-                SafeInvoke(() =>
+                // Asked and cleared in one turn of the dispatcher, where the person writes too: what is written while the commit runs
+                // is never taken away. The box of the shown context always has the text of its memory, so one question is enough.
+                // Also when the page was left, else the message would be there again at the next visit.
+                await InvokeAsync(() =>
                 {
-                    if (_selectedContextId != mutation.ContextId || _workspaceCommitMessage != message)
+                    if (CommitMessageMemory.Get(mutation.WorkspaceId, mutation.ContextId.Value) != message)
+                        return;
+                    CommitMessageMemory.Clear(mutation.WorkspaceId, mutation.ContextId.Value);
+                    if (_disposed || _selectedContextId != mutation.ContextId)
                         return;
                     _ignoreStaleCommitMessage = message;
                     _workspaceCommitMessage = string.Empty;
                     _workspaceCommitMessageHasContent = false;
                     _commitMessageBoxKey++;
+                    StateHasChanged();
                 });
             }
 

@@ -258,9 +258,27 @@ public sealed class ChangesViewerTests
         Assert.Contains("This file was committed", await page.HtmlAsync());
 
         // Only the first file is the one from before.
+        await page.RenewAsync();
+        Assert.Equal(["old head", "old head"], now.Asked);
         now.Has("b.cs", "b");
         await page.ClickAsync("b.cs");
-        Assert.Single(now.Asked);
+        Assert.Equal(2, now.Asked.Count);
+    }
+
+    [Fact]
+    public async Task What_was_known_from_before_a_reload_is_not_said_of_another_file()
+    {
+        var now = new Stop("Now").Has("a.cs", "1").Has("b.cs", "b");
+        now.Hold("a.cs");
+        await using var page = await Page.OpenAsync(now, null, readAt: "old head"); // the first render would wait for the file
+        await page.ClickAsync("a.cs");
+        now.News = new("This file was committed", ViewerNewsKind.Committed, "sha", "a.cs");
+
+        await page.ClickAsync("b.cs");
+
+        Assert.Equal(["old head"], now.Asked);
+        Assert.Equal("b", page.LastDiff.After);
+        Assert.DoesNotContain("was committed", await page.HtmlAsync());
     }
 
     /// <summary>With many saves a read would never end, if each of them began it again.</summary>
@@ -283,7 +301,112 @@ public sealed class ChangesViewerTests
         Assert.Equal(3, now.Opened.Count);
     }
 
+    /// <summary>At Now, where the text is from another commit: it goes on saying from which.</summary>
+    [Fact]
+    public async Task A_text_from_another_stop_says_so_also_after_news_of_Now()
+    {
+        await using var page = await Page.OpenAsync(new Stop("one", isFixed: true).Has("a.cs", "1"), "a.cs");
+        var now = new Stop("Now");
+        await page.GoToAsync(now);
+        await page.RenewAsync();
+        Assert.Equal(2, now.Opened.Count);
+        Assert.Contains("Not in this commit - shown as at one", await page.HtmlAsync());
+
+        // And a text of Now that is gone was of Now.
+        now.Has("a.cs", "now", readAt: null);
+        await page.RenewAsync();
+        now.Files.Clear();
+        await page.RenewAsync();
+        Assert.Contains("Not in this commit any more", await page.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task A_commit_is_not_read_again_by_itself_not_even_after_a_failure()
+    {
+        var one = new Stop("one", isFixed: true).Has("a.cs", "1").Fails("b.cs", "no");
+        await using var page = await Page.OpenAsync(one, "a.cs");
+        await page.RenewAsync();
+        await page.ClickAsync("gone.cs");
+        await page.RenewAsync();
+        Assert.Equal(2, one.Opened.Count);
+
+        await page.ClickAsync("b.cs");
+        await page.RenewAsync();
+        await page.RenewAsync();
+        Assert.Equal(3, one.Opened.Count);
+        Assert.Contains("Retry", await page.HtmlAsync());
+
+        // "Try again" in the list had an answer, first for another repository. The viewer does not ask for the list again.
+        one.Has("b.cs", "b");
+        await page.AnswerAsync(one, 8);
+        Assert.Equal(3, one.Opened.Count);
+        await page.AnswerAsync(one, 7);
+        await page.AnswerAsync(one, 7);
+        Assert.Equal([false, false, false, false], one.Retries);
+        Assert.Equal("b", page.LastDiff.After);
+
+        await page.GoToAsync(new Stop("two", isFixed: true).Has("b.cs", "b"));
+        Assert.False(one.IsHeard);
+    }
+
+    /// <summary>"This commit" and "Branch to here" are two answers about one commit, which has one name.</summary>
+    [Theory]
+    [InlineData("This commit", "Not in this commit - shown as in Branch to here")]
+    [InlineData("Branch to here", "Not in this commit any more")]
+    public async Task A_text_from_the_other_comparison_says_from_which(string comparison, string said)
+    {
+        await using var page = await Page.OpenAsync(new Stop("one", isFixed: true) { Comparison = "Branch to here" }.Has("a.cs", "1"), "a.cs");
+        await page.GoToAsync(new Stop("one", isFixed: true) { Comparison = comparison });
+        Assert.Contains(said, await page.HtmlAsync());
+
+        if (comparison == "This commit")
+        {
+            await page.GoToAsync(new Stop("one", isFixed: true) { Comparison = comparison }.Fails("a.cs", "no"));
+            Assert.Contains("Shown as in Branch to here", await page.HtmlAsync());
+        }
+    }
+
     // ---- reads that take long, and reads that fail
+
+    /// <summary>A page that asks again by itself does not take the message and its button away meanwhile.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task What_was_said_about_a_file_stays_until_the_next_answer(bool isFailure)
+    {
+        var now = isFailure ? new Stop("Now").Fails("a.cs", "Git said no") : new Stop("Now");
+        await using var page = await Page.OpenAsync(now, "a.cs");
+        var html = await page.HtmlAsync();
+        Assert.Contains(isFailure ? "Retry" : "Not in this commit.", html);
+
+        now.Hold("a.cs");
+        await page.RenewAsync();
+        Assert.Equal((2, html), (now.Opened.Count, await page.HtmlAsync()));
+
+        var two = new Stop("two", isFixed: true).Has("a.cs", "2");
+        two.Hold("a.cs");
+        await page.GoToAsync(two);
+        Assert.Equal((1, html), (two.Opened.Count, await page.HtmlAsync()));
+        two.Release("a.cs");
+        await page.UntilAsync(() => page.Js.Named("setDiff").Count == 1);
+        Assert.DoesNotContain(isFailure ? "Retry" : "Not in this commit.", await page.HtmlAsync());
+    }
+
+    /// <summary>The page ends the files of a commit when it leaves it, also while one of them is read.</summary>
+    [Fact]
+    public async Task A_moment_that_the_page_left_is_no_failure()
+    {
+        var one = new Stop("one", isFixed: true).Has("a.cs", "1");
+        await using var page = await Page.OpenAsync(one, "a.cs");
+        one.Files["b.cs"] = () => throw new MomentEndedException();
+        await page.SetAsync(p => p.IsSettled = false);
+        await page.ClickAsync("b.cs");
+        Assert.DoesNotContain("Retry", await page.HtmlAsync());
+        Assert.Contains("aria-busy=\"false\"", await page.HtmlAsync()); // nothing is read
+
+        await page.SetAsync(p => (p.Source, p.IsSettled) = (new Stop("two", isFixed: true).Has("b.cs", "b"), true));
+        Assert.Equal("b", page.LastDiff.After);
+    }
 
     /// <summary>F-10.</summary>
     [Fact]
@@ -476,6 +599,28 @@ public sealed class ChangesViewerTests
         Assert.Equal(("b", way < 0), ((string)page.Js.Named("setDiff")[^1][2]!, (bool)page.Js.Named("setDiff")[^1][4]!));
     }
 
+    /// <summary>The page reads the list to find the next file. Another press meanwhile would begin from the same file, and the one after it would never be seen.</summary>
+    [Fact]
+    public async Task A_second_press_while_the_page_looks_for_the_next_file_does_not_skip_one()
+    {
+        var one = new Stop("one").Has("a.cs", "a").Has("b.cs", "b");
+        await using var page = await Page.OpenAsync(one, "a.cs");
+        var found = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        page.Looking = found.Task;
+        page.OnPassed = p => p.File = Stop.File("b.cs");
+
+        var first = page.BeginStepAsync(+1);
+        Assert.True(await page.BeginStepAsync(+1).WaitAsync(TimeSpan.FromSeconds(20)));
+        found.SetResult();
+        Assert.False(await first);
+        await page.SettleAsync();
+
+        Assert.Equal([+1], page.Passed);
+        Assert.Equal("b", page.LastDiff.After);
+        page.Looking = Task.CompletedTask;
+        Assert.False(await page.StepAsync(+1));
+    }
+
     /// <summary>To the next stop, where the same file can be the first one.</summary>
     [Fact]
     public async Task The_walk_goes_on_at_the_next_stop()
@@ -619,6 +764,41 @@ public sealed class ChangesViewerTests
         Assert.Contains("Shown as at one", await page.HtmlAsync());
     }
 
+    /// <summary>It goes to a place in the text from before. That this stop could not be read is as true as it was.</summary>
+    [Fact]
+    public async Task A_link_that_only_scrolls_takes_no_message_away()
+    {
+        var one = new Stop("one").Has("a.md", "a");
+        one.Links["#top"] = () => new ViewerLink(null, "top");
+        one.Links["x.cs"] = () => new ViewerLink(null, null, "No document");
+        await using var page = await Page.OpenAsync(one, "a.md");
+        var two = new Stop("two", isFixed: true).Fails("a.md", "Git said no");
+        await page.GoToAsync(two);
+
+        await page.FollowAsync("#top");
+        await page.FollowAsync("x.cs");
+        Assert.Contains("Git said no", await page.HtmlAsync());
+
+        two.Has("a.md", "a of two");
+        await page.PressAsync("Retry");
+        Assert.DoesNotContain("Git said no", await page.HtmlAsync());
+        Assert.Contains("a of two", (string)page.Js.Named("updateHtml")[^1][1]!);
+    }
+
+    [Fact]
+    public async Task A_link_that_failed_is_over_when_it_works()
+    {
+        var one = new Stop("one").Has("a.md", "a");
+        one.Links["#top"] = () => throw new InvalidOperationException("broken");
+        await using var page = await Page.OpenAsync(one, "a.md");
+        await page.FollowAsync("#top");
+        Assert.Contains("The linked file could not be read.", await page.HtmlAsync());
+
+        one.Links["#top"] = () => new ViewerLink(null, "top");
+        await page.PressAsync("Retry");
+        Assert.DoesNotContain("could not be read", await page.HtmlAsync());
+    }
+
     [Fact]
     public async Task A_document_that_is_too_large_shows_its_source_and_says_why()
     {
@@ -670,8 +850,14 @@ public sealed class ChangesViewerTests
     }
 
     /// <summary>The files of one stop. A test changes them, holds their answers back and lets them fail.</summary>
-    private sealed class Stop(string name, bool isIsolated = false) : IFileViewerSource
+    private sealed class Stop(string name, bool isIsolated = false, bool isFixed = false) : IFileViewerSource
     {
+        public bool IsFixed => isFixed;
+        public string? Comparison { get; init; }
+        public event Action<int>? Renewed;
+        public bool IsHeard => Renewed is not null;
+        public void Answer(int repositoryId) => Renewed?.Invoke(repositoryId);
+
         private readonly Dictionary<string, TaskCompletionSource> _held = [];
 
         public Dictionary<string, Func<ViewerAnswer<ViewerDocument>>> Files { get; } = [];
@@ -789,6 +975,9 @@ public sealed class ChangesViewerTests
         public List<ViewerNews> Commits { get; } = [];
         public int Closed { get; private set; }
 
+        /// <summary>What the page waits for before it goes to another file.</summary>
+        public Task Looking { get; set; } = Task.CompletedTask;
+
         /// <summary>What the page does when the walk leaves the file.</summary>
         public Action<Parameters>? OnPassed { get; set; }
 
@@ -807,9 +996,9 @@ public sealed class ChangesViewerTests
             _renderer = new ComponentTestRenderer(_services);
         }
 
-        public static async Task<Page> OpenAsync(Stop stop, string path, string? readAt = null, bool isWorkerThere = true, string? preference = null)
+        public static async Task<Page> OpenAsync(Stop stop, string? path, string? readAt = null, bool isWorkerThere = true, string? preference = null)
         {
-            var page = new Page(new() { Source = stop, File = Stop.File(path), ReadAt = readAt }, isWorkerThere, preference);
+            var page = new Page(new() { Source = stop, File = path is null ? null : Stop.File(path), ReadAt = readAt }, isWorkerThere, preference);
             await page._renderer.RenderAsync<Host>(new() { ["Page"] = page });
             await page.SettleAsync();
             return page;
@@ -871,6 +1060,16 @@ public sealed class ChangesViewerTests
             return isInFile;
         }
 
+        /// <summary>A repository that could not be read was asked again, and not by the viewer.</summary>
+        public async Task AnswerAsync(Stop stop, int repositoryId)
+        {
+            await _renderer.Dispatcher.InvokeAsync(() => stop.Answer(repositoryId));
+            await SettleAsync();
+        }
+
+        /// <summary>A press that nobody waits for.</summary>
+        public Task<bool> BeginStepAsync(int way) => _renderer.Dispatcher.InvokeAsync(() => _activator.Get<ChangesViewer>().StepChangeAsync(way));
+
         /// <param name="button">Its text, or its label.</param>
         public async Task PressAsync(string button)
         {
@@ -912,9 +1111,10 @@ public sealed class ChangesViewerTests
                     page.Shown.Add(document);
                     values.File = document.File;
                 }));
-                builder.AddAttribute(7, "OnPastLastChange", EventCallback.Factory.Create<int>(this, way =>
+                builder.AddAttribute(7, "OnPastLastChange", EventCallback.Factory.Create<int>(this, async way =>
                 {
                     page.Passed.Add(way);
+                    await page.Looking;
                     page.OnPassed?.Invoke(values);
                 }));
                 builder.AddAttribute(8, "OnShowCommit", EventCallback.Factory.Create<ViewerNews>(this, page.Commits.Add));

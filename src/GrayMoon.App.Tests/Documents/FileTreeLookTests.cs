@@ -129,7 +129,7 @@ public sealed class FileTreeLookTests
     [Fact]
     public void The_buttons_of_a_row_have_no_place_of_their_own_and_take_the_one_of_the_letter()
     {
-        const string Shown = ".git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__actions .git-changes-tree__action-spinner)):has(.git-changes-tree__action-btn)";
+        const string Shown = ".git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__at-work)):has(.git-changes-tree__action-btn)";
         var css = Css("git-changes.css");
         var rest = Rule(css, ".git-changes-tree__actions");
         foreach (var declaration in new[] { "position: absolute;", "opacity: 0;", "pointer-events: none;" })
@@ -143,6 +143,10 @@ public sealed class FileTreeLookTests
         Assert.Contains("display: none;", Rule(css, Shown + " > :is(.git-changes-tree__detail, .git-changes-tree__status)"), StringComparison.Ordinal);
         Assert.Equal(3, Regex.Matches(css, "[^{}]*git-changes-tree__actions[^{}]*(?=\\{)").Count(m => !m.Value.Contains("> :is", StringComparison.Ordinal))); // no other rule for them
         Assert.DoesNotMatch("git-changes-tree__[^{}]*focus-within", css);
+        // One home for them, and no rule for the spinner that there was.
+        Assert.DoesNotContain("git-changes-tree__actions", Read("Components", "GitChanges", "GitChangesTree.razor.css"), StringComparison.Ordinal);
+        Assert.DoesNotContain("action-spinner", css, StringComparison.Ordinal);
+        Assert.Contains("git-changes-tree__at-work", Read("Components", "GitChanges", "GitChangesTree.razor"), StringComparison.Ordinal);
     }
 
     /// <summary>A number of files is quiet text at the end of the row, as in the Outline, and not a pill.</summary>

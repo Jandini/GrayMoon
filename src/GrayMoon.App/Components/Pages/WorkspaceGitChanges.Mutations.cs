@@ -324,17 +324,33 @@ public sealed partial class WorkspaceGitChanges
 
     /// <summary>
     /// What went wrong in a mutation, in words for the person. When the context is gone that is the reason for everything that
-    /// fails from then on, and <see cref="SayContextGoneAsync"/> says it once. Beside the message the strip of the job keeps it with
-    /// the lines of the work, until the person closes it.
+    /// fails from then on, and <see cref="SayContextGoneAsync"/> says it once. A job keeps the text, and the strip of the page shows it
+    /// with the lines of the work (<see cref="SayWhereNoStripIsAsync"/>); a file or a folder has no job, so it has a toast.
     /// </summary>
     private async Task SayFailureAsync(PageMutation mutation, string text)
     {
         if (await IsFoundGoneAsync(mutation))
             return;
 
-        mutation.Job?.ReportFailure(text);
-        await InvokeAsync(() => ToastService.ShowError(text));
+        if (mutation.Job is { } job)
+            job.ReportFailure(text);
+        else
+            await InvokeAsync(() => ToastService.ShowError(text));
     }
+
+    /// <summary>
+    /// The end of a job with a failure. The strip says it while the person is on this page and in this context. Anywhere else a toast does, and
+    /// the strip does not say it again when the person comes back. Where the person is at the end counts: a part can fail long before.
+    /// </summary>
+    /// <param name="hasNoStrip">The person stopped the job, and the strip goes with such a one.</param>
+    private Task SayWhereNoStripIsAsync(PageMutation mutation, BackgroundJobHandle? job, string? text, bool hasNoStrip = false) =>
+        text is null || mutation.Progress.IsContextGone ? Task.CompletedTask : InvokeAsync(() =>
+        {
+            if (!hasNoStrip && !_disposed && _modeContext == (mutation.WorkspaceId, mutation.ContextId))
+                return;
+            job?.CloseFailure();
+            ToastService.ShowError(text);
+        });
 
     /// <summary><see cref="IsContextGoneAsync"/> while something failed already: a question that fails does not replace that failure.</summary>
     private async Task<bool> IsFoundGoneAsync(PageMutation mutation)

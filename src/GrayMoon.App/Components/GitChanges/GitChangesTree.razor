@@ -9,7 +9,7 @@
 {
     <div class="git-changes-tree__search-summary text-muted small py-1" role="status">@SearchSummary</div>
 }
-<HistoricalChangesRows Rows="(IReadOnlyList<GitChangesTreeRow>)Rows" RowContent="RowContent" EmptyMessage="@EmptyMessage" SelectedKey="@SelectedRow?.Key" Arrivals="Arrivals" StaysAtStart="StaysAtStart" Reveal="Reveal" />
+<HistoricalChangesRows Rows="Rows" RowContent="RowContent" EmptyMessage="@EmptyMessage" SelectedKey="@SelectedRow?.Key" Arrivals="Arrivals" StaysAtStart="StaysAtStart" Reveal="Reveal" />
 
 @code {
     private RenderFragment<GitChangesTreeRow> RowContent => row =>
@@ -99,14 +99,14 @@
                   </span>
               }
 
-              @if (CanCopy(row) || HasActions)
+              @if (CanCopy(row) || HasActions(row))
               {
                   <span class="git-changes-tree__actions">
                       @if (CanCopy(row))
                       {
                           <button type="button" class="git-changes-tree__action-btn" title="@CopyTitle(row)" aria-label="@($"{CopyTitle(row)}: {row.Label}")" @onclick="() => OnCopyPath.InvokeAsync(row)"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
                       }
-                      @if (HasActions)
+                      @if (HasActions(row))
                       {
                           @RenderActions(row)
                       }
@@ -129,7 +129,7 @@
         }
         </text>;
 
-    private bool HasActions => !IsReadOnly && Actions == ChangeListActions.All;
+    private bool HasActions(GitChangesTreeRow row) => !IsReadOnly && Actions == ChangeListActions.All && !row.IsOfCommit;
 
     /// <summary>A search shorter than this shows no "Searching..." text, so quick searches do not flash it.</summary>
     private const int SearchingDelayMs = 1000;
@@ -189,7 +189,7 @@
         _searchingDelayCts?.Dispose();
     }
 
-    [Parameter, EditorRequired] public ICollection<GitChangesTreeRow> Rows { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<GitChangesTreeRow> Rows { get; set; } = [];
     /// <summary>
     /// The rows are the files of commits: nothing that stages, unstages or discards is rendered, whatever callbacks are
     /// given, and there is no multi-selection. To copy a path changes nothing and is offered here too.

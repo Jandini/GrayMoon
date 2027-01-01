@@ -148,7 +148,13 @@ public class GitChangesEntryPageTests
         });
 
         var collapsed = new HashSet<string>(); // repo expanded
-        var rows = GitChangesTreeBuilder.BuildFromCache(view, new GitChangesTreeNodeCache(), collapsed);
+        var cache = new GitChangesTreeNodeCache();
+        // It opens when its first page is there, and has the number until then.
+        var reading = Assert.Single(GitChangesTreeBuilder.BuildFromCache(view, cache, collapsed), r => r.Kind == GitChangesTreeRowKind.Repository);
+        Assert.Equal((false, true, 10), (reading.IsExpanded, reading.IsLoadingChildren, reading.Count));
+
+        cache.GetOrCreate(7, isStagedSection: false, string.Empty).ApplyPage(new GitChangesEntryPage { SnapshotVersion = 1, TotalDirectChildCount = 0, Children = [], NextAfterChildKey = null });
+        var rows = GitChangesTreeBuilder.BuildFromCache(view, cache, collapsed);
         var repo = Assert.Single(rows, r => r.Kind == GitChangesTreeRowKind.Repository);
         Assert.True(repo.IsExpanded);
         Assert.Null(repo.Count);

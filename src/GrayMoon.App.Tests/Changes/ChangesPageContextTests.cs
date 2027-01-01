@@ -962,10 +962,10 @@ public sealed class ChangesPageContextTests
 
         await ClickAsync(page, way);
 
-        await page.UntilAsync(() => page.Toasts.Toasts.Count == 2 && !page.IsJobRunning, "the messages");
-        Assert.Equal(
-            ["graymoon-api: the undo failed. See logs for details.", "graymoon-web: the undo failed. See logs for details."],
-            page.Toasts.Toasts.Select(t => t.Message).Order());
+        await page.UntilAsync(() => page.LastJob is { State: BackgroundJobState.Completed }, "the end");
+        var (api, web) = ("graymoon-api: the undo failed. See logs for details.", "graymoon-web: the undo failed. See logs for details.");
+        Assert.Contains(page.LastJob!.FailureText, new[] { $"{api} {web}", $"{web} {api}" });
+        Assert.Empty(page.Toasts.Toasts);
     }
 
     [Theory]
@@ -1027,7 +1027,7 @@ public sealed class ChangesPageContextTests
         var feature = page.Field<WorkspaceFeatureContextId?>("_selectedContextId")!.Value;
         if (isGone)
             page.WhenThePathIsRead(() => page.RemoveFeatureAsync(feature));
-        page.Operations.Answers["StageAsync"] = page.Operations.Answers["DiscardAsync"] = _ => Task.FromResult(new GitChangesMutationResult { ErrorMessage = "locked" });
+        page.Operations.Answers["StageAsync"] = page.Operations.Answers["DiscardAsync"] = _ => RefuseAsync();
         var threads = new List<bool>();
         page.Toasts.OnShow += () => threads.Add(page.Renderer.Dispatcher.CheckAccess());
 
@@ -1035,6 +1035,12 @@ public sealed class ChangesPageContextTests
 
         await page.UntilAsync(() => page.Toasts.Toasts.Count > 0, "the message");
         Assert.All(threads, Assert.True);
+
+        async Task<GitChangesMutationResult> RefuseAsync()
+        {
+            await page.OnPageAsync(() => page.Page.DisposeAsync().AsTask()); // on the page the strip says it
+            return new GitChangesMutationResult { ErrorMessage = "locked" };
+        }
     }
 
     [Fact]
@@ -1049,8 +1055,8 @@ public sealed class ChangesPageContextTests
 
         held.Release();
 
-        await page.UntilAsync(() => page.Toasts.Toasts.Count > 0, "the result");
-        Assert.Contains("graymoon-api (locked)", page.Toasts.Message);
+        await page.UntilAsync(() => page.LastJob is { State: BackgroundJobState.Completed }, "the result");
+        Assert.Contains("graymoon-api (locked)", page.LastJob!.FailureText);
     }
 
     /// <summary>One repository after the other, so that something can happen between them.</summary>

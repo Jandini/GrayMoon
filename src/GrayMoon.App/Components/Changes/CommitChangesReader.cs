@@ -1,6 +1,10 @@
+using GrayMoon.App.Services;
 using GrayMoon.Application.GitChanges;
 
 namespace GrayMoon.App.Components.Changes;
+
+/// <summary>The page left the moment before the answer came. Nothing failed, and there is another reader for where the page is now.</summary>
+public sealed class MomentEndedException() : OperationCanceledException("The page left this moment.");
 
 /// <summary>
 /// The files that changed at one moment under one comparison, read once for the list and for the viewer. What differs between two commits
@@ -28,6 +32,9 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
     /// <summary>A read began, or a repository answered. Who adds a handler removes it in Dispose.</summary>
     public event Action? Changed;
 
+    /// <summary>The repository with this id could not be read before, and now it could. Who adds a handler removes it in Dispose.</summary>
+    public event Action<int>? Renewed;
+
     /// <summary>Null while it is read for the first time, and for a repository that takes no part.</summary>
     public HistoricalRepositoryChanges? AnswerOf(int repositoryId) => _answers.GetValueOrDefault(repositoryId);
 
@@ -45,8 +52,14 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
 
         async Task RunAsync()
         {
-            await AskAsync([.. Ranges.Select(r => r.RepositoryId)]);
-            done.SetResult();
+            try
+            {
+                await AskAsync([.. Ranges.Select(r => r.RepositoryId)]);
+            }
+            finally
+            {
+                done.SetResult();
+            }
         }
     }
 
@@ -57,6 +70,7 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
         : AskAsync([.. Ranges.Select(r => r.RepositoryId).Where(id => (repositoryId ?? id) == id && !_asked.ContainsKey(id) && _answers.GetValueOrDefault(id)?.Outcome != HistoricalOutcome.Ok)]);
 
     /// <summary>The answer of one repository, without waiting for the others. Starts the read when nobody did. Null when it takes no part.</summary>
+    /// <exception cref="MomentEndedException">This ended before the repository answered.</exception>
     public async Task<HistoricalRepositoryChanges?> GetAsync(int repositoryId, CancellationToken cancellationToken)
     {
         if (Ranges.All(r => r.RepositoryId != repositoryId))
@@ -64,7 +78,7 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
         _ = ReadAsync();
         if (_asked.TryGetValue(repositoryId, out var asked))
             await asked.Task.WaitAsync(cancellationToken);
-        return _answers[repositoryId];
+        return !_isDisposed || _answers.ContainsKey(repositoryId) ? _answers[repositoryId] : throw new MomentEndedException();
     }
 
     private async Task AskAsync(List<int> repositories)
@@ -73,11 +87,11 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
             return;
         foreach (var id in repositories)
             _asked[id] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Changed?.Invoke();
 
         var error = "The files could not be read.";
         try
         {
+            Tell();
             await foreach (var answer in source.GetChangeTreeAsync(Moment, Comparison, repositories, _stop.Token))
             {
                 if (_isDisposed)
@@ -94,19 +108,27 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
             logger.LogError(ex, "The files of a commit could not be read. ContextId={ContextId}", Moment.ContextId.Value);
             error = "The files could not be read. See the log for details.";
         }
-
-        // Nobody may wait for a repository that will not answer any more.
-        foreach (var id in repositories.Where(_asked.ContainsKey))
-            Take(new(Ranges.First(r => r.RepositoryId == id), HistoricalOutcome.Failed, [], error));
+        finally
+        {
+            // Nobody may wait for a repository that will not answer any more. Who waits when this ends is told by Dispose.
+            foreach (var id in repositories.Where(id => !_isDisposed && _asked.ContainsKey(id)))
+                Take(new(Ranges.First(r => r.RepositoryId == id), HistoricalOutcome.Failed, [], error));
+        }
     }
+
+    /// <summary>One that fails is its own trouble: neither the read nor the others end with it.</summary>
+    private void Tell() => Listeners.Tell(Changed, listener => listener(), logger);
 
     private void Take(HistoricalRepositoryChanges answer)
     {
         var id = answer.Range.RepositoryId;
+        var isRenewed = answer.Outcome == HistoricalOutcome.Ok && _answers.TryGetValue(id, out var before) && before.Outcome != HistoricalOutcome.Ok;
         _answers[id] = answer;
         if (_asked.Remove(id, out var asked))
             asked.SetResult();
-        Changed?.Invoke();
+        Tell();
+        if (isRenewed)
+            Listeners.Tell(Renewed, listener => listener(id), logger);
     }
 
     public void Dispose()
@@ -117,7 +139,7 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
         _stop.Cancel();
         _stop.Dispose();
         foreach (var asked in _asked.Values)
-            asked.SetCanceled(CancellationToken.None);
+            asked.SetResult();
         _asked.Clear();
     }
 }

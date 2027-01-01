@@ -14,6 +14,15 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
     private WorkingFileReader Reader { get; } = reader;
 
     public string Name => "Now";
+    public bool IsFixed => false;
+    public string? Comparison => null;
+
+    /// <summary>Never raised: every scan is another revision of the page.</summary>
+    public event Action<int>? Renewed
+    {
+        add { }
+        remove { }
+    }
 
     public async Task<ViewerAnswer<ViewerDocument>> OpenAsync(ViewerFile file, bool isRetry, CancellationToken cancellationToken)
     {
@@ -29,7 +38,8 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
             return new(answer.Outcome, Error: answer.Error);
         return new(HistoricalOutcome.Ok, new Document(this)
         {
-            File = new(file.RepositoryId, change.Path, change.OriginalPath, isStaged, Sha: null),
+            // The index has a file that was renamed in it under its new path already.
+            File = new(file.RepositoryId, change.Path, isStaged || !change.IsStaged ? change.OriginalPath : null, isStaged, Sha: null),
             Diff = diff.Document,
             Note = diff.Note,
             BeforeLabel = isStaged ? Head : "(Index)",
@@ -46,27 +56,32 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
         if (answer.Value is not { Document: var diff } read)
             return new(answer.Outcome, Error: answer.Outcome == HistoricalOutcome.FileMissing ? "Not in the folder" : answer.Error);
 
-        // A scan that failed cannot say that there is no change, and one that is on its way does not know yet that the file was deleted.
-        var isUnchanged = state.Change is null
-            && diff.State != GitDiffContentState.DeletedFile
-            && (state.IsKnown || (diff.State == GitDiffContentState.Normal && diff.OriginalContent == diff.ModifiedContent));
+        // A change that no scan found yet looks like a file without one, so the texts decide. Only where they cannot be compared the scan is all there is to know.
+        var isSame = state.Change is null && diff.State == GitDiffContentState.Normal && (diff.OriginalContent == diff.ModifiedContent || read.Note == GitDiffDocument.SameTextNote);
+        var isUnclear = state is { Change: null, IsKnown: true } && !isSame && !IsComparable(diff);
+        var isUnchanged = isSame || isUnclear;
         return new(HistoricalOutcome.Ok, new Document(this)
         {
             File = new(file.RepositoryId, path, state.Change?.OriginalPath, IsStagedSide: false, Sha: null),
-            // Git does not count it as a change, for example because it is ignored or only the line endings differ: the text of the folder on both sides.
-            Diff = !isUnchanged ? diff : diff with
-            {
-                State = diff.State == GitDiffContentState.NewFile ? GitDiffContentState.Normal : diff.State,
-                OriginalContent = diff.ModifiedContent, OriginalSizeBytes = diff.ModifiedSizeBytes,
-            },
+            // Git does not count other line endings as a change: the text of the folder on both sides.
+            Diff = !isUnchanged ? diff : diff with { OriginalContent = diff.ModifiedContent, OriginalSizeBytes = diff.ModifiedSizeBytes },
             Note = state.Change is not null ? string.Join(" ", new[] { UncommittedChangesReadService.ConflictNote, read.Note }.OfType<string>())
                 : isUnchanged && read.Note == GitDiffDocument.SameTextNote ? null : read.Note,
-            Label = isUnchanged ? "not changed here" : null,
+            Label = isSame ? "not changed here" : isUnclear ? "no changes known" : null,
             BeforeLabel = isUnchanged ? Folder : Head,
             AfterLabel = Folder,
-            ReadAt = isUnchanged ? null : state.HeadSha,
+            // What a good scan does not know as a change cannot be missed by the next one.
+            ReadAt = isUnchanged || state is { Change: null, IsKnown: true } ? null : state.HeadSha,
         });
     }
+
+    /// <summary>False for a file on both sides of which the texts are not there, or which the last commit has only as a pointer.</summary>
+    private static bool IsComparable(GitDiffDocument diff) => diff.State switch
+    {
+        GitDiffContentState.Normal => !(diff.OriginalContent ?? string.Empty).StartsWith(RevisionAssetSource.LfsPointerStart, StringComparison.Ordinal),
+        GitDiffContentState.Binary or GitDiffContentState.TooLarge or GitDiffContentState.UnsupportedEncoding => diff.OriginalSizeBytes is null || diff.ModifiedSizeBytes is null,
+        _ => true,
+    };
 
     public async Task<ViewerNews?> FindNewsAsync(ViewerFile file, string? readAt, CancellationToken cancellationToken)
     {
@@ -98,10 +113,11 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
 
         public override async Task<ViewerAnswer<ViewerLink>> FollowLinkAsync(string href, MarkdownProsePreviewMode mode, CancellationToken cancellationToken)
         {
-            var target = MarkdownLinkResolver.Resolve(PathIn(mode), href);
+            var path = PathIn(mode == MarkdownProsePreviewMode.Changes && source.Reader.IsBeforeLink(href) ? MarkdownProsePreviewMode.Before : mode);
+            var target = MarkdownLinkResolver.Resolve(path, href);
             switch (target.Kind)
             {
-                case MarkdownLinkKind.Markdown when target.FilePath != File.Path && target.FilePath != PathIn(mode):
+                case MarkdownLinkKind.Markdown when target.FilePath != File.Path && target.FilePath != path:
                     var opened = await source.OpenAsync(new(File.RepositoryId, target.FilePath!, null, File.IsStagedSide, Sha: null), isRetry: false, cancellationToken);
                     return opened.Value is { } document ? new(HistoricalOutcome.Ok, new ViewerLink(document, target.Fragment))
                         : opened.Outcome == HistoricalOutcome.FileMissing ? Said($"{target.FilePath} is not in the folder.")
@@ -121,5 +137,5 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
     }
 
     private Task<MarkdownProseDiffResult> RenderAsync(ViewerDocument document, string path, MarkdownProsePreviewMode mode, CancellationToken cancellationToken) =>
-        Reader.RenderAsync(workspaceId, contextId, document.File.RepositoryId, path, document.Diff, mode, cancellationToken);
+        Reader.RenderAsync(workspaceId, contextId, document.File.RepositoryId, path, document.Diff, mode, document.File.OriginalPath, cancellationToken);
 }

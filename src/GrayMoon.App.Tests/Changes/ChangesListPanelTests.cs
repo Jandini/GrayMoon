@@ -11,6 +11,7 @@ using GrayMoon.Application.GitChanges;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 
 namespace GrayMoon.App.Tests.Changes;
@@ -27,6 +28,7 @@ public sealed class ChangesListPanelTests
         public int Handlers { get; private set; }
         public List<GitChangesTreeRow?> Retried { get; } = [];
         public ChangeListState State { get; private set; } = Ready(paths);
+        public bool CanBeChanged => true;
         private Action? _changed;
 
         public event Action? Changed
@@ -64,6 +66,22 @@ public sealed class ChangesListPanelTests
         }
     }
 
+    /// <summary>In the Workspace the repository has another number than among all repositories.</summary>
+    private static readonly List<GitChangesTreeRow> WorkingRows = GitChangesTreeBuilder.Build(new WorkspaceGitChangesView
+    {
+        WorkspaceId = 1,
+        Repositories =
+        [
+            new WorkspaceGitChangesRepositoryView
+            {
+                WorkspaceRepositoryId = 70, RepositoryId = FakeHistory.ApiId, RepositoryName = "api", ChangedCount = 2,
+                Changes = [.. new[] { "src/a.cs", "src/b.cs" }.Select(p => new WorkspaceGitChangeEntryView { Path = p, IndexChange = p.EndsWith("b.cs") ? GrayMoon.Common.Git.GitChangeKind.Modified : default, WorktreeChange = GrayMoon.Common.Git.GitChangeKind.Modified, IsTracked = true })],
+            },
+        ],
+    }, filterQuery: null);
+
+    private static WorkerNoticeService Notice() => new(new WorkerConnectionTracker(appSemVer: null), new FakeWorkerBridge { IsWorkerConnected = true });
+
     private static ChangeListState Reading(int context = 3) => new([], ChangeListPhase.Reading, null, 0, new ChangeListIdentity(1, context));
 
     private sealed class Host : ComponentBase
@@ -94,11 +112,13 @@ public sealed class ChangesListPanelTests
         private readonly ServiceProvider _services;
         private Host _host = null!;
         public ComponentTestRenderer Renderer { get; }
+        public List<IComponent> Created { get; } = [];
 
         private Rig()
         {
             var services = new ServiceCollection().AddLogging().AddSingleton<IJSRuntime>(new Script());
-            services.AddSingleton(new WorkerNoticeService(new WorkerConnectionTracker(appSemVer: null), new FakeWorkerBridge { IsWorkerConnected = true }));
+            services.AddSingleton(Notice());
+            services.AddSingleton<IComponentActivator>(new Activator(Created));
             _services = services.BuildServiceProvider();
             Renderer = new ComponentTestRenderer(_services);
         }
@@ -125,6 +145,15 @@ public sealed class ChangesListPanelTests
         {
             await Renderer.DisposeAsync();
             await _services.DisposeAsync();
+        }
+    }
+
+    private sealed class Activator(List<IComponent> created) : IComponentActivator
+    {
+        public IComponent CreateInstance(Type componentType)
+        {
+            created.Add((IComponent)System.Activator.CreateInstance(componentType)!);
+            return created[^1];
         }
     }
 
@@ -188,6 +217,80 @@ public sealed class ChangesListPanelTests
         var html = await rig.HtmlAsync();
         Assert.Contains(">a.cs<", html);
         Assert.False(HasActions(html));
+    }
+
+    /// <summary>The stop and the list are two values, and either can come first.</summary>
+    [Theory]
+    [InlineData("leaves Now, and the files come first", true)]
+    [InlineData("goes to Now, and the stop comes first", false)]
+    public async Task The_files_of_a_commit_have_no_actions_whatever_the_stop_says(string order, bool isLeaving)
+    {
+        var history = new FakeHistory().Changed(FakeHistory.ApiRange, FakeHistory.Change("src/a.cs"));
+        using var commit = new CommitListSource(new CommitChangesReader(history, FakeHistory.Moment(), HistoricalComparison.ThisCommit, NullLogger.Instance), Notice());
+        await using var rig = await Rig.OpenAsync(isLeaving ? AtNow : AtCommit, isLeaving ? new Files("a.cs") : commit);
+        await rig.SetAsync(isLeaving ? "Files" : "Stop", isLeaving ? commit : AtNow);
+
+        var html = await rig.Renderer.HtmlWhenAsync(h => h.Contains("git-changes-tree__row--folder"));
+        Assert.Contains("git-changes-tree__row--file", html);
+        Assert.Equal(ChangeListActions.None, rig.Created.OfType<GitChangesTree>().Last().Actions);
+        Assert.False(HasActions(html) || Regex.IsMatch(html, "title=\"(Stage|Undo) [^\"]*(folder|repository)"), order);
+    }
+
+    /// <summary>Also when a list says that its files can be changed.</summary>
+    [Fact]
+    public async Task A_row_of_a_commit_has_no_actions_in_any_list()
+    {
+        var rows = GitChangesTreeBuilder.BuildOfCommit(7, "api", [new WorkspaceGitChangeEntryView { Path = "src/a.cs" }], null, new HashSet<string>());
+        await using var rig = await Rig.OpenAsync(AtNow, new Files().With(new ChangeListState(rows, ChangeListPhase.Ready, null, 1, new ChangeListIdentity(1, 3))));
+
+        var html = await rig.HtmlAsync();
+        Assert.Contains("git-changes-tree__row--file", html);
+        Assert.DoesNotContain("git-changes-tree__action-btn", html);
+    }
+
+    [Fact]
+    public async Task The_same_file_stays_marked_when_the_list_is_that_of_a_commit_and_back()
+    {
+        var history = new FakeHistory().Changed(FakeHistory.ApiRange, FakeHistory.Change("src/a.cs"), FakeHistory.Change("src/b.cs"));
+        using var commit = new CommitListSource(new CommitChangesReader(history, FakeHistory.Moment(), HistoricalComparison.ThisCommit, NullLogger.Instance), Notice());
+        var working = new Files().With(new ChangeListState(WorkingRows, ChangeListPhase.Ready, null, 1, new ChangeListIdentity(1, 3)));
+        var atNow = WorkingRows.Single(r => r.FilePath == "src/a.cs");
+        await using var rig = await Rig.OpenAsync(AtNow, working, ("SelectedRow", atNow), ("OpenFileKey", atNow.Key),
+            ("OnOpenFile", EventCallback.Factory.Create<GitChangesTreeRow>(new object(), _ => { })), ("OnShowOnMap", EventCallback.Factory.Create<GitChangesTreeRow>(new object(), _ => { })));
+        await rig.SetAsync("Stop", AtCommit);
+        await rig.SetAsync("Files", commit);
+
+        // The page still has the row of Now.
+        AssertMarked(await rig.Renderer.HtmlWhenAsync(h => !h.Contains("bi-pencil")), "a.cs");
+
+        await rig.SetAsync("SelectedRow", (await commit.FindAsync(FakeHistory.ApiId, "src/b.cs", null))!);
+        await rig.SetAsync("OpenFileKey", (await commit.FindAsync(FakeHistory.ApiId, "src/b.cs", null))!.Key);
+        AssertMarked(await rig.HtmlAsync(), "b.cs");
+        await rig.SetAsync("Stop", AtNow);
+        await rig.SetAsync("Files", working);
+        AssertMarked(await rig.HtmlAsync(), "b.cs");
+        // It is staged too, and what a commit has is compared with the changed one.
+        Assert.Equal("changed/70/src//src/b.cs", rig.Created.OfType<GitChangesTree>().Last().SelectedRow?.Key);
+
+        static void AssertMarked(string html, string file)
+        {
+            Assert.Matches($"(?s)^(?:(?!row--selected).)*row--selected(?:(?!row--selected).)*$", html);
+            Assert.Matches($"(?s)row--selected[^>]*>(?:(?!git-changes-tree__row ).)*aria-label=\"Show on the map: {Regex.Escape(file)}\"", html);
+        }
+    }
+
+    /// <summary>The list goes by the object: another one is other files, and then the place in view can change.</summary>
+    [Fact]
+    public async Task A_render_of_the_page_gives_the_list_the_same_rows()
+    {
+        var files = new Files("a.cs", "b.cs");
+        await using var rig = await Rig.OpenAsync(AtNow, files);
+        var before = rig.Created.OfType<HistoricalChangesRows>().Single().Rows;
+
+        await rig.SetAsync("IsSearching", true);
+        Assert.Same(before, rig.Created.OfType<HistoricalChangesRows>().Single().Rows);
+        await rig.DoAsync(() => files.Become(Files.Ready("c.cs")));
+        Assert.Equal("c.cs", rig.Created.OfType<HistoricalChangesRows>().Single().Rows.Single().Label);
     }
 
     [Fact]

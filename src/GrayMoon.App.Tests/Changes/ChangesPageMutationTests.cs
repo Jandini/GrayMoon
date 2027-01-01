@@ -182,10 +182,10 @@ public sealed class ChangesPageMutationTests
 
         await StartAsync(page, way);
         await AnswerAsync(page, way);
-        await page.UntilAsync(() => page.Mutations.Count == 2 && page.Toasts.Toasts.Count > 0, "both were asked");
-        await page.UntilAsync(() => !page.IsJobRunning, "the end of the job");
+        await page.UntilAsync(() => page.Mutations.Count == 2 && !page.IsJobRunning, "the end of the job");
 
-        Assert.Equal("second: lib/x.txt: Nothing was discarded.", Assert.Single(page.Toasts.Toasts).Message);
+        Assert.Equal("second: lib/x.txt: Nothing was discarded.", page.LastJob!.FailureText);
+        Assert.Empty(page.Toasts.Toasts); // the strip of the page says it
         Assert.Equal("Undone 1 of 2 repositories...", page.LastJob!.DisplayMessage);
     }
 

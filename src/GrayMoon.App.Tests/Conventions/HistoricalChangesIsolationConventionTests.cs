@@ -29,6 +29,7 @@ public sealed class HistoricalChangesIsolationConventionTests
         "Services/GitChanges/GitRevisionWorkerClient.cs",
         "Services/GitChanges/HistoricalChangesReadService.cs",
         "Services/GitChanges/HistoricalMarkdownRenderer.cs",
+        "Services/GitChanges/MarkdownBeforeLinks.cs",
         "Services/GitChanges/MarkdownHtmlDiff.cs",
         "Services/GitChanges/MarkdownImageData.cs",
         "Services/GitChanges/MarkdownProseDiffService.cs",
@@ -117,7 +118,7 @@ public sealed class HistoricalChangesIsolationConventionTests
     {
         Assert.All(InjectedWithBase(typeof(ChangesViewer)), p => Assert.Contains(p.PropertyType.Name, AllowedServices));
         Assert.Empty(new[] { "ChangesViewer.razor", "ChangesViewer.razor.cs", "ViewerContracts.cs", "WorkingViewerSource.cs" }.SelectMany(f => Violations(Read("Components/Changes/" + f))));
-        Assert.Equal(["FindNewsAsync", "OpenAsync", "get_Name"], Members<IFileViewerSource>().Order(StringComparer.Ordinal));
+        Assert.Equal(["FindNewsAsync", "OpenAsync", "add_Renewed", "get_Comparison", "get_IsFixed", "get_Name", "remove_Renewed"], Members<IFileViewerSource>().Order(StringComparer.Ordinal));
         Assert.Equal(["CommitChangesReader", "IHistoricalChangesReadService", "HistoricalMarkdownRenderer"], Dependencies<CommitViewerSource>());
         Assert.Equal(["IReviewSource", "HistoricalMoment", "HistoricalComparison", "ILogger"], Dependencies<CommitChangesReader>());
         Assert.Equal(["Int32", "WorkspaceFeatureContextId", "WorkingFileReader"], Dependencies<WorkingViewerSource>());

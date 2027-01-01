@@ -8,12 +8,6 @@ public sealed class GitChangesTreeNodeCache
 {
     private readonly Dictionary<PrefixKey, PrefixPageCache> _pages = new();
 
-    /// <summary>
-    /// The row keys of the folders and repositories that the person opened and whose first page is not there yet. They are drawn closed, with a
-    /// sign, and open when the page arrives.
-    /// </summary>
-    public HashSet<string> Opening { get; } = new(StringComparer.Ordinal);
-
     public PrefixPageCache? TryGet(int workspaceRepositoryId, bool isStagedSection, string pathPrefix) =>
         _pages.TryGetValue(new PrefixKey(workspaceRepositoryId, isStagedSection, pathPrefix), out var page)
             ? page
@@ -39,11 +33,7 @@ public sealed class GitChangesTreeNodeCache
             _pages.Remove(key);
     }
 
-    public void Clear()
-    {
-        _pages.Clear();
-        Opening.Clear();
-    }
+    public void Clear() => _pages.Clear();
 
     /// <summary>Number of child rows currently retained across every cached prefix.</summary>
     public int TotalCachedChildren => _pages.Values.Sum(p => p.Children.Count);

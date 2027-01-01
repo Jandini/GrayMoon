@@ -6,7 +6,7 @@ namespace GrayMoon.App.Components.Changes;
 
 /// <summary>
 /// The files that changed at one moment under one comparison, for the one list. Another moment or comparison is another source. The repositories come one
-/// after the other, and the row of each is there from the start. <see cref="GitChangesTreeRow.WorkspaceRepositoryId"/> holds the id of the repository.
+/// after the other, and the row of each is there from the start. Its rows are <see cref="GitChangesTreeRow.IsOfCommit"/>.
 /// The reader belongs to the page, which ends it.
 /// </summary>
 public sealed class CommitListSource : IChangeListSource, IDisposable
@@ -32,6 +32,7 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
     private string? _search;
     private int _arrivals;
     private bool _wasReading = true;
+    private bool _isDisposed;
 
     /// <param name="closed">The keys of the folders that were closed the last time. Null: nobody chose, and only a repository with many files is closed.</param>
     public CommitListSource(CommitChangesReader changes, WorkerNoticeService workerNotice, IReadOnlyCollection<string>? closed = null)
@@ -93,7 +94,7 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
             return Task.CompletedTask;
         if (!_closed.Remove(folder.Key))
             _closed.Add(folder.Key);
-        _rowsOf.Remove(folder.WorkspaceRepositoryId);
+        _rowsOf.Remove(folder.RepositoryId);
         Show();
         ClosedChanged?.Invoke([.. _closed]);
         return Task.CompletedTask;
@@ -106,12 +107,12 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
     {
         if (_workerNotice.RefuseIfUnavailable())
             return;
-        var again = Failed.Select(a => a.Range.RepositoryId).Where(id => (row?.WorkspaceRepositoryId ?? id) == id && !_readAgain.Contains(id)).ToList();
+        var again = Failed.Select(a => a.Range.RepositoryId).Where(id => (row?.RepositoryId ?? id) == id && !_readAgain.Contains(id)).ToList();
         if (again.Count == 0)
             return;
         _readAgain.UnionWith(again);
         Show();
-        await _changes.RetryAsync(row?.WorkspaceRepositoryId);
+        await _changes.RetryAsync(row?.RepositoryId);
         // A read that somebody else began for one of them can still run: its row changes with the answer.
         _readAgain.ExceptWith(again);
         Show();
@@ -130,8 +131,11 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
 
     /// <summary>Waits for its repository, and opens the folders above the file, so that its row can be shown. Also finds one that the search hides.</summary>
     /// <param name="isStaged">Says nothing here.</param>
+    /// <returns>Null also when the stop was left.</returns>
     public async Task<GitChangesTreeRow?> FindAsync(int repositoryId, string path, bool? isStaged)
     {
+        if (_isDisposed)
+            return null;
         HistoricalRepositoryChanges? answer;
         try
         {
@@ -139,14 +143,16 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
         }
         catch (OperationCanceledException)
         {
-            return null; // the stop was left
+            return null; // the reader ended
         }
 
+        if (_isDisposed)
+            return null;
         var file = answer?.Files.FirstOrDefault(f => f.Path == path) ?? answer?.Files.FirstOrDefault(f => f.OriginalPath == path);
         if (file is null)
             return null;
         var before = _closed.Count;
-        _closed.ExceptWith(GitChangesTreeBuilder.AncestorKeysOf(file.Path, repositoryId, isStagedSection: false));
+        _closed.ExceptWith(GitChangesTreeBuilder.AncestorKeysOfCommit(file.Path, repositoryId));
         if (_closed.Count != before)
         {
             _rowsOf.Remove(repositoryId);
@@ -165,7 +171,7 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
         if (row.Kind == GitChangesTreeRowKind.File)
             return [row.FilePath!];
         var prefix = row.Kind == GitChangesTreeRowKind.Folder ? GitChangesTreeBuilder.FolderRelativePathOf(row) + "/" : string.Empty;
-        return _known.GetValueOrDefault(row.WorkspaceRepositoryId)?.Files.Select(f => f.Path).Where(p => p.StartsWith(prefix, StringComparison.Ordinal)).ToList() ?? [];
+        return _known.GetValueOrDefault(row.RepositoryId)?.Files.Select(f => f.Path).Where(p => p.StartsWith(prefix, StringComparison.Ordinal)).ToList() ?? [];
     }
 
     public bool HasFiles => _known.Values.Any(a => a.Files.Count > 0);
@@ -189,7 +195,7 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
             _files = null;
             _arrivals++;
             if (answer.Files.Count > CollapsedAbove && !_areFoldersChosen)
-                _closed.Add(RepositoryKey(id));
+                _closed.Add(GitChangesTreeBuilder.CommitKeyOf(id));
         }
 
         Build();
@@ -260,12 +266,12 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
 
         GitChangesTreeRow StateRow(string text) => new()
         {
-            Key = RepositoryKey(id),
+            Key = GitChangesTreeBuilder.CommitKeyOf(id),
             Kind = GitChangesTreeRowKind.Repository,
             Depth = 0,
             Label = range.RepositoryName,
             RepositoryName = range.RepositoryName,
-            WorkspaceRepositoryId = id,
+            RepositoryId = id,
             StateText = text,
         };
     }
@@ -278,35 +284,19 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
         .Where(r => r.Kind == GitChangesTreeRowKind.File)
         .ToList();
 
-    /// <summary>The rows that the working changes would have, without the heading "Changed".</summary>
-    private List<GitChangesTreeRow> RowsOf(HistoricalRepositoryChanges changes, IReadOnlySet<string> closed, string? search) =>
-        GitChangesTreeBuilder.Build(
-                new WorkspaceGitChangesView
-                {
-                    WorkspaceId = _changes.Moment.WorkspaceId,
-                    Repositories =
-                    [
-                        new WorkspaceGitChangesRepositoryView
-                        {
-                            WorkspaceRepositoryId = changes.Range.RepositoryId,
-                            RepositoryId = changes.Range.RepositoryId,
-                            RepositoryName = changes.Range.RepositoryName,
-                            ChangedCount = changes.Files.Count,
-                            Changes = changes.Files
-                                .Select(f => new WorkspaceGitChangeEntryView { Path = f.Path, OriginalPath = f.OriginalPath, WorktreeChange = f.Kind, IsTracked = true })
-                                .ToList(),
-                        },
-                    ],
-                },
-                search,
-                closed)
-            .Where(r => r.Kind != GitChangesTreeRowKind.Section)
-            .Select(r => r with { Depth = r.Depth - 1 })
-            .ToList();
+    private static List<GitChangesTreeRow> RowsOf(HistoricalRepositoryChanges changes, IReadOnlySet<string> closed, string? search) => GitChangesTreeBuilder.BuildOfCommit(
+        changes.Range.RepositoryId,
+        changes.Range.RepositoryName,
+        [.. changes.Files.Select(f => new WorkspaceGitChangeEntryView { Path = f.Path, OriginalPath = f.OriginalPath, WorktreeChange = f.Kind, IsTracked = true })],
+        search,
+        closed);
 
-    private static string RepositoryKey(int repositoryId) => $"changed/{repositoryId}";
     private static string Counted(int repositories) => repositories == 1 ? "1 repository" : $"{repositories} repositories";
     private static string? Said(string? reason) => MessageText.IsWorkerUnavailable(reason) ? "The Worker did not answer." : reason;
 
-    public void Dispose() => _changes.Changed -= OnAnswer;
+    public void Dispose()
+    {
+        _isDisposed = true;
+        _changes.Changed -= OnAnswer;
+    }
 }

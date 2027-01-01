@@ -24,15 +24,3 @@
 @keyframes git-changes-tree-arrow {
     to { visibility: hidden; }
 }
-
-/* The actions of a row stay in view while one of them runs, as under the pointer. */
-.git-changes-tree__row:has(.git-changes-tree__at-work) > .git-changes-tree__actions {
-    position: static;
-    flex: 0 0 auto;
-    opacity: 1;
-    pointer-events: auto;
-}
-
-.git-changes-tree__row:has(.git-changes-tree__at-work) > :is(.git-changes-tree__detail, .git-changes-tree__status) {
-    display: none;
-}

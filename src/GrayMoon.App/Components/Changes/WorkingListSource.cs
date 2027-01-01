@@ -15,6 +15,8 @@ public sealed partial class WorkspaceGitChanges
     {
         public event Action? Changed;
 
+        public bool CanBeChanged => true;
+
         public void Raise() => Changed?.Invoke();
 
         public ChangeListState State

@@ -106,6 +106,86 @@ public sealed class ChangesPageJobStripTests
         Assert.Contains("second", page.LastJob.FailureText, StringComparison.Ordinal);
         Assert.Contains(WorkerText.TrimEnd('.'), page.LastJob.FailureText, StringComparison.Ordinal);
         Assert.Contains(WorkerText.TrimEnd('.'), await page.WhenAsync(h => h.Contains("job-log-strip__text--failed")), StringComparison.Ordinal);
+        Assert.Empty(page.Toasts.Toasts); // once is enough
+    }
+
+    public enum Away { NoPage, OtherContext, StoppedByThePerson }
+
+    /// <summary>The strip is not there to say it, and does not say it a second time when the person comes back.</summary>
+    [Theory]
+    [InlineData(Away.NoPage)]
+    [InlineData(Away.OtherContext)]
+    [InlineData(Away.StoppedByThePerson)]
+    public async Task A_refusal_that_the_strip_cannot_show_is_said_in_a_toast(Away away)
+    {
+        await using var page = await OpenTwoAsync();
+        var feature = await page.AddFeatureAsync("other");
+        var first = page.Ctx.RepositoryId;
+        var refused = page.Hold<GitChangesMutationResult>();
+        var last = page.Hold<GitChangesMutationResult>();
+        page.Operations.Answers["DiscardAsync"] = args => (int)args[2]! == first ? refused.Task : last.Task;
+        await StartAsync(page, "discard all");
+        await AnswerAsync(page, "discard all");
+        await page.UntilAsync(() => page.Mutations.Count == 2, "both are asked");
+        var job = page.LastJob!;
+
+        // It is refused while the strip is there. Where the person is at the end counts.
+        refused.SetResult(new GitChangesMutationResult { ErrorMessage = WorkerText });
+        await page.UntilAsync(() => job.FailureText is not null, "the refusal");
+        Assert.Empty(page.Toasts.Toasts);
+        if (away == Away.NoPage)
+            await page.OnPageAsync(() => page.Page.DisposeAsync().AsTask());
+        else if (away == Away.OtherContext)
+            await page.CallAsync("SelectModeContext", feature);
+        else
+            job.Abort();
+        if (away == Away.StoppedByThePerson)
+            last.SetCanceled();
+        else
+            last.SetResult(new GitChangesMutationResult { Success = true });
+
+        await page.UntilAsync(() => page.Toasts.Toasts.Count > 0 && job.State != BackgroundJobState.Running, "the toast");
+        Assert.Contains(WorkerText, Assert.Single(page.Toasts.Toasts).Message, StringComparison.Ordinal);
+        Assert.Null(page.Get<IBackgroundJobService>().FindJobShownInPlace(new Uri(page.Url.Uri)));
+    }
+
+    /// <summary>A file has no job, so there is no strip for it.</summary>
+    [Fact]
+    public async Task A_refusal_for_one_file_is_said_in_a_toast()
+    {
+        await using var page = await OpenChangedAsync("stage file");
+        page.Operations.Answers["StageAsync"] = _ => Task.FromResult(new GitChangesMutationResult { ErrorMessage = WorkerText });
+
+        await StartAsync(page, "stage file");
+
+        Assert.Equal(WorkerText, Assert.Single(page.Toasts.Toasts).Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_ai_message_that_could_not_be_written_is_said_once(bool isPageLeft)
+    {
+        await using var page = await OpenChangedAsync("commit with ai", message: null);
+        var written = page.Hold<AiGenerationResult<GeneratedCommitMessage>>();
+        page.Ai.Answers["GenerateCommitMessageAsync"] = _ => written.Task;
+        await page.CallAsync("CommitWorkspaceAsync", WorkspaceCommitMode.All, false);
+        await page.UntilAsync(() => page.Ai.Named("GenerateCommitMessageAsync").Any(), "the message is asked for");
+        var job = page.Get<IBackgroundJobService>().GetJob(page.LastJob!.JobKey)!;
+        if (isPageLeft)
+            await page.OnPageAsync(() => page.Page.DisposeAsync().AsTask());
+
+        written.SetException(new InvalidOperationException("no"));
+        await page.UntilAsync(() => job.State != BackgroundJobState.Running, "the end");
+        await page.WaitForEarlierJobsAsync();
+
+        Assert.NotNull(job.FailureText);
+        if (isPageLeft)
+            Assert.Equal("Claude could not write the commit message, so nothing was committed.", Assert.Single(page.Toasts.Toasts).Message);
+        else
+            Assert.Empty(page.Toasts.Toasts);
+        Assert.Equal(isPageLeft, page.Get<IBackgroundJobService>().FindJobShownInPlace(new Uri(page.Url.Uri)) is null);
+        Assert.Empty(page.Mutations);
     }
 
     [Fact]

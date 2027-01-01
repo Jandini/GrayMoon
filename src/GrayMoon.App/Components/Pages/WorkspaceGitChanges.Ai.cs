@@ -114,7 +114,6 @@ public sealed partial class WorkspaceGitChanges
             if (result.Success)
                 return WorkspaceGitChangesCommitGeneration.Outcome.Succeeded(result.Value!.Message, provider.Label, textAtClick: "", result.Warning);
 
-            SafeInvoke(() => ToastService.ShowError($"{provider.Label} could not write the commit message, so nothing was committed."));
             return WorkspaceGitChangesCommitGeneration.Outcome.Failed(result.Failure!.Message, provider.Label, textAtClick: "");
         }
         catch (OperationCanceledException)
@@ -124,7 +123,6 @@ public sealed partial class WorkspaceGitChanges
         catch (Exception ex)
         {
             Logger.LogError(ex, "AI commit message for a commit failed. WorkspaceId={WorkspaceId} ContextId={ContextId}", scope.WorkspaceId, scope.ContextId.Value);
-            SafeInvoke(() => ToastService.ShowError($"{provider.Label} could not write the commit message, so nothing was committed."));
             return WorkspaceGitChangesCommitGeneration.Outcome.Failed("Writing the commit message failed - see logs.", provider.Label, textAtClick: "");
         }
     }

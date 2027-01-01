@@ -22,6 +22,9 @@ public interface IChangeListSource
 {
     ChangeListState State { get; }
 
+    /// <summary>Whether its files can be staged, unstaged and undone at all, wherever the timeline is. Those of a commit never can.</summary>
+    bool CanBeChanged => false;
+
     /// <summary>Raised on the circuit. Who adds a handler removes it in Dispose.</summary>
     event Action? Changed;
 

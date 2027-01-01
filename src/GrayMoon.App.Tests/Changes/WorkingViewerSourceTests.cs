@@ -24,6 +24,9 @@ public sealed class WorkingViewerSourceTests : IAsyncLifetime
     private readonly Dictionary<string, string> _head = [];
     private readonly Dictionary<string, string> _folder = [];
 
+    private readonly Dictionary<string, string> _index = [];
+    private readonly Dictionary<string, GitDiffDocument> _special = [];
+
     private WorkingViewerSource Source(WorkspaceFeatureContextId? context = null) =>
         new(_rig.Ctx.WorkspaceId, context ?? _rig.Workspace, ActivatorUtilities.CreateInstance<WorkingFileReader>(
             _scope.ServiceProvider, new MarkdownProseDiffService(), ActivatorUtilities.CreateInstance<MarkdownImageEmbedder>(_scope.ServiceProvider, new NoInternet())));
@@ -44,9 +47,11 @@ public sealed class WorkingViewerSourceTests : IAsyncLifetime
 
     private GitDiffDocument Diff(string path, string? from, GitDiffComparison comparison)
     {
+        if (_special.TryGetValue(path, out var special))
+            return special;
         var (before, after) = comparison switch
         {
-            GitDiffComparison.Staged => (_head.GetValueOrDefault(from ?? path), $"index of {path}"),
+            GitDiffComparison.Staged => (_head.GetValueOrDefault(from ?? path), _index.GetValueOrDefault(path, $"index of {path}")),
             GitDiffComparison.Unstaged => ($"index of {path}", _folder.GetValueOrDefault(path)),
             _ => (_head.GetValueOrDefault(from ?? path), _folder.GetValueOrDefault(path)),
         };
@@ -56,7 +61,7 @@ public sealed class WorkingViewerSourceTests : IAsyncLifetime
             {
                 Path = path, OriginalPath = from, Comparison = comparison, OriginalContent = before ?? "", ModifiedContent = after ?? "",
                 State = before is null ? GitDiffContentState.NewFile : after is null ? GitDiffContentState.DeletedFile : GitDiffContentState.Normal,
-                Note = before == after ? GitDiffDocument.SameTextNote : null,
+                Note = before?.Replace("\r", "") == after?.Replace("\r", "") ? GitDiffDocument.SameTextNote : null,
             };
     }
 
@@ -151,16 +156,107 @@ public sealed class WorkingViewerSourceTests : IAsyncLifetime
     [Fact]
     public async Task A_file_without_changes_is_the_text_of_the_folder_on_both_sides()
     {
-        (_head["same.cs"], _folder["same.cs"]) = ("text", "text");
-        _folder["ignored.cs"] = "nobody counts it";
+        (_head["same.cs"], _folder["same.cs"]) = ("text\n", "text\n");
+        (_head["lines.cs"], _folder["lines.cs"]) = ("text\n", "text\r\n"); // git does not count this
         await ScanAsync(Sha("head"), Entry("a.cs", GitChangeKind.None, GitChangeKind.Modified));
 
-        foreach (var (path, text) in new[] { ("same.cs", "text"), ("ignored.cs", "nobody counts it") })
+        foreach (var path in new[] { "same.cs", "lines.cs" })
         {
             var document = await OpenAsync(path);
-            Assert.Equal((text, text), Texts(document));
+            Assert.Equal((_folder[path], _folder[path]), Texts(document));
             Assert.Equal(("not changed here", GitDiffContentState.Normal, null, null), (document.Label, document.Diff.State, document.ReadAt, document.Note));
         }
+    }
+
+    /// <summary>Saved a moment ago, and the scan that will find it is on its way. And one that git ignores.</summary>
+    [Fact]
+    public async Task A_change_that_no_scan_found_yet_is_shown_and_not_denied()
+    {
+        (_head["a.cs"], _folder["a.cs"]) = ("old", "new");
+        _folder["new.cs"] = "new";
+        await ScanAsync(Sha("head"));
+
+        foreach (var (path, before) in new[] { ("a.cs", "old"), ("new.cs", "") })
+        {
+            var document = await OpenAsync(path);
+            Assert.Equal((before, "new"), Texts(document));
+            // No commit at which it was read: the scan that does not know it yet would call it gone.
+            Assert.Equal((null, "(HEAD)", null), (document.Label, document.BeforeLabel, document.ReadAt));
+        }
+    }
+
+    [Theory]
+    [InlineData(GitDiffContentState.Binary, 5L, 5L, "no changes known")]
+    [InlineData(GitDiffContentState.TooLarge, 5L, 6L, "no changes known")]
+    [InlineData(GitDiffContentState.Binary, null, 5L, null)]
+    [InlineData(GitDiffContentState.Normal, 5L, 5L, "no changes known")] // a pointer of Git LFS
+    public async Task Where_the_texts_cannot_be_compared_only_what_the_scan_knows_is_said(GitDiffContentState state, long? before, long? after, string? label)
+    {
+        _special["a.bin"] = new()
+        {
+            Path = "a.bin", Comparison = GitDiffComparison.WorkingTree, State = state, OriginalSizeBytes = before, ModifiedSizeBytes = after,
+            OriginalContent = state == GitDiffContentState.Normal ? "version https://git-lfs.github.com/spec/v1" : null, ModifiedContent = state == GitDiffContentState.Normal ? "text" : null,
+        };
+        await ScanAsync(Sha("head"));
+        Assert.Equal(label, (await OpenAsync("a.bin")).Label);
+    }
+
+    [Fact]
+    public async Task A_link_of_the_side_before_is_named_from_where_the_file_was()
+    {
+        (_head["old/a.md"], _folder["new/a.md"]) = ("[gone](b.md)\n\nsame [both](c.md)", "same [both](c.md)");
+        foreach (var path in new[] { "old/b.md", "new/b.md", "new/c.md" })
+            (_head[path], _folder[path]) = (path, path);
+        _index["new/a.md"] = _folder["new/a.md"];
+        await ScanAsync(Sha("head"), Entry("new/a.md", GitChangeKind.Renamed, GitChangeKind.None, from: "old/a.md"));
+        var document = await OpenAsync("new/a.md");
+
+        var html = (await document.RenderAsync(MarkdownProsePreviewMode.Changes, CancellationToken.None)).Value!.Html!;
+        var links = System.Text.RegularExpressions.Regex.Matches(html, "href=\"([^\"]+)\"").Select(m => m.Groups[1].Value).ToList();
+        var opened = new List<string>();
+        foreach (var link in links)
+            opened.Add((await document.FollowLinkAsync(link, MarkdownProsePreviewMode.Changes, CancellationToken.None)).Value!.Document!.File.Path);
+
+        Assert.Equal(["old/b.md", "new/c.md"], opened);
+        Assert.Equal("old/b.md", (await document.FollowLinkAsync("b.md", MarkdownProsePreviewMode.Before, CancellationToken.None)).Value!.Document!.File.Path);
+    }
+
+    [Fact]
+    public async Task An_image_of_the_side_before_is_read_from_where_the_file_was()
+    {
+        _head["old/a.md"] = "![gone](img/gone.png?raw=1)\n\n![out](../../out.png)\n\n![web](https://example.com/web.png)\n\nsame ![both](both.png)";
+        _index["new/deep/a.md"] = "same ![both](both.png)";
+        await ScanAsync(Sha("head"), Entry("new/deep/a.md", GitChangeKind.Renamed, GitChangeKind.None, from: "old/a.md"));
+        var read = new List<string>();
+        _rig.Ctx.WorkerBridge.Respond("GetFileContents", args =>
+        {
+            lock (read)
+                read.Add(JsonSerializer.SerializeToElement(args).GetProperty("filePath").GetString()!);
+            return new WorkerCommandResponse(true, JsonSerializer.SerializeToElement(new { contentBase64 = Convert.ToBase64String(FakeHistory.Png), contentType = "image/png" }, Web), null);
+        });
+        var document = await OpenAsync("new/deep/a.md", isStaged: true);
+
+        var html = (await document.RenderAsync(MarkdownProsePreviewMode.Changes, CancellationToken.None)).Value!.Html!;
+
+        // One that was outside the repository is not another one that is inside it from here.
+        Assert.Equal(["new/deep/both.png", "old/img/gone.png"], read.Order(StringComparer.Ordinal));
+        Assert.Equal(2, html.Split("src=\"data:image/png").Length - 1);
+        Assert.Contains("alt=\"out\"", html);
+        Assert.Contains(">web</span>", html);
+
+        read.Clear();
+        await document.RenderAsync(MarkdownProsePreviewMode.Before, CancellationToken.None);
+        Assert.Equal(["old/both.png", "old/img/gone.png"], read.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>The index has it under the new path, so nothing on the other side of a later edit has the old one.</summary>
+    [Fact]
+    public async Task The_unstaged_side_of_a_renamed_file_has_one_path()
+    {
+        _folder["new/a.md"] = "edited";
+        await ScanAsync(Sha("head"), Entry("new/a.md", GitChangeKind.Renamed, GitChangeKind.Modified, from: "old/a.md"));
+        Assert.Equal(new ViewerFile(_rig.Ctx.RepositoryId, "new/a.md", null, false, null), (await OpenAsync("new/a.md")).File);
+        Assert.Equal("old/a.md", (await OpenAsync("new/a.md", isStaged: true)).File.OriginalPath);
     }
 
     /// <summary>Nothing says "not changed" of a file that nobody looked at.</summary>

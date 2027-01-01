@@ -772,12 +772,6 @@ textarea.git-changes-workspace-commit__message {
     overflow: hidden;
 }
 
-/* Spinner in place of the arrow while children are fetched (no "Loading..." child row). */
-.git-changes-tree__toggle .git-changes-tree__action-spinner {
-    width: 0.75rem;
-    height: 0.75rem;
-}
-
 .git-changes-tree__row:hover {
     background: var(--bg-hover);
 }
@@ -1004,14 +998,14 @@ textarea.git-changes-workspace-commit__message {
     pointer-events: none;
 }
 
-.git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__actions .git-changes-tree__action-spinner)):has(.git-changes-tree__action-btn) > .git-changes-tree__actions {
+.git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__at-work)):has(.git-changes-tree__action-btn) > .git-changes-tree__actions {
     position: static;
     flex: 0 0 auto;
     opacity: 1;
     pointer-events: auto;
 }
 
-.git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__actions .git-changes-tree__action-spinner)):has(.git-changes-tree__action-btn) > :is(.git-changes-tree__detail, .git-changes-tree__status) {
+.git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__at-work)):has(.git-changes-tree__action-btn) > :is(.git-changes-tree__detail, .git-changes-tree__status) {
     display: none;
 }
 
@@ -1042,24 +1036,6 @@ textarea.git-changes-workspace-commit__message {
     opacity: 0.4;
 }
 
-/* Small inline spinner that swaps in for the +/- glyph on File/Folder rows (non-repo-level
-   actions) while their repository's lightweight mutation indicator is active. Sized to match
-   the existing bi-plus-lg/bi-dash-lg glyphs so the button's own size (and therefore the row
-   height) never changes. */
-.git-changes-tree__action-spinner {
-    display: inline-block;
-    width: 0.65rem;
-    height: 0.65rem;
-    box-sizing: border-box;
-    border: 0.1rem solid currentColor;
-    border-right-color: transparent;
-    border-radius: 50%;
-    animation: git-changes-tree-spin 0.6s linear infinite;
-}
-
-@keyframes git-changes-tree-spin {
-    to { transform: rotate(360deg); }
-}
 
 /* ---- Diff / markdown review chrome (Git Changes) ---- */
 

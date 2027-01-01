@@ -241,6 +241,7 @@ public sealed partial class WorkspaceGitChanges
                 if (!await IsContextGoneAsync(mutation))
                     await work(job, ct);
                 await SayContextGoneAsync(mutation);
+                await SayWhereNoStripIsAsync(mutation, job, job.FailureText);
                 if (options.ReloadOnSuccess)
                 {
                     await InvokeAsync(async () =>
@@ -265,6 +266,7 @@ public sealed partial class WorkspaceGitChanges
             catch (OperationCanceledException)
             {
                 await SayContextGoneAsync(mutation);
+                await SayWhereNoStripIsAsync(mutation, job, job.FailureText, hasNoStrip: true);
                 if (options.CancelToast != null)
                 {
                     SafeInvoke(() => ToastService.Show(options.CancelToast));

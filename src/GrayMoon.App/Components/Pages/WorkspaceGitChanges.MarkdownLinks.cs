@@ -316,6 +316,7 @@ public sealed partial class WorkspaceGitChanges
             Label = Path.GetFileName(entry.Path),
             IsStagedSection = location.IsStagedSection,
             WorkspaceRepositoryId = location.WorkspaceRepositoryId,
+            RepositoryId = repo.RepositoryId,
             RepositoryName = repo.RepositoryName,
             FilePath = entry.Path,
             OriginalPath = entry.OriginalPath,

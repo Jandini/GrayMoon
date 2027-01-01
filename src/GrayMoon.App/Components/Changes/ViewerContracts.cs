@@ -13,6 +13,15 @@ public interface IFileViewerSource
     /// <summary>For "shown as at": "Now", or the short id of the commit.</summary>
     string Name { get; }
 
+    /// <summary>What a commit is compared with, as its button says. Null at Now.</summary>
+    string? Comparison { get; }
+
+    /// <summary>True for a commit: what was read there is not read again. Only a read that failed is, by Retry or after <see cref="Renewed"/>.</summary>
+    bool IsFixed { get; }
+
+    /// <summary>The repository with this id could not be read, and now somebody asked again and it could. Who adds a handler removes it in Dispose.</summary>
+    event Action<int>? Renewed;
+
     /// <summary>
     /// The file as this stop has it: its diff, or its text when it did not change here. A file that was renamed here comes with its new
     /// path. <see cref="HistoricalOutcome.FileMissing"/> has for its error what the note says, without the end "shown as at".

@@ -1,8 +1,11 @@
 using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services.GitChanges;
+using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.Features;
+using GrayMoon.Application.GitChanges;
 using GrayMoon.Common.Git;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 using static GrayMoon.App.Tests.Changes.ChangesPageFixture;
@@ -124,6 +127,191 @@ public sealed class ChangesListTests
         page.Reads.Answers.Remove("GetEntryPageAsync");
         await page.OnPageAsync(() => List(page).RetryAsync(More(page)));
         Assert.True(FilesOf(page).Count >= 400);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the pages that were read are not in memory any more
+    public async Task A_folder_whose_next_page_failed_reads_it_again_when_the_person_closes_and_opens_it(bool isOverBudget)
+    {
+        await using var page = await OpenLargeAsync();
+        if (isOverBudget)
+            Options(page).CircuitVisibleRowBudget = Options(page).TreePageSize = 100;
+        await ToggleAsync(page, GitChangesTreeRowKind.Repository, "graymoon-api");
+        await ToggleAsync(page, GitChangesTreeRowKind.Folder, "src");
+        page.Reads.Answers["GetEntryPageAsync"] = _ => throw new IOException("database is locked");
+        await page.OnPageAsync(() => List(page).LoadMoreAsync(More(page)));
+        Assert.True(More(page).CanRetry);
+        page.Reads.Answers.Remove("GetEntryPageAsync");
+
+        await ToggleAsync(page, GitChangesTreeRowKind.Folder, "src");
+        if (isOverBudget)
+        {
+            await ToggleAsync(page, GitChangesTreeRowKind.Folder, "docs");
+            await page.OnPageAsync(() => List(page).LoadMoreAsync(More(page)));
+        }
+
+        var asked = PagesOf(page, "src").Count;
+        await ToggleAsync(page, GitChangesTreeRowKind.Folder, "src");
+        Assert.DoesNotContain(page.Tree.Rows, r => r.CanRetry || r.StateText is not null);
+        Assert.Equal(isOverBudget, PagesOf(page, "src")[asked][5] is null);
+    }
+
+    /// <summary>What was open below it is read first, so that no folder is drawn open with nothing in it.</summary>
+    [Fact]
+    public async Task A_folder_below_an_opened_one_is_open_only_when_its_files_are_there()
+    {
+        await using var page = await OpenLargeAsync();
+        await ForgetFilesBelowAsync(page);
+        var drawn = new List<(bool IsOpen, bool HasFiles)>();
+        page.Renderer.OnDrawn = _ => Note(page, drawn);
+
+        await ToggleAsync(page, GitChangesTreeRowKind.Repository, "graymoon-api");
+        page.Renderer.OnDrawn = null;
+        Assert.NotEmpty(drawn);
+        Assert.All(drawn, d => Assert.Equal(d.IsOpen, d.HasFiles));
+        Assert.True(drawn[^1].IsOpen);
+    }
+
+    [Fact]
+    public async Task A_file_that_is_looked_for_leaves_no_open_folder_without_its_files()
+    {
+        await using var page = await OpenLargeAsync();
+        await ForgetFilesBelowAsync(page);
+        var drawn = new List<(bool IsOpen, bool HasFiles)>();
+        page.Renderer.OnDrawn = _ => Note(page, drawn);
+
+        Assert.NotNull(await page.Renderer.Dispatcher.InvokeAsync(() => List(page).FindAsync(RepositoryIdOf(page), "docs/d0003.md", null)));
+        page.Renderer.OnDrawn = null;
+        Assert.All(drawn, d => Assert.Equal(d.IsOpen, d.HasFiles));
+        Assert.True(drawn[^1].IsOpen);
+        Assert.DoesNotContain(page.Tree.Rows, r => r.IsLoadingChildren);
+    }
+
+    [Fact]
+    public async Task A_repository_that_goes_while_it_opens_leaves_no_sign_when_it_is_back()
+    {
+        await using var page = await CreateAsync();
+        // Another one keeps the inventory large.
+        await page.AddRepositoryAsync("big", page.Workspace, [.. Enumerable.Range(0, 1501).Select(i => Changed($"b{i:0000}.cs"))]);
+        await page.ScanAsync(files: [Changed("src/a.cs")]);
+        await page.OpenListAsync();
+        var held = HoldPages(page);
+        var opening = ToggleAsync(page, GitChangesTreeRowKind.Repository, "graymoon-api");
+        await page.WhenAsync(h => h.Contains("git-changes-tree__wait"));
+
+        page.Reads.Answers["GetRepositorySummaryAsync"] = _ => Task.FromResult<WorkspaceGitChangesRepositoryView?>(null);
+        await PatchAsync(page);
+        held.SetResult();
+        await opening;
+        Assert.DoesNotContain(page.Tree.Rows, r => r.Label == "graymoon-api");
+
+        page.Reads.Answers.Clear();
+        await PatchAsync(page);
+        Assert.Contains(page.Tree.Rows, r => r.Label == "src"); // the person opened it
+        Assert.DoesNotContain(page.Tree.Rows, r => r.IsLoadingChildren);
+    }
+
+    [Fact]
+    public async Task A_section_that_was_closed_while_the_files_changed_has_them_when_it_is_opened()
+    {
+        await using var page = await OpenLargeAsync();
+        await ToggleAsync(page, GitChangesTreeRowKind.Repository, "graymoon-api");
+        await ToggleAsync(page, GitChangesTreeRowKind.Section, "Changed");
+        await PatchAsync(page);
+
+        await ToggleAsync(page, GitChangesTreeRowKind.Section, "Changed");
+        Assert.Contains(page.Tree.Rows, r => r.Label == "src");
+        Assert.DoesNotContain(page.Tree.Rows, r => r.IsLoadingChildren);
+    }
+
+    [Fact]
+    public async Task While_files_are_looked_for_a_folder_that_could_not_be_read_is_not_read_again_by_itself()
+    {
+        await using var page = await OpenLargeAsync();
+        page.Reads.Answers["GetEntryPageAsync"] = _ => throw new IOException("database is locked");
+
+        await page.CallAsync("EnsureAncestorsExpandedAsync", "src/f0003.cs", page.Ctx.WorkspaceRepositoryId, false);
+        Assert.Single(PagesOf(page, ""));
+        Assert.True(page.Tree.Rows.Single(r => r.Label == "graymoon-api") is { CanRetry: true, IsExpanded: false });
+
+        page.Reads.Answers.Remove("GetEntryPageAsync");
+        await ToggleAsync(page, GitChangesTreeRowKind.Repository, "graymoon-api"); // the arrow does what "Try again" does
+        Assert.True(page.Tree.Rows.Single(r => r.Label == "graymoon-api") is { CanRetry: false, IsExpanded: true });
+    }
+
+    [Fact]
+    public async Task A_load_that_fails_leaves_no_rows_of_pages_that_are_not_in_memory()
+    {
+        await using var page = await OpenLargeAsync();
+        await ToggleAsync(page, GitChangesTreeRowKind.Repository, "graymoon-api");
+        await ToggleAsync(page, GitChangesTreeRowKind.Folder, "src");
+        await page.OnPageAsync(() => List(page).LoadMoreAsync(More(page)));
+        Assert.Equal(400, FilesOf(page).Count);
+
+        // The search is written and not made yet, so that the load makes it.
+        page.Reads.Answers["SearchEntriesAsync"] = _ => throw new IOException("database is locked");
+        await page.OnPageAsync(async () =>
+        {
+            _ = List(page).SearchAsync("src/");
+            await List(page).RetryAsync(null);
+        });
+        Assert.Equal(ChangeListPhase.Failed, List(page).State.Phase);
+        Assert.Equal(200, List(page).State.Rows.Count(r => r.Kind == GitChangesTreeRowKind.File));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_search_that_the_database_gives_up_says_so_and_can_be_made_again(bool isNextPage)
+    {
+        await using var page = await OpenLargeAsync();
+        if (isNextPage)
+        {
+            await page.TypeInSearchAsync("src/");
+            await page.WhenAsync(h => h.Contains("450 matches"));
+        }
+
+        // Nobody cancelled it.
+        page.Reads.Answers["SearchEntriesAsync"] = _ => throw new TaskCanceledException("The command timed out.");
+        if (isNextPage)
+            await page.OnPageAsync(() => List(page).LoadMoreAsync(More(page)));
+        else
+            await page.TypeInSearchAsync("src/");
+        await page.UntilAsync(() => page.Tree.Rows.LastOrDefault() is { Kind: GitChangesTreeRowKind.More, CanRetry: true }, "the word that it failed");
+
+        await page.OnPageAsync(() => List(page).RetryAsync(More(page)));
+        Assert.Equal((true, false), (More(page).CanRetry, More(page).IsRetrying));
+        page.Reads.Answers.Remove("SearchEntriesAsync");
+        await page.OnPageAsync(() => List(page).RetryAsync(More(page)));
+        await page.UntilAsync(() => FilesOf(page).Count >= (isNextPage ? 400 : 200), "the matches");
+    }
+
+    // ---- what an action does
+
+    /// <summary>The number of a repository of a commit can be that of another one in the Workspace.</summary>
+    [Theory]
+    [InlineData(GitChangeOperationScope.ExplicitPaths)]
+    [InlineData(GitChangeOperationScope.Folder)]
+    [InlineData(GitChangeOperationScope.Repository)]
+    public async Task An_action_that_is_called_with_a_row_of_a_commit_starts_nothing(GitChangeOperationScope scope)
+    {
+        await using var page = await OpenSmallAsync();
+        var range = FakeHistory.ApiRange with { RepositoryId = page.Ctx.WorkspaceRepositoryId };
+        var moment = FakeHistory.Moment();
+        moment = moment with { Commit = moment.Commit with { RepositoryId = range.RepositoryId } };
+        using var commit = new CommitListSource(new CommitChangesReader(new FakeHistory().Changed(range, FakeHistory.Change("src/a.cs")), moment, HistoricalComparison.ThisCommit, NullLogger.Instance), page.Get<WorkerNoticeService>());
+        await page.UntilAsync(() => commit.State.Rows.Count == 3, "the files of the commit");
+        var row = commit.State.Rows[scope == GitChangeOperationScope.Repository ? 0 : scope == GitChangeOperationScope.Folder ? 1 : 2];
+        var args = new GitChangesStageEventArgs(row.WorkspaceRepositoryId, scope, scope == GitChangeOperationScope.Repository ? [] : [scope == GitChangeOperationScope.Folder ? "src" : "src/a.cs"], row.Key);
+
+        await page.OnPageAsync(() => page.Tree.OnDiscard.InvokeAsync(args));
+        Assert.DoesNotContain("This cannot be undone.", await page.Renderer.HtmlAsync());
+        await page.OnPageAsync(() => page.Tree.OnStage.InvokeAsync(args));
+        await page.WaitForEarlierJobsAsync();
+        await page.OnPageAsync(() => page.Tree.OnUnstage.InvokeAsync(args));
+        await page.WaitForEarlierJobsAsync();
+        Assert.Empty(page.Mutations);
     }
 
     [Fact]
@@ -302,6 +490,25 @@ public sealed class ChangesListTests
             return await page.Reads.Inner!.GetEntryPageAsync((int)args[0]!, (WorkspaceFeatureContextId)args[1]!, (int)args[2]!, (bool)args[3]!, (string)args[4]!, (string?)args[5], (int)args[6]!, (string?)args[7], (CancellationToken)args[8]!);
         }
     }
+
+    /// <summary>"src" is open below the closed repository, and its files are not in memory any more.</summary>
+    private static async Task ForgetFilesBelowAsync(ChangesPageFixture page)
+    {
+        await ToggleAsync(page, GitChangesTreeRowKind.Repository, "graymoon-api");
+        await ToggleAsync(page, GitChangesTreeRowKind.Folder, "src");
+        await ToggleAsync(page, GitChangesTreeRowKind.Repository, "graymoon-api");
+        page.Field<GitChangesTreeNodeCache>("_treeNodeCache").Evict((key, _) => key.PathPrefix == "src");
+    }
+
+    /// <summary>How the row of "src" is drawn, when there is one.</summary>
+    private static void Note(ChangesPageFixture page, List<(bool IsOpen, bool HasFiles)> drawn)
+    {
+        if (page.Tree.Rows.FirstOrDefault(r => r.Label == "src") is { } src)
+            drawn.Add((src.IsExpanded, page.Tree.Rows.Any(r => r.FilePath?.StartsWith("src/", StringComparison.Ordinal) == true)));
+    }
+
+    private static Task PatchAsync(ChangesPageFixture page) =>
+        page.CallAsync("PatchRepositoryLiveAsync", page.Ctx.WorkspaceId, page.Workspace.Value, page.Ctx.RepositoryId);
 
     private sealed class HeldPages(TaskCompletionSource source)
     {

@@ -67,22 +67,39 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
     /// <param name="Key">Names the file for the place in it, also after it was renamed.</param>
     /// <param name="Html">The preview. Null when the source is shown.</param>
     /// <param name="PreviewNote">Why the source is shown in the place of a preview.</param>
-    /// <param name="At">The name of the stop that the text is from.</param>
-    private sealed record Screen(ViewerDocument Document, string Key, MarkdownProsePreviewMode Mode, string? Html, string? PreviewNote, string At);
+    /// <param name="At">The stop that the text is from, and what it was compared with there.</param>
+    private sealed record Screen(ViewerDocument Document, string Key, MarkdownProsePreviewMode Mode, string? Html, string? PreviewNote, (string Name, string? Comparison) At);
+
+    private static (string Name, string? Comparison) PlaceOf(IFileViewerSource source) => (source.Name, source.Comparison);
+
+    /// <summary>What is different about the stop that the text is from. Null when it is this one.</summary>
+    private static string? ShownAs(Screen screen, IFileViewerSource source) => screen.At == PlaceOf(source) ? null
+        : screen.At.Name != source.Name ? $"shown as at {screen.At.Name}"
+        : $"shown as in {screen.At.Comparison}";
 
     /// <param name="Retry">Does the same again.</param>
-    private sealed record Failure(string Text, bool IsWorkerAway, Func<Task> Retry);
+    /// <param name="Href">The link that could not be followed, when it was one.</param>
+    private sealed record Failure(string Text, bool IsWorkerAway, Func<Task> Retry, string? Href = null);
 
     private ViewerFile? _file;
     private IFileViewerSource? _source;
     private int _revision;
-    private bool _wasOpened;
+
+    /// <summary>The file from before a reload of the page, with the commit that its text was read at, until it is on screen again.</summary>
+    private (ViewerFile File, string ReadAt)? _reloaded;
+    private bool _isStarted;
 
     private Screen? _screen;
 
     /// <summary>The file that is being read, or that could not be read. What is on screen can be another one.</summary>
     private (ViewerFile File, Way Way)? _wanted;
     private bool _isReading;
+
+    /// <summary>What is read is where a link leads. The open file stays until that is known.</summary>
+    private bool _isLinkRead;
+
+    /// <summary>The file on screen is about to be another one.</summary>
+    private bool IsFileRead => _isReading && !_isLinkRead && _wanted is { Way: not Way.Newer };
 
     /// <summary>The text on screen is not from this stop, and this says so.</summary>
     private string? _stale;
@@ -151,12 +168,19 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
             if (!isSame || _news is not null || _failure is not null)
             {
                 _back.Clear();
+                if (!isSame)
+                    ForgetFileBefore();
+                if (!_isStarted)
+                    (_isStarted, _reloaded) = (true, ReadAt is null ? null : (file, ReadAt));
                 return OpenAsync(file, Way.Asked);
             }
         }
 
         return FollowAsync();
     }
+
+    /// <summary>The person opens another file: what was said about the one before is over.</summary>
+    private void ForgetFileBefore() => (_failure, _missing, _reloaded) = (null, null, null);
 
     /// <summary>Brings the open file to where the page is.</summary>
     private Task FollowAsync()
@@ -170,18 +194,35 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         // A read that runs is not ended for a newer text: with many saves nothing would ever be shown.
         if (Revision == _revision || _isReading)
             return Task.CompletedTask;
+        if (Source.IsFixed)
+        {
+            // What a commit has does not change. What could not be read waits for somebody who asks again, here or in the list.
+            _revision = Revision;
+            return Task.CompletedTask;
+        }
+
         return _wanted is { } failed ? OpenAsync(failed.File, failed.Way) : OpenAsync(open, _screen is null ? Way.Asked : Way.Newer);
     }
+
+    /// <summary>Somebody asked again for a repository that could not be read, and it could: the file that waits for it is read.</summary>
+    private void OnRenewed(int repositoryId) => _ = InvokeAsync(() =>
+        !_isDisposed && !_isReading && ReferenceEquals(Source, _source) && _failure is { Href: null } && _wanted is { } wanted && wanted.File.RepositoryId == repositoryId
+            ? OpenAsync(wanted.File, wanted.Way)
+            : Task.CompletedTask);
 
     private async Task OpenAsync(ViewerFile file, Way way, bool isRetry = false)
     {
         var cancellation = Restart();
         var (source, revision) = (Source, Revision);
-        (_source, _wanted, _isReading) = (source, (file, way), true);
-        var readAt = way == Way.Newer ? _readAt : _wasOpened ? null : ReadAt;
-        // A failure is about the file before, except for one that is tried again: that one stays until there is an answer.
-        if (way is Way.Asked or Way.Back && !isRetry)
-            (_failure, _missing) = (null, null);
+        if (!_isDisposed && !ReferenceEquals(source, _source))
+        {
+            if (_source is not null)
+                _source.Renewed -= OnRenewed;
+            source.Renewed += OnRenewed;
+        }
+
+        (_source, _wanted, _isReading, _isLinkRead) = (source, (file, way), true, false);
+        var readAt = way == Way.Newer ? _readAt : _reloaded?.ReadAt;
 
         ViewerNews? news = null;
         ViewerAnswer<ViewerDocument>? answer = null;
@@ -195,8 +236,15 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
             {
                 answer = cancellation.IsCancellationRequested ? null : await source.OpenAsync(file, isRetry, cancellation);
                 if (answer?.Value is { } document && !cancellation.IsCancellationRequested)
-                    next = await PrepareAsync(document, way is Way.OtherStop or Way.Newer ? _screen!.Key : document.PlaceKey, source.Name, cancellation);
+                    next = await PrepareAsync(document, way is Way.OtherStop or Way.Newer ? _screen!.Key : document.PlaceKey, PlaceOf(source), cancellation);
             }
+        }
+        catch (MomentEndedException) when (!cancellation.IsCancellationRequested)
+        {
+            // The page is on its way to another stop, and the file is read there.
+            _isReading = false;
+            StateHasChanged();
+            return;
         }
         catch (Exception ex)
         {
@@ -208,9 +256,10 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
 
         if (cancellation.IsCancellationRequested)
             return;
-        (_revision, _isReading, _wasOpened) = (revision, false, true);
+        (_revision, _isReading) = (revision, false);
         if (next is not null)
         {
+            _reloaded = null;
             // The open file again, for what is new in it, keeps its place.
             if (way == Way.Back || (way == Way.Asked && next.Key != _screen?.Key) || (way != Way.Newer && _walk != 0))
                 (_entry, _walk) = ((IsNew: true, IsOtherVersion: true, Restores: way == Way.Back, Heading: null, Walk: _walk), 0);
@@ -237,7 +286,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         else if (answer.Outcome == HistoricalOutcome.FileMissing)
         {
             (_news, _wanted, _failure) = (null, null, null);
-            _stale = way == Way.Newer ? $"{answer.Error} any more" : $"{answer.Error} - shown as at {_screen!.At}";
+            _stale = ShownAs(_screen!, source) is { } shown ? $"{answer.Error} - {shown}" : $"{answer.Error} any more";
         }
         else if (way == Way.Newer && answer.Outcome == HistoricalOutcome.WorkerUnavailable)
         {
@@ -247,7 +296,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         else
         {
             if (way == Way.OtherStop)
-                (_news, _stale) = (null, $"Shown as at {_screen!.At}");
+                (_news, _stale) = (null, UpperFirst(ShownAs(_screen!, source)));
             _failure = FailureOf(answer.Outcome, answer.Error, () => OpenAsync(file, way, isRetry: true));
         }
 
@@ -270,7 +319,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
     /// Preview tries it again.
     /// </summary>
     /// <returns>Null when nobody waits for it any more.</returns>
-    private async Task<Screen?> PrepareAsync(ViewerDocument document, string key, string at, CancellationToken cancellationToken)
+    private async Task<Screen?> PrepareAsync(ViewerDocument document, string key, (string Name, string? Comparison) at, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -413,7 +462,8 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
 
         _ = Restart();
         _back.Clear();
-        (_screen, _wanted, _isReading, _stale, _news, _readAt, _failure, _missing, _walk, _entry) = (null, null, false, null, null, null, null, null, 0, default);
+        (_screen, _wanted, _isReading, _isLinkRead, _stale, _news, _readAt, _walk, _entry) = (null, null, false, false, null, null, null, 0, default);
+        ForgetFileBefore();
         var (editor, page) = (_inEditor is null ? null : _editor, _inPage is null ? null : _page);
         (_inEditor, _inPage) = (null, null);
         // Nothing of the file stays in the page.
@@ -425,11 +475,11 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
     private async Task OpenLinkAsync(string href)
     {
         // The text that the link is in is about to go.
-        if (_screen is not { } screen || (_isReading && _wanted is { Way: not Way.Newer }))
+        if (_screen is not { } screen || IsFileRead)
             return;
 
         var cancellation = Restart();
-        (_wanted, _isReading) = (null, true);
+        (_isReading, _isLinkRead) = (true, true);
         ViewerAnswer<ViewerLink> answer;
         Screen? next = null;
         try
@@ -437,6 +487,11 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
             answer = await screen.Document.FollowLinkAsync(href, screen.Mode, cancellation);
             if (answer.Value?.Document is { } document && !cancellation.IsCancellationRequested)
                 next = await PrepareAsync(document, document.PlaceKey, screen.At, cancellation);
+        }
+        catch (MomentEndedException) when (!cancellation.IsCancellationRequested)
+        {
+            (_isReading, _isLinkRead) = (false, false);
+            return;
         }
         catch (Exception ex)
         {
@@ -448,18 +503,22 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
 
         if (cancellation.IsCancellationRequested)
             return;
-        (_isReading, _failure) = (false, null);
+        (_isReading, _isLinkRead) = (false, false);
+        // This link had failed before, and now it did not. What else failed stays said.
+        if (_failure?.Href == href)
+            _failure = null;
         if (next is not null)
         {
+            (_wanted, _failure) = (null, null);
             _back.Push(screen.Document.File);
             _entry = (IsNew: true, IsOtherVersion: true, Restores: false, answer.Value!.Heading, Walk: 0);
             (_screen, _news, _readAt) = (next, null, next.Document.ReadAt);
-            _stale = _stale is null ? null : $"Shown as at {next.At}";
+            _stale = UpperFirst(ShownAs(next, _source!));
             await ShowAndTellAsync();
         }
         else if (answer.Value is not { } link)
         {
-            _failure = FailureOf(answer.Outcome, answer.Error, () => OpenLinkAsync(href));
+            _failure = FailureOf(answer.Outcome, answer.Error, () => OpenLinkAsync(href)) with { Href = href };
         }
         else if (link.Message is not null)
         {
@@ -477,9 +536,18 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
             await FollowAsync();
     }
 
-    private Task GoBackAsync() => _back.TryPop(out var file) ? OpenAsync(file, Way.Back) : Task.CompletedTask;
+    private Task GoBackAsync()
+    {
+        if (!_back.TryPop(out var file))
+            return Task.CompletedTask;
+        ForgetFileBefore();
+        return OpenAsync(file, Way.Back);
+    }
 
     // ---- next and previous change
+
+    /// <summary>The page looks for the next file, which can take a while.</summary>
+    private bool _isPassing;
 
     /// <summary>To the next change (+1) or the previous one (-1) of the open file. After the last one the page is told with <see cref="OnPastLastChange"/>.</summary>
     /// <returns>False when the walk left the file, and when none is open.</returns>
@@ -488,7 +556,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         // Whether the next file has a change is not known while it is read.
         if (_isDisposed || File is null)
             return false;
-        if (_isReading && _wanted is { Way: not Way.Newer } || _entering > 0)
+        if (IsFileRead || _isPassing || _entering > 0)
             return true;
 
         if (_screen is { Document.Label: null } screen && HasText)
@@ -500,12 +568,21 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
                 _ => false,
             };
             // Another file can have come while the viewer answered for this one.
-            if (isMoved || _isDisposed || _screen != screen || (_isReading && _wanted is { Way: not Way.Newer }))
+            if (isMoved || _isDisposed || _screen != screen || IsFileRead || _isPassing)
                 return true;
         }
 
         _walk = Math.Sign(way);
-        await OnPastLastChange.InvokeAsync(_walk);
+        _isPassing = true;
+        try
+        {
+            await OnPastLastChange.InvokeAsync(_walk);
+        }
+        finally
+        {
+            _isPassing = false;
+        }
+
         // There was no other file: what the person opens next has nothing to do with the walk.
         if (_wanted is null && IsSettled && ReferenceEquals(Source, _source))
             _walk = 0;
@@ -619,6 +696,8 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
             return;
         _isDisposed = true;
         WorkerNotice.Changed -= OnWorkerChanged;
+        if (_source is not null)
+            _source.Renewed -= OnRenewed;
         _read.Cancel();
         _read.Dispose();
     }
