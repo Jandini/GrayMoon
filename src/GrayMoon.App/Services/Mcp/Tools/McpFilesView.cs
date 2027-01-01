@@ -31,7 +31,7 @@ public sealed class McpFilesView(
         var refreshed = false;
         if (call.Arguments.BoolOrNull("refresh") == true)
             refreshed = await scan.ScanAsync(context, repositoryIds, cancellationToken);
-        else if (rows.Where(r => r.Changes is null).Select(r => r.RepositoryId).ToList() is { Count: > 0 } never)
+        else if (rows.Where(McpContextReads.IsNeverScanned).Select(r => r.RepositoryId).ToList() is { Count: > 0 } never)
             refreshed = await scan.ScanAsync(context, never, cancellationToken);
         if (refreshed)
         {
@@ -40,7 +40,7 @@ public sealed class McpFilesView(
             rows = await reads.LoadAsync(context, repositoryIds, cancellationToken);
         }
 
-        var unknown = rows.Where(r => r.Changes is null).Select(r => new Named(r.RepositoryId, r.Name)).ToList();
+        var unknown = rows.Where(McpContextReads.IsNeverScanned).Select(r => new Named(r.RepositoryId, r.Name)).ToList();
         // Only a selection is told which of its repositories are clean: for a whole context that is every other one.
         var clean = repositoryIds is null
             ? null
@@ -48,7 +48,7 @@ public sealed class McpFilesView(
                 .Select(r => new Named(r.RepositoryId, r.Name)).ToList();
         // Local Git state only: read now, or the stored copy.
         var source = refreshed ? "local_git" : "stored";
-        var known = rows.Where(r => r.Changes is not null).OrderBy(r => r.WorkspaceRepositoryId).ToList();
+        var known = rows.Where(r => !McpContextReads.IsNeverScanned(r)).OrderBy(r => r.WorkspaceRepositoryId).ToList();
         if (known.Count == 0 && unknown.Count > 0)
         {
             return McpResult.Query(McpQueryState.NotReady, McpCoverage.Unknown,

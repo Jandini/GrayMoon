@@ -81,4 +81,19 @@ public static partial class Migrations
 
         logger?.LogDebug("Git Changes file stamp and content version columns are present.");
     }
+
+    /// <summary>The version of the last failed read of a repository. Strict step 45. Idempotent. No failure was stored before it, so each row keeps null.</summary>
+    public static async Task MigrateGitChangesErrorVersionAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        if (!await TableExistsAsync(conn, "WorkspaceGitContextRepositoryStatuses"))
+            return;
+
+        await AddNullableIntegerColumnIfMissingAsync(conn, "WorkspaceGitContextRepositoryStatuses", "LastErrorVersion");
+
+        logger?.LogDebug("Git Changes error version column is present.");
+    }
 }

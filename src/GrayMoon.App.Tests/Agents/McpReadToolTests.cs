@@ -428,6 +428,65 @@ public sealed class McpReadToolTests
         Assert.False(payload.TryGetProperty("clean", out _));
     }
 
+    private static async Task SetFailedAsync(McpTestServer server, Seed seed, int repository, string code, bool isNotCloned = false)
+    {
+        await using var db = await server.CreateDbAsync();
+        var (contextId, linkId) = (seed.ContextId, seed.LinkIds[repository]);
+        var status = await db.WorkspaceGitContextRepositoryStatuses.SingleOrDefaultAsync(s => s.WorkspaceFeatureContextId == contextId && s.WorkspaceRepositoryId == linkId);
+        if (status is null)
+            db.WorkspaceGitContextRepositoryStatuses.Add(status = new WorkspaceGitContextRepositoryStatus { WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = linkId });
+        else
+            status.SnapshotVersion = 10;
+        (status.LastErrorCode, status.LastErrorMessage, status.LastErrorVersion) = (code, "why", 11);
+        if (isNotCloned)
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState { WorkspaceFeatureContextId = contextId, WorkspaceRepositoryId = linkId, SyncStatus = RepoSyncStatus.NotCloned });
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>Repository 1 has the counts of its last good read, repository 2 never had one: zeros would be read as clean.</summary>
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public async Task A_failed_read_is_reported_as_an_error_with_its_message(int repository, bool hasCounts)
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await SetFailedAsync(server, seed, repository, GitChangesScanErrorCodes.NoAnswer);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var (_, payload) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, repositoryIds = new[] { seed.RepositoryIds[repository] } }));
+
+        var answer = Assert.Single(payload.GetProperty("repositories").EnumerateArray());
+        Assert.Equal("error", answer.GetProperty("changesState").GetString());
+        Assert.Contains("why", answer.GetRawText());
+        Assert.Equal(hasCounts, answer.TryGetProperty("changes", out _));
+        Assert.Equal(hasCounts ? 0 : 1, payload.GetProperty("unknownCount").GetInt32());
+
+        var (status, files) = McpResultReader.Read(await CallAsync(client, "gm_workspace_status", new { workspaceId = seed.WorkspaceId, view = "files", repositoryIds = new[] { seed.RepositoryIds[repository] } }));
+        Assert.Equal(hasCounts ? "result=matches coverage=partial" : "result=not_ready coverage=unknown", status);
+        Assert.False(files.TryGetProperty("clean", out _));
+    }
+
+    /// <summary>A read finds no folder there, and its error is not news: the answer is the one without a row.</summary>
+    [Fact]
+    public async Task A_repository_without_a_checkout_stays_unknown_when_a_read_found_no_folder()
+    {
+        await using var server = await McpTestServer.StartAsync();
+        var seed = await SeedAsync(server);
+        await SetFailedAsync(server, seed, 2, GitChangesScanErrorCodes.RepositoryNotFound, isNotCloned: true);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+        var arguments = new { workspaceId = seed.WorkspaceId, repositoryIds = new[] { seed.RepositoryIds[2] } };
+
+        async Task<string> RepositoriesAsync() =>
+            McpResultReader.Read(await CallAsync(client, "gm_workspace_status", arguments)).Payload.GetProperty("repositories").GetRawText();
+        var withRow = await RepositoriesAsync();
+        await using (var db = await server.CreateDbAsync())
+            Assert.Equal(1, await db.WorkspaceGitContextRepositoryStatuses.Where(s => s.WorkspaceRepositoryId == seed.LinkIds[2]).ExecuteDeleteAsync());
+
+        Assert.Contains("\"changesState\":\"unknown\"", withRow);
+        Assert.Equal(await RepositoriesAsync(), withRow);
+    }
+
     [Fact]
     public async Task The_files_view_scans_a_never_scanned_repository_itself_and_refresh_reads_local_git_without_a_sync()
     {

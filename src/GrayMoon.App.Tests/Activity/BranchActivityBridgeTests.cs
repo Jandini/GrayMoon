@@ -559,6 +559,141 @@ public sealed class BranchActivityBridgeTests
         }
     }
 
+    private static BranchActivityUnknownRepository Unknown(
+        BranchActivityStatus status, BranchActivityUnknownReason reason, string? error = null) =>
+        new(status.Repositories[0].Id, "graymoon-api", reason, error);
+
+    /// <summary>The defect: the stored 0 stayed, and it looked as if it were of now.</summary>
+    [Fact]
+    public async Task A_stored_zero_is_not_clean_after_a_failed_read_until_the_next_good_one()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var rig = fixture.Rig;
+        await rig.StoreAsync(rig.Workspace, 10, Rig.Sha("one"));
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, rig.Workspace);
+        var clean = (await page.NextAsync()).Status;
+        await rig.FailAsync(rig.Workspace, 11, "GitError", "git failed");
+        var failed = (await page.NextAsync()).Status;
+        await rig.StoreAsync(rig.Workspace, 12, Rig.Sha("one"));
+        var again = (await page.NextAsync()).Status;
+        await rig.StoreAsync(rig.Workspace, 13, Rig.Sha("one"), "a.cs");
+        var edited = (await page.NextAsync()).Status;
+
+        Assert.Equal([(true, 0), (false, null), (true, 0), (false, 1)], new[] { clean, failed, again, edited }.Select(s => (s.IsClean, s.UncommittedFiles)));
+        Assert.Equal([Unknown(failed, BranchActivityUnknownReason.ReadFailed, "git failed")], failed.UnknownRepositories);
+        Assert.Equal((BranchActivityPendingState.Unknown, "10"), (failed.Repositories[0].PendingState, failed.Repositories[0].PendingVersion));
+        Assert.All([clean, again, edited], s => Assert.Empty(s.UnknownRepositories));
+    }
+
+    [Fact]
+    public async Task A_first_read_that_failed_gives_no_number_and_says_that_the_read_failed()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        var before = (await page.NextAsync()).Status;
+        await fixture.Rig.FailAsync(fixture.Rig.Workspace, 1, "NoAnswer");
+        var failed = (await page.NextAsync()).Status;
+
+        Assert.Equal([Unknown(before, BranchActivityUnknownReason.NotRead)], before.UnknownRepositories);
+        Assert.Equal([Unknown(failed, BranchActivityUnknownReason.ReadFailed, "NoAnswer")], failed.UnknownRepositories);
+        Assert.Equal((true, false, null, null), (failed.HasCheckout, failed.IsClean, failed.UncommittedFiles, failed.Repositories[0].PendingCount));
+    }
+
+    /// <summary>As after a start of the App: the row is from before it.</summary>
+    [Fact]
+    public async Task A_stored_zero_that_was_not_read_since_the_App_listens_is_not_clean()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await using (var db = await fixture.Rig.OpenDbAsync())
+        {
+            db.WorkspaceGitContextRepositoryStatuses.Add(new WorkspaceGitContextRepositoryStatus
+            {
+                WorkspaceFeatureContextId = fixture.Rig.Workspace.Value, WorkspaceRepositoryId = fixture.Rig.Ctx.WorkspaceRepositoryId, SnapshotVersion = 10, ContentVersion = 10, PathCount = 0,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        var status = (await page.NextAsync()).Status;
+
+        Assert.Equal((0, false), (status.UncommittedFiles, status.IsClean));
+        Assert.Equal([Unknown(status, BranchActivityUnknownReason.NotRead)], status.UnknownRepositories);
+    }
+
+    [Fact]
+    public async Task Nothing_is_clean_while_nobody_can_read()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var rig = fixture.Rig;
+        await rig.StoreAsync(rig.Workspace, 10, Rig.Sha("one"));
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, rig.Workspace);
+        Assert.True((await page.NextAsync()).Status.IsClean);
+
+        BranchActivityStatus paused;
+        using (rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(fixture.WorkspaceId, rig.Workspace.Value))
+            paused = (await page.NextAsync()).Status;
+        await page.NextAsync();
+        rig.Ctx.WorkerBridge.IsWorkerConnected = false;
+        fixture.Worker.OnWorkerConnected("c");
+        var away = (await page.NextAsync()).Status;
+
+        Assert.Equal((false, false), (paused.IsClean, away.IsClean));
+        Assert.Equal([Unknown(paused, BranchActivityUnknownReason.MonitoringPaused)], paused.UnknownRepositories);
+        Assert.Equal([Unknown(away, BranchActivityUnknownReason.WorkerAway)], away.UnknownRepositories);
+    }
+
+    /// <summary>One missing folder means two things: never cloned, or cloned and gone.</summary>
+    [Theory]
+    [InlineData(true, null, false)]
+    [InlineData(true, GitChangesScanErrorCodes.RepositoryNotFound, false)]
+    [InlineData(true, GitChangesScanErrorCodes.NoAnswer, true)]
+    [InlineData(false, GitChangesScanErrorCodes.RepositoryNotFound, true)]
+    public async Task A_repository_has_no_checkout_only_when_the_last_sync_and_the_last_read_agree(bool isNotCloned, string? error, bool hasCheckout)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var rig = fixture.Rig;
+        await rig.StoreAsync(rig.Workspace, 10, Rig.Sha("one"));
+        var second = await rig.AddRepositoryAsync("second");
+        await using (var db = await rig.OpenDbAsync())
+        {
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = rig.Workspace.Value, WorkspaceRepositoryId = second.WorkspaceRepositoryId, SyncStatus = isNotCloned ? RepoSyncStatus.NotCloned : RepoSyncStatus.InSync,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        if (error is not null)
+            await rig.FailAsync(rig.Workspace, 1, error, "why", second.RepositoryId);
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, rig.Workspace);
+        var status = (await page.NextAsync()).Status;
+
+        // The first repository is clean, so the second one decides.
+        Assert.Equal(!hasCheckout, status.IsClean);
+        Assert.Equal(
+            hasCheckout ? [new BranchActivityUnknownRepository(second.RepositoryId, "second", BranchActivityUnknownReason.ReadFailed, "why")] : [],
+            status.UnknownRepositories);
+        var files = await ActivatorUtilities.CreateInstance<PendingFilesReader>(rig.Ctx.Resolve<IServiceProvider>())
+            .ReadAsync(fixture.WorkspaceId, rig.Workspace.Value, second.RepositoryId, CancellationToken.None);
+        Assert.Equal(hasCheckout ? "Unknown" : null, files?.State);
+    }
+
+    /// <summary>The row of the error has no commit, and the history must not be read again for it.</summary>
+    [Fact]
+    public async Task A_first_read_that_failed_is_no_scan_for_the_stored_histories()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.Rig.FailAsync(fixture.Rig.Workspace, 1, "NoAnswer");
+
+        Assert.Null(await fixture.Rig.Store.FindScanVersionAsync(
+            new BranchHistoryKey(fixture.Rig.Workspace.Value, fixture.Rig.Ctx.WorkspaceRepositoryId), CancellationToken.None));
+    }
+
     [Fact]
     public async Task Without_any_checkout_nothing_is_known()
     {
@@ -579,7 +714,9 @@ public sealed class BranchActivityBridgeTests
         var page = fixture.Subscribe();
         fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
 
-        Assert.Null((await page.NextAsync()).Status.UncommittedFiles);
+        var status = (await page.NextAsync()).Status;
+        Assert.Equal((null, false, false), (status.UncommittedFiles, status.HasCheckout, status.IsClean));
+        Assert.Empty(status.UnknownRepositories);
     }
 
     // Races.

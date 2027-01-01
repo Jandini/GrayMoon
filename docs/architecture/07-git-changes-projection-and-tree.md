@@ -101,11 +101,17 @@ Two ways a full snapshot reaches the App:
 
 In both cases the payload includes the **entire** `Changes` list for that repository.
 
+A read that failed has its own message, `GitChangesScanFailedNotification` (workspace, repository, path, version, code, text), and takes the same write queue:
+
+- `WorkerHub.GitChangesScanFailed` (`WorkerHubMethods.GitChangesScanFailed`) takes the failures that the Worker reports. The Worker does not send them yet (`docs/todo/defects/git-changes-scan-failure-not-shown.md`), so a failure that it answers to a solicited read is only logged.
+- `GitChangesWorkspaceScanner` makes one itself (code `NoAnswer`) when its read got no answer: a time limit, or an error on the way. Its version is one above the highest version that was stored when the read was asked for. A good read that was stored meanwhile and the late answer of the same read are both newer.
+- It is no failed read when the caller cancelled it, when the context is or was paused meanwhile, or when the Worker went away or was replaced.
+
 ## 3. How the App persists snapshots
 
 | Piece | Role |
 |---|---|
-| `WorkspaceGitChangesWriteQueue` | Single reader; stores only the newest waiting snapshot of each checkout |
+| `WorkspaceGitChangesWriteQueue` | Single reader; stores only the newest waiting snapshot and the newest waiting failure of each checkout |
 | `GitChangesSnapshotPushHandler` | Version gate, store the differences of the entries, broadcast |
 | Context tables | Always written: `WorkspaceGitContextRepositoryStatuses`, `WorkspaceGitContextChangeEntries` |
 | Legacy tables | Only when `GitChangesOptions.WriteLegacyGitChangesTables` and the context is the special Workspace |
@@ -119,6 +125,14 @@ Per repository + context, the handler:
 5. Commits, then `IWorkspaceGitChangesNotifier.Publish` and SignalR `ContextGitChangesUpdated(workspaceId, contextId, repositoryId, contentDigest)`. The handler computes `ContentDigest` (SHA-256 over the sorted entry tuples plus branch, head, state flags, counts and line stats; `GitChangesContentDigest`) and `PathCount`, stores both on the status row, and broadcasts the digest (plus legacy `GitChangesUpdated` when dual-write is on).
 
 The stored entries are always exactly those of the last stored snapshot; only the differing rows are written. An unchanged snapshot writes no entry row but still updates the status row, moves the context's `StateRevision` and publishes. The digest and the new rows are computed before the transaction, which holds the database's write lease (03, "Write discipline (one write lease)").
+
+A failure (`HandleFailureAsync`) goes to the context of its path only, as a snapshot does:
+
+- It is stored when its version is above `SnapshotVersion` and above `LastErrorVersion`; without a row it makes one. A failure of a paused context or of an unknown path is dropped.
+- It changes the three error columns only, moves the `StateRevision` and publishes. The broadcast has no digest, because the files are the same and a page would skip it.
+- A snapshot removes the error only when its version is above `LastErrorVersion`. That broadcast has no digest either.
+
+So the stored row is the same in whichever order a snapshot and a failure arrive. The read service of the page leaves out a repository whose first read failed, as it does one that was never read.
 
 `Path` / `OriginalPath` are `MaxLength(2000)` on `WorkspaceGitContextChangeEntry`.
 
@@ -246,7 +260,7 @@ Small workspaces (at or below `FullHydrationMaxEntries`) keep the single-shot Fu
 ## 8. Related types and services (index)
 
 ```text
-Common:     GitChangeEntry, GitChangeSnapshot, GitChangesSnapshotNotification, GitChangesOptions
+Common:     GitChangeEntry, GitChangeSnapshot, GitChangesSnapshotNotification, GitChangesScanFailedNotification, GitChangesOptions
 Worker:     GetGitChangeStatusCommand, GitCliRepositoryGitChangesService, GitStatusRefreshCoordinator,
             GitChangesSnapshotCache, GitChangesSnapshotPublisher, GitRepositoryWatcher*
 App read:   IWorkspaceGitChangesReadService / WorkspaceGitChangesReadService,
@@ -258,7 +272,7 @@ App UI:     WorkspaceGitChanges*.cs / .razor, GitChangesTree.razor, GitChangesTr
             WorkspaceGitChangeSearchMatcher, IWorkspaceGitChangesOperations, GitChangesWorkerClient
 DB:         WorkspaceGitContextRepositoryStatuses, WorkspaceGitContextChangeEntries
             (+ legacy WorkspaceGitRepositoryStatuses / WorkspaceGitChangeEntries when dual-write on)
-Hubs:       WorkerHub.GitChangesSnapshotUpdated; WorkspaceSyncHub ContextGitChangesUpdated
+Hubs:       WorkerHub.GitChangesSnapshotUpdated, WorkerHub.GitChangesScanFailed; WorkspaceSyncHub ContextGitChangesUpdated
 ```
 
 ## 9. Known gaps (scale)

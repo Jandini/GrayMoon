@@ -18,7 +18,8 @@ internal static class GitChangesPushHandlerTestFactory
         IWorkspaceGitChangesNotifier? notifier = null,
         IWorkspaceHookContextAttributor? attributor = null,
         GrayMoon.Common.Git.GitChangesOptions? options = null,
-        GrayMoon.App.Services.Workspaces.IRepositoryStateDriftMonitor? driftMonitor = null)
+        GrayMoon.App.Services.Workspaces.IRepositoryStateDriftMonitor? driftMonitor = null,
+        IWorkspaceGitChangesMonitoringPause? monitoringPause = null)
     {
         var factory = new GitChangesTestDbContext.TestDbContextFactory(ctx.Options);
         var services = new ServiceCollection();
@@ -37,7 +38,8 @@ internal static class GitChangesPushHandlerTestFactory
             scope.ServiceProvider.GetRequiredService<IWorkspaceFeatureContextResolver>(),
             notifier ?? new WorkspaceGitChangesNotifier(NullLogger<WorkspaceGitChangesNotifier>.Instance),
             Microsoft.Extensions.Options.Options.Create(options ?? new GrayMoon.Common.Git.GitChangesOptions { WriteLegacyGitChangesTables = true }),
-            driftMonitor);
+            driftMonitor,
+            monitoringPause: monitoringPause);
     }
 
     /// <summary>

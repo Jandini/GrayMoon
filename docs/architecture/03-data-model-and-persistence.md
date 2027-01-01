@@ -164,6 +164,8 @@ Current strict steps:
                                                            section 22. The runner adds them before older steps too: step 16 inserts
                                                            context state rows through EF)
 44  Operation that used an approval                       (OperationApprovals.ConsumedByOperationId, section 18)
+45  Git Changes version of the last error                  (LastErrorVersion on WorkspaceGitContextRepositoryStatuses, section 13. The
+                                                           runner adds it before older steps too: step 16 copies rows through EF)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -880,12 +882,15 @@ ContentVersion (context table only; migration 39)
 insertions/deletions (working tree and staged)
 scan/persist timestamps
 ContentDigest, PathCount (nullable; migration 14)
-last error
+last error (stored in the context table only)
+LastErrorVersion (context table only; migration 45)
 ```
 
 `SnapshotVersion` orders the Worker's snapshots. `ContentVersion` is the version of the snapshot that last changed what the uncommitted files are: it takes the new snapshot's version when the entry rows differ, when `HeadCommit` changed, or when it was null. Line counts and a repeated identical scan do not move it. Branch Activity uses it to tell whether its list of uncommitted files is current.
 
 Feature contexts use `WorkspaceGitContextRepositoryStatuses` (unique `WorkspaceFeatureContextId + WorkspaceRepositoryId`) and `WorkspaceGitContextChangeEntries` with the same shape. `ContentDigest` (SHA-256 over every entry plus the status fields the page shows) and `PathCount` are computed in `GitChangesSnapshotPushHandler` so the page can skip a repaint for identical content. Legacy writes are off by default (`GitChangesOptions.WriteLegacyGitChangesTables`), so the special Workspace context writes only the context tables. The legacy `WorkspaceGitRepositoryStatus` and entry tables are used only by the one-time upgrade copy and by row cleanup. The Merge pull request dialog and bulk merge read the uncommitted count (staged + changed) from the special Workspace context status row; no row means 0.
+
+A failed read sets `LastErrorCode`, `LastErrorMessage` and `LastErrorVersion` and keeps every other column and the entries of the last good read. While an error is stored, the state of the repository is not known. Which read wins is decided by the versions (`07-git-changes-projection-and-tree.md`, section 3). When the first read of a repository fails, its row has the error, zeros and `SnapshotVersion` 0: it has no result (`WorkspaceGitContextRepositoryStatus.HasResult`), and the readers that take a row for a good read leave it out. The older table stores no error. Its error columns are read only by the one-time upgrade copy.
 
 ### WorkspaceGitChangeEntry
 

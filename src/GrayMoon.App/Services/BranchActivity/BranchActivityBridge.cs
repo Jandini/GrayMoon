@@ -26,12 +26,33 @@ public enum BranchActivityMonitoring
     ContextRemoved,
 }
 
+/// <summary>Why it is not known whether a repository has uncommitted files. The first one that is true.</summary>
+public enum BranchActivityUnknownReason
+{
+    MonitoringPaused,
+    WorkerAway,
+
+    /// <summary>The last read failed. Also when it was the first one.</summary>
+    ReadFailed,
+
+    /// <summary>No read was stored since the last time when nobody listened, or none at all.</summary>
+    NotRead,
+}
+
+/// <param name="Error">The text of the failed read; null for the other reasons.</param>
+public sealed record BranchActivityUnknownRepository(int Id, string Name, BranchActivityUnknownReason Reason, string? Error);
+
 /// <summary>What changes about a repository while the map is open. The names are those of the manifest (<c>ActivityRepository</c>).</summary>
 /// <param name="State">Missing, Loading, Ready, Stale, Deferred or Failed.</param>
 /// <param name="Coverage">Null before the first answer, as in the manifest.</param>
 /// <param name="PendingCount">Paths with uncommitted changes; null when it is not known now: never scanned, or nobody can scan.</param>
 public sealed record BranchActivityRepositoryStatus(int Id, string State, string? Coverage, string? Reason, string? Error, int? PendingCount)
 {
+    public string Name { get; init; } = "";
+
+    /// <summary>Why the last read of the working tree failed; null when it was good, and when there is no checkout. <see cref="Error"/> is that of the history.</summary>
+    public string? ReadError { get; init; }
+
     /// <summary>Whether <c>.../pending/{repositoryId}</c> has the list of them. Unknown or NoCheckout exactly when <see cref="PendingCount"/> is null.</summary>
     public BranchActivityPendingState PendingState { get; init; }
 
@@ -73,6 +94,33 @@ public sealed record BranchActivityStatus
     /// checkout in this context has no working tree and is left out. Null when one of the others is not known now, and when there are no others.
     /// </summary>
     public int? UncommittedFiles { get; init; }
+
+    /// <summary>At least one repository has a working tree in this context (<see cref="RepositoryCheckout"/>).</summary>
+    public bool HasCheckout => Repositories.Any(r => r.PendingState != BranchActivityPendingState.NoCheckout);
+
+    /// <summary>The repositories with a checkout whose state is not known now, each with its reason.</summary>
+    public IReadOnlyList<BranchActivityUnknownRepository> UnknownRepositories =>
+    [
+        .. from r in Repositories
+           where r.PendingState != BranchActivityPendingState.NoCheckout
+           let reason = ReasonOf(r)
+           where reason is not null
+           select new BranchActivityUnknownRepository(
+               r.Id, r.Name, reason.Value, reason == BranchActivityUnknownReason.ReadFailed ? r.ReadError : null),
+    ];
+
+    /// <summary>
+    /// Proven to have no uncommitted file: there is a checkout, the state of each one is known, and no file is in one. False says nothing: it can also be that
+    /// something is not known.
+    /// </summary>
+    public bool IsClean => WasRead && !IsReadFailed && HasCheckout && UncommittedFiles == 0 && UnknownRepositories.Count == 0;
+
+    private BranchActivityUnknownReason? ReasonOf(BranchActivityRepositoryStatus repository) =>
+        Monitoring == BranchActivityMonitoring.Paused ? BranchActivityUnknownReason.MonitoringPaused
+        : Monitoring == BranchActivityMonitoring.WorkerAway ? BranchActivityUnknownReason.WorkerAway
+        : repository.ReadError is not null ? BranchActivityUnknownReason.ReadFailed
+        : repository.Gap is null || repository.PendingCount is null ? BranchActivityUnknownReason.NotRead
+        : null;
 
     /// <summary>
     /// Commits on the main lines after the last seen ones (<see cref="BranchActivityBridge.SetLastSeen"/>); 0 until those are
@@ -650,11 +698,12 @@ public sealed class BranchActivityBridge(
             {
                 link.RepositoryId,
                 link.WorkspaceRepositoryId,
+                link.Repository!.RepositoryName,
                 // Written from the answer of the Worker to a sync, for each context on its own.
                 IsNotCloned = db.WorkspaceRepositoryContextStates.Any(s => s.WorkspaceFeatureContextId == contextId
                     && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId
                     && s.SyncStatus == RepoSyncStatus.NotCloned),
-                Scan = scan == null ? null : new { scan.ContentVersion, scan.LastErrorCode, scan.PathCount, scan.SnapshotVersion },
+                Scan = scan == null ? null : new { scan.ContentVersion, scan.LastErrorCode, scan.LastErrorMessage, scan.PathCount, scan.SnapshotVersion },
                 History = history == null ? null : new { history.Id, history.Generation, history.State, history.Coverage, history.Reason, history.LastError, history.TipSha, history.SpineCount },
             })
             .ToListAsync(cancellationToken);
@@ -663,8 +712,7 @@ public sealed class BranchActivityBridge(
         var pendingCounts = rows.ToDictionary(
             r => r.RepositoryId, r => monitoring == BranchActivityMonitoring.Active && r.Scan is { LastErrorCode: null } ? r.Scan.PathCount : null);
         var pendingStates = PendingFiles.StatesOf(pendingCounts.Select(c => (c.Key, c.Value)));
-        // A good scan counts also when the last sync found no checkout: a person can have cloned it since.
-        var withCheckout = rows.Where(r => r.Scan is { LastErrorCode: null } || !r.IsNotCloned).ToList();
+        var withCheckout = rows.Where(r => !RepositoryCheckout.IsMissing(r.IsNotCloned, r.Scan is not null, r.Scan?.LastErrorCode)).ToList();
         return new BranchActivityStatus
         {
             WorkspaceId = session.WorkspaceId,
@@ -694,6 +742,8 @@ public sealed class BranchActivityBridge(
                     condition.State == BranchHistoryState.Failed ? condition.Error : null,
                     pendingCounts[r.RepositoryId])
                 {
+                    Name = r.RepositoryName,
+                    ReadError = hasCheckout && r.Scan is { LastErrorCode: { } code } ? r.Scan.LastErrorMessage ?? code : null,
                     PendingState = hasCheckout ? pendingStates[r.RepositoryId] : BranchActivityPendingState.NoCheckout,
                     PendingVersion = hasCheckout ? PendingFiles.ToBrowserVersion(r.Scan?.ContentVersion) : null,
                     Gap = hasCheckout ? listening.GapOf(contextId, r.RepositoryId, r.Scan?.SnapshotVersion) : null,

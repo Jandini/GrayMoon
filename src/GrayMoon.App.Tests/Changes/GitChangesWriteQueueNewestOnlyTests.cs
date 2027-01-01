@@ -102,6 +102,22 @@ public sealed class GitChangesWriteQueueNewestOnlyTests
         Assert.Equal(1, rig.LineStatsRequests);
     }
 
+    /// <summary>A newer failure does not drop the files of the snapshot, and a newer snapshot does not drop the failure of another one.</summary>
+    [Theory]
+    [InlineData(3, 4, 4L)]
+    [InlineData(5, 4, null)]
+    public async Task A_snapshot_and_a_failed_read_that_wait_do_not_replace_each_other(long snapshot, long failure, long? storedError)
+    {
+        await using var rig = await Rig.StartBlockedAsync();
+        var callers = new[] { rig.WaitForFailureAsync("a", failure - 2), rig.WaitForAsync("a", snapshot), rig.WaitForFailureAsync("a", failure), rig.WaitForFailureAsync("a", failure - 1) };
+
+        rig.Release();
+        await Task.WhenAll(callers).WaitAsync(Soon);
+
+        Assert.Equal(["blocker", "a", "a"], rig.Stored);
+        Assert.Equal((snapshot, storedError), (await rig.StoredVersionAsync(), await rig.StoredErrorVersionAsync()));
+    }
+
     [Fact]
     public async Task No_caller_waits_forever_when_the_queue_stops()
     {
@@ -174,6 +190,14 @@ public sealed class GitChangesWriteQueueNewestOnlyTests
                 ScannedAt = DateTimeOffset.UnixEpoch,
             },
         };
+
+        public Task WaitForFailureAsync(string path, long version) => Queue.EnqueueAndWaitAsync(new GitChangesScanFailedNotification
+        {
+            WorkspaceId = _ctx.WorkspaceId, RepositoryId = _ctx.RepositoryId, RepositoryPath = path, Version = version, ErrorCode = "GitError",
+        });
+
+        public Task<long?> StoredErrorVersionAsync() =>
+            _ctx.DbContext.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Select(s => s.LastErrorVersion).SingleAsync();
 
         public Task<long> StoredVersionAsync() =>
             _ctx.DbContext.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Select(s => s.SnapshotVersion).SingleAsync();

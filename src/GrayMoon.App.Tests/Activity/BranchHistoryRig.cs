@@ -223,6 +223,18 @@ internal sealed class Rig : IAsyncDisposable
         }, CancellationToken.None, Ctx.Resolve<WorkspaceGitChangesListening>().Now(contextId.Value));
     }
 
+    /// <summary>A failed read through the real handler.</summary>
+    public async Task FailAsync(WorkspaceFeatureContextId contextId, long version, string code, string? message = null, int? repositoryId = null)
+    {
+        await using var scope = Ctx.CreateScope();
+        var handler = ActivatorUtilities.CreateInstance<GitChangesSnapshotPushHandler>(
+            scope.ServiceProvider, new Attributor(contextId), new NoopGitChangesLineStatsRefresh());
+        await handler.HandleFailureAsync(new GitChangesScanFailedNotification
+        {
+            WorkspaceId = Ctx.WorkspaceId, RepositoryId = repositoryId ?? Ctx.RepositoryId, Version = version, ErrorCode = code, ErrorMessage = message,
+        }, CancellationToken.None);
+    }
+
     private sealed class Attributor(WorkspaceFeatureContextId contextId) : IWorkspaceHookContextAttributor
     {
         public Task<WorkspaceFeatureContextId?> ResolveAsync(

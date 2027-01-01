@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Linq.Expressions;
 
 namespace GrayMoon.App.Models;
 
@@ -20,6 +21,7 @@ public sealed class WorkspaceGitContextRepositoryStatus
     [ForeignKey(nameof(WorkspaceRepositoryId))]
     public WorkspaceRepositoryLink? WorkspaceRepository { get; set; }
 
+    /// <summary>The version of the last good read; 0 when there was none (<see cref="HasResult"/>).</summary>
     public long SnapshotVersion { get; set; }
     public string? BranchName { get; set; }
     public string? HeadCommit { get; set; }
@@ -54,6 +56,23 @@ public sealed class WorkspaceGitContextRepositoryStatus
     /// <summary>Distinct paths persisted for this snapshot; a path can have two rows. Null for rows written before the digest existed.</summary>
     public int? PathCount { get; set; }
 
+    /// <summary>Why the last read failed; null when it was good. The files and each other column are those of the last good read.</summary>
     public string? LastErrorCode { get; set; }
     public string? LastErrorMessage { get; set; }
+
+    /// <summary>The version of the failed read, from the sequence of <see cref="SnapshotVersion"/>. Only a snapshot above it removes the error.</summary>
+    public long? LastErrorVersion { get; set; }
+
+    /// <summary>
+    /// False when the first read failed: the row only has the error, and its zeros are no result. A reader that takes the row itself for a good
+    /// read has to ask this.
+    /// </summary>
+    public static readonly Expression<Func<WorkspaceGitContextRepositoryStatus, bool>> HasResultExpression =
+        status => status.SnapshotVersion > 0 || status.LastErrorCode == null;
+
+    private static readonly Func<WorkspaceGitContextRepositoryStatus, bool> HasResultOf = HasResultExpression.Compile();
+
+    /// <inheritdoc cref="HasResultExpression"/>
+    [NotMapped]
+    public bool HasResult => HasResultOf(this);
 }

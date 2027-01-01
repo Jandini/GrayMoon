@@ -37,6 +37,23 @@ public class WorkspaceGitChangesReadServiceTests
         // No exception, no worker bridge required to construct the service - nothing further to assert.
     }
 
+    /// <summary>The page counts the rows ("0 of 2 repositories"). A repository that was never read is not one without changes.</summary>
+    [Fact]
+    public async Task A_first_read_that_failed_gives_the_page_no_repository()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var factory = new GitChangesTestDbContext.TestDbContextFactory(ctx.Options);
+        await GitChangesPushHandlerTestFactory.Create(ctx, new FakeHubContext<WorkspaceSyncHub>()).HandleFailureAsync(
+            new GitChangesScanFailedNotification { WorkspaceId = ctx.WorkspaceId, RepositoryId = ctx.RepositoryId, Version = 1, ErrorCode = "NoAnswer" }, CancellationToken.None);
+        var contextId = new WorkspaceFeatureContextId((await ctx.DbContext.WorkspaceGitContextRepositoryStatuses.SingleAsync()).WorkspaceFeatureContextId);
+        var readService = new WorkspaceGitChangesReadService(factory);
+
+        Assert.Empty((await readService.GetContextAsync(ctx.WorkspaceId, contextId, CancellationToken.None)).Repositories);
+        Assert.Empty((await readService.GetContextSummariesAsync(ctx.WorkspaceId, contextId, CancellationToken.None)).Repositories);
+        Assert.Null(await readService.GetRepositoryAsync(ctx.WorkspaceId, contextId, ctx.RepositoryId, CancellationToken.None));
+        Assert.Null(await readService.GetRepositorySummaryAsync(ctx.WorkspaceId, contextId, ctx.RepositoryId, CancellationToken.None));
+    }
+
     [Fact]
     public async Task Returns_persisted_status_and_change_entries_for_the_repository()
     {

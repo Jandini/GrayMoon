@@ -11,6 +11,10 @@ public sealed class GitChangesStatusResult
     public string? ErrorCode { get; set; }
     public string? ErrorMessage { get; set; }
     public GitChangeSnapshot? Snapshot { get; set; }
+
+    /// <summary>The Worker did not answer the read: a time limit, a lost connection or an error on the way. Made by the App, never sent.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsWithoutAnswer { get; init; }
 }
 
 public sealed class GitChangesDiffResult
@@ -108,7 +112,7 @@ public sealed class GitChangesWorkerClient(
         var args = new { workspaceRoot, workspaceRepositoryName, workspaceName, repositoryName, workspaceId, repositoryId, includeLineStats, capabilities };
         var response = await workerBridge.SendCommandAsync("GetGitChangeStatus", args, cancellationToken);
         return WorkerResponseJson.DeserializeWorkerResponse<GitChangesStatusResult>(response.Data)
-            ?? new GitChangesStatusResult { Success = false, ErrorMessage = response.Error ?? "No response from worker." };
+            ?? new GitChangesStatusResult { Success = false, IsWithoutAnswer = true, ErrorMessage = response.Error ?? "No response from worker." };
     }
 
     public async Task<GitChangesEnsureResult> EnsureWatchersAsync(

@@ -141,6 +141,14 @@ public sealed class WorkerHub(
         return Task.CompletedTask;
     }
 
+    /// <summary>Invoked by the worker when it could not read the Git status of one repository and no retry is left. Enqueues as
+    /// <see cref="GitChangesSnapshotUpdated"/> does.</summary>
+    public Task GitChangesScanFailed(GitChangesScanFailedNotification notification)
+    {
+        gitChangesWriteQueue.Enqueue(notification);
+        return Task.CompletedTask;
+    }
+
     /// <summary>Invoked by the worker when its job queue status changes (total pending, per-workspace counts). JSON keys are strings.</summary>
     public Task ReportQueueStatus(int total, IReadOnlyDictionary<string, int>? byWorkspace)
     {

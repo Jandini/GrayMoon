@@ -25,6 +25,118 @@ public class GitChangesSnapshotPushHandlerTests
         WorktreeChange = worktree,
     };
 
+    private static GitChangesScanFailedNotification Failure(GitChangesTestDbContext ctx, long version, string code = "GitError", string? message = "git failed") => new()
+    {
+        WorkspaceId = ctx.WorkspaceId, RepositoryId = ctx.RepositoryId, Version = version, ErrorCode = code, ErrorMessage = message,
+    };
+
+    /// <summary>In whichever order a good read and a failed one are stored, the newer of them says whether the state is known.</summary>
+    [Theory]
+    [InlineData("s10 f11", 10, 11)]
+    [InlineData("f11 s10", 10, 11)]
+    [InlineData("s10 f9", 10, null)]
+    [InlineData("f9 s10", 10, null)]
+    [InlineData("s10 f10", 10, null)]
+    [InlineData("s10 f12 f11", 10, 12)]
+    [InlineData("s10 f12 s11", 11, 12)]
+    [InlineData("s10 f12 s13", 13, null)]
+    public async Task The_newest_read_decides_about_the_error(string order, int snapshotVersion, int? errorVersion)
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var handler = GitChangesPushHandlerTestFactory.Create(ctx, new FakeHubContext<WorkspaceSyncHub>());
+
+        foreach (var step in order.Split(' '))
+        {
+            var version = long.Parse(step[1..], System.Globalization.CultureInfo.InvariantCulture);
+            if (step[0] == 'f')
+                await handler.HandleFailureAsync(Failure(ctx, version, message: step), CancellationToken.None);
+            else
+                await handler.HandleAsync(new GitChangesSnapshotNotification
+                {
+                    WorkspaceId = ctx.WorkspaceId, RepositoryId = ctx.RepositoryId, Snapshot = MakeSnapshot(version, MakeEntry($"{version}.txt")),
+                }, CancellationToken.None);
+        }
+
+        var status = await ctx.DbContext.WorkspaceGitContextRepositoryStatuses.AsNoTracking().SingleAsync();
+        Assert.Equal((snapshotVersion, errorVersion), (status.SnapshotVersion, status.LastErrorVersion));
+        Assert.Equal(errorVersion is null ? (null, null) : ("GitError", $"f{errorVersion}"), (status.LastErrorCode, status.LastErrorMessage));
+        Assert.Equal([$"{snapshotVersion}.txt"], await ctx.DbContext.WorkspaceGitContextChangeEntries.Select(e => e.Path).ToListAsync());
+    }
+
+    /// <summary>The page skips an update with the digest it has, and the files of a failed read are those it has.</summary>
+    [Fact]
+    public async Task A_failed_read_and_its_end_move_the_revision_and_reach_the_page_without_a_digest()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var hub = new FakeHubContext<WorkspaceSyncHub>();
+        var notifier = new WorkspaceGitChangesNotifier(NullLogger<WorkspaceGitChangesNotifier>.Instance);
+        var published = 0;
+        notifier.Changed += (_, _) => published++;
+        var handler = GitChangesPushHandlerTestFactory.Create(ctx, hub, notifier: notifier);
+        Task StoreAsync(long version) => handler.HandleAsync(new GitChangesSnapshotNotification
+        {
+            WorkspaceId = ctx.WorkspaceId, RepositoryId = ctx.RepositoryId, Snapshot = MakeSnapshot(version, MakeEntry("a.txt")),
+        }, CancellationToken.None);
+        Task<long> RevisionAsync() => ctx.DbContext.WorkspaceFeatureContexts.AsNoTracking().Select(c => c.StateRevision).SingleAsync();
+        await StoreAsync(10);
+        var revision = await RevisionAsync();
+
+        await handler.HandleFailureAsync(Failure(ctx, 11), CancellationToken.None);
+        Assert.True(await RevisionAsync() > revision);
+        await StoreAsync(12);
+        await StoreAsync(13);
+
+        var digests = hub.ClientsImpl.AllProxy.Sent.Where(s => s.Method == "ContextGitChangesUpdated").Select(s => s.Args[3] as string).ToList();
+        Assert.Equal([false, true, true, false], digests.Select(d => d is null));
+        Assert.Equal(4, published);
+    }
+
+    [Fact]
+    public async Task A_failure_of_a_paused_context_is_dropped()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var contextId = await ctx.DbContext.WorkspaceFeatureContexts.Select(c => c.WorkspaceFeatureContextId).SingleAsync();
+        var pause = new WorkspaceGitChangesMonitoringPause(() => new RecordingAuditScheduler(), NullLogger<WorkspaceGitChangesMonitoringPause>.Instance);
+        var hub = new FakeHubContext<WorkspaceSyncHub>();
+        var handler = GitChangesPushHandlerTestFactory.Create(ctx, hub, monitoringPause: pause);
+
+        using (pause.Pause(ctx.WorkspaceId, contextId))
+            await handler.HandleFailureAsync(Failure(ctx, 11), CancellationToken.None);
+
+        Assert.Empty(await ctx.DbContext.WorkspaceGitContextRepositoryStatuses.ToListAsync());
+        Assert.Empty(hub.ClientsImpl.AllProxy.Sent);
+    }
+
+    [Fact]
+    public async Task A_failure_of_a_path_that_belongs_to_no_context_is_dropped()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var handler = GitChangesPushHandlerTestFactory.Create(ctx, new FakeHubContext<WorkspaceSyncHub>(), attributor: new NoContextAttributor());
+
+        await handler.HandleFailureAsync(Failure(ctx, 11), CancellationToken.None);
+
+        Assert.Empty(await ctx.DbContext.WorkspaceGitContextRepositoryStatuses.ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_long_error_is_shortened_to_its_columns()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var handler = GitChangesPushHandlerTestFactory.Create(ctx, new FakeHubContext<WorkspaceSyncHub>());
+
+        await handler.HandleFailureAsync(Failure(ctx, 11, new string('c', 300), new string('m', 5000)), CancellationToken.None);
+
+        var status = await ctx.DbContext.WorkspaceGitContextRepositoryStatuses.AsNoTracking().SingleAsync();
+        Assert.Equal((100, 2000), (status.LastErrorCode!.Length, status.LastErrorMessage!.Length));
+    }
+
+    private sealed class NoContextAttributor : IWorkspaceHookContextAttributor
+    {
+        public Task<WorkspaceFeatureContextId?> ResolveAsync(
+            int workspaceId, int repositoryId, string? repositoryPath, int? claimedContextId = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult<WorkspaceFeatureContextId?>(null);
+    }
+
     [Fact]
     public async Task First_snapshot_creates_status_and_entries()
     {

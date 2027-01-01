@@ -991,6 +991,20 @@ public sealed class WorkspaceDocumentsOperationsTests
         Assert.False(Assert.Single(other.Repositories).HasStoredStatus);
         Assert.Empty(other.Changes);
         Assert.Null(other.NewestStatusUtcTicks);
+
+        // A first read that failed is no status either.
+        await using (var db = factory.CreateDbContext())
+        {
+            db.WorkspaceGitContextRepositoryStatuses.Add(new GrayMoon.App.Models.WorkspaceGitContextRepositoryStatus
+            {
+                WorkspaceFeatureContextId = feature.Value, WorkspaceRepositoryId = ctx.WorkspaceRepositoryId, LastErrorCode = "NoAnswer", LastErrorVersion = 1,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        other = await operations.GetGitOverlayAsync(ctx.WorkspaceId, feature, CancellationToken.None);
+        Assert.False(Assert.Single(other.Repositories).HasStoredStatus);
+        Assert.Null(other.NewestStatusUtcTicks);
     }
 
     [Fact]

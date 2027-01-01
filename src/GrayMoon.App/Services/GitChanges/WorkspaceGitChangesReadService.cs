@@ -177,7 +177,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         var statuses = await (
-            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             join wr in FeatureMembership.Members(db, contextId)
                 on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
             where s.WorkspaceFeatureContextId == contextId.Value && wr.WorkspaceId == workspaceId
@@ -289,6 +289,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
 
         var status = await db.WorkspaceGitContextRepositoryStatuses
             .AsNoTracking()
+            .Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             .FirstOrDefaultAsync(
                 s => s.WorkspaceFeatureContextId == contextId.Value
                      && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId,
@@ -330,6 +331,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
 
         var status = await db.WorkspaceGitContextRepositoryStatuses
             .AsNoTracking()
+            .Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             .FirstOrDefaultAsync(
                 s => s.WorkspaceFeatureContextId == contextId.Value
                      && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId,
@@ -889,7 +891,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         CancellationToken cancellationToken)
     {
         var statuses = await (
-            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             join wr in FeatureMembership.Members(db, new WorkspaceFeatureContextId(contextId))
                 on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
             where s.WorkspaceFeatureContextId == contextId && wr.WorkspaceId == workspaceId
