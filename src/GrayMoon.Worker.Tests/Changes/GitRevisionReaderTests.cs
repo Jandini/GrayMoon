@@ -125,8 +125,8 @@ public sealed class GitRevisionReaderTests : IDisposable
     /// <summary>The folder of the checkout, in a clone of its own: the one of the scenario is open.</summary>
     private string Break(Damage damage)
     {
-        var main = Path.Combine(_repo.Root, "damaged");
-        var worktree = Path.Combine(_repo.Root, "tree-of-damaged");
+        var main = Path.Combine(_repo.Root, "ws", "damaged");
+        var worktree = Path.Combine(_repo.Root, "ws", "tree-of-damaged");
         HistoryRepository.GitIn(_repo.Root, "clone", "-q", _repo.OriginPath, main);
         HistoryRepository.GitIn(main, "worktree", "add", "-q", "-b", "other", worktree);
         var head = Path.Combine(main, ".git", "HEAD");
@@ -153,10 +153,11 @@ public sealed class GitRevisionReaderTests : IDisposable
         return damage is Damage.HeadOfTheMainRepositoryIsGone or Damage.WorktreePointsToNothing or Damage.MainRepositoryIsGone ? worktree : main;
     }
 
-    private static GetGitBranchHistoryRequest RequestFor(string path) => new()
+    /// <summary>The root of a request is known to the whole process from then on, so it is never the temp folder, which has those of the other tests.</summary>
+    private GetGitBranchHistoryRequest RequestFor(string path) => new()
     {
-        WorkspaceRoot = Path.GetDirectoryName(Path.GetDirectoryName(path)),
-        WorkspaceName = Path.GetFileName(Path.GetDirectoryName(path)),
+        WorkspaceRoot = _repo.Root,
+        WorkspaceName = "ws",
         RepositoryName = Path.GetFileName(path),
     };
 
