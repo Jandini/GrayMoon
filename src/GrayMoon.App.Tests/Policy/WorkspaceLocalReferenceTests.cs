@@ -10,7 +10,7 @@ using GrayMoon.Application.Workspaces;
 using GrayMoon.Common.Manifest;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using static GrayMoon.App.Tests.Policy.Characterization.PolicyHarness;
+using static GrayMoon.App.Tests.Policy.PolicyHarness;
 
 namespace GrayMoon.App.Tests.Policy;
 
@@ -53,7 +53,7 @@ public sealed class WorkspaceLocalReferenceTests
     private static async Task<Setup> CreateAsync(Func<InspectWorktreeWorkerResponse>? inspect = null)
     {
         var manifest = new WorkspaceReferenceOperationsTests.FakeManifest();
-        var ctx = await Characterization.PolicyHarness.CreateAsync(services =>
+        var ctx = await PolicyHarness.CreateAsync(services =>
         {
             services.AddScoped<IWorkspaceManifestService>(_ => manifest);
             services.AddScoped<WorkspaceLocalSettings>();

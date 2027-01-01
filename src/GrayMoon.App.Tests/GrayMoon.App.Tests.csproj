@@ -24,6 +24,19 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="GrayMoon.App.Tests.Activity" />
+    <Using Include="GrayMoon.App.Tests.Agents" />
+    <Using Include="GrayMoon.App.Tests.Changes" />
+    <Using Include="GrayMoon.App.Tests.Conventions" />
+    <Using Include="GrayMoon.App.Tests.Database" />
+    <Using Include="GrayMoon.App.Tests.Documents" />
+    <Using Include="GrayMoon.App.Tests.Features" />
+    <Using Include="GrayMoon.App.Tests.GitHub" />
+    <Using Include="GrayMoon.App.Tests.Infra" />
+    <Using Include="GrayMoon.App.Tests.Policy" />
+    <Using Include="GrayMoon.App.Tests.Repos" />
+    <Using Include="GrayMoon.App.Tests.Sync" />
+    <Using Include="GrayMoon.App.Tests.Ui" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,11 +46,11 @@
   <ItemGroup>
     <!-- The Worker's own reader of "git log" output, for GitStory: the histories of the oracle tests are read as in the App,
          without a reference to the Worker, whose settings files would replace those of the App in the output folder. -->
-    <Compile Include="..\GrayMoon.Worker\Services\GitChanges\GitHistoryParser.cs" Link="BranchActivity\Worker\GitHistoryParser.cs" />
-    <Compile Include="..\GrayMoon.Worker\Services\GitRefArgument.cs" Link="BranchActivity\Worker\GitRefArgument.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\GitChanges\GitHistoryParser.cs" Link="Support\Worker\GitHistoryParser.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\GitRefArgument.cs" Link="Support\Worker\GitRefArgument.cs" />
     <!-- The Worker's rule for repository names, for RepositoryFolderNameParityTests. -->
-    <Compile Include="..\GrayMoon.Worker\Services\WorkerRepositoryPaths.cs" Link="Worker\WorkerRepositoryPaths.cs" />
-    <Compile Include="..\GrayMoon.Worker\Services\KnownWorkspaceRoots.cs" Link="Worker\KnownWorkspaceRoots.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\WorkerRepositoryPaths.cs" Link="Support\Worker\WorkerRepositoryPaths.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\KnownWorkspaceRoots.cs" Link="Support\Worker\KnownWorkspaceRoots.cs" />
   </ItemGroup>
 
   <ItemGroup>

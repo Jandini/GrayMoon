@@ -32,7 +32,6 @@ Classification (must / should / optional) and the order of work for all of these
 
 | Note | Idea | Status |
 |---|---|---|
-| [test-areas](ideas/test-areas.md) | Run only the tests a change needs, in seconds: test classes in area folders, slow classes marked `Slow` and left to CI, and a workspace skill that explains it. Replaces the rule to run the full App and Worker test projects. | Proposal, measured and reviewed 2026-12-31; three decisions open |
 | [standing-merge-approval](ideas/standing-merge-approval.md) | A person gives a Workspace a standing approval, so that an AI client's merge of a Feature into a working (non-default) branch of the Workspace runs without an approval of its own, and optionally removes the Feature afterwards. Merges into a default branch are never covered. | Proposal, seventeen decisions taken 2026-12-23; next step is a specification |
 | [feature-behind-parent-for-agents](ideas/feature-behind-parent-for-agents.md) | What `behindDefault` measures inside a Feature, and that no `gm_` tool merges the parent branch into a Feature. | Open question, to check before the first unattended trial |
 | [desktop-release-from-graymoon-payload](ideas/desktop-release-from-graymoon-payload.md) | Cut a Desktop release from about 18-20 to about 10 minutes (estimate): GrayMoon's Test workflow publishes the App and the tested Worker on its free public runners, beside the tests, and Desktop tests and publishes its own exe at the same time, then verifies, signs and packs. | Design ready; first step is to measure two publish times |

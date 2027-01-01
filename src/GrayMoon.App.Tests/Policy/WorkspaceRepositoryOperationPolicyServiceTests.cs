@@ -3,7 +3,7 @@ using GrayMoon.App.Models;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.Repositories.Policy;
 using Microsoft.EntityFrameworkCore;
-using static GrayMoon.App.Tests.Policy.Characterization.PolicyHarness;
+using static GrayMoon.App.Tests.Policy.PolicyHarness;
 
 namespace GrayMoon.App.Tests.Policy;
 
