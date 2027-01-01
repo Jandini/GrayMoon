@@ -2,6 +2,7 @@
 @using GrayMoon.App.Services
 @inject IJSRuntime JS
 @inject OverlayCommandTerminalService CommandTerminal
+@inject ILogger<CommandLog> Logger
 @implements IDisposable
 
 @* The lines of a job, in the loading overlay and in JobLogStrip. It fills its positioned parent; the styles are in loading-overlay.css. *@
@@ -77,6 +78,11 @@
         catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or OperationCanceledException)
         {
             // The circuit closed, or the page is being torn down: the lines are gone with it.
+        }
+        catch (JSException ex)
+        {
+            // Only the scroll is lost; without this it would end the circuit.
+            Logger.LogWarning(ex, "The command log could not scroll to its end");
         }
     }
 

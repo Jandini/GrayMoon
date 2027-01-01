@@ -30,6 +30,7 @@ Classification (must / should / optional) and the order of work for all of these
 | [merge-ignores-failed-read](defects/merge-ignores-failed-read.md) | Merge, wrap and pull request reads ignore a stored failed read: a repository that could not be read plans as "nothing uncommitted", and a wrap can push and merge without the unread files. Nothing is deleted by it. | Open, PLAUSIBLE; not reproduced; not classified yet |
 | [parent-version-failure-counts-as-not-asked](defects/parent-version-failure-counts-as-not-asked.md) | When GitVersion cannot calculate the version of the parent branch, GrayMoon stores "the Worker could not be asked" and asks again at each resolution. Document 03 says that answer is kept for the same HEAD. The repository keeps its own version in both cases. | Open; one decision needed: may a failure be reused; not classified yet |
 | [pages-stay-old-after-a-lost-connection](defects/pages-stay-old-after-a-lost-connection.md) | Repositories, Actions, Documents and the notification panel lose what was sent while their SignalR connection was away, and nothing reads again. Changes had the same fault and is corrected. | Open; read from the code only for these pages; not classified yet |
+| [replaced-job-handle-keeps-a-closed-tab](defects/replaced-job-handle-keeps-a-closed-tab.md) | The job service of a closed tab can stay in memory until 256 later operations have settled, because a job handle that is replaced is not disposed. | Open |
 
 ## `ideas/` - proposals and design notes, nothing is committed to
 

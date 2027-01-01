@@ -14,7 +14,7 @@
     <section class="job-log-strip @LookClass @(LogPreference.IsVisible ? "job-log-strip--log" : null) @(_isLeaving ? "job-log-strip--leaving" : null)" aria-label="Running work">
         <div class="job-log-strip__line">
             <p class="job-log-strip__text @(job.HasFailed ? "job-log-strip__text--failed" : null)" aria-live="@(HasCountdown(job) ? "off" : "polite")">@_text</p>
-            @if (job.HasFailed)
+            @if (job.HasFailed && !_isLeaving)
             {
                 <button type="button" class="btn btn-sm loading-overlay-abort" @onclick="Close">Close</button>
             }

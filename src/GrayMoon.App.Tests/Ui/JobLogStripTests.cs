@@ -219,6 +219,9 @@ public sealed class JobLogStripTests
         Assert.Contains("class=\"loading-overlay-terminal loading-overlay-terminal--readable\" aria-hidden=\"false\"", html, StringComparison.Ordinal);
 
         await tab.Renderer.ClickAsync("Close");
+        var fading = await tab.HtmlAsync();
+        Assert.Contains("job-log-strip--leaving", fading, StringComparison.Ordinal);
+        Assert.DoesNotContain("<button", fading, StringComparison.Ordinal);
         await tab.HtmlAsync();
         tab.Clock.Advance(JobLogStrip.FadeTime);
         Assert.DoesNotContain("job-log-strip", await tab.HtmlAsync(), StringComparison.Ordinal);
@@ -359,6 +362,20 @@ public sealed class JobLogStripTests
         static string Log(string html) => Regex.Match(html, "<div class=\"loading-overlay-terminal\".*?</div>\\s*</div>", RegexOptions.Singleline).Value;
     }
 
+    /// <summary>The scroll is a convenience: a browser script that fails must not end the circuit, and the lines stay.</summary>
+    [Fact]
+    public async Task A_log_that_cannot_scroll_still_shows_its_lines()
+    {
+        await using var tab = new Tab(browser: new FailingScript());
+        var work = tab.StartCommit(isShownInPlace: false);
+        tab.Jobs.GetJob(Changes)!.Terminal.Append("example", WorkerCommandStreamKind.CommandLine, "$ git commit");
+
+        await tab.RenderAsync<BackgroundJobOverlay>();
+
+        Assert.Contains("$ git commit", await tab.HtmlAsync(), StringComparison.Ordinal);
+        await work.EndAsync();
+    }
+
     [Fact]
     public async Task The_person_hides_the_log_with_the_control_of_the_overlay()
     {
@@ -494,7 +511,7 @@ public sealed class JobLogStripTests
         private readonly Navigation _navigation;
         private readonly BackgroundJobService? _ownJobs;
 
-        public Tab(Tab? other = null, bool sameTab = true, string url = Changes)
+        public Tab(Tab? other = null, bool sameTab = true, string url = Changes, IJSRuntime? browser = null)
         {
             Clock = other?.Clock ?? new ManualClock();
             Coordinator = other?.Coordinator ?? new OperationCoordinator(
@@ -507,7 +524,7 @@ public sealed class JobLogStripTests
                 .AddSingleton<TimeProvider>(Clock)
                 .AddSingleton<IBackgroundJobService>(Jobs)
                 .AddSingleton<NavigationManager>(_navigation)
-                .AddSingleton<IJSRuntime>(new Script())
+                .AddSingleton(browser ?? new Script())
                 .AddSingleton<MatrixOverlayPreferenceService>()
                 .AddSingleton(new CommandTerminalOverlayPreferenceService { IsVisible = true })
                 .AddSingleton<LoadingOverlayUiSettingsService>()
@@ -567,6 +584,14 @@ public sealed class JobLogStripTests
             _ownJobs?.Dispose();
             await Services.DisposeAsync();
         }
+    }
+
+    private sealed class FailingScript : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => InvokeAsync<TValue>(identifier, default, args);
+
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) =>
+            ValueTask.FromException<TValue>(new JSException("the script failed"));
     }
 
     private sealed class Navigation : NavigationManager
