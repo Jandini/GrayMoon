@@ -24,6 +24,7 @@
                            ShownView="_mode.View"
                            UnseenCommits="@(_activityStatus?.UnseenCommits ?? 0)"
                            UncommittedFiles="@_activityStatus?.UncommittedFiles"
+                           Now="@Now"
                            OnToggleActivity="SwitchViewAsync"
                            Moment="_moment"
                            MomentSummary="_momentSummary"
@@ -57,6 +58,15 @@
             <Callout Severity="MessageSeverity.Error" Title="The working changes could not be loaded." Text="Refresh to try again. The log has the reason." Strip="true" />
         </div>
     }
+    @* Without a file and a scan the body says it, and has the button. *@
+    @if (_hasActivityFailed && IsWorkingShown && (!IsEmptyBodyShown || IsScanRunning))
+    {
+        <div class="gm-strips">
+            <Callout Severity="MessageSeverity.Error" Title="@BranchActivityNowText.HistoryNotOpened" Text="It is not known whether these files are all. The log has the reason." Strip="true">
+                <Actions><button type="button" id="@BranchActivityView.RetryHistoryId" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="RetryActivityAsync">Try again</button></Actions>
+            </Callout>
+        </div>
+    }
     @if (IsMapKept && _remembered is not null && _modeContext is { } activityContext)
     {
         <div class="git-changes-activity" style="@(IsActivityShown ? null : "display:none")">
@@ -80,6 +90,8 @@
                                 OnSearchRequested="FocusSearchAsync"
                                 Remembered="_remembered"
                                 WorkingFiles="FilesOfPanel"
+                                HasNoMatch="HasNoMatch"
+                                Now="@Now"
                                 IsHistoryFailed="_hasActivityFailed"
                                 OnRetryHistory="RetryActivityAsync"
                                 OnChangesWithoutMap="SwitchViewAsync"
@@ -147,10 +159,20 @@
             }
             else
             {
-                @* While the folders are created or removed nobody knows whether there are changes; the note above says so. *@
-                @if (!IsShownContextPaused)
+                var now = Now;
+                <div role="status" title="@now.Tooltip">
+                    @if ((now.Kind == BranchActivityNowKind.Clean ? "No changes" : now.Title) is { } title)
+                    {
+                        <div class="git-changes-empty__label">@title</div>
+                    }
+                    @if (now.Text is not null)
+                    {
+                        <div class="git-changes-empty__reason">@now.Text</div>
+                    }
+                </div>
+                @if (now.Kind == BranchActivityNowKind.HistoryFailed)
                 {
-                    <div class="git-changes-empty__label">No changes</div>
+                    <button type="button" id="@BranchActivityView.RetryHistoryId" class="btn btn-outline-secondary text-nowrap git-changes-empty__button" @onclick="RetryActivityAsync">Try again</button>
                 }
                 @if (HasCommitsToShow)
                 {
@@ -294,6 +316,11 @@
                             </AiSuggestionPanel>
                         }
                     </div>
+                }
+
+                @if (Now is { Kind: not BranchActivityNowKind.HistoryFailed, Text: { } notKnown } said)
+                {
+                    <div class="git-changes-not-known" role="status" title="@said.Tooltip">@notKnown</div>
                 }
 
                 <GitChangesTree Rows="_rows"

@@ -21,7 +21,7 @@ public sealed class BranchActivityEarlyListTests
     };
 
     private static async Task<(MapFixture Fixture, List<string> Raised)> StartAsync(
-        BranchActivityRemembered remembered, BranchActivityWorkingFiles files = BranchActivityWorkingFiles.Some, bool isHistoryFailed = false, Action<MapFixture>? prepare = null)
+        BranchActivityRemembered remembered, BranchActivityWorkingFiles files = BranchActivityWorkingFiles.Some, bool isHistoryFailed = false, Action<MapFixture>? prepare = null, BranchActivityNowText? now = null)
     {
         var fixture = await MapFixture.CreateAsync();
         prepare?.Invoke(fixture);
@@ -35,6 +35,7 @@ public sealed class BranchActivityEarlyListTests
             [nameof(BranchActivityView.Remembered)] = remembered,
             [nameof(BranchActivityView.WorkingFiles)] = files,
             [nameof(BranchActivityView.IsHistoryFailed)] = isHistoryFailed,
+            [nameof(BranchActivityView.Now)] = now ?? BranchActivityNowText.Of(null, files, isHistoryFailed),
             [nameof(BranchActivityView.OnRetryHistory)] = EventCallback.Factory.Create(raised, () => raised.Add("retry")),
             [nameof(BranchActivityView.OnChangesWithoutMap)] = EventCallback.Factory.Create(raised, () => raised.Add("changes")),
         });
@@ -237,7 +238,7 @@ public sealed class BranchActivityEarlyListTests
         await using var fixture = await MapFixture.CreateAsync();
         await fixture.Page.RenderAsync<BranchActivityNowState>(new()
         {
-            ["Status"] = status, ["WorkingFiles"] = files, ["IsHistoryFailed"] = isHistoryFailed, ["HasCommits"] = hasCommits, ["IsMapReady"] = isMapReady,
+            ["Now"] = BranchActivityNowText.Of(status, files, isHistoryFailed), ["HasFiles"] = files == BranchActivityWorkingFiles.Some, ["HasCommits"] = hasCommits, ["IsMapReady"] = isMapReady,
         });
         return await fixture.Page.HtmlAsync();
     }
@@ -290,13 +291,68 @@ public sealed class BranchActivityEarlyListTests
         foreach (var html in new[]
         {
             await SayAsync(null), await SayAsync(Status(Repository(1, "api")), BranchActivityWorkingFiles.Reading),
-            await SayAsync(Status(Repository(1, "api") with { PendingCount = 2 }) with { UncommittedFiles = 2 }),
         })
         {
             Assert.DoesNotContain(Clean, html);
             Assert.DoesNotContain(NotKnown, html);
             Assert.Contains("Reading", html);
         }
+    }
+
+    /// <summary>The page and the bridge hear of a commit or a save one after the other.</summary>
+    [Fact]
+    public void Between_two_answers_the_earlier_text_stays_and_reading_is_not_said_again()
+    {
+        var clean = Status(Repository(1, "api"));
+        var two = Status(Repository(1, "api") with { PendingCount = 2 }) with { UncommittedFiles = 2 };
+        BranchActivityNowText Say(BranchActivityStatus? status, BranchActivityWorkingFiles files, BranchActivityNowText? before) => BranchActivityNowText.Of(status, files, false, before);
+
+        // A commit: the page has no file any more, and the bridge still counts two.
+        var files = Say(two, BranchActivityWorkingFiles.Some, null);
+        Assert.Equal((BranchActivityNowKind.Files, null), (files.Kind, files.Text));
+        Assert.Same(files, Say(two, BranchActivityWorkingFiles.None, files));
+        var nothing = Say(clean, BranchActivityWorkingFiles.None, files);
+        Assert.Equal(BranchActivityNowKind.Clean, nothing.Kind);
+
+        // A save: the bridge knows it first, or for good when the news for the page was lost. Then "clean" is wrong.
+        var toCome = Say(two, BranchActivityWorkingFiles.None, nothing);
+        Assert.Equal((BranchActivityNowKind.FilesToCome, "2 uncommitted files are not shown yet", false), (toCome.Kind, toCome.Text, toCome.IsZeroKnown));
+        Assert.Equal(toCome, Say(two, BranchActivityWorkingFiles.None, toCome));
+        Assert.Equal(BranchActivityNowKind.Files, Say(two, BranchActivityWorkingFiles.Some, toCome).Kind);
+
+        // A load of the page, and another look at the same context.
+        Assert.Same(nothing, Say(clean, BranchActivityWorkingFiles.Reading, nothing));
+        Assert.Same(nothing, Say(null, BranchActivityWorkingFiles.None, nothing));
+        // After a failure there is nothing to keep.
+        Assert.Equal(BranchActivityNowKind.Reading, Say(null, BranchActivityWorkingFiles.None, BranchActivityNowText.Of(clean, BranchActivityWorkingFiles.None, true, nothing)).Kind);
+    }
+
+    [Fact]
+    public void A_context_without_repositories_is_not_read_for_ever()
+    {
+        var text = BranchActivityNowText.Of(Status(), BranchActivityWorkingFiles.None, false);
+        Assert.Equal((BranchActivityNowKind.NoCheckout, "No repositories here"), (text.Kind, text.Title));
+    }
+
+    /// <summary>Above the list there is room for one line, and the tooltip has all of it.</summary>
+    [Fact]
+    public async Task Only_the_first_line_of_an_error_is_said()
+    {
+        var error = "\r\n " + new string('x', 200) + "\r\nsecond";
+        var status = Status(Repository(1, "api", BranchActivityUnknownReason.ReadFailed, error));
+        var said = BranchActivityNowText.Of(status, BranchActivityWorkingFiles.Some, false);
+        Assert.Equal("Could not be read: api. " + new string('x', 160) + "...", said.Text);
+        Assert.Contains("second", said.Tooltip);
+        Assert.Contains("second", await SayAsync(status));
+        Assert.Equal("Could not be read: api. bad HEAD", BranchActivityNowText.Of(Status(Repository(1, "api", BranchActivityUnknownReason.ReadFailed, "bad HEAD\nmore")), BranchActivityWorkingFiles.None, false).Text);
+    }
+
+    /// <summary>A button inside would be spoken with the text.</summary>
+    [Fact]
+    public async Task The_buttons_are_outside_the_spoken_text()
+    {
+        foreach (var html in new[] { await SayAsync(Status(Repository(1, "api"))), await SayAsync(null, isHistoryFailed: true) })
+            Assert.Matches("<div role=\"status\">(?:(?!<button)[\\s\\S])*?</div>\\s*<button", html);
     }
 
     [Fact]
@@ -340,10 +396,9 @@ public sealed class BranchActivityEarlyListTests
     [Fact]
     public async Task The_panel_says_it_at_now_in_every_tab()
     {
-        var (fixture, _) = await StartAsync(Files, BranchActivityWorkingFiles.None, prepare: f => f.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [new() { RepositoryId = 1, Name = "of the commits", Kind = BranchActivityNodeKind.Repository, State = "Ready" }])));
+        var (fixture, _) = await StartAsync(Files, BranchActivityWorkingFiles.None, prepare: f => f.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [new() { RepositoryId = 1, Name = "of the commits", Kind = BranchActivityNodeKind.Repository, State = "Ready" }])),
+            now: BranchActivityNowText.Of(Status(Repository(1, "api", BranchActivityUnknownReason.NotRead)), BranchActivityWorkingFiles.None, false));
         await using var _f = fixture;
-        fixture.Bridge.Open(fixture.Rig.Ctx.WorkspaceId, fixture.Rig.Workspace);
-        await fixture.UntilAsync(() => fixture.Page.HtmlAsync().Result.Contains(NotKnown));
         var panel = PanelOf(await fixture.ReportAsync(Open));
         Assert.Contains(NotKnown, panel);
         Assert.DoesNotContain("of the commits", panel);

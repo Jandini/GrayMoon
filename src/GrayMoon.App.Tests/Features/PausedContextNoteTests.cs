@@ -106,10 +106,9 @@ public sealed class PausedContextNoteTests
         Assert.Contains("<PausedContextNote ContextId=\"_selectedContextId\" IsSpecialWorkspace=\"_isSpecialWorkspace\"", changes);
         Assert.Contains("<PausedContextNote ContextId=\"_selectedContextId\" IsSpecialWorkspace=\"_isSpecialWorkspace\"", ReadPage("WorkspaceDocuments.razor"));
 
-        var label = changes.IndexOf(">No changes<", StringComparison.Ordinal);
-        Assert.Equal(label, changes.LastIndexOf(">No changes<", StringComparison.Ordinal));
-        var guard = changes.LastIndexOf("@if (", label, StringComparison.Ordinal);
-        Assert.StartsWith("@if (!IsShownContextPaused)", changes[guard..], StringComparison.Ordinal);
+        // "Clean" is never the answer during a pause (ChangesPageNotKnownTests).
+        Assert.Equal(2, changes.Split("No changes").Length);
+        Assert.Contains("now.Kind == BranchActivityNowKind.Clean ? \"No changes\"", changes);
     }
 
     private static string ReadPage(string fileName, [CallerFilePath] string thisFile = "")

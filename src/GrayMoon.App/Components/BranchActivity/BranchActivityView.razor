@@ -80,16 +80,24 @@
                     </div>
                     @if (IsAtNow && WorkingChanges is not null)
                     {
-                        <BranchActivityNowState Status="_status" WorkingFiles="WorkingFiles" IsHistoryFailed="IsHistoryFailed" HasCommits="@(IsOpen ? _report.StepCount > 0 : _status is { HasCommits: true })" IsMapReady="IsMapReady"
+                        <BranchActivityNowState Now="Now" HasFiles="@(WorkingFiles == BranchActivityWorkingFiles.Some)" HasCommits="@(IsOpen ? _report.StepCount > 0 : _status is { HasCommits: true })" IsMapReady="IsMapReady"
                                                 OnReviewNewest="@(() => RunAsync("reviewNewest"))" OnRetryHistory="OnRetryHistory" />
                     }
                     <div class="branch-activity-panel__content gm-thin-scrollbar">
                         @if (ShowsFiles)
                         {
                             @* At Now the files of the commits are not listed here: they would look as if they were not committed. *@
-                            @if (WorkingFiles == BranchActivityWorkingFiles.Some)
+                            @if (WorkingFiles == BranchActivityWorkingFiles.Some && !HasNoMatch)
                             {
                                 @WorkingChanges!(Selection)
+                            }
+                            else if (IsSearchWithoutFile)
+                            {
+                                <p class="branch-activity-panel__quiet" role="status">@(ShownSearch is { Total: 0 } ? "No file matches" : "No uncommitted file matches")</p>
+                                @if (ShownSearch is { Total: > 0 } found)
+                                {
+                                    <BranchActivitySearchResults Search="found" Script="_script!" ContextId="ContextId" Where="in the commits" />
+                                }
                             }
                         }
                         else if (!IsMapReady)
@@ -139,7 +147,7 @@
                 @if (IsHistoryFailed)
                 {
                     <div class="branch-activity__state">
-                        <Callout Severity="MessageSeverity.Error" Title="Branch Activity could not be opened." Text="The log has the reason." ActionsBelow="true">
+                        <Callout Severity="MessageSeverity.Error" Title="@BranchActivityNowText.HistoryNotOpened" Text="The log has the reason." ActionsBelow="true">
                             <Actions><button type="button" id="@RetryHistoryId" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="OnRetryHistory">Try again</button></Actions>
                         </Callout>
                     </div>

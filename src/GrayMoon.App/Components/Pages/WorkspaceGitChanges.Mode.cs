@@ -51,7 +51,8 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>What the browser remembers of the map, for the panel before the map is open. Null until it was read, and then there is no view. It is read again for each map: the last one changed it.</summary>
     private BranchActivityRemembered? _remembered;
 
-    private bool _isRecordAsked;
+    /// <summary>The context whose record is being read for <see cref="_remembered"/>. Another one does not wait for it.</summary>
+    private (int WorkspaceId, WorkspaceFeatureContextId ContextId)? _recordAskedFor;
 
     /// <summary>The removed context the page is leaving, or could not leave.</summary>
     private (int WorkspaceId, WorkspaceFeatureContextId ContextId)? _leavingContext;
@@ -98,7 +99,7 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>The map has the whole page, as a document can have on the Documents page. As there, it is so again after another view or context.</summary>
     private bool IsMapExpanded => _isMapExpanded && IsActivityShown && !_hasActivityFailed;
 
-    /// <summary>"No changes", or the scan that looks for some. It has its own progress and Abort.</summary>
+    /// <summary>What is known in the place of the files, or the scan that looks for some. It has its own progress and Abort.</summary>
     private bool IsEmptyBodyShown => IsWorkingShown && _view != null && ChangedRepositoryCount == 0;
 
     /// <summary>For the empty body: the map has a commit to show. Also while the folders are created or removed, as the Activity button works then too.</summary>
@@ -215,6 +216,7 @@ public sealed partial class WorkspaceGitChanges
         _openedContext = null;
         _isBridgeOpen = _isIntentKnown = false;
         _activityStatus = null;
+        _now = null;
         _hasActivityFailed = false;
         TakeRememberedSearches();
         _activityMatches = null;
@@ -431,7 +433,7 @@ public sealed partial class WorkspaceGitChanges
                 ActivityBridge.HideActivity();
         }
 
-        if (IsMapKept && _remembered is null && !_isRecordAsked && (_isBridgeOpen || _hasActivityFailed))
+        if (IsMapKept && _remembered is null && _recordAskedFor != _modeContext && (_isBridgeOpen || _hasActivityFailed))
             _ = ReadRecordAsync();
 
         // "Commits" has to know whether there are some, also where Activity was never opened.
@@ -861,7 +863,7 @@ public sealed partial class WorkspaceGitChanges
         if (_modeContext is not { } context)
             return;
 
-        _isRecordAsked = true;
+        _recordAskedFor = context;
         var record = BranchActivityRemembered.Nothing;
         try
         {
@@ -872,7 +874,8 @@ public sealed partial class WorkspaceGitChanges
             Logger.LogError(ex, "What the browser remembers of the map of context {ContextId} could not be read", context.ContextId.Value);
         }
 
-        _isRecordAsked = false;
+        if (_recordAskedFor == context)
+            _recordAskedFor = null;
         if (_disposed || _modeContext != context || !IsMapKept)
             return;
         _remembered ??= record;

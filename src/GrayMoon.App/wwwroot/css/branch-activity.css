@@ -340,7 +340,7 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     padding: 0.25rem 0.5rem 0.75rem;
 }
 
-.branch-activity-panel__now > .branch-activity-panel__title {
+.branch-activity-panel__now .branch-activity-panel__title {
     font-size: 1rem;
 }
 

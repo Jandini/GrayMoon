@@ -277,7 +277,7 @@ public sealed class ChangesPageCommitsButtonTests
         await page.ScanAsync();
         page.Histories.Answers["add_UnstoredReadsChanged"] = _ => throw new InvalidOperationException("no");
         await page.OpenListAsync();
-        await page.UntilAsync(() => page.Field<bool>("_hasActivityFailed"), "the failure");
+        await page.WhenAsync(h => h.Contains("could not be opened"));
 
         await page.StoreCommitsAsync(3);
         await page.WhenKnownAsync(s => s.HasCommits, "the commits");
@@ -374,7 +374,7 @@ public sealed class ChangesPageCommitsButtonTests
     }
 
     /// <summary>The next read of the stored histories waits until the test lets it go.</summary>
-    private sealed class HeldHistories : DbCommandInterceptor
+    internal sealed class HeldHistories : DbCommandInterceptor
     {
         private int _asked;
         public int Asked => Volatile.Read(ref _asked);

@@ -45,6 +45,10 @@
     display: none;
 }
 
+.git-changes-header__not-known {
+    color: var(--text-primary);
+}
+
 .git-changes-header__summary-icon {
     font-size: 0.85rem;
     opacity: 0.75;
@@ -275,8 +279,18 @@
 }
 
 .git-changes-empty__label {
+    text-align: center;
     font-weight: 300;
     color: var(--text-muted);
+}
+
+/* Why it is not known, below the label. An error of git can be long. */
+.git-changes-empty__reason {
+    max-width: 40rem;
+    font-size: 0.875rem;
+    color: var(--text-muted);
+    text-align: center;
+    overflow-wrap: anywhere;
 }
 
 .git-changes-empty__button {
@@ -356,6 +370,15 @@
     /* The container is its own stacking context; lift it so the AI provider menu opens over the file tree below. */
     position: relative;
     z-index: 2;
+}
+
+/* Above the files that can be old: the repositories whose state is not known. */
+.git-changes-not-known {
+    flex: 0 0 auto;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
 }
 
 /* "textarea" for the least height, which Bootstrap has on textarea.form-control. */

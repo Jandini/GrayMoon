@@ -21,8 +21,18 @@ public sealed partial class WorkspaceGitChanges
 
     /// <summary>What the panel beside the map can say about the files of the shown context.</summary>
     private BranchActivityWorkingFiles FilesOfPanel =>
-        IsTreeOfShownContext && _view is not null ? ChangedRepositoryCount > 0 ? BranchActivityWorkingFiles.Some : BranchActivityWorkingFiles.None
-        : _errorMessage is not null ? BranchActivityWorkingFiles.Failed : BranchActivityWorkingFiles.Reading;
+        IsTreeOfShownContext && ChangedRepositoryCount > 0 ? BranchActivityWorkingFiles.Some
+        : _errorMessage is not null ? BranchActivityWorkingFiles.Failed // what was read before can be old, and to have no file is a claim
+        : IsTreeOfShownContext && _view is not null ? BranchActivityWorkingFiles.None : BranchActivityWorkingFiles.Reading;
+
+    private BranchActivityNowText? _now;
+
+    /// <summary>What the list, the header and the panel beside the map say of the uncommitted files. The page knows of a pause before the bridge does.</summary>
+    private BranchActivityNowText Now => _now = BranchActivityNowText.Of(
+        IsShownContextPaused && _activityStatus is { } status ? status with { Monitoring = BranchActivityMonitoring.Paused } : _activityStatus, FilesOfPanel, _hasActivityFailed, _now);
+
+    /// <summary>There are files, and none is one that was searched for.</summary>
+    private bool HasNoMatch => ChangedRepositoryCount > 0 && _rows.Count == 0 && !_searchInFlight && !string.IsNullOrWhiteSpace(TreeFilter);
 
     /// <summary>What the map takes over from the view before, until it is open and has it. It belongs to the shown context, and ends when the map is left.</summary>
     private BranchActivityFileToShow? _fileToShow;

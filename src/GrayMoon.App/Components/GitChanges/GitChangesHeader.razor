@@ -21,17 +21,27 @@
                         @repositories
                     </span>
                 }
+                @if (Moment is null && Now?.Label is { } notKnown)
+                {
+                    <span class="git-changes-header__summary-item git-changes-header__not-known" title="@Now.Tooltip">@notKnown</span>
+                }
             </span>
             @if (Moment is null && RepoCount > 0)
             {
-                <span class="git-changes-header__summary-item @(StagedCount > 0 ? "git-changes-header__summary-item--active" : null)">
-                    <i class="bi bi-pencil-square git-changes-header__summary-icon" aria-hidden="true"></i>
-                    @StagedCount staged
-                </span>
-                <span class="git-changes-header__summary-item @(ChangedCount > 0 ? "git-changes-header__summary-item--active" : null)">
-                    <i class="bi bi-pencil-fill git-changes-header__summary-icon" aria-hidden="true"></i>
-                    @ChangedCount changed
-                </span>
+                @if (StagedCount > 0 || IsZeroKnown)
+                {
+                    <span class="git-changes-header__summary-item @(StagedCount > 0 ? "git-changes-header__summary-item--active" : null)">
+                        <i class="bi bi-pencil-square git-changes-header__summary-icon" aria-hidden="true"></i>
+                        @StagedCount staged
+                    </span>
+                }
+                @if (ChangedCount > 0 || IsZeroKnown)
+                {
+                    <span class="git-changes-header__summary-item @(ChangedCount > 0 ? "git-changes-header__summary-item--active" : null)">
+                        <i class="bi bi-pencil-fill git-changes-header__summary-icon" aria-hidden="true"></i>
+                        @ChangedCount changed
+                    </span>
+                }
                 <span class="git-changes-header__summary-item git-changes-header__branch" title="@BranchTooltip">
                     <i class="bi bi-git git-changes-header__summary-icon" aria-hidden="true"></i>
                     @BranchLabel
@@ -138,8 +148,11 @@
 @code {
     [Parameter] public WorkspaceGitChangesView? View { get; set; }
 
+    /// <summary>What is known of the uncommitted files. A zero is only shown when it is a fact.</summary>
+    [Parameter] public BranchActivityNowText? Now { get; set; }
+
     /// <summary>Gates the change-nav controls of Working Changes - hidden while there are no changes anywhere in
-    /// the workspace, so the empty state is a clean "No changes" message instead. The Feature context
+    /// the workspace, so the empty state is only its message instead. The Feature context
     /// selector, the filter box, the Activity toggle and Refresh remain visible regardless.</summary>
     [Parameter] public bool HasChanges { get; set; }
 
@@ -209,8 +222,10 @@
 
     private int ChangedRepoCount => View?.Repositories.Count(r => r.StagedCount > 0 || r.ChangedCount > 0) ?? 0;
 
+    private bool IsZeroKnown => Now is { IsZeroKnown: true };
+
     private string? RepositoriesText => Moment is null
-        ? RepoCount == 0 ? "No changed repositories." : $"{ChangedRepoCount} of {RepoCount} {RepoCountWord}"
+        ? ChangedRepoCount == 0 && !IsZeroKnown ? null : RepoCount == 0 ? "No changed repositories." : $"{ChangedRepoCount} of {RepoCount} {RepoCountWord}"
         : RepoCount == 0 || MomentSummary is null ? null : $"{MomentSummary.ChangedRepositoryCount} of {RepoCount} {RepoCountWord}";
 
     private int StagedCount => View?.Repositories.Sum(r => r.StagedCount) ?? 0;

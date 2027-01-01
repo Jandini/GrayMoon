@@ -363,6 +363,95 @@ public sealed class ChangesPageSwitchTests
         }));
     }
 
+    /// <summary>It is committed, and has a place on the map, or it is gone from everywhere.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_that_was_selected_early_and_is_not_changed_any_more_is_asked_of_the_map_once(bool isCommitted)
+    {
+        await using var page = await OpenEarlyAsync(B, Changed(A), Changed(B));
+        await SelectRowAsync(page, A);
+        await page.ScanAsync(files: Changed(B));
+        await page.CallAsync("LoadAsync");
+        Assert.Null(page.Tree.SelectedRow);
+        page.Browser.Answer("showFile", _ => isCommitted);
+        await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.mount") > 0, "the map");
+
+        for (var i = 0; i < 2; i++)
+        {
+            await page.OnPageAsync(() => page.Map.OnReport(0, Open() with
+            {
+                Selection = isCommitted ? new() { Kind = BranchActivityNodeKind.File, RepositoryId = page.Ctx.RepositoryId, Path = A } : null,
+            }));
+        }
+
+        await page.UntilAsync(() => Waiting(page) is null, "the answer");
+        Assert.Single(page.Browser.Calls, c => c.Name == "showFile");
+        Assert.Null(page.Tree.SelectedRow);
+        Assert.Equal(isCommitted ? 0 : 1, page.Toasts.Toasts.Count);
+    }
+
+    private static BranchActivityReport Open() =>
+        new() { Phase = BranchActivityPhase.Open, RepositoryCount = 1, IsNow = true, HasUncommitted = true, OpensChanges = true, Panel = new(true, false) };
+
+    /// <summary>A search never ends in an empty panel: what is found in the commits is below, and said to be there.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_search_without_an_uncommitted_file_shows_what_the_map_found(bool hasFiles)
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: hasFiles ? [Changed(A)] : []);
+        RememberPanel(page);
+        await page.OpenAsync();
+        await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.mount") > 0, "the map");
+        await page.OnPageAsync(() => page.Map.OnReport(0, Open()));
+
+        await page.TypeInSearchAsync("old");
+        var html = await page.WhenAsync(h => h.Contains(">No uncommitted file matches<"));
+        Assert.DoesNotContain("No changes", html);
+
+        await ReportAsync(new("old", 1, 0, [new("file", "src/old.cs", "api", null)], 1));
+        html = await page.Renderer.HtmlAsync();
+        Assert.Contains(">No uncommitted file matches<", html);
+        Assert.Contains(">1 result in the commits<", html);
+        Assert.Contains("old.cs", html);
+
+        await ReportAsync(new("old", 0, -1, []));
+        html = await page.Renderer.HtmlAsync();
+        Assert.Contains(">No file matches<", html);
+        Assert.DoesNotContain("No uncommitted file matches", html);
+        Assert.DoesNotContain("in the commits", html);
+
+        // The answer to the text before says nothing about this one.
+        await page.TypeInSearchAsync("older");
+        await page.WhenAsync(h => h.Contains(">No uncommitted file matches<"));
+
+        await page.TypeInSearchAsync("");
+        await page.OnPageAsync(() => page.Map.OnReport(0, Open()));
+        await page.WhenAsync(h => !h.Contains("file matches") && h.Contains("git-changes-tree__row--section") == hasFiles);
+
+        Task ReportAsync(BranchActivitySearch search) => page.OnPageAsync(() => page.Map.OnReport(0, Open() with { Search = search }));
+    }
+
+    /// <summary>The button for the panel is one of the map. Without a map it is not there, so none can be pressed in vain.</summary>
+    [Fact]
+    public async Task With_a_closed_panel_and_no_history_there_is_no_button_for_the_panel()
+    {
+        await using var page = await CreateAsync();
+        await page.ScanAsync(files: Changed(A));
+        RememberPanel(page, isOpen: false);
+        page.HistoryNews.Answers["add_Changed"] = _ => throw new InvalidOperationException("no");
+        await page.OpenAsync();
+
+        var html = await page.WhenAsync(h => h.Contains("could not be opened"));
+
+        Assert.DoesNotContain("aria-label=\"Details and outline\" aria-pressed", html);
+        Assert.DoesNotContain("What the panel shows", html);
+        await page.ToggleAsync(); // the way to the files
+        await page.WhenAsync(ShowsWorking);
+    }
+
     /// <summary>The tree is the same one and is not asked to scroll again.</summary>
     [Fact]
     public async Task The_list_stays_where_it_is_when_the_map_is_ready()
@@ -391,7 +480,7 @@ public sealed class ChangesPageSwitchTests
         await page.TypeInSearchAsync("c.md");
         await page.UntilAsync(() => page.Tree.Rows.Count(r => r.FilePath is not null) == 1, "the search");
         await page.TypeInSearchAsync("nowhere");
-        await page.WhenAsync(h => h.Contains("No changes match the current filter."));
+        await page.WhenAsync(h => h.Contains("No uncommitted file matches"));
         await page.TypeInSearchAsync("");
 
         await page.OnPageAsync(() => page.Tree.OnShowOnMap.InvokeAsync(RowOf(page, C)));

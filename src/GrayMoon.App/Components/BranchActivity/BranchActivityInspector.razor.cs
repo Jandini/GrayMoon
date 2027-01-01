@@ -54,7 +54,8 @@ public sealed partial class BranchActivityInspector
     {
         yield return ("History", BranchActivityText.State(about.State));
         // Without an answer yet there is nothing to say about how much of the branch is there.
-        yield return ("Coverage", BranchActivityText.Coverage(about.Coverage));
+        // A row that was stored before its repository could not be read has the coverage of then: the failure and its reason say more.
+        yield return ("Coverage", about is { State: "Failed", Coverage: "Unavailable" } ? null : BranchActivityText.Coverage(about.Coverage));
         yield return ("Range", BranchActivityText.Range(about));
         yield return ("Reason", BranchActivityText.Reason(about, monitoring));
         yield return ("Branch", about.Branch);

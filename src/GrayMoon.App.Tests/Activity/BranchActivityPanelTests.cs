@@ -101,6 +101,17 @@ public sealed class BranchActivityPanelTests
         Assert.All(texts, text => Assert.Contains(text, html, StringComparison.Ordinal));
     }
 
+    /// <summary>The coverage is the one of an earlier version, or of an earlier read.</summary>
+    [Fact]
+    public async Task A_failed_read_is_not_said_to_be_unavailable_too()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        var html = await InspectAsync(fixture, Report(Info with { State = "Failed", Coverage = "Unavailable", Error = "Git cannot open this repository." }), BranchActivityMonitoring.Active);
+        Assert.Contains("Could not be read", html);
+        Assert.Contains("Git cannot open this repository.", html);
+        Assert.DoesNotContain("Not available on this computer", html);
+    }
+
     [Fact]
     public async Task Every_value_of_the_history_has_words()
     {

@@ -234,6 +234,21 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         }, CancellationToken.None);
     }
 
+    /// <summary>A status read that failed, stored and reported as in the App. The files of the read before it stay.</summary>
+    public async Task FailAsync(string message, string code = "Failed", WorkspaceFeatureContextId? contextId = null)
+    {
+        await using var scope = Ctx.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<GitChangesSnapshotPushHandler>().HandleFailureAsync(new GitChangesScanFailedNotification
+        {
+            WorkspaceId = Ctx.WorkspaceId,
+            RepositoryId = Ctx.RepositoryId,
+            RepositoryPath = await scope.ServiceProvider.GetRequiredService<IWorkspaceContextPathResolver>().GetRepositoryPathAsync(contextId ?? Workspace, Ctx.WorkspaceRepositoryId),
+            Version = ++_version,
+            ErrorCode = code,
+            ErrorMessage = message,
+        }, CancellationToken.None);
+    }
+
     /// <summary>Another repository of the Workspace, with changes in this context.</summary>
     public async Task AddRepositoryAsync(string name, WorkspaceFeatureContextId contextId, params GitChangeEntry[] files)
     {
@@ -536,7 +551,8 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         }
     }
 
-    public static bool ShowsWorking(string html) => html.Contains("git-changes-commit-message") || html.Contains(">No changes<");
+    /// <summary>The list, or what the page says in its place. Not while a scan has that place.</summary>
+    public static bool ShowsWorking(string html) => html.Contains("git-changes-commit-message") || (html.Contains("git-changes-empty ") && !html.Contains(">Loading...<"));
     public static bool ShowsActivity(string html) => html.Contains("git-changes-activity") && !html.Contains("display:none\">") && !html.Contains("historical-marker");
     public static bool ShowsReview(string html) => html.Contains("historical-marker");
 

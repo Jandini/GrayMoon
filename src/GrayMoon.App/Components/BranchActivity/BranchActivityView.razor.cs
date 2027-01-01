@@ -67,6 +67,12 @@ public sealed partial class BranchActivityView(
     /// <summary>What the page has of the files that <see cref="WorkingChanges"/> shows.</summary>
     [Parameter] public BranchActivityWorkingFiles WorkingFiles { get; set; }
 
+    /// <summary>There are files, and the search of the page finds none of them.</summary>
+    [Parameter] public bool HasNoMatch { get; set; }
+
+    /// <summary>What the page says of the uncommitted files. The panel says the same.</summary>
+    [Parameter] public BranchActivityNowText Now { get; set; } = BranchActivityNowText.Of(null, BranchActivityWorkingFiles.Reading, false);
+
     /// <summary>The histories of the context could not be opened. No map starts then, and the panel has the uncommitted files.</summary>
     [Parameter] public bool IsHistoryFailed { get; set; }
 
@@ -133,6 +139,11 @@ public sealed partial class BranchActivityView(
     private bool LeadsToChanges => IsOpen ? _report.OpensChanges : IsAtNow;
 
     private bool ShowsFiles => _showsOutline && !_listsCommits && IsAtNow && WorkingChanges is not null;
+
+    private bool IsSearchWithoutFile => !string.IsNullOrWhiteSpace(SearchText) && WorkingFiles is BranchActivityWorkingFiles.Some or BranchActivityWorkingFiles.None;
+
+    /// <summary>What the map found for the text that is in the box now.</summary>
+    private BranchActivitySearch? ShownSearch => IsMapReady && _report.Search is { } search && search.Text == SearchText.Trim() ? search : null;
 
     /// <summary>What the tree of the page marks. Until the map is open it is what was selected on it last, if that is still a row there.</summary>
     private BranchActivitySelection? Selection => IsOpen ? _report.Selection
