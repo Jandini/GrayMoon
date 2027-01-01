@@ -10,7 +10,10 @@ public readonly record struct BranchHistoryKey(int ContextId, int WorkspaceRepos
 public sealed record BranchHistoryRowInfo(BranchHistoryKey Key, int RepositoryId, BranchHistoryState State);
 
 /// <summary>What is checked out. While it is the same, a read that gave no answer would give none again.</summary>
-/// <param name="CannotBeScanned">The last scan failed. A damaged repository that is repaired has the same commit, and only this tells.</param>
+/// <param name="CannotBeScanned">
+/// The last scan failed. When a later one works, a history that could not be read is read again, also with the same commit.
+/// Where no failed scan was stored nothing tells of a repair: the scans of a worktree work while HEAD of its main repository is missing.
+/// </param>
 public readonly record struct CheckoutView(string? HeadSha, string? BranchName, bool IsDetachedHead, bool IsUnbornBranch, bool CannotBeScanned);
 
 /// <summary>What the last stored status scan of a checkout saw.</summary>

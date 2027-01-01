@@ -105,6 +105,23 @@ public sealed class GitRevisionReaderTests : IDisposable
         Assert.Equal((GitDiffContentState.Error, expected), (diff.State, diff.ErrorMessage));
     }
 
+    /// <summary>
+    /// Git needs no HEAD of the main repository for the status of a worktree. So the scans of such a worktree go on working, and none of
+    /// them tells the App when the main repository is repaired.
+    /// </summary>
+    [Theory]
+    [InlineData(Damage.HeadIsGone, false)]
+    [InlineData(Damage.HeadOfTheMainRepositoryIsGone, true)]
+    public async Task The_status_scan_of_a_worktree_works_while_the_main_repository_has_no_head(Damage damage, bool works)
+    {
+        var path = Break(damage);
+        var services = new WorktreeTestServices();
+        var status = new GitCliRepositoryGitChangesService(
+            services.Runner, new LibGit2SharpGitIgnoreService(), NullLogger<GitCliRepositoryGitChangesService>.Instance, access: services.Access);
+
+        Assert.Equal(works, (await status.GetStatusAsync(path, 1, CancellationToken.None)).Success);
+    }
+
     /// <summary>The folder of the checkout, in a clone of its own: the one of the scenario is open.</summary>
     private string Break(Damage damage)
     {
