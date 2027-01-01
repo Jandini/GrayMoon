@@ -1,6 +1,6 @@
 # One view for Changes, the map and the review
 
-Status: plan. The first delivery has the go of the person (2027-01-01) and is in work; V1 and V1b are built in the Feature `single-view` and not in main; the steps V4 to V12, C-3 and C-4 have no specification and no go. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
+Status: plan. The first delivery has the go of the person (2027-01-01) and is in work; V1, V1b, V2, V2b and V3 are built in the Feature `single-view` and not in main, C-1 is built in part, and reviews and checks still run; the steps V4 to V12, C-3 and C-4 have no specification and no go. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
 
 The first delivery (V1, V1b, V2, V2b, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. That work item says what is built, and which choices the coordinator made for the person.
 
@@ -98,9 +98,9 @@ S, M and L are relative sizes, not times.
 |---|---|---|---|
 | V1 | Commit button stays at the right (built 2027-01-01, in the Feature) | S | - |
 | V1b | Flat and darker scrollbar in the trees, for every scrollbar of the shared slim style (built 2027-01-01, in the Feature) | S | - |
-| V2 | The stop "Now", states that are really known, and the clean look | M-L | - |
-| V2b | A selected file switches Follow on, and the camera stays on it until the selection is cleared, or Live, Play or a step to another commit | S-M | V2 |
-| V3 | The list does not wait for the map; "Nothing to commit" | S-M | V2, else the list shows and goes again |
+| V2 | The stop "Now", states that are really known, and the clean look (built 2027-01-01, in the Feature) | M-L | - |
+| V2b | A selected file switches Follow on, and the camera stays on it until the selection is cleared, or Live, Play or a step to another commit (built 2027-01-01, in the Feature) | S-M | V2 |
+| V3 | The list does not wait for the map; "Nothing to commit" (built 2027-01-01, in the Feature; the same texts in Changes are in work) | S-M | V2, else the list shows and goes again |
 | V4 | One renderer for the trees, with actions and several selected files | M | Tests for loading while scrolling first; none were found |
 | V5 | No spinners in the list and the viewer | M | V4 |
 | V6 | The log strip, first over the diff | M | - |
@@ -115,7 +115,7 @@ S, M and L are relative sizes, not times.
 
 | Step | Content | Size | Needs |
 |---|---|---|---|
-| C-1 | Never a wrong number: "counting lines" or "lines not read" instead | M | - |
+| C-1 | Never a wrong number: "counting lines" or "lines not read" instead (in work) | M | - |
 | C-2 | New files of every size are counted, with Git's rule for binary files | S | Taken into the first delivery with C-1 |
 | C-3 | Exact moves: a deleted and a new file with the same content are one moved file | M-L | C-1 |
 | C-4 | Line counts for a commit and for "Branch to here" | M | - |
