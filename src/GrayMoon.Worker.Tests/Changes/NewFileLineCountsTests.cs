@@ -148,6 +148,60 @@ public sealed class NewFileLineCountsTests : IDisposable
         Assert.Equal(["5", "6", "7", "8"], _opened.Order());
     }
 
+    /// <summary>
+    /// A server that does not answer held the four places for 30 seconds. The repository behind it got the reason of a count that took too long and had
+    /// read nothing, and nothing counts again by itself.
+    /// </summary>
+    [Fact]
+    public async Task The_wait_for_a_place_to_read_is_not_taken_from_the_time_to_read()
+    {
+        var hanging = NewFiles("a", "h1", "h2", "h3", "h4");
+        var waiting = NewFiles("b", "1", "2");
+        var (began, four) = (0, Signal());
+        _beforeRead = (name, token) =>
+        {
+            if (!name.StartsWith('h'))
+                return Task.CompletedTask;
+            if (Interlocked.Increment(ref began) == 4)
+                four.SetResult();
+            return Task.Delay(Timeout.Infinite, token);
+        };
+        var first = CountAsync("a", hanging);
+        await four.Task.WaitAsync(Patience);
+        var second = CountAsync("b", waiting);
+
+        _time.Advance(TimeSpan.FromSeconds(30));
+
+        Assert.Equal("LineCountTimedOut", (await first).Reason);
+        Assert.Equal(new NewFileLineCounts.Result(3, null, null), await second);
+    }
+
+    /// <summary>As with a program between us and the disk that keeps a read for good. The scan may not wait for it, and it has a reason, so nobody asks again at once.</summary>
+    [Fact]
+    public async Task A_place_to_read_that_never_gets_free_ends_the_count_with_a_reason()
+    {
+        var (began, four, release) = (0, Signal(), Signal());
+        _beforeRead = (_, _) =>
+        {
+            if (Interlocked.Increment(ref began) == 4)
+                four.SetResult();
+            return release.Task;
+        };
+        var first = CountAsync("a", NewFiles("a", "1", "2", "3", "4"));
+        await four.Task.WaitAsync(Patience);
+        var waiting = NewFiles("b", "5");
+        var second = CountAsync("b", waiting);
+
+        _time.Advance(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(new NewFileLineCounts.Result(null, "LineCountTimedOut", "no place to read 1 of 1 new files in 60 s"), await second);
+        Assert.Equal(4, began);
+        release.SetResult();
+        await first;
+        // It was never read, so nothing is said about the file.
+        Assert.Equal(1, (await CountAsync("b", waiting)).Lines);
+    }
+
     /// <summary>A file that is gone again ends the count before the look at the others.</summary>
     [Fact]
     public async Task A_count_that_ends_early_reads_nothing_and_keeps_the_counts_of_before()

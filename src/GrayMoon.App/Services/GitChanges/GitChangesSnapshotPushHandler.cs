@@ -355,7 +355,7 @@ public sealed class GitChangesSnapshotPushHandler(
         var stored = await owned.AsNoTracking()
             .Select(e => new StoredGitChangesRow(
                 e.WorkspaceGitContextChangeEntryId,
-                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule),
+                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule, e.IndexId),
                 e.FileWriteTicks == null || e.FileLength == null ? null : new GitFileStamp(e.FileWriteTicks.Value, e.FileLength.Value)))
             .ToListAsync(cancellationToken);
         var diff = GitChangesRowDiff.Compute(stored, files);
@@ -391,11 +391,11 @@ public sealed class GitChangesSnapshotPushHandler(
         var stored = await owned.AsNoTracking()
             .Select(e => new StoredGitChangesRow(
                 e.WorkspaceGitChangeEntryId,
-                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule),
+                new GitChangesRow(e.Path, e.OriginalPath, e.IndexChange, e.WorktreeChange, e.IsTracked, e.IsConflicted, e.IsSubmodule, null),
                 null))
             .ToListAsync(cancellationToken);
-        // These tables have no stamp.
-        var diff = GitChangesRowDiff.Compute(stored, [.. files.Select(file => (file.Row, (GitFileStamp?)null))]);
+        // These tables have no stamp and no index id.
+        var diff = GitChangesRowDiff.Compute(stored, [.. files.Select(file => (file.Row with { IndexId = null }, (GitFileStamp?)null))]);
 
         if (diff.RemovedIds.Count > 0 && diff.RemovedIds.Count == stored.Count)
         {
@@ -412,13 +412,15 @@ public sealed class GitChangesSnapshotPushHandler(
 
     /// <summary>
     /// Whether the files of the snapshot can be told to be the ones that the stored counts are of, when its rows are equal to the stored ones. Each
-    /// file needs its stamp for that. A row that is staged and changed is left out: a part of its file can be staged without a save. A new content
-    /// of the same size with the same write time is not seen.
+    /// file needs its stamp for that, and a row that is staged and changed also the id of its index: a part of its file can be staged without a save,
+    /// and that moves lines from one side to the other. A new content of the same size with the same write time is not seen.
     /// </summary>
     private static bool CanKeepLineStats(WorkspaceGitContextRepositoryStatus stored, GitChangeSnapshot snapshot) =>
         stored.HeadCommit == snapshot.HeadCommit
         && snapshot.Changes.Count <= GitChangePaths.MostListed
-        && snapshot.Changes.All(c => !(c.IsStaged && c.IsChanged) && (c.Stamp is not null || !GitChangePaths.HasFile(c)));
+        && snapshot.Changes.All(c =>
+            (!(c.IsStaged && c.IsChanged) || c.IndexId is not null)
+            && (c.Stamp is not null || !GitChangePaths.HasFile(c) || GitChangePaths.IsInnerRepository(c)));
 
     /// <summary>The line counts of a status row, or why there are none, before a new snapshot is stored in it.</summary>
     private sealed record StoredLineStats((int? Insertions, int? Deletions, string? Reason) Unstaged, (int? Insertions, int? Deletions, string? Reason) Staged)

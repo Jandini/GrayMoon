@@ -345,6 +345,62 @@ public sealed class GitLineCountTests : IDisposable
         Assert.Equal((linesThatAreNotStaged, null), Unstaged(snapshot));
     }
 
+    /// <summary>The stage looked at the kept counts before the scan had counted the later file, and ended after it. It wrote back what was known at its begin.</summary>
+    [Theory]
+    [InlineData("old.txt", 3)]
+    [InlineData("new.txt", 2)]
+    public async Task A_stage_beside_a_counted_scan_loses_no_count_of_it(string staged, int linesThatAreNotStaged)
+    {
+        WriteOneOfEach();
+        await ScanAsync();
+        Write("later.txt", "one\n");
+        Task? scan = null;
+        _clock.OnLook = () =>
+        {
+            _clock.OnLook = null;
+            scan = Task.Run(ScanAsync);
+            Assert.True(scan.Wait(TimeSpan.FromSeconds(60)));
+        };
+
+        var stage = await _service.StageAsync(
+            _repo.RepositoryPath, new GitStageOperationRequest(GitChangeOperationScope.ExplicitPaths, [staged]), 2, CancellationToken.None);
+
+        Assert.True(stage.Success, stage.ErrorMessage);
+        Assert.NotNull(scan);
+        await scan;
+        using var held = new FileStream(PathOf("later.txt"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.Equal((linesThatAreNotStaged, null), Unstaged(await ScanAsync()));
+    }
+
+    /// <summary>
+    /// Another part of a file was staged without a save: the kinds and the stamp are as before, and the lines of both sides are others. Only the id of the
+    /// staged content says so.
+    /// </summary>
+    [Fact]
+    public async Task Another_part_staged_without_a_save_changes_both_counts_and_only_the_id_of_the_index()
+    {
+        Write("part.txt", "a\nb\nc\n");
+        _repo.RunGit("add", "part.txt");
+        _repo.RunGit("commit", "-m", "second");
+        Write("part.txt", "a\nb\nc\nd\n");
+        _repo.RunGit("add", "part.txt");
+        var oneMore = _repo.RunGit("rev-parse", ":part.txt").Stdout!.Trim();
+        Write("part.txt", "a\nb\nc\nd\ne\nf\n");
+        _repo.RunGit("add", "part.txt");
+        Write("part.txt", "a\nb\nc\nd\ne\nf\ng\n");
+        var before = await ScanAsync();
+
+        _repo.RunGit("update-index", "--cacheinfo", $"100644,{oneMore},part.txt");
+        var after = await ScanAsync();
+
+        Assert.Equal(((1, 3), (3, 1)), ((before.Insertions, before.StagedInsertions), (after.Insertions, after.StagedInsertions)));
+        var (old, now) = (Assert.Single(before.Changes), Assert.Single(after.Changes));
+        Assert.NotNull(old.Stamp);
+        Assert.Equal(oneMore, now.IndexId);
+        Assert.NotEqual(old, now);
+        Assert.Equal(old, now with { IndexId = old.IndexId });
+    }
+
     /// <summary>One line that is not staged, one that is, and a new file with two.</summary>
     private void WriteOneOfEach()
     {

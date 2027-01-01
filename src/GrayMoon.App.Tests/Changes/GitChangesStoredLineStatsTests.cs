@@ -27,9 +27,9 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _ctx.DisposeAsync();
 
-    private static GitChangeEntry File(string path, string kinds = ".M", GitFileStamp? stamp = null, bool isSubmodule = false) => new()
+    private static GitChangeEntry File(string path, string kinds = ".M", GitFileStamp? stamp = null, bool isSubmodule = false, string? indexId = null) => new()
     {
-        Path = path, IndexChange = Kind(kinds[0]), WorktreeChange = Kind(kinds[1]), IsTracked = kinds[1] != '?', IsSubmodule = isSubmodule, Stamp = stamp,
+        Path = path, IndexChange = Kind(kinds[0]), WorktreeChange = Kind(kinds[1]), IsTracked = kinds[1] != '?', IsSubmodule = isSubmodule, Stamp = stamp, IndexId = indexId,
     };
 
     private static GitChangeKind Kind(char letter) => letter switch
@@ -80,7 +80,7 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
         Assert.Empty(_requests.Asked);
     }
 
-    public static TheoryData<string> Changes => ["saved", "another file", "staged", "other commit", "staged and changed", "no stamp", "too many"];
+    public static TheoryData<string> Changes => ["saved", "another file", "staged", "other commit", "another part staged", "no index id", "no stamp", "too many"];
 
     /// <summary>Each of them can go with other lines than the stored ones.</summary>
     [Theory]
@@ -94,8 +94,9 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
             "another file" => (Plain(TwoFiles), Plain([.. TwoFiles, File("c.txt", ".?", Saved)])),
             "staged" => (Plain(TwoFiles), Plain(File("a.txt", "M.", Saved), TwoFiles[1], File("c.txt", stamp: Saved))),
             "other commit" => (Plain(TwoFiles), Plain(TwoFiles) with { HeadCommit = "def" }),
-            // A part of it can be staged without a save.
-            "staged and changed" => (Plain([.. TwoFiles, File("c.txt", "MM", Saved)]), Plain([.. TwoFiles, File("c.txt", "MM", Saved)])),
+            "another part staged" => (Plain([.. TwoFiles, File("c.txt", "MM", Saved, indexId: "1a")]), Plain([.. TwoFiles, File("c.txt", "MM", Saved, indexId: "2b")])),
+            // From a Worker that does not send it. A part of the file can be staged without a save.
+            "no index id" => (Plain([.. TwoFiles, File("c.txt", "MM", Saved)]), Plain([.. TwoFiles, File("c.txt", "MM", Saved)])),
             "no stamp" => (Plain([.. TwoFiles, File("c.txt")]), Plain([.. TwoFiles, File("c.txt")])),
             _ => (Plain(many), Plain(many)),
         };
@@ -115,6 +116,38 @@ public sealed class GitChangesStoredLineStatsTests : IAsyncLifetime
         await StoreAsync(Counted(files));
 
         Assert.Equal((10, 2, 4, 1), Numbers(await StoreAsync(Plain(files))));
+    }
+
+    /// <summary>
+    /// Each audit took the numbers of the whole repository away, asked for a count and brought them back. For a file with staged parts the id of its staged
+    /// content says that nothing changed. A repository inside this one has no stamp and adds no line, whatever is in it.
+    /// </summary>
+    [Fact]
+    public async Task A_partly_staged_file_and_a_repository_in_the_repository_keep_the_counts_over_an_audit()
+    {
+        GitChangeEntry[] files = [.. TwoFiles, File("part.txt", "MM", Saved, indexId: "1a"), File("inner/", ".?")];
+        await StoreAsync(Counted(files));
+        var digest = LastDigest;
+        Task<List<int>> OlderRowsAsync() => _ctx.DbContext.WorkspaceGitChangeEntries.Select(e => e.WorkspaceGitChangeEntryId).Order().ToListAsync();
+        var olderRows = await OlderRowsAsync();
+
+        var status = await StoreAsync(Plain(files));
+
+        Assert.Equal((10, 2, 4, 1), Numbers(status));
+        Assert.Equal(digest, LastDigest);
+        Assert.Empty(_requests.Asked);
+        // The older table has no column for the id, and its rows are equal without it.
+        Assert.Equal(4, olderRows.Count);
+        Assert.Equal(olderRows, await OlderRowsAsync());
+    }
+
+    /// <summary>A link has a stamp, and its one line counts.</summary>
+    [Fact]
+    public async Task A_repository_in_the_repository_that_a_link_replaced_removes_the_counts()
+    {
+        await StoreAsync(Counted([.. TwoFiles, File("inner/", ".?")]));
+
+        Assert.Equal((null, null, null, null), Numbers(await StoreAsync(Plain([.. TwoFiles, File("inner/", ".?", Saved)]))));
     }
 
     /// <summary>As after a stage: the staged lines are known at once, those of new files are counted later.</summary>

@@ -130,4 +130,19 @@ public static partial class Migrations
         await AddNullableTextColumnIfMissingAsync(conn, "WorkspaceGitContextRepositoryStatuses", "LineStatsReason");
         await AddNullableTextColumnIfMissingAsync(conn, "WorkspaceGitContextRepositoryStatuses", "StagedLineStatsReason");
     }
+
+    /// <summary>The id of the staged content of a file with a change on both sides. Strict step 47. Idempotent. The ids come with the next scan.</summary>
+    public static async Task MigrateGitChangesIndexIdAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        if (!await TableExistsAsync(conn, "WorkspaceGitContextChangeEntries"))
+            return;
+
+        await AddNullableTextColumnIfMissingAsync(conn, "WorkspaceGitContextChangeEntries", "IndexId");
+
+        logger?.LogDebug("Git Changes index id column is present.");
+    }
 }

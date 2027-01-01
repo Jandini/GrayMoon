@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Services.GitChanges;
 using GrayMoon.Common.Git;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -235,6 +237,34 @@ public class GitStatusRefreshCoordinatorTests
         Assert.True((await counted.WaitAsync(TimeSpan.FromSeconds(30))).Success);
         Assert.Equal(hasWaitedToo ? [false, false, true] : [false, true], fake.CountedLines);
         Assert.Equal(1, fake.MaxConcurrentCallsForRepo(repoPath));
+    }
+
+    /// <summary>With callers that come during each scan, the one that waits for a count got none as long as they came.</summary>
+    [Fact]
+    public async Task A_caller_with_line_counts_waits_for_one_scan_of_the_others_and_not_for_each()
+    {
+        var fake = new FakeRepositoryGitChangesService();
+        using var coordinator = CreateCoordinator(fake);
+        const string repoPath = @"C:\repo-count-due";
+        Task<GitChangeStatusResult> Ask(bool includeLineStats = false) => coordinator.RefreshNowAsync(repoPath, CancellationToken.None, includeLineStats);
+
+        var asked = new ConcurrentQueue<Task<GitChangeStatusResult>>();
+        var scans = 0;
+        // Before the end of each scan, so these wait for the next one.
+        coordinator.SnapshotReady += (_, _) =>
+        {
+            if (++scans > 4)
+                return;
+            asked.Enqueue(Ask());
+            if (scans is 1 or 3)
+                asked.Enqueue(Ask(includeLineStats: true));
+        };
+
+        asked.Enqueue(Ask());
+        Assert.True(await WaitForAsync(() => fake.CallCount >= 6, TimeSpan.FromSeconds(60)));
+        Assert.All(await Task.WhenAll(asked).WaitAsync(TimeSpan.FromSeconds(60)), result => Assert.True(result.Success));
+
+        Assert.Equal([false, false, true, false, true, false], fake.CountedLines);
     }
 
     [Fact]

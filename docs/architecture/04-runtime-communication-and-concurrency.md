@@ -972,7 +972,7 @@ Filesystem activity does not immediately run unlimited Git status processes.
 
 It marks the repository dirty.
 
-`GitStatusRefreshCoordinator` debounces and coalesces events (scheduling above), then performs a bounded scan. Each repository is `Clean`, `Dirty`, `Refreshing` or `RefreshingAndDirty` (an event arrived during the scan), so at most one scan and one follow-up run per repository, and at most `GitChangesOptions.MaxParallelRepositoryOperations` (8) scans run at a time. While a refresh suppression scope is open for the repository, it only records the event (section 9A).
+`GitStatusRefreshCoordinator` debounces and coalesces events (scheduling above), then performs a bounded scan. Each repository is `Clean`, `Dirty`, `Refreshing` or `RefreshingAndDirty` (an event arrived during the scan), so at most one scan and one follow-up run per repository. Callers that come during a scan (`RefreshNowAsync`) share the next one, apart by whether they want lines counted. The scan without a count goes first, because a count can take half a minute, but only once while a caller waits for a count: the scan after it is the one that counts. At most `GitChangesOptions.MaxParallelRepositoryOperations` (8) scans run at a time. While a refresh suppression scope is open for the repository, it only records the event (section 9A).
 
 ### Snapshot push
 

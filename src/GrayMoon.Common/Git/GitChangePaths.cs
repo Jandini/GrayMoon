@@ -10,6 +10,9 @@ public static class GitChangePaths
     public static int Count(IReadOnlyList<GitChangeEntry> changes) =>
         changes.Select(c => c.Path).Distinct(StringComparer.Ordinal).Count();
 
+    /// <summary>A repository of its own in the folder, which Git lists as one new folder. It adds no line, whatever is in it.</summary>
+    public static bool IsInnerRepository(GitChangeEntry entry) => !entry.IsTracked && entry.Path.EndsWith('/');
+
     /// <summary>
     /// Whether the entry is about a file on the disk, which can have a stamp. A path deleted in the index can still be in the folder; that file has an
     /// entry of its own. In a conflict the same letters say which side deleted it, so there only the disk knows.

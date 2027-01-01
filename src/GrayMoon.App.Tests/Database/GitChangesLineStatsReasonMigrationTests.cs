@@ -49,6 +49,49 @@ public sealed class GitChangesLineStatsReasonMigrationTests
         Assert.Equal([(long)Migrations.StrictSteps.Max(s => s.Version)], await db.Database.SqlQueryRaw<long>("SELECT user_version AS Value FROM pragma_user_version").ToListAsync());
     }
 
+    /// <summary>As after a start that added the columns and did not get to the step. Later starts find the counts of today, and they stay.</summary>
+    [Fact]
+    public async Task The_step_removes_the_counts_once_also_when_the_columns_are_there()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var db = ctx.DbContext;
+        await AddStatusAsync(ctx, "changed", 1, 0);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        async Task<int?> InsertionsAfterRunAt(int version)
+        {
+            await db.Database.ExecuteSqlRawAsync($"PRAGMA user_version = {version};");
+            await Migrations.RunAllAsync(db, NullLogger.Instance, null, _ => Task.FromResult(true));
+            return (await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().SingleAsync()).Insertions;
+        }
+
+        Assert.Null(await InsertionsAfterRunAt(45));
+        await db.WorkspaceGitContextRepositoryStatuses.ExecuteUpdateAsync(s => s.SetProperty(x => x.Insertions, 7));
+        Assert.Equal(7, await InsertionsAfterRunAt(46));
+        Assert.Equal(7, await InsertionsAfterRunAt(Migrations.StrictSteps.Max(s => s.Version)));
+    }
+
+    /// <summary>Strict step 47: the id of the staged content, which the next scan brings.</summary>
+    [Fact]
+    public async Task The_files_of_an_existing_database_get_the_column_of_the_index_id()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var db = ctx.DbContext;
+        var context = await AddStatusAsync(ctx, "changed", 1, 0);
+        db.WorkspaceGitContextChangeEntries.Add(new WorkspaceGitContextChangeEntry
+        {
+            WorkspaceFeatureContextId = context, WorkspaceRepositoryId = ctx.WorkspaceRepositoryId, Path = "a.txt", WorktreeChange = GitChangeKind.Modified,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE WorkspaceGitContextChangeEntries DROP COLUMN IndexId; PRAGMA user_version = 46;");
+
+        await Migrations.RunAllAsync(db, NullLogger.Instance, null, _ => Task.FromResult(true));
+
+        var file = await db.WorkspaceGitContextChangeEntries.AsNoTracking().SingleAsync();
+        Assert.Equal(("a.txt", null), (file.Path, file.IndexId));
+    }
+
     /// <summary>The columns are added before each later step too, which may not remove the counts of today again.</summary>
     [Fact]
     public async Task Adding_the_columns_again_removes_nothing()
@@ -73,13 +116,15 @@ public sealed class GitChangesLineStatsReasonMigrationTests
         {
             WorkspaceRepositoryId = ctx.WorkspaceRepositoryId, BranchName = "main", SnapshotVersion = 700, ChangedCount = 1, Insertions = 5, Deletions = 1,
         });
+        db.WorkspaceGitChangeEntries.Add(new WorkspaceGitChangeEntry { WorkspaceRepositoryId = ctx.WorkspaceRepositoryId, Path = "a.txt", WorktreeChange = GitChangeKind.Modified });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
-        await db.Database.ExecuteSqlRawAsync(WithoutColumns + "PRAGMA user_version = 15;");
+        await db.Database.ExecuteSqlRawAsync(WithoutColumns + "ALTER TABLE WorkspaceGitContextChangeEntries DROP COLUMN IndexId; PRAGMA user_version = 15;");
 
         await Migrations.RunAllAsync(db, NullLogger.Instance, null, _ => Task.FromResult(true));
 
         var copied = await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().SingleAsync();
         Assert.Equal(("main", 700L, 1, null), (copied.BranchName, copied.SnapshotVersion, copied.ChangedCount, copied.Insertions));
+        Assert.Equal("a.txt", (await db.WorkspaceGitContextChangeEntries.AsNoTracking().SingleAsync()).Path);
     }
 }

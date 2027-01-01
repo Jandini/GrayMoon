@@ -39,6 +39,12 @@ public sealed record GitChangeEntry
     /// </summary>
     public GitFileStamp? Stamp { get; init; }
 
+    /// <summary>
+    /// For an entry with a change on both sides, the id of its content in the index; in a conflict the ids of its stages. Another part of a file can be staged
+    /// without a save: then only this is another one. Null for the other entries, whose kinds and stamp say it, and from a Worker that does not send it.
+    /// </summary>
+    public string? IndexId { get; init; }
+
     public bool IsStaged => IndexChange != GitChangeKind.None;
     public bool IsChanged => WorktreeChange != GitChangeKind.None;
 }

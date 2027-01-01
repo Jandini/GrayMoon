@@ -115,6 +115,22 @@ public class GitPorcelainV2ParserTests
         Assert.True(change.IsChanged);
     }
 
+    /// <summary>The id of the staged content, for entries with a change on both sides only: another part of such a file can be staged without a save.</summary>
+    [Theory]
+    [InlineData("1 MM N... 100644 100644 100644 aaaa bbbb a b.txt", "bbbb")]
+    [InlineData("2 RM N... 100644 100644 100644 aaaa bbbb R090 a b.txt", "bbbb")]
+    [InlineData("u UU N... 100644 100644 100644 100644 aaaa bbbb cccc a b.txt", "aaaa bbbb cccc")]
+    [InlineData("1 M. N... 100644 100644 100644 aaaa bbbb a b.txt", null)]
+    [InlineData("1 .M N... 100644 100644 100644 aaaa aaaa a b.txt", null)]
+    [InlineData("2 R. N... 100644 100644 100644 aaaa bbbb R100 a b.txt", null)]
+    [InlineData("? a b.txt", null)]
+    public void An_entry_with_a_change_on_both_sides_has_the_id_of_the_index(string record, string? indexId)
+    {
+        var change = Assert.Single(GitPorcelainV2Parser.Parse(record[0] == '2' ? Records(record, "old.txt") : Records(record)).Changes);
+
+        Assert.Equal(("a b.txt", indexId), (change.Path, change.IndexId));
+    }
+
     [Fact]
     public void Staged_deleted_file()
     {

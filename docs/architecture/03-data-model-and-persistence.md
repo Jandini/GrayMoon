@@ -170,6 +170,8 @@ Current strict steps:
                                                            WorkspaceGitContextRepositoryStatuses, section 13. The step also clears the line
                                                            counts of each row with changed or staged files, which could be too low; the
                                                            page counts again. The runner adds only the columns before older steps)
+47  Git Changes index ids                                  (IndexId on WorkspaceGitContextChangeEntries, section 13. The runner adds it
+                                                           before older steps too: step 16 copies rows through EF)
 ```
 
 A brand-new database also starts at `user_version` 0, so it runs the baseline and every strict step right after `EnsureCreated()`. Every step must therefore be a no-op against the current model's shape (guard with `pragma_table_info(...)`, `sqlite_master`, `CREATE ... IF NOT EXISTS`), and a backfill must run only on the branch that actually created the column (see `AddWorkspaceProfileColumnIfMissingAsync`).
@@ -915,7 +917,7 @@ IsConflicted
 IsSubmodule
 ```
 
-The context table also has `FileWriteTicks` and `FileLength` (nullable; migration 39): the last write time and length of the file on disk when the Worker scanned it (`04-runtime-communication-and-concurrency.md`, section 9). The stamp is part of the row comparison, so a file that was saved again keeps its row and gets the new stamp, and it is not part of `ContentDigest`. The legacy tables carry no stamp.
+The context table also has `FileWriteTicks` and `FileLength` (nullable; migration 39): the last write time and length of the file on disk when the Worker scanned it (`04-runtime-communication-and-concurrency.md`, section 9). The stamp is part of the row comparison, so a file that was saved again keeps its row and gets the new stamp, and it is not part of `ContentDigest`. `IndexId` (nullable; migration 47) is the id of the staged content, for a file with a change on both sides only: another part of it can be staged without a save, and then nothing else in the row differs. It is part of the row and not of `ContentDigest`. The legacy tables carry neither.
 
 The page reads these rows instead of invoking Git during rendering. `WorkspaceGitChangesReadService` loads **all** context entries for the selected Feature context into `WorkspaceGitChangesView` in one query (grouped by repository). Status rows (`StagedCount` / `ChangedCount` / `ConflictCount`, optional line stats) are the only aggregated fields; folder summaries are not persisted.
 

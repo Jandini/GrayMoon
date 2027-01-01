@@ -615,6 +615,9 @@ internal sealed class RepositoryRefreshTracker(
     private TaskCompletionSource<GitChangeStatusResult>? _pendingCompletion;
     private TaskCompletionSource<GitChangeStatusResult>? _pendingCountCompletion;
 
+    // A scan without a count went before those that wait for one. The next scan is theirs.
+    private bool _isCountDue;
+
     // Sync suppression: open scopes, whether a watcher event was swallowed while any were open, and per-episode
     // counters for the release log line. An episode runs from the first scope opening to the last one closing.
     private int _suppressionCount;
@@ -962,8 +965,8 @@ internal sealed class RepositoryRefreshTracker(
     /// <summary>
     /// Ends the current scan, also one that was cancelled. Returns true when another one must run immediately because callers arrived while it was in
     /// flight; the state stays Refreshing then. Their answer is never that of the scan before, so it always reflects state at or after the moment they
-    /// started waiting. Who wants no count comes first: that scan is short, and a count can take half a minute. Events that arrived are seen by the next
-    /// scan, or get one scheduled here.
+    /// started waiting. Who wants no count comes first, because that scan is short and a count can take half a minute, but only once: then the count is due,
+    /// whoever else came. Events that arrived are seen by the next scan, or get one scheduled here.
     /// </summary>
     /// <param name="wantsLineStats">Whether the callers of the next scan want its lines counted.</param>
     /// <param name="completionToSignal">The callers that the ended scan was for; null when it was for none that waited.</param>
@@ -974,7 +977,8 @@ internal sealed class RepositoryRefreshTracker(
             Count_NoLock(outcome);
             completionToSignal = _runningCompletion;
             _runningCompletion = null;
-            wantsLineStats = _pendingCompletion is null && _pendingCountCompletion is not null;
+            wantsLineStats = _pendingCountCompletion is not null && (_isCountDue || _pendingCompletion is null);
+            _isCountDue = _pendingCountCompletion is not null && !wantsLineStats;
             ref var next = ref wantsLineStats ? ref _pendingCountCompletion : ref _pendingCompletion;
             if (_state == RepositoryRefreshState.Disposed || next is null)
             {
