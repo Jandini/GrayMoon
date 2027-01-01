@@ -117,6 +117,80 @@ public sealed class ActivityDimmingScriptTests
         Assert.Equal("2 0", scripts.Text("strength(2, 'pages/a.ts') + ' ' + scene.list.fade"));
     }
 
+    // The clean look: at Now, and proven to have nothing that is not committed.
+
+    /// <summary>How much of its own color each mark of <c>all()</c> has, by the strengths of the marks.</summary>
+    private const string Light = """
+        function lightOf(level) { var s = S.STRENGTHS, i = Math.min(2, Math.floor(level)); return Math.round((s[i] + (s[i + 1] - s[i]) * (level - i)) * 1000) / 1000; }
+        function lightAt(id, path) { var n = scene.list.nodes, found = []; for (var i = 0; i < n.count; i++) if (n.node[i] === at(id, path)) found.push(lightOf(n.level[i])); return Array.from(new Set(found)).join('/'); }
+        function lights() { return [[1, ''], [1, 'src/core'], [1, 'src/core/one.cs'], [1, 'docs/new.md'], [2, ''], [2, 'pages'], [2, 'pages/a.ts'], [3, '']].map(function (p) { return lightAt(p[0], p[1]); }).join(' '); }
+        """;
+
+    [Fact]
+    public void Without_anything_uncommitted_the_whole_map_has_less_light()
+    {
+        var scripts = Scripts().Run(Light + "show({ live: new Set(), isClean: true, showAllDependencies: true });");
+        Assert.Equal("0.7 0.4 0.4 0.4 0.7 0.4 0.4 0.7", scripts.Text("lights()"));
+        Assert.Equal("0.7 0.4", scripts.Text("S.CLEAN.repository + ' ' + S.CLEAN.rest")); // the one place of the two values
+        Assert.True(scripts.Is("(function (c) { return c.count > 0 && Array.from(c.level.subarray(0, c.count)).every(function (l) { return lightOf(l) === 0.4; }); })(scene.list.curves)"));
+        scripts.Run("show({ live: null, isClean: false }, 1000);");
+        Assert.Equal("1 1 1 1 1 1 1 1", scripts.Text("lights()"));
+    }
+
+    /// <summary>The colors are those of the net state: only the strength is another one.</summary>
+    [Fact]
+    public void The_clean_look_changes_no_color()
+    {
+        var scripts = Scripts().Run("function styles() { var n = scene.list.nodes; return Array.from(n.style.subarray(0, n.count)).join(); } show({}); var before = styles(); show({ live: new Set(), isClean: true }, 1000);");
+        Assert.True(scripts.Is("styles() === before"));
+    }
+
+    [Theory]
+    [InlineData("selected: at(1, 'docs/new.md')", "1 0.4 0.4 1 1 0.4 0.4 0.7")] // and the circles of its dependencies, as always
+    [InlineData("matches: [at(2, 'pages/a.ts')]", "0.7 0.4 0.4 0.4 0.7 0.7 1 0.7")]
+    [InlineData("hovered: at(2, 'pages/a.ts')", "0.7 0.4 0.4 0.4 0.7 0.4 1 0.7")]
+    [InlineData("hovered: at(3, '')", "0.7 0.4 0.4 0.4 0.7 0.4 0.4 1")]
+    [InlineData("live: new Set([at(1, 'src/core/one.cs')]), fresh: new Set([at(1, 'src/core/one.cs')])", "0.7 0.7 1 0.4 0.7 0.4 0.4 0.7")]
+    public void In_the_clean_look_what_a_person_looks_at_and_what_is_fresh_has_its_full_light(string state, string expected)
+    {
+        var scripts = Scripts().Run(Light + $"show(Object.assign({{ live: new Set(), isClean: true }}, {{ {state} }}));");
+        Assert.Equal(expected, scripts.Text("lights()"));
+    }
+
+    [Fact]
+    public void Names_can_be_read_in_the_clean_look()
+    {
+        var scripts = Scripts().Run("show({ live: new Set(), isClean: true });");
+        // At the third strength of a name that of a repository has a contrast of 4.5 to 1 (ActivityRendererScriptTests).
+        Assert.Equal("1 1 2 2", scripts.Text("['api', 'web', 'one.cs', 'a.ts'].map(named).join(' ')"));
+        // A small one is quiet already and does not step back.
+        Assert.Equal("0", scripts.Text("[0.5, 0.2, 0.1, 0.05, 0.02].map(function (zoom) { view = gmView(layout, null, zoom); show({}, 1000); var l = scene.list.labels; for (var i = 0; i < l.count; i++) if (l.style[i] === 1 && l.id[i] >= 0 && l.id[i] < 3) return String(l.level[i]); return ''; }).filter(function (found, i, all) { return found !== '' && all.indexOf(found) === i; }).join()"));
+    }
+
+    /// <summary>From the full light to less, and never below it on the way: the strengths between are lower and lower.</summary>
+    [Theory]
+    [InlineData("{ live: new Set(), isClean: true }", "{}", 600)]
+    [InlineData("{ live: null, isClean: false }", "{ live: new Set(), isClean: true }", 300)]
+    [InlineData("{ live: new Set([at(2, 'pages/b.ts')]), isClean: false }", "{ live: new Set(), isClean: true }", 600)] // the first uncommitted file
+    public void The_clean_look_comes_and_goes_in_the_time_of_live(string to, string from, int duration)
+    {
+        var scripts = Scripts().Run(Light + $$"""
+            show({{from}}); show({}, 2000); show({{to}});
+            var seen = [lightOf(strength(1, 'docs/more.md'))], start = now;
+            while (S.isAnimating(scene, now) && now < start + 5000) { show({}, 20); seen.push(lightOf(strength(1, 'docs/more.md'))); }
+            var took = now - start, sign = Math.sign(seen[seen.length - 1] - seen[0]);
+            """);
+        Assert.Equal(duration, scripts.Number("took"));
+        Assert.True(scripts.Is("sign !== 0 && seen.every(function (v, i) { return i === 0 || (v - seen[i - 1]) * sign >= 0; })"), scripts.Text("seen.join()"));
+    }
+
+    [Fact]
+    public void With_reduced_motion_the_clean_look_is_there_at_once()
+    {
+        var scripts = Scripts().Run(Light + "show({ reducedMotion: true }); show({ live: new Set(), isClean: true });");
+        Assert.True(scripts.Is("scene.list.fade === 1 && lightOf(strength(1, 'docs/more.md')) === 0.4"));
+    }
+
     // The host.
 
     /// <summary>Three repositories with six commits each, at the end and following.</summary>

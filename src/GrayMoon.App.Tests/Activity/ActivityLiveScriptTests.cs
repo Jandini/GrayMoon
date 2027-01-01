@@ -237,7 +237,7 @@ public sealed class ActivityLiveScriptTests
     {
         var host = new HostScripts().Run("""
             server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; });
-            var stored = {}, lists = {}, versions = 10, tip = 5, state = null, camera = null, looks = 0, touched = [];
+            var stored = {}, lists = {}, versions = 10, tip = 5, isCleanNow = false, state = null, camera = null, looks = 0, touched = [];
             var sceneNow = null, setScene = S.set, replaceScene = S.replace, touch = S.touch, target = C.target, overview = C.overview;
             S.set = function (scene) { sceneNow = scene; return setScene.apply(this, arguments); };
             S.touch = function (scene, nodes) { touched.push(nodes.length); return touch.apply(this, arguments); };
@@ -248,7 +248,7 @@ public sealed class ActivityLiveScriptTests
             function publish(id) {
                 var own = stored[id] = stored[id] || new Map();
                 lists[id] = { contextId: 1, repositoryId: id, state: 'Known', version: String(++versions), headSha: name(id) + tip, count: own.size, entries: Array.from(own.values()) };
-                host.setPending([1, 2, 3].filter(function (i) { return lists[i]; }).map(function (i) { return { repositoryId: i, count: lists[i].count, state: 'Known', version: lists[i].version }; }));
+                host.setPending([1, 2, 3].filter(function (i) { return lists[i]; }).map(function (i) { return { repositoryId: i, count: lists[i].count, state: 'Known', version: lists[i].version }; }), isCleanNow);
             }
             /** Saves 'M src/api.cs' and so on. What was listed stays so. */
             function save(id, files, more) {
@@ -288,6 +288,63 @@ public sealed class ActivityLiveScriptTests
         Assert.True(host.Is("sceneNow.levels.isDark && sceneNow.state.fresh.size === 0"));
         Assert.Equal("0", host.Text("seen(1, 'src/api.cs')"));
         Assert.Equal(0, host.Number("world.frames.size"));
+    }
+
+    private const string Light = "[seen(1, 'src/api.cs'), seen(2, 'src/web.cs'), Array.from(sceneNow.levels.to)[node(3, '')]].join(' ') + ' ' + sceneNow.state.isClean";
+
+    /// <summary>Only the page knows that there is nothing uncommitted: a count of 0 alone does not say so.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("host.pause();")]
+    [InlineData("host.setFollowing(false);")]
+    public void At_now_a_clean_context_has_less_light(string act)
+    {
+        var host = Host().Run(act).Go(2000);
+        Assert.Equal("0 0 0 false", host.Text(Light));
+        host.Run("isCleanNow = true; save(1, []);").Go(2000);
+        Assert.Equal("2.5 2.5 1 true", host.Text(Light));
+        Assert.Equal(0, host.Number("world.frames.size"));
+        // Something is not known any more.
+        host.Run("isCleanNow = false; save(1, []);").Go(2000);
+        Assert.Equal("0 0 0 false", host.Text(Light));
+        // The first uncommitted file ends it, and the rest is as dark as always.
+        host.Run("isCleanNow = true; save(1, []);").Go(2000).Run("isCleanNow = false; save(1, ['M src/api.cs']);").Go(6000);
+        Assert.StartsWith("0", host.Text(Light), StringComparison.Ordinal);
+        Assert.Equal(3, host.Number("sceneNow.levels.to[node(2, 'src/web.cs')]"));
+    }
+
+    [Fact]
+    public void Only_now_has_the_clean_look()
+    {
+        var host = Host().Run("isCleanNow = true; save(1, []); host.setFollowing(false);").Go(2000);
+        Assert.EndsWith(" true", host.Text(Light), StringComparison.Ordinal);
+        host.Run("host.previous();").Go(2000);
+        Assert.Equal("0 0 0 false", host.Text(Light));
+        host.Run("host.next();").Go(2000);
+        Assert.Equal("2.5 2.5 1 true", host.Text(Light));
+        // The scrubber over a commit, and back.
+        host.Run("timelineCalls.begin(); timelineCalls.preview(3);").Go(1000);
+        Assert.EndsWith(" false", host.Text(Light), StringComparison.Ordinal);
+        host.Run("timelineCalls.cancel();").Go(1000);
+        Assert.Equal("2.5 2.5 1 true", host.Text(Light));
+        host.Run("host.replay();").Go(3000);
+        Assert.EndsWith(" false", host.Text(Light), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void In_a_clean_context_the_files_of_a_new_commit_are_bright_for_a_minute()
+    {
+        var host = Host().Run("isCleanNow = true; save(1, []);").Go(2000).Run("""
+            server.data = gmData('g2', ['api', 'web', 'lib'].map(function (name, i) { return { id: i + 1, name: name, dependsOn: i === 1 ? [1] : [], commits: gmRange(0, i === 0 ? 7 : 6).map(function (c) { return { sha: name + c, at: 1000 * c + 100 * i, by: 'Ada', files: c === 6 ? ['M src/api.cs', 'A docs/late.md'] : [(c ? 'M' : 'A') + ' src/' + name + '.cs', 'A docs/' + name + c + '.md'] }; }) }; }), 6);
+            server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + (r.name === 'api' ? 6 : 5); });
+            tip = 6; host.load();
+            """).Go(9000);
+        Assert.Equal("Live 19", host.Text("last().playback.state + ' ' + last().playback.stepCount"));
+        // What is not fresh has the light of the clean look, and not the dark of Live.
+        Assert.Equal("0* 0* 2.5", host.Text("[seen(1, 'src/api.cs'), seen(1, 'docs/late.md'), seen(1, 'docs/api1.md')].join(' ')"));
+        host.Go(70_000);
+        Assert.Equal("2.5 2.5 2.5", host.Text("[seen(1, 'src/api.cs'), seen(1, 'docs/late.md'), seen(1, 'docs/api1.md')].join(' ')"));
+        Assert.Equal(0, host.Number("world.frames.size + world.timers.size"));
     }
 
     [Fact]

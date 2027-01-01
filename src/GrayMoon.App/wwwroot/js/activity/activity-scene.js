@@ -17,7 +17,8 @@
 //   isNew        of nodes: a file that no commit has and that is added or untracked; its ring is dashed. One that is changed for the first time is not new.
 //   level, was   of nodes, edges, curves and labels: how far the mark steps back, now and before the last change (0: not at all, 1: another file of a repository of
 //                the shown commit, 2: another repository; in Live 1: the way to a live file, 2: a repository without one, 3: everything else; `was` can lie between
-//                them). `fade` of the list goes from 0 to 1 while `was` becomes `level`, without another version. How weak a level is, the renderer knows. A name of
+//                them). `fade` of the list goes from 0 to 1 while `was` becomes `level`, without another version. How strong a mark is at a level, STRENGTHS says, and between two
+//                levels it is between their strengths: the clean look is there (CLEAN). How strong a name is, the renderer knows. A name of
 //                level 3 is on its way out: it is not in the list any more when the fade is over.
 //   unnamed      the numbers of the repositories that are on the screen without a name, because there is no room for it: a page can list them.
 //   pulses       count, x, y, r, style (PULSE_STYLES: the net states of the model and 'renamed', as the color of the dot, or 'saved'), alpha, width (of the line, in pixels). Changes in every
@@ -77,11 +78,11 @@
         const F = Float32Array, I = Int32Array, B = Uint8Array;
         const list = {
             version: 0, buildScale: 1,
-            nodes: columns({ id: I, x: F, y: F, r: F, style: B, heat: B, alpha: F, node: I, sign: B, isNew: B, level: B, was: F }, 2048),
-            edges: columns({ id: I, from: I, to: I, x1: F, y1: F, x2: F, y2: F, style: B, alpha: F, level: B, was: F }, 1024),
-            curves: columns({ id: I, from: I, to: I, x1: F, y1: F, cx: F, cy: F, x2: F, y2: F, style: B, alpha: F, level: B, was: F }, 128),
+            nodes: columns({ id: I, x: F, y: F, r: F, style: B, heat: B, alpha: F, node: I, sign: B, isNew: B, level: F, was: F }, 2048),
+            edges: columns({ id: I, from: I, to: I, x1: F, y1: F, x2: F, y2: F, style: B, alpha: F, level: F, was: F }, 1024),
+            curves: columns({ id: I, from: I, to: I, x1: F, y1: F, cx: F, cy: F, x2: F, y2: F, style: B, alpha: F, level: F, was: F }, 128),
             rings: columns({ id: I, x: F, y: F, r: F, style: B, alpha: F }, 128),
-            labels: columns({ id: I, x: F, y: F, offset: F, style: B, align: Int8Array, level: B, was: F }, MAX_LABELS),
+            labels: columns({ id: I, x: F, y: F, offset: F, style: B, align: Int8Array, level: F, was: F }, MAX_LABELS),
             pulses: columns({ x: F, y: F, r: F, style: B, alpha: F, width: F }, MAX_PULSES)
         };
         list.labels.text = [];
@@ -90,7 +91,7 @@
         list.fade = 1;
         return {
             list: list, model: model, layout: layout, width: 0, height: 0, reach: 0, built: null, named: new Map(), left: new Map(), returns: Infinity, fadedAt: Infinity, dirty: true, seen: { model: -1, layout: -1 }, live: [], told: [], leaving: [], saved: new Map(), summary: null, levels: null, looks: null, spots: new Map(), sums: new Map(), shows: new Set(), forced: new Set(), small: new Set(), places: new Map(), shortNames: null, names: createNames(), chosen: null,
-            state: { selected: -1, matches: [], step: -1, showAllDependencies: false, pending: new Map(), reducedDetail: false, isPlaying: false, lit: [], isAlone: false, hovered: -1, reducedMotion: false, edits: new Map(), statuses: new Map(), more: new Map(), live: null, fresh: new Set(), freshSteps: [], covered: [] }
+            state: { selected: -1, matches: [], step: -1, showAllDependencies: false, pending: new Map(), reducedDetail: false, isPlaying: false, lit: [], isAlone: false, isClean: false, hovered: -1, reducedMotion: false, edits: new Map(), statuses: new Map(), more: new Map(), live: null, fresh: new Set(), freshSteps: [], covered: [] }
         };
     }
 
@@ -102,7 +103,7 @@
 
     /**
      * New data of the same context. The state that names nodes has to be set again: the numbers of nodes changed. `state`: what makes something stand out in
-     * the new data (`lit`, `isAlone`, `edits`, `live`, `fresh` and `freshSteps`), as it is on the screen now. The next change goes on from there. The rings go; when each file had its
+     * the new data (`lit`, `isAlone`, `edits`, `live`, `fresh`, `freshSteps` and `isClean`), as it is on the screen now. The next change goes on from there. The rings go; when each file had its
      * last one stays known.
      */
     function replace(scene, model, layout, state) {
@@ -127,7 +128,7 @@
         scene.names = createNames();
         scene.spots = new Map();
         scene.sums = new Map();
-        set(scene, Object.assign({ selected: -1, matches: [], step: -1, hovered: -1, lit: [], isAlone: false, edits: new Map(), live: null, fresh: new Set(), freshSteps: [] }, state));
+        set(scene, Object.assign({ selected: -1, matches: [], step: -1, hovered: -1, lit: [], isAlone: false, edits: new Map(), live: null, fresh: new Set(), freshSteps: [], isClean: false }, state));
         scene.levels = null;
         relevel(scene, 0);
         scene.dirty = true;
@@ -151,7 +152,8 @@
      * of their kind in EDIT_KINDS: they look like that change, see `looksOf`), statuses (Map from repository id to 'Unknown' or 'TooMany', none for the other two states, when what is known of its uncommitted files is not all, or not of now),
      * more (Map from the folder nodes to the number of new files in them that have no place), live (the nodes where work is going on: with one of them everything
      * else steps far back; an empty Set when there is none, null when the map is not in Live), fresh (those of them that were changed just now: they have a ring and
-     * their name), freshSteps (steps that arrived just now with many files: these stand out too, without a ring and a name for each), covered (what lies over the picture, in pixels: left, top, right and bottom of each, one after the other).
+     * their name), freshSteps (steps that arrived just now with many files: these stand out too, without a ring and a name for each), isClean (the map is at Now
+     * and it is known that nothing is uncommitted: the clean look), covered (what lies over the picture, in pixels: left, top, right and bottom of each, one after the other).
      * Only what is really another value makes the scene build again. Lists are copied, so a caller can go on with its own.
      */
     function set(scene, changes) {
@@ -172,20 +174,32 @@
         }
     }
 
-    // What stands out. While something is lit, everything else steps back a little, and in Live, while something is worked on, far.
+    // What stands out. While something is lit, everything else steps back a little, and in Live, while something is worked on, far. At Now with nothing uncommitted the whole
+    // map steps back (the clean look).
 
-    const LIGHTS = new Set(['lit', 'isAlone', 'selected', 'matches', 'hovered', 'live', 'fresh', 'freshSteps']); // the state it depends on
+    /** How much of its own color a mark keeps at the levels 0 to 3; the rest is that of the background. */
+    const STRENGTHS = [1, 0.7, 0.55, 0.25];
+    /** The same in the clean look: for the circles of the repositories, and for everything else. These two values can be changed here alone. */
+    const CLEAN = { repository: 0.7, rest: 0.4 };
+    /** The level at which a mark has this strength. */
+    function levelOf(strength) {
+        const i = STRENGTHS.findIndex(function (s) { return s <= strength; });
+        return Math.fround(i < 0 ? STRENGTHS.length - 1 : i === 0 ? 0 : i - (strength - STRENGTHS[i]) / (STRENGTHS[i - 1] - STRENGTHS[i]));
+    }
+
+    const LIGHTS = new Set(['lit', 'isAlone', 'selected', 'matches', 'hovered', 'live', 'fresh', 'freshSteps', 'isClean']); // the state it depends on
 
     /**
      * to: for every node 0 when it stands out, 1 for another one of a repository that has something lit, 2 for one of another repository. In the dark (Live, and
-     * something is worked on, or `isAlone` with a commit) 1 is the way to what stands out, 2 a repository without any of it and 3 everything else. arrows: the same for the dependencies of each
+     * something is worked on, or `isAlone` with a commit) 1 is the way to what stands out, 2 a repository without any of it and 3 everything else. The clean look is such a dark with
+     * less of it: in place of 2 and 3 it has the levels of CLEAN. arrows: the same for the dependencies of each
      * repository, of which the brighter end counts. sums: the same for the one mark of a small repository, which is as dark as its files. shining: in the dark, the nodes that stand out themselves: a mark that stands for one of them does so too.
      */
     function levelsOf(scene) {
-        const model = scene.model, state = scene.state, first = state.lit[0], last = Math.min(state.lit[1], model.stepCount), levels = new Uint8Array(model.nodeCount), arrows = new Uint8Array(model.repoCount), sums = new Uint8Array(model.repoCount);
-        const isLit = first < last, isAlone = state.live === null && state.isAlone && isLit, isDark = isAlone || state.live !== null && (isLit || state.live.size > 0), shining = new Set(), way = isDark ? 1 : 0, found = { to: levels, arrows: arrows, sums: sums, shining: shining, isDark: isDark };
+        const model = scene.model, state = scene.state, first = state.lit[0], last = Math.min(state.lit[1], model.stepCount), levels = new Float32Array(model.nodeCount), arrows = new Float32Array(model.repoCount), sums = new Float32Array(model.repoCount);
+        const isLit = first < last, isAlone = state.live === null && state.isAlone && isLit, isDark = isAlone || state.isClean || state.live !== null && (isLit || state.live.size > 0), circle = state.isClean ? levelOf(CLEAN.repository) : 2, rest = state.isClean ? levelOf(CLEAN.rest) : 3, shining = new Set(), way = isDark ? 1 : 0, found = { to: levels, arrows: arrows, sums: sums, shining: shining, isDark: isDark };
         if (!isLit && !isDark) return found;
-        if (isDark) { levels.fill(3); levels.fill(2, 0, model.repoCount); arrows.fill(3); } else {
+        if (isDark) { levels.fill(rest); levels.fill(circle, 0, model.repoCount); arrows.fill(rest); } else {
             const repositories = new Uint8Array(model.repoCount).fill(2);
             for (let s = first; s < last; s++) repositories[model.stepRepo[s]] = 1;
             for (let id = 0; id < levels.length; id++) levels[id] = repositories[model.repoOf[id]];
@@ -196,7 +210,7 @@
             levels[node] = 0;
             for (let id = model.parent[node]; id >= 0 && levels[id] > way; id = model.parent[id]) levels[id] = way;
         }
-        function done() { for (let r = 0; r < sums.length; r++) sums[r] = isDark && levels[r] === 2 ? 3 : levels[r]; return found; }
+        function done() { for (let r = 0; r < sums.length; r++) sums[r] = isDark && levels[r] === circle ? rest : levels[r]; return found; }
         function lightFilesOf(s) {
             for (let e = model.stepFirstEvent[s]; e < model.stepFirstEvent[s + 1]; e++) {
                 light(model.eventNode[e]);
@@ -237,17 +251,18 @@
     function relevel(scene, now) {
         const old = scene.levels, count = scene.model.nodeCount, state = scene.state;
         if (old && !old.isOld && old.to.length === count) return;
-        const next = Object.assign(levelsOf(scene), { live: state.live, fresh: state.fresh, freshSteps: state.freshSteps, isAlone: state.isAlone, isOld: false });
+        const next = Object.assign(levelsOf(scene), { live: state.live, fresh: state.fresh, freshSteps: state.freshSteps, isAlone: state.isAlone, isClean: state.isClean, isOld: false });
         if (!old) { scene.levels = Object.assign(next, { from: new Float32Array(next.to), fromArrows: new Float32Array(next.arrows), fromSums: new Float32Array(next.sums), before: new Set(), ended: new Map(), start: -Infinity, duration: FADE_MS }); return; }
         const ended = old.fresh === next.fresh ? [] : Array.from(old.fresh).filter(function (node) { return !next.fresh.has(node); });
-        const isSwitched = old.live !== next.live || old.freshSteps !== next.freshSteps, isOther = ended.length > 0 || isOtherLevel(old.to, next.to) || isOtherLevel(old.arrows, next.arrows) || isOtherLevel(old.sums, next.sums);
-        if (!isOther && old.to.length === count) { Object.assign(old, { live: next.live, fresh: next.fresh, freshSteps: next.freshSteps, isAlone: next.isAlone, shining: next.shining, isDark: next.isDark, isOld: false }); return; }
+        const isSwitched = old.live !== next.live || old.isClean !== next.isClean || old.freshSteps !== next.freshSteps, isOther = ended.length > 0 || isOtherLevel(old.to, next.to) || isOtherLevel(old.arrows, next.arrows) || isOtherLevel(old.sums, next.sums);
+        if (!isOther && old.to.length === count) { Object.assign(old, { live: next.live, fresh: next.fresh, freshSteps: next.freshSteps, isAlone: next.isAlone, isClean: next.isClean, shining: next.shining, isDark: next.isDark, isOld: false }); return; }
         const t = fadeAt(scene, now);
         next.from = onScreen(old.from, old.to, next.to, t);
         next.fromArrows = onScreen(old.fromArrows, old.arrows, next.arrows, t);
         next.fromSums = onScreen(old.fromSums, old.sums, next.sums, t);
         next.before = t === 1 ? old.shining : new Set([...old.shining, ...old.before]);
         next.ended = new Map(ended.filter(function (node) { return scene.spots.has(node); }).map(function (node) { return [node, scene.spots.get(node)]; }));
+        next.wasClean = old.isClean;
         next.start = state.reducedMotion || !isOther && t === 1 ? -Infinity : now;
         next.duration = isSwitched && next.live === null ? LIVE_OFF_MS : isSwitched || ended.length > 0 ? LIVE_FADE_MS : old.isAlone !== next.isAlone ? LIVE_OFF_MS : FADE_MS;
         scene.levels = next;
@@ -761,11 +776,11 @@
         const levels = scene.levels, isFading = fadeAt(scene, now) < 1;
         /**
          * The levels of a name: those of its node. In the dark a small name of a repository does not step back: it is as quiet as a large one that does, and weaker nobody
-         * could read it. The name of a file that is not fresh any more goes when it had it only for that. Null for one that is not drawn: it is at the last level.
+         * could read it. In the clean look no name is weaker than at the level 2, where that of a repository can still be read. The name of a file that is not fresh any more goes when it had it only for that. Null for one that is not drawn: it is at the last level.
          */
         function levelsOfName(node, style) {
             const isSmall = levels.isDark && node < model.repoCount && style === 1, isEnded = k < NAMES_ZOOM && levels.ended.has(node) && style === 1;
-            const own = isSmall ? [0, 0] : isEnded ? [3, 0] : [levels.to[node], levels.from[node]];
+            const own = isSmall ? [0, 0] : isEnded ? [3, 0] : [levels.isClean ? Math.min(levels.to[node], 2) : levels.to[node], levels.wasClean ? Math.min(levels.from[node], 2) : levels.from[node]];
             if (own[0] < 3) return own;
             if (!isFading || own[1] === 3) return null;
             scene.fadedAt = levels.start + levels.duration;
@@ -1258,6 +1273,6 @@
 
     activity.scene = {
         create: create, replace: replace, resize: resize, set: set, discard: discard, update: update, pulse: pulse, touch: touch, together: together, begun: begun, timeOfCircles: timeOfCircles, arrive: arrive, dropWaiting: dropWaiting, dropSaved: dropSaved, takeWaiting: takeWaiting, wakesAt: wakesAt, isAnimating: isAnimating, hit: hit, displayText: displayText, shortNames: shortNames, titleOf: titleOf,
-        NODE_STYLES: NODE_STYLES, EDGE_STYLES: EDGE_STYLES, RING_STYLES: RING_STYLES, LABEL_STYLES: LABEL_STYLES, PULSE_STYLES: PULSE_STYLES, EDIT_KINDS: EDIT_KINDS, MAX_NODE_PULSES: MAX_NODE_PULSES, SIGNS: SIGNS, PULSE_MS: PULSE_MS, FADE_MS: FADE_MS, BESIDE_PX: BESIDE_PX
+        NODE_STYLES: NODE_STYLES, EDGE_STYLES: EDGE_STYLES, RING_STYLES: RING_STYLES, LABEL_STYLES: LABEL_STYLES, PULSE_STYLES: PULSE_STYLES, EDIT_KINDS: EDIT_KINDS, MAX_NODE_PULSES: MAX_NODE_PULSES, STRENGTHS: STRENGTHS, CLEAN: CLEAN, SIGNS: SIGNS, PULSE_MS: PULSE_MS, FADE_MS: FADE_MS, BESIDE_PX: BESIDE_PX
     };
 })();

@@ -797,6 +797,24 @@ public sealed class BranchActivityViewTests
         Assert.Matches("\"repositoryId\":\\d+,\"count\":3,\"state\":\"Known\",\"version\":\"\\d+\",\"gap\":\"\\d+:\\d+\\.\\d+\"", fixture.Browser.Commands.Last(c => c.StartsWith("setPending", StringComparison.Ordinal)));
     }
 
+    /// <summary>The script does not compute it: whether the state of every checkout is known, only the bridge can say.</summary>
+    [Fact]
+    public async Task The_map_is_told_whether_nothing_is_uncommitted()
+    {
+        var (fixture, _) = await StartAsync();
+        await using var _f = fixture;
+        fixture.Bridge.Open(fixture.Rig.Ctx.WorkspaceId, fixture.Rig.Workspace);
+        await fixture.UntilAsync(() => fixture.Browser.Count("setPending") == 1);
+        Assert.EndsWith("false", Told(), StringComparison.Ordinal); // no status was read yet
+
+        await fixture.Rig.StoreAsync(fixture.Rig.Workspace, 10, Rig.Sha("one"));
+        await fixture.UntilAsync(() => Told().EndsWith("true", StringComparison.Ordinal));
+        await fixture.Rig.FailAsync(fixture.Rig.Workspace, 11, "GitError", "git failed");
+        await fixture.UntilAsync(() => Told().EndsWith("false", StringComparison.Ordinal));
+
+        string Told() => fixture.Browser.Commands.Last(c => c.StartsWith("setPending", StringComparison.Ordinal)).TrimEnd(')', ']', ' ');
+    }
+
     [Fact]
     public async Task When_every_history_failed_the_map_says_so_and_offers_refresh()
     {

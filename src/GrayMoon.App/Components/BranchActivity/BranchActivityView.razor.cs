@@ -373,7 +373,7 @@ public sealed partial class BranchActivityView(
     }
 
     private Task TellPendingAsync(BranchActivityStatus status) =>
-        RunAsync("setPending", status.Repositories.Select(r => new { repositoryId = r.Id, count = r.PendingCount, state = r.PendingState.ToString(), version = r.PendingVersion, gap = r.Gap }).ToList());
+        RunAsync("setPending", status.Repositories.Select(r => new { repositoryId = r.Id, count = r.PendingCount, state = r.PendingState.ToString(), version = r.PendingVersion, gap = r.Gap }).ToList(), status.IsClean);
 
     // Calls of the script. A map that ended can still have one on its way: it has another number.
 

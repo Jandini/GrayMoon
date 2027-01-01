@@ -92,10 +92,10 @@
             pulses: changes.concat([info, text]).map(function (c) { return { color: paint(c, 1) }; }), // the last two: renamed and saved
             labels: [{ color: paint(text, 1), size: 13, weight: 600 }, { color: paint(quiet, 1), size: 11, weight: 400 }, { color: paint(info, 1), size: 13, weight: 600 }, { color: paint(warning, 1), size: 13, weight: 600 }],
             plate: paint(back, 0.72), firstPlate: paint(back, 0.92), // the second one below the names that go first, which can lie over other marks
-            // While something is lit: how strong the rest is, by the level of activity-scene.js, between the background and its own color. First what is lit itself,
+            // While something is lit: how strong the rest is, by the level of activity-scene.js (which has the strengths of the marks), between the background and its own color. First what is lit itself,
             // then the other files of its repositories, then the other repositories. The last one is in the dark of Live. names: the same for text. At the third a name of
             // a repository has a contrast of 4.5 to 1 with the background, and at the last there is none.
-            strengths: { marks: [1, 0.7, 0.55, 0.25], names: [1, 0.7, 0.6, 0] }
+            strengths: { marks: activity.scene.STRENGTHS, names: [1, 0.7, 0.6, 0] }
         };
     }
 

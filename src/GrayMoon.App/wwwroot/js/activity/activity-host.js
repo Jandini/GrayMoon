@@ -125,6 +125,7 @@
             handAt: -Infinity, handX: NaN, handY: NaN, isOnBar: false, isWaiting: false
         };
         let query = newQuery();
+        let isClean = false; // the page knows that nothing is uncommitted: a count of 0 alone does not say so
         const pending = new Map();
         let uncommitted = State.noPending(); // the status and the list of every repository
         const unplaced = new Map(); // the number of new files without a place, by repository id and the path of their folder
@@ -890,10 +891,11 @@
         /**
          * What stands out at Now, for the scene: what is not committed, and nothing else while there is any. Without it, or while commits that arrived are played, also what was
          * committed just now: the newest commit does not stand out for being the last one, only as long as it is fresh. With Live off nothing is fresh.
+         * isClean: nothing is uncommitted and the map arrived, so all of it has less light.
          */
         function liveNow() {
-            if (!isLive() && !arrived()) return { live: null, fresh: new Set(), freshSteps: [] };
-            const now = { live: new Set(uncommittedNodes()), fresh: new Set(), freshSteps: [] }, isOnly = arrived() && now.live.size > 0;
+            if (!isLive() && !arrived()) return { live: null, fresh: new Set(), freshSteps: [], isClean: false };
+            const now = { live: new Set(uncommittedNodes()), fresh: new Set(), freshSteps: [], isClean: isClean && arrived() }, isOnly = arrived() && now.live.size > 0;
             if (!isLive()) return now;
             fresh.forEach(function (f) {
                 const node = nodeAt(f.id, f.path);
@@ -2689,10 +2691,11 @@
 
             /**
              * Edits that are not committed: [{ repositoryId, count, state, version }], count null when it is not known. `state` is Known, TooMany, NoCheckout or Unknown,
-             * and `version` that of the list behind it, as text.
+             * and `version` that of the list behind it, as text. `isNothing`: it is known of each checkout that nothing in it is uncommitted.
              */
-            setPending: function (counts) {
+            setPending: function (counts, isNothing) {
                 pending.clear();
+                isClean = isNothing === true;
                 counts.forEach(function (c) { if (c.count !== null && c.count !== undefined) pending.set(c.repositoryId, c.count); });
                 uncommitted = State.pendingStatus(uncommitted, counts);
                 if (scene) { findUncommitted(); askLists(); answerAsked(); note(); wake(); }
