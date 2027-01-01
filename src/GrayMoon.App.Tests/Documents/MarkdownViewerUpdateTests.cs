@@ -265,7 +265,7 @@ public sealed class MarkdownViewerUpdateTests
     }
 
     [Fact]
-    public void The_large_view_of_a_diagram_stays_open_and_the_changes_preview_is_not_updated()
+    public void The_large_view_of_a_diagram_stays_open_and_both_viewers_follow_a_text_that_had_to_wait()
     {
         var start = ViewerScript.IndexOf("// ---- Update in place", StringComparison.Ordinal);
         var update = ViewerScript[start..ViewerScript.IndexOf("/** Scrolls the document shown to one of its headings", start, StringComparison.Ordinal)];
@@ -274,9 +274,9 @@ public sealed class MarkdownViewerUpdateTests
         Assert.Contains("if (isOtherVersion) {\n            closeMermaidLightbox();", update.ReplaceLineEndings("\n"));
         Assert.DoesNotContain("scrollIntoView", update);
 
-        var changesPage = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor"))
-            + File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Changes", "ChangesFileViewer.razor"));
-        Assert.DoesNotContain("OnUpdateWanted", changesPage);
+        var viewer = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Changes", "ChangesViewer.razor"));
+        Assert.Matches("(?s)<GitDiffViewer ((?!/>).)*OnUpdateWanted=\"ShowAsync\"", viewer);
+        Assert.Matches("(?s)<MarkdownDiffViewer ((?!/>).)*OnUpdateWanted=\"ShowAsync\"", viewer);
     }
 
     [Fact]

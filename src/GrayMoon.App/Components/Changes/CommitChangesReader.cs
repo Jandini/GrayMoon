@@ -24,6 +24,9 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
     public HistoricalMoment Moment { get; } = moment;
     public HistoricalComparison Comparison { get; } = comparison;
 
+    /// <summary>The repository of the open or selected file. It is asked first: only two are read at a time, and the others wait for them.</summary>
+    public int? Wanted { get; init; }
+
     /// <summary>What is compared, the selected commit first. Empty when nothing can be, which does not mean that nothing changed.</summary>
     public IReadOnlyList<HistoricalRange> Ranges { get; } = moment.RangesOf(comparison);
 
@@ -54,7 +57,7 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
         {
             try
             {
-                await AskAsync([.. Ranges.Select(r => r.RepositoryId)]);
+                await AskAsync([.. Ranges.Select(r => r.RepositoryId).OrderBy(id => id != Wanted)]);
             }
             finally
             {
@@ -85,8 +88,9 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
     {
         if (_isDisposed || repositories.Count == 0)
             return;
-        foreach (var id in repositories)
-            _asked[id] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = repositories.ToDictionary(id => id, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        foreach (var (id, answered) in asked)
+            _asked[id] = answered;
 
         var error = "The files could not be read.";
         try
@@ -110,8 +114,9 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
         }
         finally
         {
-            // Nobody may wait for a repository that will not answer any more. Who waits when this ends is told by Dispose.
-            foreach (var id in repositories.Where(id => !_isDisposed && _asked.ContainsKey(id)))
+            // Nobody may wait for a repository that will not answer any more. Who waits when this ends is told by Dispose. One that answered here
+            // can be asked again already, and that read has its own end.
+            foreach (var id in repositories.Where(id => !_isDisposed && _asked.GetValueOrDefault(id) == asked[id]))
                 Take(new(Ranges.First(r => r.RepositoryId == id), HistoricalOutcome.Failed, [], error));
         }
     }

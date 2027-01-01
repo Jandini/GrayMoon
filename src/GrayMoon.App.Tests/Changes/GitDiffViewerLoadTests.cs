@@ -1,12 +1,16 @@
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
+using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.App.Tests.Conventions;
+using GrayMoon.Application.GitChanges;
 using GrayMoon.Common.Git;
 using Jint;
 using Jint.Native;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 
 namespace GrayMoon.App.Tests.Changes;
@@ -173,23 +177,32 @@ public sealed class GitDiffViewerLoadTests
             Assert.Equal(0, rig.Js.Count("init"));
     }
 
+    /// <summary>The file is read meanwhile, so that only Monaco is waited for.</summary>
     [Fact]
-    public async Task The_changes_page_reads_a_file_while_Monaco_loads()
+    public async Task The_viewer_of_Changes_reads_a_file_while_Monaco_loads()
     {
-        await using var page = await ChangesPageFixture.CreateAsync();
-        await page.ScanAsync(files: ChangesPageFixture.Changed("src/a.cs"));
-        var held = new TaskCompletionSource();
-        page.Browser.Wait = name => name == "init" ? held.Task : Task.CompletedTask;
-        await page.OpenListAsync();
-        await page.WhenAsync(ChangesPageFixture.ShowsWorking);
-        var row = page.Tree.Rows.Single(r => r.FilePath == "src/a.cs");
+        var history = new FakeHistory().Changed(FakeHistory.ApiRange, FakeHistory.Change("src/a.cs")).Put(FakeHistory.Parent, "src/a.cs", "before").Put(FakeHistory.Commit, "src/a.cs", "after");
+        using var reader = new CommitChangesReader(history, FakeHistory.Moment(), HistoricalComparison.ThisCommit, NullLogger.Instance);
+        var source = new CommitViewerSource(reader, history, new HistoricalMarkdownRenderer(history, new MarkdownProseDiffService()));
+        var (held, browser, shown) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new MapBrowser().Answer("init", _ => true), new TaskCompletionSource<ViewerDocument>());
+        browser.Wait = name => name == "init" ? held.Task : Task.CompletedTask;
+        await using var services = new ServiceCollection().AddLogging().AddSingleton<IJSRuntime>(browser).AddSingleton<IToastService>(new ToastService())
+            .AddSingleton(new WorkerNoticeService(new WorkerConnectionTracker(appSemVer: null), new FakeWorkerBridge { IsWorkerConnected = true })).BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(services);
 
-        await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(row, false, false)));
-        await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count == 1, "the read");
-        Assert.Contains(Loading, await page.Renderer.HtmlAsync());
+        var rendering = renderer.RenderAsync<ChangesViewer>(new()
+        {
+            ["Source"] = source, ["File"] = new ViewerFile(FakeHistory.ApiId, "src/a.cs", null, false, FakeHistory.Commit),
+            ["OnShown"] = EventCallback.Factory.Create<ViewerDocument>(this, shown.SetResult),
+        });
+        Assert.Equal("after", (await shown.Task.WaitAsync(TimeSpan.FromSeconds(20))).Diff.ModifiedContent);
+        Assert.Contains(Loading, await renderer.HtmlAsync());
+        Assert.Equal(0, browser.Count("setDiff"));
         held.SetResult();
+        await rendering.WaitAsync(TimeSpan.FromSeconds(20));
 
-        await page.UntilAsync(() => page.Browser.Count("setDiff") == 1, "the diff");
+        await renderer.HtmlWhenAsync(html => !html.Contains(Loading));
+        Assert.Equal("after", Assert.Single(browser.Calls, c => c.Name == "setDiff").Args[2]);
     }
 
     /// <summary>The element can leave the page while Monaco loads; nobody would end an editor that is created then.</summary>
