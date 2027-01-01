@@ -268,7 +268,7 @@ WorkspaceProjects, ProjectDependencies      not retried but serialized: the proj
 
 Not handled, by decision: a write to the state row of a Feature that is being removed (the row is deleted by the removal; the hook sync and the version stage log it and go on). Test anchors: `BranchRowSaveRaceTests`, `ContextStateRowCreationRaceTests`, `DerivedStateRowCreationRaceTests`, `PullRequestRowSaveRaceTests`, `ActionRowSaveRaceTests`, `OneTimeRowCreationRaceTests`, `ProjectRowWriterGateTests`, `DbWriteConflictTests`.
 
-Runtime concurrency rules are in 04 section 20. `GrayMoon.App.Tests/SqlitePerformanceTests.cs` covers the SQLite setup and contention paths.
+Runtime concurrency rules are in 04 section 20. `GrayMoon.App.Tests/Database/SqlitePerformanceTests.cs` covers the SQLite setup and contention paths.
 
 ---
 

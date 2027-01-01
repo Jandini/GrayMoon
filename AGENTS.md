@@ -1039,19 +1039,19 @@ rules here. Read the section before you touch the feature:
 
 ## Commands
 
-Run the tests of the projects you touched, then the full App and Worker test projects. Record the passed count.
+Run the tests of the areas you touched, not the full App or Worker test project; CI runs every test. An area is a folder of the test project and its namespace. While you edit, run the class for the change. When a step is finished, run your areas and `Conventions` without Slow classes, as in the commands below. The skill `workspace-tests` of the Workspace repository has the list of areas and the details; without it, take the areas from the folder names. A run that matches no test is not a pass. Record the filter, the passed count and what only CI runs.
 
 ```powershell
 # Build the solution
 dotnet build GrayMoon.slnx
 
-# Run tests (xUnit) - three test projects: GrayMoon.Common.Tests, GrayMoon.Worker.Tests, GrayMoon.App.Tests
+# Run tests (xUnit 3 on VSTest) - GrayMoon.Common.Tests as a whole, the App and Worker tests by area
 dotnet test src/GrayMoon.Common.Tests/GrayMoon.Common.Tests.csproj
-dotnet test src/GrayMoon.Worker.Tests/GrayMoon.Worker.Tests.csproj
-dotnet test src/GrayMoon.App.Tests/GrayMoon.App.Tests.csproj
+dotnet test src/GrayMoon.App.Tests/GrayMoon.App.Tests.csproj --filter "(FullyQualifiedName~.Tests.Sync.|FullyQualifiedName~.Tests.Conventions.)&Category!=Slow" -- RunConfiguration.TreatNoTestsAsError=true
+dotnet test src/GrayMoon.Worker.Tests/GrayMoon.Worker.Tests.csproj --filter "(FullyQualifiedName~.Tests.Sync.|FullyQualifiedName~.Tests.Conventions.)&Category!=Slow" -- RunConfiguration.TreatNoTestsAsError=true
 
 # Run a single test class
-dotnet test src/GrayMoon.Common.Tests/GrayMoon.Common.Tests.csproj --filter "FullyQualifiedName~FilterSearchExpressionTests"
+dotnet test src/GrayMoon.Common.Tests/GrayMoon.Common.Tests.csproj --filter "FullyQualifiedName~FilterSearchExpressionTests" -- RunConfiguration.TreatNoTestsAsError=true
 
 # Run the App locally (port 8384)
 dotnet run --project src/GrayMoon.App/GrayMoon.App.csproj
@@ -1073,9 +1073,11 @@ Test time is dominated by setup, so shared setup lives in fixtures; do not repea
 - **Worker git tests**: start from `GitScenarios` (`CommittedRepository`, `ClonedRepository`, `SeededRemote`, `BareRemote`) or `TempGitRepositoryFixture`, never from your own `git init`/`config`/`commit`. They build the scenario once per run and copy it per test (`GitTemplateCache`). Add a scenario when a setup shape appears in a second class.
 - **Worker temp directories**: clean up with `TestDirectory.Delete`, not `Directory.Delete` inside a swallowing `try/catch`. Git's read-only object files and long paths otherwise leak the directory.
 - **App database tests**: call `db.Database.CreateSchemaAsync()` (or `TestDatabaseSchema.CopyInto`) instead of `EnsureCreatedAsync()`; it restores a prebuilt schema in about a millisecond instead of rebuilding it in about 100 ms.
-- **Long tests**: a scale or stress test that takes many seconds gets `[Trait("Category", "Long")]`. CI runs it only for a pull request; run it locally with `--filter "Category=Long"`, or skip it with `--filter "Category!=Long"`.
+- **Areas and Slow classes**: an App or Worker test file goes in its area folder, with the namespace `GrayMoon.<Project>.Tests.<Area>`; a file without a test can go in `Support`. `[Trait("Category", "Slow")]` on a class is the only trait and leaves the class out of the normal local run; the skill `workspace-tests` says when a class gets it. `TestAreaConventionTests` checks this.
 - **Time**: a test must never depend on real elapsed time. Inject a `TimeProvider` and drive `ManualClock` (App.Tests) so the outcome is the same on a loaded CI runner. If a service has a poll or timeout setting, shorten it in the test instead of waiting.
-- **Scripts a test starts**: on Linux a test never executes a file its own process wrote. Linux refuses to start a file that is open for writing anywhere ("Text file busy"), and a child forked by a parallel test class holds such a handle for a moment (issue 580). Link the name to a checked-in launcher and write only the file the launcher reads, as `AiCliRunnerTests.FakeCli` does with `TestAssets/fake-ai-cli.sh`.
+- **Tests run in parallel**: all App and Worker tests run at the same time (`xunit.runner.json`), also two tests of one class. A test shares no changing static state, path or port with another test, and it waits for the end of the work it asserts, not for the first sign of it. `[TestClass(DisableParallelization = true)]` makes a class run alone; it needs a reason in a comment and is not for hiding an unstable test.
+- **Ports and recorders**: a Worker test takes the port of an `HttpListener` from `ReservedPort` and an address nobody answers from `ClosedPort`, and holds both to its end. A fake that other threads write to keeps what it records in `Recorded<T>` (App.Tests) or in a concurrent collection, not in a `List`.
+- **Scripts a test starts**: on Linux a test never executes a file its own process wrote. Linux refuses to start a file that is open for writing anywhere ("Text file busy"), and a child forked by a parallel test holds such a handle for a moment (issue 580). Link the name to a checked-in launcher and write only the file the launcher reads, as `AiCliRunnerTests.FakeCli` does with `TestAssets/fake-ai-cli.sh`.
 - **Regression tests**: a fix ships with a test that fails on the old code, and a failure-path test seeds data the failure could destroy (a fan-out test whose failing side has zero rows proves nothing).
 
 ## UI and API use application facades
