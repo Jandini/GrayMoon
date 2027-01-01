@@ -95,7 +95,7 @@ persist in App
 
 This keeps Docker/web deployment valid: in Docker the App cannot see the developer's paths, so even `Directory.Exists` / `File.Exists` / `Path.Exists` answers must come from the Worker (for worktrees: `InspectWorktree`).
 
-Enforcement: `GrayMoon.App.Tests/FeaturesDiskAccessArchitectureTests` scans every `src/GrayMoon.App/Services/Features/*.cs` file (top directory only) and fails on `Directory.`, `File.` or `Path.Exists(`. `WorkspaceContextPathResolver.cs` is allow-listed because it only builds path strings. The test covers only that folder; elsewhere in the App the rule is enforced by review. The App's own files (database, `graymoon.key`, Worker secret, backups) are the only legitimate App disk access.
+Enforcement: `GrayMoon.App.Tests/Conventions/FeaturesDiskAccessArchitectureTests` scans every `src/GrayMoon.App/Services/Features/*.cs` file (top directory only) and fails on `Directory.`, `File.` or `Path.Exists(`. `WorkspaceContextPathResolver.cs` is allow-listed because it only builds path strings. The test covers only that folder; elsewhere in the App the rule is enforced by review. The App's own files (database, `graymoon.key`, Worker secret, backups) are the only legitimate App disk access.
 
 ---
 
@@ -280,7 +280,7 @@ Recipe:
 3. Collect results per item and merge them in input order.
 4. Use per-item try/catch so one repository's failure is attributed to it; let `OperationCanceledException` through.
 5. Persist once at the end through one context (or each item through its own factory context).
-6. Test with `FakeWorkerBridge` + `ConcurrencyProbe` (`WorkspaceGitServiceParallelismTests`), including a limit of 1.
+6. Test with `FakeWorkerBridge` + `ConcurrencyProbe(limit)` (`WorkspaceGitServiceParallelismTests`; the limit makes the calls wait for each other), including a limit of 1.
 
 Must stay sequential:
 
@@ -561,7 +561,7 @@ To add one:
 2. Implement a `sealed` `IAiCliAdapter`: `ProviderId`, `ExecutableNames` (preferred first), `HasNoTools` (true only if the CLI can run with no tools at all; shown to the user), `Prepare` (argument list for the per-run empty work folder) and `Interpret` (parse the answer, classify failures into `AiGenerationErrorKind`). Also `KnownEnvironmentVariables` (variables the CLI reads that a user may want to set; shown as name suggestions on the Worker page Environment tab while the CLI is installed; an empty list is fine) and `SuggestEnvironmentFix` (the `AgentEnvironmentFix` for one exact failure text, else null).
 3. Register it in `Cli/Handlers/RunCommandHandler.cs` (`AddSingleton<IAiCliAdapter, ...>`); `AiCliRunner` discovers adapters by `ProviderId`.
 4. App: add the icon mapping in `WorkspaceAiGenerationOperations.IconFor` and the SVG under `wwwroot/icons/`.
-5. Tests in `GrayMoon.Worker.Tests/AiCliRunnerTests.cs`.
+5. Tests in `GrayMoon.Worker.Tests/Agents/AiCliRunnerTests.cs`.
 6. Optional host prerequisite (as Claude, id `claudeCli`, or Codex, id `codexCli`; CodeGraph, id `codeGraph`, is the same kind of entry): a `HostPrerequisiteIds` entry that is never required, listed on the Worker Host tab, and installed by Desktop from the same allowlist.
 
 Adapter rules:
@@ -850,7 +850,8 @@ The defect-prevention rules in `AGENTS.md` are checked by tests in `GrayMoon.App
 | State rows only for repositories the context has | `ContextStateWriteConventionTests` | Every method that creates a `WorkspaceRepositoryContextState` row and every type that sets a checkout fact is listed. |
 | Validate every path from the App | `RequestPathValidationConventionTests` (Worker) | Every string path property of a request DTO (found by reflection) is read by a command that calls `GitRepositoryPathValidator`. Repository names need no test of their own: every command resolves the name through `WorkerRepositoryPaths.Resolve`, which throws `ArgumentException` for anything that is not one folder name. |
 | A best-effort step always reports | `BestEffortCatchConventionTests` | Every `catch` / `catch (Exception)` in the App's `Services/Workspaces`, `Services/Git`, `Services/Connectors`, `Services/Features` and `Hubs`, and in the whole Worker, logs, rethrows, or uses the exception. A filter that only lists exception types (`when (ex is IOException or ...)`) is a typed catch and is not checked. The rest of the App is not scanned. |
-| Tests do not change process-wide state | `TestProcessStateConventionTests` (Worker) | No file in a `*.Tests` project sets an environment variable or the current directory. Tests of one assembly run in parallel in one process, and a `GIT_CONFIG_*` variable set by one test fails every git process another test starts. |
+| Tests do not change process-wide state | `TestProcessStateConventionTests` (Worker) | No file in a `*.Tests` project sets an environment variable or the current directory. The tests of one assembly run in parallel in one process, in App and Worker also the tests of one class, and a `GIT_CONFIG_*` variable set by one test fails every git process another test starts. |
+| Every test is in an area | `TestAreaConventionTests` (Worker) | Every `.cs` file of the App and Worker tests is in an area folder with the namespace of that area, or in `Support` without a test. `[Trait("Category", "Slow")]` on a class is the only trait, also in the Common tests. The App and Worker tests have the runner file that runs the tests of one class in parallel. |
 | Scoped stylesheet size | `ScopedCssBudgetTests` | Each `*.razor.css` is at most 36,000 bytes and 240 selectors, and all of them together are at most 245,000 bytes. A rule used by more than one component belongs in `wwwroot/css`. The measurements behind the numbers are in `docs/todo/css-optimization-report.md`; moving the duplicated rules is still a proposal. |
 
 Each test has an exception list with a reason per entry. An entry that starts with `OPEN` is a known violation (section 24); the test fails when an entry no longer applies, so remove the entry in the change that fixes the code. Do not add an entry to make a new violation pass. The narrower scans from the same review stay: `WorkspacePageJobDisciplineTests`, `ServiceLifetimeAndConnectionPlumbingTests`, `ModalAndSharedUiGuardTests`.

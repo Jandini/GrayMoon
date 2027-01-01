@@ -16,7 +16,7 @@ using GrayMoon.Application.Workspaces;
 using GrayMoon.Common.Manifest;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using static GrayMoon.App.Tests.Policy.Characterization.PolicyHarness;
+using static GrayMoon.App.Tests.Policy.PolicyHarness;
 
 namespace GrayMoon.App.Tests.Policy;
 
@@ -700,7 +700,7 @@ public sealed class WorkspaceReferenceOperationsTests
     }
 
     private static Task<SyncStateTestContext> CreateAsync(FakeManifest manifest) =>
-        Characterization.PolicyHarness.CreateAsync(services => services.AddScoped<IWorkspaceManifestService>(_ => manifest));
+        PolicyHarness.CreateAsync(services => services.AddScoped<IWorkspaceManifestService>(_ => manifest));
 
     /// <summary>The producer is a read-only Source on <c>main</c>; the consumer is the Workspace repository.</summary>
     private static async Task<SyncStateTestContext> CreateWithReferenceProducerAsync(FakeManifest manifest)

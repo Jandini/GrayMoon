@@ -5,19 +5,38 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <!-- xUnit 3 starts the test assembly as a program. -->
+    <OutputType>Exe</OutputType>
+    <!-- xUnit1051 asks for TestContext.Current.CancellationToken at each call that takes a token. That is about 4,800 calls, in almost each test. -->
+    <NoWarn>$(NoWarn);xUnit1051</NoWarn>
+    <!-- The script tests allocate much memory in many threads at the same time. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
     <PackageReference Include="Jint" Version="4.18.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.*" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit.v3.mtp-off" Version="4.0.4" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="GrayMoon.App.Tests.Activity" />
+    <Using Include="GrayMoon.App.Tests.Agents" />
+    <Using Include="GrayMoon.App.Tests.Changes" />
+    <Using Include="GrayMoon.App.Tests.Conventions" />
+    <Using Include="GrayMoon.App.Tests.Database" />
+    <Using Include="GrayMoon.App.Tests.Documents" />
+    <Using Include="GrayMoon.App.Tests.Features" />
+    <Using Include="GrayMoon.App.Tests.GitHub" />
+    <Using Include="GrayMoon.App.Tests.Infra" />
+    <Using Include="GrayMoon.App.Tests.Policy" />
+    <Using Include="GrayMoon.App.Tests.Repos" />
+    <Using Include="GrayMoon.App.Tests.Sync" />
+    <Using Include="GrayMoon.App.Tests.Ui" />
   </ItemGroup>
 
   <ItemGroup>
@@ -27,14 +46,16 @@
   <ItemGroup>
     <!-- The Worker's own reader of "git log" output, for GitStory: the histories of the oracle tests are read as in the App,
          without a reference to the Worker, whose settings files would replace those of the App in the output folder. -->
-    <Compile Include="..\GrayMoon.Worker\Services\GitChanges\GitHistoryParser.cs" Link="BranchActivity\Worker\GitHistoryParser.cs" />
-    <Compile Include="..\GrayMoon.Worker\Services\GitRefArgument.cs" Link="BranchActivity\Worker\GitRefArgument.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\GitChanges\GitHistoryParser.cs" Link="Support\Worker\GitHistoryParser.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\GitRefArgument.cs" Link="Support\Worker\GitRefArgument.cs" />
     <!-- The Worker's rule for repository names, for RepositoryFolderNameParityTests. -->
-    <Compile Include="..\GrayMoon.Worker\Services\WorkerRepositoryPaths.cs" Link="Worker\WorkerRepositoryPaths.cs" />
-    <Compile Include="..\GrayMoon.Worker\Services\KnownWorkspaceRoots.cs" Link="Worker\KnownWorkspaceRoots.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\WorkerRepositoryPaths.cs" Link="Support\Worker\WorkerRepositoryPaths.cs" />
+    <Compile Include="..\GrayMoon.Worker\Services\KnownWorkspaceRoots.cs" Link="Support\Worker\KnownWorkspaceRoots.cs" />
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The tests of one class and the rows of one theory run in parallel too. -->
+    <None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\graymoon-0.1.0.db" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\BranchActivity\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\Markdown\*.md" CopyToOutputDirectory="PreserveNewest" />

@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
-using static GrayMoon.App.Tests.Policy.Characterization.PolicyHarness;
+using static GrayMoon.App.Tests.Policy.PolicyHarness;
 
 namespace GrayMoon.App.Tests.Policy;
 

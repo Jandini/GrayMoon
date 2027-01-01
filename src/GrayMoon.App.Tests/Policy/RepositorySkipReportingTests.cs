@@ -3,7 +3,7 @@ using GrayMoon.App.Services.Orchestration;
 using GrayMoon.Application;
 using GrayMoon.Application.Repositories.Policy;
 using Microsoft.Extensions.DependencyInjection;
-using static GrayMoon.App.Tests.Policy.Characterization.PolicyHarness;
+using static GrayMoon.App.Tests.Policy.PolicyHarness;
 
 namespace GrayMoon.App.Tests.Policy;
 

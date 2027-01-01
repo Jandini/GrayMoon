@@ -129,6 +129,6 @@ Effects:
 
 ## Tests to update
 
-- `GrayMoon.App.Tests/Mcp/*`: for example, the `McpPullRequestToolTests.cs:67` assertion that expects `main` as the base.
+- `GrayMoon.App.Tests/Agents/Mcp*`: for example, the `McpPullRequestToolTests.cs:67` assertion that expects `main` as the base.
 - The payload benchmark fixtures `Fixtures/Mcp/variant-a.json` and `variant-b.json`.
 - The server instructions budget (`Services/Mcp/McpServerInstructions.cs`, under 800 characters).

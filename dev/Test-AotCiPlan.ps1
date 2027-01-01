@@ -57,7 +57,7 @@ Assert-Plan 'Worker hub' -Files @('src/GrayMoon.Worker/Hub/WorkerHubClient.cs') 
 Assert-Plan 'Worker Program.cs' -Files @('src/GrayMoon.Worker/Program.cs') -Worker $true -LibGit2 $false
 Assert-Plan 'Abstractions project' -Files @('src/GrayMoon.Abstractions/Worker/WorkerHubMethods.cs') -Worker $true -LibGit2 $false
 Assert-Plan 'Common project' -Files @('src/GrayMoon.Common/Manifest/WorkspaceManifest.cs') -Worker $true -LibGit2 $false
-Assert-Plan 'Worker tests' -Files @('src/GrayMoon.Worker.Tests/AotWorkerSmokeTests.cs') -Worker $true -LibGit2 $false
+Assert-Plan 'Worker tests' -Files @('src/GrayMoon.Worker.Tests/Infra/AotWorkerSmokeTests.cs') -Worker $true -LibGit2 $false
 Assert-Plan 'Worker AOT script' -Files @('dev/Test-WorkerAot.ps1') -Worker $true -LibGit2 $false
 Assert-Plan 'GitVersion.yml' -Files @('GitVersion.yml') -Worker $true -LibGit2 $false
 Assert-Plan 'dotnet-tools.json' -Files @('dotnet-tools.json') -Worker $true -LibGit2 $false

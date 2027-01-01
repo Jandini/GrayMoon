@@ -3,7 +3,7 @@ namespace GrayMoon.Application.BranchActivity;
 /// <summary>
 /// What the browser gets of Branch Activity, as JSON with these names in camel case. The numbers in
 /// <see cref="ActivityEvents.Kind"/> and <see cref="ActivityEvents.NetAfter"/> are part of the format, and so are the
-/// rules that turn events into the state of a path: they are in <c>GrayMoon.App.Tests/BranchActivity/BranchActivityReducer.cs</c>
+/// rules that turn events into the state of a path: they are in <c>GrayMoon.App.Tests/Activity/BranchActivityReducer.cs</c>
 /// and in the fixtures under <c>GrayMoon.App.Tests/Fixtures/BranchActivity</c>. Another meaning needs another <see cref="Version"/>.
 /// </summary>
 public static class ActivitySchema

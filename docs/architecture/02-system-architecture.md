@@ -91,7 +91,7 @@ Worker command coordination and version lock
 Desktop-mode integration
 ```
 
-The App must not run local Git directly. In `Services/Features` it must not touch the disk either: `GrayMoon.App.Tests/FeaturesDiskAccessArchitectureTests` fails on `Directory.`, `File.` or `Path.Exists(` in any file there except `WorkspaceContextPathResolver.cs`.
+The App must not run local Git directly. In `Services/Features` it must not touch the disk either: `GrayMoon.App.Tests/Conventions/FeaturesDiskAccessArchitectureTests` fails on `Directory.`, `File.` or `Path.Exists(` in any file there except `WorkspaceContextPathResolver.cs`.
 
 ### GrayMoon.Worker
 
@@ -201,9 +201,10 @@ The standard development contract is:
 ```text
 dotnet build GrayMoon.slnx
 dotnet test src/GrayMoon.Common.Tests/GrayMoon.Common.Tests.csproj
-dotnet test src/GrayMoon.Worker.Tests/GrayMoon.Worker.Tests.csproj
-dotnet test src/GrayMoon.App.Tests/GrayMoon.App.Tests.csproj
+dotnet test src/GrayMoon.App.Tests/GrayMoon.App.Tests.csproj --filter "(FullyQualifiedName~.Tests.Sync.|FullyQualifiedName~.Tests.Conventions.)&Category!=Slow" -- RunConfiguration.TreatNoTestsAsError=true
 ```
+
+The tests use xUnit 3 on VSTest. The App and Worker tests are in area folders, and a developer runs the areas of a change; the last line is the example for `Sync`. CI runs every test. The commands for the Worker and the rules are in `AGENTS.md`, sections "Commands" and "Test setup conventions".
 
 ---
 
