@@ -536,6 +536,7 @@ file sealed class SqliteBusyTimeoutInterceptor : DbConnectionInterceptor
 }
 
 /// <summary>Worker transport stub. Tests register a canned response per command name; unregistered commands fail like a disconnected worker would.</summary>
+/// <summary>Answers the App as the Worker does: see <see cref="WorkerAnswers.AsSent"/>.</summary>
 public sealed class FakeWorkerBridge : IWorkerBridge
 {
     private readonly Dictionary<string, Func<object, WorkerCommandResponse>> _handlers = new(StringComparer.OrdinalIgnoreCase);
@@ -555,15 +556,15 @@ public sealed class FakeWorkerBridge : IWorkerBridge
 
     /// <summary>The canned response of a command registered with <see cref="Respond(string, object?, bool, string?)"/>, without recording a call. Null when none is registered.</summary>
     public WorkerCommandResponse? Peek(string command)
-        => _handlers.TryGetValue(command, out var handler) ? handler(new { }) : null;
+        => _handlers.TryGetValue(command, out var handler) ? WorkerAnswers.AsSent(handler(new { })) : null;
 
     public async Task<WorkerCommandResponse> SendCommandAsync(string command, object args, CancellationToken cancellationToken = default)
     {
         Calls.Add((command, args));
         if (_asyncHandlers.TryGetValue(command, out var asyncHandler))
-            return await asyncHandler(args, cancellationToken);
+            return WorkerAnswers.AsSent(await asyncHandler(args, cancellationToken));
         if (_handlers.TryGetValue(command, out var handler))
-            return handler(args);
+            return WorkerAnswers.AsSent(handler(args));
         return new WorkerCommandResponse(false, null, $"No canned response for '{command}'.");
     }
 }

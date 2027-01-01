@@ -101,7 +101,8 @@ public sealed partial class FeatureAdmissionService(
         var workerMs = FeatureOperationLog.ElapsedMs(workerStartedAt);
         var dbStartedAt = Stopwatch.GetTimestamp();
 
-        var payload = response.Success ? WorkerResponseJson.DeserializeWorkerResponse<CreateGitWorktreeWorkerResponse>(response.Data) : null;
+        // Read after a failure too: its ErrorCode says why.
+        var payload = WorkerResponseJson.DeserializeWorkerResponse<CreateGitWorktreeWorkerResponse>(response.Data);
         var error = !response.Success ? response.Error ?? "CreateGitWorktree failed."
             : payload is null ? "CreateGitWorktree returned no payload."
             : !payload.Success ? payload.ErrorMessage ?? "CreateGitWorktree returned no payload."

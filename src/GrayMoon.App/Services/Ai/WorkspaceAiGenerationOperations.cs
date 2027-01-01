@@ -468,9 +468,8 @@ public sealed partial class WorkspaceAiGenerationOperations(
                 cursorCliName = await availability.GetCliNameAsync(providerId, cancellationToken),
             },
             cancellationToken);
-        return (response, response.Success
-            ? WorkerResponseJson.DeserializeWorkerResponse<GenerateAiTextWorkerResponse>(response.Data)
-            : null);
+        // Read after a failure too: it says what kind of failure it is and which environment variable fixes it.
+        return (response, WorkerResponseJson.DeserializeWorkerResponse<GenerateAiTextWorkerResponse>(response.Data));
     }
 
     /// <summary>

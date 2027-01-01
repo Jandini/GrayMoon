@@ -154,7 +154,7 @@ public sealed class WorkspaceRefreshTool(
             skipDependencyLevelPersistence: false, cancellationToken, op.ToOperationProgress(), (_, _) => { }, (id, status) => statuses[id] = status);
         var targets = statuses.ToDictionary(s => s.Key, s => new OperationTargetResult(
             $"repository {s.Key}",
-            s.Value == RepoSyncStatus.Error ? OperationOutcomeStatus.Failed : OperationOutcomeStatus.Succeeded,
+            s.Value is RepoSyncStatus.Error or RepoSyncStatus.NotCloned ? OperationOutcomeStatus.Failed : OperationOutcomeStatus.Succeeded,
             s.Value.ToString()));
         foreach (var (repositoryId, info) in versions.Where(v => v.Value.Skipped))
             targets[repositoryId] = new OperationTargetResult($"repository {repositoryId}", OperationOutcomeStatus.Skipped, info.ErrorMessage);

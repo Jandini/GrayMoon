@@ -29,6 +29,9 @@ public sealed class McpWorkspaceMutationToolTests
         /// <summary>The repository whose fetch fails.</summary>
         public int? FetchFailure { get; init; } = 2;
 
+        /// <summary>What the failure left: a checkout whose fetch failed, or no checkout at all.</summary>
+        public RepoSyncStatus FailureStatus { get; init; } = RepoSyncStatus.Error;
+
         /// <summary>The repository the Feature does not have.</summary>
         public int? Skipped { get; init; }
 
@@ -38,8 +41,8 @@ public sealed class McpWorkspaceMutationToolTests
             Action<int, RepoGitVersionInfo> updateRepoGitInfo, Action<int, RepoSyncStatus> setRepoSyncStatus)
         {
             Calls.Add(repositoryIds);
-            setRepoSyncStatus(1, FetchFailure == 1 ? RepoSyncStatus.Error : RepoSyncStatus.InSync);
-            setRepoSyncStatus(2, FetchFailure == 2 ? RepoSyncStatus.Error : RepoSyncStatus.InSync);
+            setRepoSyncStatus(1, FetchFailure == 1 ? FailureStatus : RepoSyncStatus.InSync);
+            setRepoSyncStatus(2, FetchFailure == 2 ? FailureStatus : RepoSyncStatus.InSync);
             return Task.FromResult<IReadOnlyDictionary<int, RepoGitVersionInfo>>(Skipped is { } id
                 ? new Dictionary<int, RepoGitVersionInfo> { [1] = new(), [id] = new() { Skipped = true, ErrorMessage = "It is not in the Feature." } }
                 : []);
@@ -216,6 +219,23 @@ public sealed class McpWorkspaceMutationToolTests
         Assert.Null(view!.Scope.ContextId);
     }
 
+    /// <summary>A clone that failed has its own status. It is a failure of the refresh as much as a failed fetch is.</summary>
+    [Fact]
+    public async Task Refresh_reports_a_repository_that_could_not_be_cloned_as_failed()
+    {
+        var sync = new RecordingSync { FailureStatus = RepoSyncStatus.NotCloned };
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
+        var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 2);
+        await using var client = await server.ConnectAsync(await server.GrantAsync());
+
+        var receipt = McpResultReader.Read(await Call(client, "gm_workspace_refresh", new { workspaceId, waitMs = 15000 })).Payload;
+
+        Assert.Equal("Partial", receipt.GetProperty("outcome").GetString());
+        var view = await server.Services.GetRequiredService<Services.Operations.OperationJournal>().GetAsync(new OperationId(receipt.GetProperty("operationId").GetString()!));
+        Assert.Contains(view!.Targets, t => t is { Target: "repository 1", Status: OperationOutcomeStatus.Succeeded });
+        Assert.Contains(view.Targets, t => t is { Target: "repository 2", Status: OperationOutcomeStatus.Failed, Message: "NotCloned" });
+    }
+
     [Fact]
     public async Task Refresh_with_pull_reports_a_repository_the_Feature_does_not_have_as_skipped_and_does_not_pull_it()
     {
@@ -268,11 +288,13 @@ public sealed class McpWorkspaceMutationToolTests
         Assert.Contains("Pulled 1 of 3 that were behind; nothing was pushed. A thing to know.", receipt.GetProperty("summary").GetString());
     }
 
-    /// <summary>A repository whose fetch failed is not pulled: how far it is behind is not known.</summary>
-    [Fact]
-    public async Task A_repository_that_could_not_be_fetched_is_not_pulled()
+    /// <summary>A repository whose fetch or clone failed is not pulled: how far it is behind is not known.</summary>
+    [Theory]
+    [InlineData(RepoSyncStatus.Error)]
+    [InlineData(RepoSyncStatus.NotCloned)]
+    public async Task A_repository_that_could_not_be_fetched_is_not_pulled(RepoSyncStatus failure)
     {
-        var sync = new RecordingSync { FetchFailure = 1, PullAnswer = new PullBehindResult([new(1, "alpha-repo0", PullBehindOutcome.FetchFailed, "Not pulled.")]) };
+        var sync = new RecordingSync { FetchFailure = 1, FailureStatus = failure, PullAnswer = new PullBehindResult([new(1, "alpha-repo0", PullBehindOutcome.FetchFailed, "Not pulled.")]) };
         await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceSyncOperations>(sync));
         var (workspaceId, _) = await server.AddWorkspaceAsync("alpha", repositories: 1);
         await using var client = await server.ConnectAsync(await server.GrantAsync());

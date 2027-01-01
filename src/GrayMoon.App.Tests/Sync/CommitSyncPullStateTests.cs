@@ -134,6 +134,61 @@ public sealed class CommitSyncPullStateTests
         Assert.Null(pageError);
     }
 
+    /// <summary>The Worker reads the checkout also after a failed pull, and sends what it found with the failure.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_pull_stores_the_state_that_came_with_the_failure(bool isLevel)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await ctx.MutateLinkAsync(link =>
+        {
+            link.BranchName = "main";
+            link.OutgoingCommits = 0;
+            link.IncomingCommits = 1;
+        });
+        ctx.WorkerBridge.Respond("CommitSyncRepository", new
+        {
+            success = false,
+            branch = "main",
+            errorMessage = "The push was rejected.",
+            state = new { branchName = "main", outgoingCommits = 2, incomingCommits = 4, hasUpstream = true, identityProbed = true, commitCountsProbed = true, upstreamProbed = true },
+        });
+
+        var errors = new List<string?>();
+        await using (var scope = ctx.CreateScope())
+        {
+            var handler = scope.ServiceProvider.GetRequiredService<WorkspaceCommitSyncHandler>();
+            var special = await ctx.GetSpecialContextIdAsync();
+            if (isLevel)
+                await handler.CommitSyncLevelAsync(ctx.WorkspaceId, special, [ctx.RepositoryId], CancellationToken.None, (_, _) => Task.CompletedTask, (_, message) => errors.Add(message), _ => { });
+            else
+                await handler.CommitSyncAsync(ctx.WorkspaceId, special, ctx.RepositoryId, CancellationToken.None, new Progress<OperationProgress>(_ => { }), (_, message) => errors.Add(message), _ => { });
+        }
+
+        var link = await ctx.ReadLinkAsync();
+        Assert.Equal((2, 4), (link.OutgoingCommits, link.IncomingCommits));
+        Assert.Equal(RepoSyncStatus.Error, link.SyncStatus);
+        Assert.Equal(["The push was rejected."], errors);
+    }
+
+    [Fact]
+    public async Task A_failed_pull_without_a_text_still_shows_an_error()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        ctx.WorkerBridge.Respond("CommitSyncRepository", new { success = false, branch = "main" });
+        var errors = new List<string?>();
+
+        await using (var scope = ctx.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<WorkspaceCommitSyncHandler>().CommitSyncAsync(
+                ctx.WorkspaceId, await ctx.GetSpecialContextIdAsync(), ctx.RepositoryId, CancellationToken.None,
+                new Progress<OperationProgress>(_ => { }), (_, message) => errors.Add(message), _ => { });
+        }
+
+        Assert.Equal(["Command failed."], errors);
+    }
+
     [Fact]
     public async Task Pull_failure_in_the_Workspace_marks_the_link_and_its_context_state_as_failed()
     {

@@ -741,7 +741,7 @@ internal sealed class ScriptedWorkerBridge : IWorkerBridge
     {
         Sent.Add((command, args));
         Tokens.Add(cancellationToken);
-        return Task.FromResult(Handler(command, args));
+        return Task.FromResult(WorkerAnswers.AsSent(Handler(command, args)));
     }
 
     /// <summary>Answers every GetFileContents with <paramref name="content"/> and every other command with success.</summary>
