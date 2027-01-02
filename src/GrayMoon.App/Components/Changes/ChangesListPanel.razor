@@ -90,10 +90,10 @@
                 {
                     @* The rows of the stop before are only looked at until the new ones are there: a press would be about the wrong commit. *@
                     <div class="changes-list-panel__list mx-2" inert="@_isKept" aria-busy="@(_isKept ? "true" : null)">
-                        <GitChangesTree @key="_shownFiles"
+                        <GitChangesTree @key="_tree"
                                         Actions="@(CanChangeFiles ? Actions : ChangeListActions.None)"
                                         Rows="shown.Rows"
-                                        Arrivals="shown.Arrivals"
+                                        Arrivals="_arrivals"
                                         StaysAtStart="@(SelectedRow is null && !_isTouched)"
                                         Reveal="Reveal"
                                         SelectedRow="marked"

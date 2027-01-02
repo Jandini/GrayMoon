@@ -26,7 +26,6 @@ public static class BranchActivityServiceRegistration
         services.AddScoped<IWorkspaceBranchActivityQueries, WorkspaceBranchActivityQueries>();
         services.AddScoped<IWorkspaceBranchActivityOperations, WorkspaceBranchActivityOperations>();
         services.AddScoped<BranchActivityBridge>();
-        services.AddSingleton<RevisionComparisonCache>();
         services.AddScoped<GitRevisionWorkerClient>();
         services.AddScoped<IHistoricalChangesReadService, HistoricalChangesReadService>();
         services.AddScoped<IUncommittedChangesReadService, UncommittedChangesReadService>();

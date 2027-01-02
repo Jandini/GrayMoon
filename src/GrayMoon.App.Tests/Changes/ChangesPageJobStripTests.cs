@@ -80,7 +80,7 @@ public sealed class ChangesPageJobStripTests
         var html = await page.WhenAsync(h => h.Contains("<section class=\"job-log-strip "));
 
         Assert.Single(Regex.Matches(html, "<section class=\"job-log-strip "));
-        Assert.Contains(isMap ? "job-log-strip--map" : "job-log-strip--viewer", html, StringComparison.Ordinal);
+        Assert.Contains("<section class=\"job-log-strip \"", html, StringComparison.Ordinal); // the same look over both
         var end = html.IndexOf("</section>", html.IndexOf("<section class=\"job-log-strip ", StringComparison.Ordinal), StringComparison.Ordinal);
         Assert.Matches("^</section>\\s*</div>\\s*</div>\\s*</div>\\s*<div class=\"changes-playback\"", html[end..]);
     }

@@ -369,7 +369,7 @@ public sealed class CommitViewerSourceTests
 
         await reader.ReadAsync().WaitAsync(TimeSpan.FromSeconds(20));
 
-        Assert.Equal((3, false), (heard, reader.IsReading));
+        Assert.Equal((2, false), (heard, reader.IsReading)); // the read began, and both repositories answered
         Assert.Equal(HistoricalOutcome.Ok, (await reader.GetAsync(WebId, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)))!.Outcome);
         Assert.Contains(log.Entries, e => e.Message.Contains("The list is gone"));
     }

@@ -79,7 +79,7 @@ public sealed class ChangesPageAtACommitTests
         api.SetResult();
         await page.WhenAsync(h => Numbers(h) == "1 of 1 repository | M 1");
         await page.ReportAsync(Playing());
-        Assert.Equal("", Numbers(await page.Renderer.HtmlAsync()));
+        await page.WhenAsync(h => Numbers(h) == "1 of 1 repository | M 1");
         await page.ReportAsync(AtStart);
         Assert.Equal("", Numbers(await page.Renderer.HtmlAsync()));
     }

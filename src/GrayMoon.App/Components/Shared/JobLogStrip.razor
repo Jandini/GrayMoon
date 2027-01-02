@@ -9,7 +9,7 @@
    the page is covered. *@
 @if (_isShown && _job is { } job)
 {
-    <section class="job-log-strip @LookClass @(_isLeaving ? "job-log-strip--leaving" : null)" aria-label="Running work">
+    <section class="job-log-strip @(_isLeaving ? "job-log-strip--leaving" : null)" aria-label="Running work">
         <div class="job-log-strip__line">
             <p class="job-log-strip__text @(job.HasFailed ? "job-log-strip__text--failed" : null)" aria-live="@(HasCountdown(job) ? "off" : "polite")">@_text</p>
             @if (job.HasFailed && !_isLeaving)
@@ -34,8 +34,6 @@
     /// <summary>As long as the transition in JobLogStrip.razor.css.</summary>
     internal static readonly TimeSpan FadeTime = TimeSpan.FromMilliseconds(300);
 
-    [Parameter, EditorRequired] public JobLogStripLook Look { get; set; }
-
     private BackgroundJobHandle? _job;
     private string? _pageKey;
     private string _text = "";
@@ -47,8 +45,6 @@
 
     private ITimer? _timer;
     private bool _disposed;
-
-    private string LookClass => Look == JobLogStripLook.Map ? "job-log-strip--map" : "job-log-strip--viewer";
 
     protected override void OnInitialized()
     {

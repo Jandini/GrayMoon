@@ -410,58 +410,29 @@ public sealed class JobLogStripTests
         await work.EndAsync();
     }
 
-    [Theory]
-    [InlineData(JobLogStripLook.Map, "job-log-strip--map")]
-    [InlineData(JobLogStripLook.Viewer, "job-log-strip--viewer")]
-    public async Task The_look_follows_the_page(JobLogStripLook look, string expected)
-    {
-        await using var tab = new Tab();
-        var work = await tab.ShowCommitAsync(look);
-
-        Assert.Contains($"class=\"job-log-strip {expected} ", await tab.HtmlAsync(), StringComparison.Ordinal);
-        await work.EndAsync();
-    }
-
-    /// <summary>The person goes from the map to a file while the work runs: the strip changes its look and is not shown anew.</summary>
     [Fact]
-    public async Task The_strip_stays_when_the_page_changes_the_look()
-    {
-        await using var tab = new Tab();
-        var work = await tab.ShowCommitAsync();
-
-        await tab.Renderer.SetParametersAsync(new() { [nameof(JobLogStrip.Look)] = JobLogStripLook.Viewer });
-
-        var html = await tab.HtmlAsync();
-        Assert.Contains("job-log-strip--viewer", html, StringComparison.Ordinal);
-        Assert.Contains(Label, html, StringComparison.Ordinal);
-        await work.EndAsync();
-    }
-
-    [Fact]
-    public void The_styles_hold_the_rules_of_the_two_looks()
+    public void The_strip_is_seen_through_over_the_map_and_over_a_file()
     {
         var css = Regex.Replace(File.ReadAllText(Path.Combine(Conventions.ConventionSource.AppDirectory, "Components", "Shared", "JobLogStrip.razor.css")), "/\\*.*?\\*/", "", RegexOptions.Singleline);
         var reduced = css.IndexOf("@media (prefers-reduced-motion: reduce)", StringComparison.Ordinal);
         var root = FileTreeLookTests.Rule(css[..reduced], ".job-log-strip");
-        var map = FileTreeLookTests.Rule(css, ".job-log-strip--map");
-        var viewer = FileTreeLookTests.Rule(css, ".job-log-strip--viewer");
 
         // At the bottom of the map or the viewer, never over the left panel or the page, and as high over both.
         Assert.Contains("position: absolute;", root, StringComparison.Ordinal);
         Assert.Contains("bottom: 0;", root, StringComparison.Ordinal);
-        Assert.DoesNotMatch("(^|\\s)top:", root + map + viewer);
+        Assert.DoesNotMatch("(^|\\s)top:", root);
         Assert.Contains(" height: 40%;", root, StringComparison.Ordinal);
-        Assert.DoesNotContain("height", map + viewer, StringComparison.Ordinal);
-        Assert.Contains("pointer-events: none;", map, StringComparison.Ordinal);
+        Assert.Contains("pointer-events: none;", root, StringComparison.Ordinal);
         Assert.Contains("pointer-events: auto;", FileTreeLookTests.Rule(css, ".job-log-strip__action"), StringComparison.Ordinal);
-        Assert.InRange(double.Parse(Regex.Match(map, "background: rgba\\(0, 0, 0, ([0-9.]+)\\)").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 0.05, 0.3);
+        Assert.InRange(double.Parse(Regex.Match(root, "background: rgba\\(0, 0, 0, ([0-9.]+)\\)").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 0.05, 0.3);
 
         // The fade lasts as long as the code waits, and there is none with reduced motion.
         Assert.Contains($"transition: opacity {JobLogStrip.FadeTime.TotalMilliseconds}ms", root, StringComparison.Ordinal);
         Assert.Matches("^[^{]*\\{\\s*\\.job-log-strip \\{\\s*transition: none;", css[reduced..]);
 
-        // Nothing of the file is seen through it.
-        Assert.Contains("background: var(--bg-primary);", viewer, StringComparison.Ordinal);
+        // No second look, and no second background.
+        Assert.DoesNotMatch("job-log-strip--(?!leaving)", css + FileTreeLookTests.Read(["Components", "Shared", "JobLogStrip.razor"]));
+        Assert.Single(Regex.Matches(css, "background(-color)?:"));
 
         // The message corner stands above it, and the three buttons of the page are never below it.
         Assert.Contains("anchor-name: --job-log-strip;", root, StringComparison.Ordinal);
@@ -545,8 +516,7 @@ public sealed class JobLogStripTests
 
         public Task RenderAsync<T>() where T : IComponent => Renderer.RenderAsync<T>();
 
-        public Task RenderStripAsync(JobLogStripLook look = JobLogStripLook.Map) =>
-            Renderer.RenderAsync<JobLogStrip>(new() { [nameof(JobLogStrip.Look)] = look });
+        public Task RenderStripAsync() => RenderAsync<JobLogStrip>();
 
         public Task<string> HtmlAsync() => Renderer.HtmlAsync();
 
@@ -560,9 +530,9 @@ public sealed class JobLogStripTests
             return work;
         }
 
-        public async Task<Work> ShowCommitAsync(JobLogStripLook look = JobLogStripLook.Map)
+        public async Task<Work> ShowCommitAsync()
         {
-            await RenderStripAsync(look);
+            await RenderStripAsync();
             var work = StartCommit();
             await work.Started;
             await HtmlAsync();

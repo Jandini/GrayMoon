@@ -15,7 +15,7 @@ public sealed class BranchActivityConfigurationConventionTests
 
     /// <summary>The Worker writes files too. These commands only read.</summary>
     private static readonly string[] ReadingCommands =
-        ["CompareGitRevisions", "GetFileContents", "GetGitBranchHistory", "GetGitRevisionFile", "GetGitRevisionFileDiff", "GetGitRevisionTree", "QueryCodeSymbols"];
+        ["GetFileContents", "GetGitBranchHistory", "GetGitRevisionFile", "GetGitRevisionFileDiff", "GetGitRevisionTree", "QueryCodeSymbols"];
 
     /// <summary>Everything the service of the definition can do that is not a question.</summary>
     private static readonly string DefinitionChanges = string.Join('|', typeof(IWorkspaceManifestService).GetMethods()

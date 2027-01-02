@@ -24,15 +24,12 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
     public HistoricalMoment Moment { get; } = moment;
     public HistoricalComparison Comparison { get; } = comparison;
 
-    /// <summary>The repository of the open or selected file. It is asked first: only two are read at a time, and the others wait for them.</summary>
-    public int? Wanted { get; init; }
-
     /// <summary>What is compared, the selected commit first. Empty when nothing can be, which does not mean that nothing changed.</summary>
     public IReadOnlyList<HistoricalRange> Ranges { get; } = moment.RangesOf(comparison);
 
     public bool IsReading => _asked.Count > 0;
 
-    /// <summary>A read began, or a repository answered. Who adds a handler removes it in Dispose.</summary>
+    /// <summary>A read began, or repositories answered: once for all answers that come together. Who adds a handler removes it in Dispose.</summary>
     public event Action? Changed;
 
     /// <summary>The repository with this id could not be read before, and now it could. Who adds a handler removes it in Dispose.</summary>
@@ -57,7 +54,7 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
         {
             try
             {
-                await AskAsync([.. Ranges.Select(r => r.RepositoryId).OrderBy(id => id != Wanted)]);
+                await AskAsync([.. Ranges.Select(r => r.RepositoryId)]);
             }
             finally
             {
@@ -96,12 +93,26 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
         try
         {
             Tell();
-            await foreach (var answer in source.GetChangeTreeAsync(Moment, Comparison, repositories, _stop.Token))
+            await using var answers = source.GetChangeTreeAsync(Moment, Comparison, repositories, _stop.Token).GetAsyncEnumerator(_stop.Token);
+            List<HistoricalRepositoryChanges> together = [];
+            for (var isMore = true; isMore;)
             {
+                // Each time it is told, every listener makes its rows again, so a hundred repositories that are there at once are told once.
+                var next = answers.MoveNextAsync();
+                if (!next.IsCompleted && together.Count > 0)
+                {
+                    Take(together);
+                    together = [];
+                }
+
+                isMore = await next;
                 if (_isDisposed)
                     return;
-                Take(answer);
+                if (isMore)
+                    together.Add(answers.Current);
             }
+
+            Take(together);
         }
         catch (Exception) when (_isDisposed)
         {
@@ -116,23 +127,32 @@ public sealed class CommitChangesReader(IReviewSource source, HistoricalMoment m
         {
             // Nobody may wait for a repository that will not answer any more. Who waits when this ends is told by Dispose. One that answered here
             // can be asked again already, and that read has its own end.
-            foreach (var id in repositories.Where(id => !_isDisposed && _asked.GetValueOrDefault(id) == asked[id]))
-                Take(new(Ranges.First(r => r.RepositoryId == id), HistoricalOutcome.Failed, [], error));
+            if (!_isDisposed)
+                Take([.. repositories.Where(id => _asked.GetValueOrDefault(id) == asked[id]).Select(id => new HistoricalRepositoryChanges(Ranges.First(r => r.RepositoryId == id), HistoricalOutcome.Failed, [], error))]);
         }
     }
 
     /// <summary>One that fails is its own trouble: neither the read nor the others end with it.</summary>
     private void Tell() => Listeners.Tell(Changed, listener => listener(), logger);
 
-    private void Take(HistoricalRepositoryChanges answer)
+    private void Take(IReadOnlyList<HistoricalRepositoryChanges> answers)
     {
-        var id = answer.Range.RepositoryId;
-        var isRenewed = answer.Outcome == HistoricalOutcome.Ok && _answers.TryGetValue(id, out var before) && before.Outcome != HistoricalOutcome.Ok;
-        _answers[id] = answer;
-        if (_asked.Remove(id, out var asked))
-            asked.SetResult();
+        if (answers.Count == 0)
+            return;
+
+        List<int> renewed = [];
+        foreach (var answer in answers)
+        {
+            var id = answer.Range.RepositoryId;
+            if (answer.Outcome == HistoricalOutcome.Ok && _answers.TryGetValue(id, out var before) && before.Outcome != HistoricalOutcome.Ok)
+                renewed.Add(id);
+            _answers[id] = answer;
+            if (_asked.Remove(id, out var asked))
+                asked.SetResult();
+        }
+
         Tell();
-        if (isRenewed)
+        foreach (var id in renewed)
             Listeners.Tell(Renewed, listener => listener(id), logger);
     }
 

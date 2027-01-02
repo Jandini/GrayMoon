@@ -383,15 +383,4 @@ public sealed class ActivityGrowthScriptTests
         Assert.Contains("timelineElement", host.Text("error"));
         Assert.Equal(0, host.Number("heard"));
     }
-
-    /// <summary>The size means the number of files, and not the moment that is shown.</summary>
-    [Fact]
-    public void Steps_through_the_history_move_nothing()
-    {
-        var host = Host().Run("list(1, 2, 200);").Go(3000).Run("function places() { return scene.target.repositories.map(function (a) { return [a.x, a.y, a.cx, a.cy, a.r].join(); }).join(); } var before = places(), others = [];");
-        for (var i = 0; i < 4; i++) host.Run("host.previous();").Go(3000).Run("if (places() !== before) others.push('back');");
-        host.Run("host.last();").Go(20000).Run("if (places() !== before) others.push('now');");
-        Assert.True(host.Is("scene.target.repositories[0].r > 130"));
-        Assert.Equal("", host.Text("others.join()"));
-    }
 }

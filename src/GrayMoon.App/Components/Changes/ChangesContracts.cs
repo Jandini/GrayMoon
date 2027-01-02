@@ -5,7 +5,7 @@ using GrayMoon.Application.GitChanges;
 namespace GrayMoon.App.Components.Changes;
 
 /// <summary>Where the timeline is. Without a timeline it is at Now.</summary>
-/// <param name="Moment">The commit, only at a commit and not while playing.</param>
+/// <param name="Moment">The commit, at a commit and while commits are played.</param>
 /// <param name="IsStart">The map rests at the start of the branch, before the first commit.</param>
 public sealed record ChangesStop(bool IsNow, bool IsArrived, bool IsPlaying, BranchActivityReview? Moment, bool IsStart = false);
 

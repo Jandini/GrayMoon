@@ -71,6 +71,13 @@ internal sealed class GitLinkGuard(
         return GetLossRefusal(changes);
     }
 
+    /// <summary>A file with a conflict is never discarded, and never left out without a word: then the person believes that it was.</summary>
+    /// <returns>Why nothing may be discarded, or null.</returns>
+    public static string? GetConflictRefusal(IReadOnlyList<GitChangeEntry> changes) =>
+        changes.FirstOrDefault(c => c.IsConflicted) is { } conflict
+            ? $"{conflict.Path}: This file has a conflict. {NothingDiscarded} Resolve the conflict and try again."
+            : null;
+
     /// <summary>
     /// For the discard of everything. An untracked link that leaves is removed here, as a link: git clean does that too, but it goes
     /// into the folder when something in it stays, as an ignored file, and deletes the rest.
@@ -88,11 +95,8 @@ internal sealed class GitLinkGuard(
             return new DiscardPlan([], [], [], error);
 
         // Git restores nothing during a conflict, and says so only after the new files are deleted.
-        if (changes.FirstOrDefault(c => c.IsConflicted) is { } conflict)
-        {
-            return new DiscardPlan([], [], [],
-                $"{conflict.Path}: This file has a conflict. {NothingDiscarded} Resolve the conflict and try again.");
-        }
+        if (GetConflictRefusal(changes) is { } conflict)
+            return new DiscardPlan([], [], [], conflict);
 
         if (confirmed is not null)
             changes = confirmed.Take(changes);

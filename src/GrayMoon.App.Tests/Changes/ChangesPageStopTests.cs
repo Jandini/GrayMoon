@@ -137,24 +137,74 @@ public sealed class ChangesPageStopTests
         Assert.Equal("src/zebra.cs", page.Tree.SelectedRow?.FilePath);
     }
 
-    /// <summary>Only two repositories are read at a time, and the open file would wait for those before its own.</summary>
+    private static readonly string Another = GrayMoon.App.Tests.Activity.Rig.Sha("another");
+
+    /// <summary>The second step is another commit, and it has this file and not that of the commit before.</summary>
+    private static void NextCommitHas(ChangesPageFixture page, string path)
+    {
+        page.Reviews.Answers["OpenStepAsync"] = args => Task.FromResult(new HistoricalAnswer<HistoricalMoment>(HistoricalOutcome.Ok, FakeHistory.Moment((int)args[3]! == 2 ? Another : FakeHistory.Commit) with
+        {
+            WorkspaceId = (int)args[0]!, ContextId = (GrayMoon.Application.Features.WorkspaceFeatureContextId)args[1]!,
+        }));
+        var changes = History(page).Changes;
+        changes[0] = changes[0] with { Files = [FakeHistory.Change(path)] };
+    }
+
+    /// <summary>The list goes from commit to commit in one change each: it is never empty or blocked in between, and it is the same one on the screen, so it stays where it was scrolled.</summary>
     [Fact]
-    public async Task The_repository_of_the_open_file_is_read_first()
+    public async Task While_commits_are_played_the_list_goes_with_them()
+    {
+        const string next = "src/next.cs";
+        await using var page = await OpenAsync(Old);
+        await page.ReportAsync(Playing());
+        await ShowsRowAsync(page, Old);
+        var tree = page.Tree;
+        var renders = new Recorded<string>();
+        var before = page.Renderer.OnDrawn!;
+        page.Renderer.OnDrawn = html =>
+        {
+            renders.Add(html);
+            before(html);
+        };
+
+        NextCommitHas(page, next);
+        var files = History(page).Hold("repo:api");
+        await page.TellAsync(Playing(2, Another));
+        Assert.Contains(page.Tree.Rows, r => r.FilePath == Old);
+        files.SetResult();
+        await ShowsRowAsync(page, next);
+
+        await page.Renderer.HtmlAsync();
+        Assert.Same(tree, page.Tree);
+        Assert.All(renders.ToList(), h => Assert.True(h.Contains(">old.cs<", StringComparison.Ordinal) ^ h.Contains(">next.cs<", StringComparison.Ordinal)));
+        Assert.DoesNotContain(renders.ToList(), h => h.Contains("aria-busy=\"true\"", StringComparison.Ordinal));
+
+        // It rests there: the same list.
+        await page.ReportAsync(At(2, Another));
+        Assert.Same(tree, page.Tree);
+        Assert.Contains(page.Tree.Rows, r => r.FilePath == next);
+    }
+
+    /// <summary>The next commit would take the file away. So the map goes to the commit of the list, which can be one that it has passed, and rests there.</summary>
+    [Fact]
+    public async Task A_file_that_is_opened_while_commits_are_played_is_that_of_the_list_and_the_playback_waits_there()
     {
         await using var page = await OpenAsync(Old);
-        History(page).Changed(FakeHistory.WebRange, FakeHistory.Change("site.css"));
-        await page.GoToCommitAsync(At(comparison: "branch"));
-        await ShowsRowAsync(page, "site.css");
-        Assert.Equal([FakeHistory.ApiId, FakeHistory.WebId], History(page).Asked);
-        await page.OpenFileAsync("site.css");
-        await page.GoToCommitAsync(At(comparison: "commit"));
+        page.Browser.Answer("goTo", _ => true);
+        await page.ReportAsync(Playing());
         await ShowsRowAsync(page, Old);
+        NextCommitHas(page, Old);
+        var files = History(page).Hold("repo:api");
+        await page.TellAsync(Playing(2, Another));
 
-        await page.GoToCommitAsync(At(comparison: "branch"));
-        await ShowsRowAsync(page, "site.css");
+        await page.OpenFileAsync(Old);
 
-        Assert.Equal([FakeHistory.WebId, FakeHistory.ApiId], History(page).Asked);
-        Assert.Equal(("site.css", true), Open(page));
+        Assert.Equal([FakeHistory.ApiId, FakeHistory.Commit], page.Browser.Calls.Single(c => c.Name == "goTo").Args);
+        await page.ReportAsync(Playing(2, Another)); // one that was on its way
+        files.SetResult();
+        await page.ReportAsync(At());
+        Assert.Equal((Old, true), Open(page));
+        await page.UntilAsync(() => page.ShownTexts.LastOrDefault() == "after of " + Old, "the text of the commit");
     }
 
     /// <summary>The browser can tell a double click as two presses of the icon.</summary>
@@ -366,6 +416,7 @@ public sealed class ChangesPageStopTests
     {
         await using var page = await OpenAsync(Old);
         await page.ReportAsync(Playing());
+        await ShowsRowAsync(page, Old); // the list of the commit is one render of the page
         // What the page does when it opens renders it too.
         await page.WhenHistoriesAreKnownAsync();
         await page.WaitForEarlierJobsAsync();

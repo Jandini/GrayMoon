@@ -445,29 +445,52 @@ public sealed class DiscardAndUnstagePathsTests : IDisposable
         Assert.Equal((before, "changed\n", "new\n", conflict), (Status(), _repo.ReadFile("other.txt"), _repo.ReadFile("new.txt"), _repo.ReadFile("a.txt")));
     }
 
-    /// <summary>Named files are taken without those that have a conflict.</summary>
+    /// <summary>To leave the conflict out and report success says that it is undone too.</summary>
+    [Theory]
+    [InlineData(GitChangeOperationScope.ExplicitPaths, true, "src/a.txt", "src/other.txt", "src/new.txt")]
+    [InlineData(GitChangeOperationScope.ExplicitPaths, true, "src/a.txt")]
+    [InlineData(GitChangeOperationScope.Folder, true, "src/a.txt", "src/other.txt", "src/new.txt")]
+    [InlineData(GitChangeOperationScope.Folder, true, "src/other.txt", "src/new.txt")] // the page did not know of the conflict
+    [InlineData(GitChangeOperationScope.Folder, false)]
+    public async Task Discard_of_files_or_a_folder_with_a_conflict_is_refused_before_anything_changes(GitChangeOperationScope scope, bool isConfirmed, params string[] files)
+    {
+        MakeConflict("src/");
+        _repo.WriteFile("src/other.txt", "changed\n");
+        _repo.WriteFile("src/new.txt", "new\n");
+        var (before, conflict) = (Status(), _repo.ReadFile("src/a.txt"));
+        var request = new GitStageOperationRequest(scope, scope == GitChangeOperationScope.Folder ? ["src"] : files, isConfirmed ? files : null);
+
+        var result = await Changes().DiscardAsync(_repo.RepositoryPath, request, 1, CancellationToken.None);
+
+        Assert.Equal((false, "src/a.txt: This file has a conflict. Nothing was discarded. Resolve the conflict and try again."),
+            (result.Success, result.ErrorMessage));
+        Assert.Equal((before, "changed\n", "new\n", conflict), (Status(), _repo.ReadFile("src/other.txt"), _repo.ReadFile("src/new.txt"), _repo.ReadFile("src/a.txt")));
+    }
+
+    /// <summary>Only what is undone counts: a conflict elsewhere in the repository is not touched.</summary>
     [Fact]
-    public async Task Discard_of_named_files_during_a_conflict_leaves_the_conflict()
+    public async Task Files_beside_a_conflict_can_be_discarded()
     {
         MakeConflict();
         _repo.WriteFile("other.txt", "changed\n");
         var conflict = _repo.ReadFile("a.txt");
 
-        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Named("a.txt", "other.txt"), 1, CancellationToken.None);
+        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Named("other.txt"), 1, CancellationToken.None);
 
         Assert.True(result.Success, result.ErrorMessage);
         Assert.Equal(("UU a.txt\n", conflict, "other\n"), (Status(), _repo.ReadFile("a.txt"), _repo.ReadFile("other.txt")));
     }
 
-    private void MakeConflict()
+    private void MakeConflict(string folder = "")
     {
-        _repo.WriteFile("other.txt", "other\n");
-        _repo.CommitInitial("a.txt", "base\n");
+        var file = folder + "a.txt";
+        _repo.WriteFile(folder + "other.txt", "other\n");
+        _repo.CommitInitial(file, "base\n");
         Git("checkout", "-q", "-b", "side");
-        _repo.WriteFile("a.txt", "side\n");
+        _repo.WriteFile(file, "side\n");
         Git("commit", "-q", "-a", "-m", "side");
         Git("checkout", "-q", "main");
-        _repo.WriteFile("a.txt", "main\n");
+        _repo.WriteFile(file, "main\n");
         Git("commit", "-q", "-a", "-m", "main");
         Assert.NotEqual(0, _repo.RunGit("merge", "side").ExitCode);
     }

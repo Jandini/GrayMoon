@@ -292,21 +292,39 @@ public sealed class CommitViewTests
         Assert.Equal(shift + 30 * 28, ShiftOf(await rig.HtmlAsync()));
     }
 
-    /// <summary>Only two are read at a time, and the others wait for them. The one with the open file is asked first.</summary>
-    [Theory]
-    [InlineData(null, "7,8,9,10")]
-    [InlineData(ApiId, "7,8,9,10")]
-    [InlineData(10, "10,7,8,9")]
-    [InlineData(99, "7,8,9,10")] // it takes no part
-    public async Task The_repository_of_the_open_file_is_asked_first(int? wanted, string order)
+    /// <summary>Each time the list makes all of its rows again. With a hundred repositories and a playback that goes on, that must be once.</summary>
+    [Fact]
+    public async Task Answers_that_are_there_together_are_told_once_and_a_late_one_when_it_comes()
     {
-        var (ninth, tenth) = (Range(9, "aaa"), Range(10, "zzz"));
-        var history = TwoFiles().Changed(ninth).Changed(tenth);
-        using var reader = new CommitChangesReader(history, MomentWith(Moment(), ninth, tenth), Branch, NullLogger.Instance) { Wanted = wanted };
+        List<HistoricalRange> others = [.. Enumerable.Range(20, 8).Select(i => Range(i, $"aa{i}"))];
+        var history = TwoFiles();
+        others.ForEach(o => history.Changed(o));
+        var moment = MomentWith(Moment(), [.. others]);
+        using var reader = new CommitChangesReader(new AtOnce(history, late: 27), moment, Branch, NullLogger.Instance);
+        List<int> answered = [];
+        reader.Changed += () => answered.Add(reader.Ranges.Count(r => reader.AnswerOf(r.RepositoryId) is not null));
 
         await reader.ReadAsync().WaitAsync(Limit);
 
-        Assert.Equal(order, string.Join(",", history.Asked));
+        Assert.Equal([0, 9, 10], answered);
+    }
+
+    /// <summary>A history whose answers wait for nothing, but for that of one repository, which comes last.</summary>
+    private sealed class AtOnce(FakeHistory history, int late) : IReviewSource
+    {
+        public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
+            HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (var answer in history.Changes.OrderBy(c => c.Range.RepositoryId == late))
+            {
+                if (answer.Range.RepositoryId == late)
+                    await Task.Delay(20, cancellationToken);
+                yield return answer;
+            }
+        }
+
+        public Task<HistoricalAnswer<GitRevisionFileDiff>> GetFileDiffAsync(HistoricalMoment moment, HistoricalFile file, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<HistoricalAnswer<HistoricalFileContent>> GetFileAsync(HistoricalMoment moment, HistoricalSide side, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     /// <summary>From the first render on there are rows, and once the file is there, it is selected and stays at its place.</summary>

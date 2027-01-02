@@ -6,6 +6,7 @@ using GrayMoon.App.Services.BranchHistory;
 using GrayMoon.App.Services.Features;
 using GrayMoon.Application.BranchActivity;
 using GrayMoon.Application.Features;
+using GrayMoon.Common.Git;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
@@ -116,6 +117,53 @@ public sealed class BranchActivityProjectionStore(IDbContextFactory<AppDbContext
         // Asked afterwards: the generation only goes up, so when it is still this one, it was during the read.
         var isSame = await db.WorkspaceGitContextBranchHistories.AnyAsync(h => h.Id == source.HistoryId && h.Generation == source.Generation, cancellationToken);
         return isSame ? commits : null;
+    }
+
+    /// <summary>
+    /// The timelines that have these commits, by repository. The newest projection counts; a browser can still show a commit that only an older one has.
+    /// </summary>
+    /// <param name="commits">The start of the branch and the commit, for each repository.</param>
+    /// <returns>Nothing for a commit that no stored history has any more, and for a repository that left the context.</returns>
+    public async Task<Dictionary<int, RepositoryTimeline>> FindTimelinesAsync(
+        int workspaceId, int contextId, IReadOnlyCollection<(int RepositoryId, string? AnchorSha, string Sha)> commits, CancellationToken cancellationToken)
+    {
+        if (await LoadRepositoryIdsAsync(workspaceId, contextId, cancellationToken) is not { } present)
+            return [];
+
+        var wanted = commits.Where(c => present.Contains(c.RepositoryId)).ToList();
+        var found = FindIn(HeldProjections(workspaceId, contextId));
+        if (found.Count < wanted.Count && await GetCurrentAsync(workspaceId, contextId, cancellationToken) is { } current)
+            found = FindIn([.. HeldProjections(workspaceId, contextId), current.Projection]);
+        return found;
+
+        Dictionary<int, RepositoryTimeline> FindIn(List<BranchActivityProjection> projections)
+        {
+            var timelines = new Dictionary<int, RepositoryTimeline>();
+            foreach (var (repositoryId, anchorSha, sha) in wanted)
+            {
+                var timeline = Enumerable.Reverse(projections)
+                    .Select(p => p.Repositories.FirstOrDefault(r => r.RepositoryId == repositoryId))
+                    .FirstOrDefault(r => r is not null && r.AnchorSha == anchorSha && r.IndexOf(sha) >= 0);
+                if (timeline is not null)
+                    timelines.Add(repositoryId, timeline);
+            }
+
+            return timelines;
+        }
+    }
+
+    /// <summary>The files of a commit that a merge brought in, as Git listed them. Null when the context has no such commit.</summary>
+    public async Task<List<GitRevisionFileChange>?> GetFilesOfSideCommitAsync(int workspaceId, int contextId, int repositoryId, string sha, CancellationToken cancellationToken)
+    {
+        if (await FindRepositoryNameAsync(workspaceId, contextId, repositoryId, cancellationToken) is null)
+            return null;
+
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var commits = await db.WorkspaceGitContextCommits.AsNoTracking()
+            .Where(c => c.Sha == sha && c.SpineIndex == null && c.History!.WorkspaceFeatureContextId == contextId && c.History.WorkspaceRepository!.RepositoryId == repositoryId)
+            .Select(c => new { Files = c.Files.OrderBy(f => f.Seq).Select(f => new { f.Kind, f.Path, f.OriginalPath }).ToList() })
+            .ToListAsync(cancellationToken);
+        return commits is [var commit, ..] ? commit.Files.ConvertAll(f => new GitRevisionFileChange { Kind = f.Kind, Path = f.Path, OriginalPath = f.OriginalPath }) : null;
     }
 
     /// <summary>The name of a repository of the context. Null when the context or the repository is not in the Workspace.</summary>
@@ -324,6 +372,13 @@ public sealed class BranchActivityProjectionStore(IDbContextFactory<AppDbContext
             _held.Add(found);
             return found.Projection;
         }
+    }
+
+    /// <summary>The one used last is at the end.</summary>
+    private List<BranchActivityProjection> HeldProjections(int workspaceId, int contextId)
+    {
+        lock (_gate)
+            return [.. _held.Where(h => h.WorkspaceId == workspaceId && h.ContextId == contextId).Select(h => h.Projection)];
     }
 
     private void Hold(Held projection)

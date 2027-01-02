@@ -39,7 +39,7 @@
 </div>
 
 @code {
-    /// <summary>The moment that the list is of; null until it is read, and while the playback runs.</summary>
+    /// <summary>The moment that the list is of; null until it is read. While commits are played it is that of the last one whose files were ready.</summary>
     [Parameter] public HistoricalMoment? Moment { get; set; }
 
     /// <summary>The commit as the map knows it, which is at once. Null before the first one.</summary>

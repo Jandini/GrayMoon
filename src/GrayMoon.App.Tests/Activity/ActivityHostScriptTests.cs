@@ -542,7 +542,7 @@ public sealed class ActivityHostScriptTests
             Assert.Equal("", host.Text($"taken(from('article', [article], {{ closest: function (s) {{ return s.split(', ').indexOf({System.Text.Json.JsonSerializer.Serialize(field)}) >= 0 ? this : null; }} }}))"));
     }
 
-    /// <summary>What the page does at a stop: a moment only where the playback rests at a commit.</summary>
+    /// <summary>What the page does at a stop: a moment where a commit is shown, also while commits are played.</summary>
     [Fact]
     public void The_report_says_where_the_timeline_is()
     {
@@ -557,7 +557,7 @@ public sealed class ActivityHostScriptTests
         Assert.Equal("branch", host.Text("last().stop.moment.comparison"));
 
         host.Run("host.goTo(1, 'api0'); host.play();").Go(600);
-        Assert.Equal("false,false,true,", host.Text(Stop));
+        Assert.True(host.Is("last().stop.isPlaying && last().stop.moment.sha === last().moment.sha"));
         host.Run("host.pause();").Go(600);
         Assert.True(host.Is("!last().stop.isPlaying && last().stop.moment !== null"));
         host.Run("host.first();").Go(600);
@@ -839,10 +839,16 @@ public sealed class ActivityHostScriptTests
     public void Play_after_a_pause_leaves_the_view_that_the_person_chose()
     {
         var host = new HostScripts("gmThree('g1', 40)").Open(1200).Run("host.setSpeed(2); host.replay();").Go(1000).Run(Zoom + "host.pause();").Go(1500);
-        host.Run("var before = drawing.at, position = shown[shown.length - 1][0]; host.play();").Go(3000);
+        host.Run("""
+            var scene = null, updateIt = S.update; S.update = function (s) { scene = s; return updateIt.apply(this, arguments); };
+            /** Where the repository in the middle of the picture is on the screen, which stands still while circles get larger. */
+            function middleArea() { var m = middle(), a = scene.layout.repositories.filter(function (a) { return Math.hypot(a.x + a.cx - m.x, a.y + a.cy - m.y) <= a.r; })[0]; return a ? { id: a.id, x: a.x * drawing.at.k + drawing.at.x, y: a.y * drawing.at.k + drawing.at.y } : { id: 0, x: drawing.at.x, y: drawing.at.y }; }
+            host.zoom(1); host.zoom(-1);
+            """).Go(1000);
+        host.Run("var before = drawing.at, was = middleArea(), position = shown[shown.length - 1][0]; host.play();").Go(3000);
         Assert.True(host.Is("shown[shown.length - 1][0] > position")); // it plays
         Assert.False(host.Is("last().isFollowing"));
-        Assert.True(host.Is("drawing.at.x === before.x && drawing.at.y === before.y && drawing.at.k === before.k"));
+        Assert.True(host.Is("drawing.at.k === before.k && middleArea().id === was.id && Math.hypot(middleArea().x - was.x, middleArea().y - was.y) < 0.01"), host.Text("JSON.stringify([was, middleArea()])"));
     }
 
     [Fact]
@@ -908,10 +914,11 @@ public sealed class ActivityHostScriptTests
     public void The_minimap_is_drawn_anew_after_new_data_also_when_that_came_while_it_was_hidden()
     {
         var host = Rested().Run("""
-            var drawnScene = window.grayMoonActivity.scene, replaceIt = drawnScene.replace, arranged = null;
+            var drawnScene = window.grayMoonActivity.scene, replaceIt = drawnScene.replace, updateIt = drawnScene.update, arranged = null, drawn = null;
+            drawnScene.update = function (scene) { drawn = scene; return updateIt.apply(this, arguments); };
             drawnScene.replace = function (scene, model, layout) { arranged = layout; layout.revision = 7; return replaceIt.apply(this, arguments); };
             function isHidden() { return 'hidden' in parts.minimap.attributes; }
-            function isRight() { return JSON.stringify(parts.map.children.map(function (d) { return [d.attributes.cx, d.attributes.cy, d.attributes.r]; })) === JSON.stringify(arranged.repositories.map(function (a) { return [a.x + a.cx, a.y + a.cy, a.reach]; })); }
+            function isRight() { return JSON.stringify(parts.map.children.map(function (d) { return [d.attributes.cx, d.attributes.cy, d.attributes.r]; })) === JSON.stringify(drawn.target.repositories.map(function (a) { return [a.x + a.cx, a.y + a.cy, a.reach]; })); }
             host.goTo(1, 'api3');
             """).Go(3000).Run("server.data = gmThree('g2', 8); host.load();").Go(1000);
         Assert.True(host.Is("!isHidden() && isRight()"));
@@ -2323,18 +2330,54 @@ public sealed class ActivityHostScriptTests
     private static HostScripts BesideThePanel() => Theatre().Run("gmPanelBeside(); gmSized(parts.stage, parts.space);").Go(1000);
 
     [Fact]
-    public void The_page_gets_the_theatre_look_with_the_first_picture_and_not_before()
+    public void The_page_has_the_theatre_look_from_the_start_and_keeps_it_with_the_first_picture()
     {
-        var host = new HostScripts().Run(TheatreHelpers + "gmMount(); for (var i = 0; i < 60 && drawing.draws === 0; i++) { if (isTheatre()) throw new Error('too early'); }");
+        var host = new HostScripts().Run(TheatreHelpers + "gmMount();");
+        Assert.True(host.Is("drawing.draws === 0"));
         for (var i = 0; i < 60 && host.Is("drawing.draws === 0"); i++)
         {
-            Assert.False(host.Is("isTheatre()"));
+            Assert.True(host.Is("isTheatre()"));
             host.Go(16);
         }
 
-        Assert.Equal("boxes resize draw mark", host.Text("drawing.steps.slice(0, 4).join(' ')"));
+        Assert.Equal("mark boxes resize draw", host.Text("drawing.steps.slice(0, 4).join(' ')"));
+        Assert.True(host.Is("drawing.steps.indexOf('no mark') < 0"));
         Assert.Equal((true, "view", 0d, 1d), (host.Is("isTheatre()"), host.Text("holderNow()"), host.Number("drawing.places"), host.Number("parts.space.children.length")));
         Assert.True(host.Is("drawing.looks.length === 1 && drawing.look === true"));
+    }
+
+    /// <summary>The page is on the screen before it has a map, and its styles go by the document then.</summary>
+    [Fact]
+    public void The_document_knows_the_choice_before_there_is_a_map_and_the_map_says_that_it_is_open()
+    {
+        const string IsDark = "'data-activity-sky' in page.documentElement.attributes", IsOpen = "'data-activity-opened' in root.attributes";
+        var host = new HostScripts();
+        Assert.True(host.Is($"{IsDark} && !({IsOpen})")); // without a choice it is on
+        host.Run("stored.set('graymoon.activity.v1.sky', '0'); window.grayMoonActivity.host.remembered(1, 1);");
+        Assert.False(host.Is(IsDark));
+
+        host.Run("gmMount();");
+        Assert.True(host.Is(IsOpen));
+        host.Run("host.setTheatre(true);");
+        Assert.True(host.Is(IsDark));
+    }
+
+    /// <summary>Blazor gives the document the attributes that the new page came with, and the mark is not one of them.</summary>
+    [Fact]
+    public void The_document_still_knows_the_choice_after_a_navigation()
+    {
+        var host = new HostScripts().Run("page.documentElement.attributes = {}; world.navigated.forEach(function (act) { act(); });");
+
+        Assert.True(host.Is("'data-activity-sky' in page.documentElement.attributes"));
+    }
+
+    /// <summary>Nothing is drawn, so the page changes at once.</summary>
+    [Fact]
+    public void While_the_map_loads_the_button_and_the_full_page_change_the_look_at_once()
+    {
+        var host = new HostScripts().Run(TheatreHelpers + "places.main = [180, 0, 1400, 900]; places.article = [180, 56, 1400, 844]; gmMount(); gmExpand(true);");
+        Assert.Equal("180px 56px 1400px 844px", host.Text("[pageSpace.style.left, pageSpace.style.top, pageSpace.style.width, pageSpace.style.height].join(' ')"));
+        Assert.True(host.Is("isTheatre() && !host.setTheatre(false) && !isTheatre() && !host.setTheatre(true) && isTheatre() && drawing.draws === 0"));
     }
 
     [Fact]

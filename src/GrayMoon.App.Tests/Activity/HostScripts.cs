@@ -92,6 +92,9 @@ internal sealed class HostScripts
         var page = gmTarget({ hidden: false, body: gmElement('body'), documentElement: gmElement('html'), over: [], createElementNS: function (_, tag) { return gmElement(tag); },
             querySelectorAll: function (s) { return page.over.filter(function (o) { return s.split(',').some(function (p) { return p.trim() === o.mark; }); }); }, querySelector: function (s) { return this.querySelectorAll(s)[0] || null; }, getElementById: function () { return null; } });
         page.activeElement = page.body;
+        window.document = page;
+        world.navigated = []; // who hears that Blazor went to another page
+        window.Blazor = { addEventListener: function (name, act) { if (name === 'enhancedload') world.navigated.push(act); } };
         Object.assign(window, gmTarget());
         var motion = gmTarget({ matches: false });
         // A question about the ratio is answered for the ratio of that moment. `gmRatio` is another screen or another zoom of the browser.

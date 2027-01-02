@@ -1,4 +1,5 @@
-/* At the bottom of its nearest positioned parent, which the page makes as large as the map or the viewer. The message corner (messages.css) stands above it. */
+/* At the bottom of its nearest positioned parent, which the page makes as large as the map or the viewer. The message corner (messages.css) stands above it.
+   What is below it, the map or a file, is seen through it and stays usable: clicks go through, except on the buttons and on the lines of a failure. */
 .job-log-strip {
     position: absolute;
     right: 0;
@@ -10,24 +11,14 @@
     z-index: 20; /* above all of the map and the viewer, below menus */
     display: flex;
     flex-direction: column;
-    transition: opacity 300ms ease; /* JobLogStrip.FadeTime */
-}
-
-/* Clicks go through to the map, except on the buttons and on the lines of a failure. */
-.job-log-strip--map {
     pointer-events: none;
     background: rgba(0, 0, 0, 0.25);
-    text-shadow: 0 0 3px #000, 0 0 1px #000; /* names and lines of the map lie below the text */
-}
-
-.job-log-strip--viewer {
-    background: var(--bg-primary);
-    border-top: 1px solid var(--border-color);
+    text-shadow: 0 0 3px #000, 0 0 1px #000; /* the names of the map or the text of a file lie below the text */
+    transition: opacity 300ms ease; /* JobLogStrip.FadeTime */
 }
 
 .job-log-strip--leaving {
     opacity: 0;
-    pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

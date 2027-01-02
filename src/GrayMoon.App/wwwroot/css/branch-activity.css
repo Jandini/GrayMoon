@@ -611,7 +611,7 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 }
 
 /*
-   Theatre mode. The host writes the mark on the map and on the panel, after the first frame that has this look. The canvas is then behind the splitter, or behind all of the
+   Theatre mode. The host writes the mark on the map and on the panel: when the map opens, and later with the first frame that has this look. The canvas is then behind the splitter, or behind all of the
    full page, so everything over it only loses its solid background. Only paint changes: a border keeps its width, and nothing moves. A file that is open covers the map as usual.
 */
 
@@ -626,6 +626,23 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 
 .branch-activity[data-activity-theatre] .branch-activity__stage {
     background: transparent;
+}
+
+/* Before there is a map: the document has the choice of the person from its scripts on, and a map that runs speaks for itself. */
+[data-activity-sky] .git-changes-splitter:not(:has(.branch-activity[data-activity-opened], .branch-activity--none)),
+[data-activity-sky] .branch-activity:not([data-activity-opened], .branch-activity--none) .branch-activity__stage {
+    background: transparent;
+}
+
+[data-activity-sky] .git-changes-splitter:not(:has(.branch-activity[data-activity-opened], .branch-activity--none)) {
+    border-color: transparent;
+}
+
+/* The sky until the first picture: the place that will hold the canvas has the color that the canvas begins with. */
+[data-activity-sky] .git-changes-splitter:not(:has(.branch-activity[data-activity-opened], .branch-activity--none)) > .branch-activity__space,
+.git-changes-splitter:has(.branch-activity[data-activity-theatre]):not(:has(.branch-activity--expanded)) > .branch-activity__space,
+.branch-activity-space:has(+ .branch-activity--expanded[data-activity-theatre]) {
+    background: var(--activity-sky-back);
 }
 
 /* The tint ends softly in the last 8px before the border, where no text is. It does not repeat, or it would start again below the border. */

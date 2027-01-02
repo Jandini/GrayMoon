@@ -111,6 +111,10 @@ public sealed partial class ChangesListPanel : IDisposable
     private ChangeListState? _shown;
     private bool _isKept; // the rows are those of the stop before
     private bool _isTouched; // the person opened or closed something in this list
+
+    /// <summary>The list on the screen. Another stop has another one, which begins at its beginning. The commits that are played share one, so it stays where the person scrolled it.</summary>
+    private object _tree = new();
+    private int _arrivals;
     private bool _isDisposed;
 
     /// <summary>The stop and the list come one after the other, in any order, so both have to say it.</summary>
@@ -165,8 +169,14 @@ public sealed partial class ChangesListPanel : IDisposable
             return;
         }
 
-        if (!isSame)
+        if (!isSame && !(Stop.IsPlaying && Files is CommitListSource && _shownFiles is CommitListSource))
+        {
             _isTouched = false;
+            _tree = new();
+        }
+
+        if (!isSame || _shown?.Arrivals != next?.Arrivals)
+            _arrivals++;
         (_shownFiles, _shown, _isKept) = (Files, next is not null && context.Equals(next.Identity) ? next : null, false);
     }
 

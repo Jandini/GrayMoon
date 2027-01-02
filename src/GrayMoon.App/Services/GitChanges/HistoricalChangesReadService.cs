@@ -10,9 +10,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Services.GitChanges;
 
-/// <summary><see cref="IHistoricalChangesReadService"/>: the stored history says which commits a moment is, the Worker reads them.</summary>
+/// <summary><see cref="IHistoricalChangesReadService"/>: the stored history says which commits a moment is and which files they changed, the Worker reads the text of a file.</summary>
 public sealed class HistoricalChangesReadService(
-    BranchActivityProjectionStore projections, IDbContextFactory<AppDbContext> dbContextFactory, GitRevisionWorkerClient worker, RevisionComparisonCache comparisons)
+    BranchActivityProjectionStore projections, IDbContextFactory<AppDbContext> dbContextFactory, GitRevisionWorkerClient worker)
     : IHistoricalChangesReadService
 {
     public async Task<HistoricalAnswer<HistoricalMoment>> OpenStepAsync(
@@ -159,35 +159,47 @@ public sealed class HistoricalChangesReadService(
             cancellationToken);
     }
 
+    /// <remarks>
+    /// From the stored history alone, without the Worker: it has the files of every commit, so a list is there in the time that the playback gives a commit.
+    /// </remarks>
     public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
         HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        // Not disposed: a read that is cancelled below gives its turn back a little later. It holds no handle.
-        var turns = RevisionComparisonCache.TurnsOfOneView();
         var ranges = moment.RangesOf(comparison);
         if (repositories is not null)
             ranges = [.. repositories.SelectMany(id => ranges.Where(r => r.RepositoryId == id))];
-        // The order decides: when the first two do not answer, all others wait for them.
-        var inLine = Task.CompletedTask;
-        List<Task<HistoricalRepositoryChanges>> reads = [];
-        foreach (var range in ranges)
+
+        if (moment.Commit.IsSideCommit)
         {
-            var isInLine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            reads.Add(CompareAsync(moment, range, turns, inLine, isInLine, stop.Token));
-            inLine = isInLine.Task;
+            foreach (var range in ranges)
+            {
+                yield return await projections.GetFilesOfSideCommitAsync(moment.WorkspaceId, moment.ContextId.Value, range.RepositoryId, range.ToSha, cancellationToken) is { } files
+                    ? new(range, HistoricalOutcome.Ok, files)
+                    : Gone(range);
+            }
+
+            yield break;
         }
 
-        try
+        var isCommit = comparison == HistoricalComparison.ThisCommit;
+        var anchors = moment.Repositories.ToDictionary(r => r.RepositoryId, r => r.StartSha);
+        var timelines = await projections.FindTimelinesAsync(
+            moment.WorkspaceId, moment.ContextId.Value, [.. ranges.Select(r => (r.RepositoryId, anchors.GetValueOrDefault(r.RepositoryId), r.ToSha))], cancellationToken);
+        foreach (var range in ranges)
         {
-            await foreach (var read in Task.WhenEach(reads).WithCancellation(cancellationToken))
-                yield return await read;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!timelines.TryGetValue(range.RepositoryId, out var timeline))
+            {
+                yield return Gone(range);
+                continue;
+            }
+
+            var commit = timeline.IndexOf(range.ToSha);
+            yield return new(range, HistoricalOutcome.Ok, isCommit ? timeline.FilesOfCommit(commit) : timeline.FilesUpTo(commit));
         }
-        finally
-        {
-            // Whoever stops listening to the answers no longer wants the reads that wait for their turn.
-            await stop.CancelAsync();
-        }
+
+        static HistoricalRepositoryChanges Gone(HistoricalRange range) =>
+            new(range, HistoricalOutcome.CommitGone, [], "This commit is no longer in the history of the branch.");
     }
 
     public async Task<HistoricalAnswer<GitRevisionFileDiff>> GetFileDiffAsync(HistoricalMoment moment, HistoricalFile file, CancellationToken cancellationToken = default) =>
@@ -199,33 +211,6 @@ public sealed class HistoricalChangesReadService(
         await FindNameAsync(moment, side.RepositoryId, cancellationToken) is { } name
             ? await worker.GetFileAsync(moment.ContextId, name, side, cancellationToken)
             : NoRepository<HistoricalFileContent>();
-
-    private async Task<HistoricalRepositoryChanges> CompareAsync(HistoricalMoment moment, HistoricalRange range, SemaphoreSlim turns, Task before, TaskCompletionSource isInLine, CancellationToken cancellationToken)
-    {
-        Task<HistoricalAnswer<IReadOnlyList<GitRevisionFileChange>>> asking;
-        try
-        {
-            // Before the memory is asked, which knows nothing of contexts; when its turn comes; and when there is an answer, which
-            // can be the one another view waited for. Each can be much later than the one before.
-            var isThere = await FindNameAsync(moment, range.RepositoryId, cancellationToken) is not null;
-            await before;
-            asking = !isThere
-                ? Task.FromResult(NoRepository<IReadOnlyList<GitRevisionFileChange>>())
-                : comparisons.GetAsync(moment.ContextId, range, turns, async ct =>
-                    await FindNameAsync(moment, range.RepositoryId, ct) is { } name
-                        ? await worker.CompareAsync(moment.ContextId, range with { RepositoryName = name }, ct)
-                        : NoRepository<List<GitRevisionFileChange>>(), cancellationToken);
-        }
-        finally
-        {
-            isInLine.SetResult();
-        }
-
-        var answer = await asking;
-        if (answer.Value is not null && await FindNameAsync(moment, range.RepositoryId, cancellationToken) is null)
-            answer = NoRepository<IReadOnlyList<GitRevisionFileChange>>();
-        return new(range, answer.Outcome, answer.Value ?? [], answer.Error);
-    }
 
     /// <summary>From the database at every read: a repository that left the context meanwhile is not read any more.</summary>
     private Task<string?> FindNameAsync(HistoricalMoment moment, int repositoryId, CancellationToken cancellationToken) =>

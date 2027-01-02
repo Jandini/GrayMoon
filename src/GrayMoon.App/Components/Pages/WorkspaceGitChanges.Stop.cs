@@ -61,7 +61,7 @@ public sealed partial class WorkspaceGitChanges
         {
             if (_commitStop is null)
             {
-                _commitStop = new ChangesCommitStop(HistoricalChanges, HistoricalDocuments, WorkerNotice, Logger) { Wanted = () => FileToMark?.RepositoryId };
+                _commitStop = new ChangesCommitStop(HistoricalChanges, HistoricalDocuments, WorkerNotice, Logger);
                 _commitStop.Changed += OnCommitStopChanged;
             }
 
@@ -82,7 +82,7 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>What the browser and the map say about the stop is here.</summary>
     private bool IsStopKnown => _remembered is not null;
 
-    /// <summary>The list of this stop. Null while it is not known: until the browser and the map answered, and while commits are played.</summary>
+    /// <summary>The list of this stop. Null while it is not known: until the browser and the map answered. While commits are played it is that of the last one whose files were ready.</summary>
     private IChangeListSource? Files => !IsStopKnown ? null : _page.Stop.IsNow ? WorkingList : CommitStop.Files;
 
     private HistoricalComparison Comparison => _panelState.Report.ShowsCommit ? HistoricalComparison.ThisCommit : HistoricalComparison.BranchToHere;
@@ -153,12 +153,14 @@ public sealed partial class WorkspaceGitChanges
 
         if (wasNow != stop.IsNow)
             CloseQuestions();
-        ClearMark();
+        // While commits are played the list stays until the next one is there, and the marked row with it.
+        if (wasNow || stop is not { IsPlaying: true, Moment: not null })
+            ClearMark();
         var opening = Task.CompletedTask;
         if (stop.IsStart)
             CommitStop.GoToStart(context.WorkspaceId, context.ContextId);
         else
-            opening = CommitStop.GoToAsync(context.WorkspaceId, context.ContextId, stop.IsNow ? null : stop.Moment);
+            opening = CommitStop.GoToAsync(context.WorkspaceId, context.ContextId, stop.IsNow ? null : stop.Moment, stop.IsPlaying);
         OpenAtCommit();
         LeaveFileOfOtherStop();
         StopArrived?.Invoke();

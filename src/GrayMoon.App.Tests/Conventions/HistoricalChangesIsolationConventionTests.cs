@@ -36,7 +36,6 @@ public sealed class HistoricalChangesIsolationConventionTests
         "Services/GitChanges/MarkdownImageData.cs",
         "Services/GitChanges/MarkdownProseDiffService.cs",
         "Services/GitChanges/RevisionAssetSource.cs",
-        "Services/GitChanges/RevisionComparisonCache.cs",
         "Services/GitChanges/RevisionImageEmbedder.cs",
     ];
 
@@ -44,7 +43,7 @@ public sealed class HistoricalChangesIsolationConventionTests
     private static readonly string[] AllowedServices =
         ["IJSRuntime", "ILogger`1", "IToastService", "WorkerNoticeService"];
 
-    private static readonly string[] AllowedCommands = ["CompareGitRevisions", "GetGitRevisionFile", "GetGitRevisionFileDiff"];
+    private static readonly string[] AllowedCommands = ["GetGitRevisionFile", "GetGitRevisionFileDiff"];
 
     private static readonly Regex Forbidden = new(
         @"IGitChangesWorkerClient|IWorkspaceGitChangesOperations|\w*Operations\b(?!Tests)|StartPageJob\w*|StartScanJob|StartWorkspaceJob|StartJob|IBackgroundJobService"
@@ -106,7 +105,7 @@ public sealed class HistoricalChangesIsolationConventionTests
         Assert.Equal(["IHistoricalChangesReadService", "MarkdownProseDiffService"], Dependencies<HistoricalMarkdownRenderer>());
         Assert.Empty(Dependencies<MarkdownProseDiffService>());
         Assert.Equal(["IReviewSource", "HistoricalMoment", "HistoricalSide"], Dependencies<RevisionAssetSource>());
-        Assert.Equal(["BranchActivityProjectionStore", "IDbContextFactory`1", "GitRevisionWorkerClient", "RevisionComparisonCache"], Dependencies<HistoricalChangesReadService>());
+        Assert.Equal(["BranchActivityProjectionStore", "IDbContextFactory`1", "GitRevisionWorkerClient"], Dependencies<HistoricalChangesReadService>());
         // A new member of the contract is a new thing a person can do from history: decide here that it only reads.
         Assert.Equal(
             ["GetChangeTreeAsync", "GetFileAsync", "GetFileDiffAsync", "IsOnBranchAsync", "OpenCommitAsync", "OpenSideCommitAsync", "OpenStartAsync", "OpenStepAsync"],
