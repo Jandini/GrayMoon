@@ -12,8 +12,11 @@ public sealed partial class BranchActivityInspector
     /// <summary>Whether the histories can change now; null while that is not known.</summary>
     [Parameter] public BranchActivityMonitoring? Monitoring { get; set; }
 
-    /// <summary>It is known that nothing is uncommitted.</summary>
-    [Parameter] public bool IsClean { get; set; }
+    /// <summary>The file that the viewer shows, or null while the map is shown.</summary>
+    [Parameter] public (int RepositoryId, string Path)? OpenFile { get; set; }
+
+    /// <summary>A file of the commit was clicked.</summary>
+    [Parameter] public EventCallback<BranchActivityFileClick> OnFile { get; set; }
 
     /// <summary>Reads the history of a repository again.</summary>
     [Parameter] public EventCallback<int> OnRefresh { get; set; }

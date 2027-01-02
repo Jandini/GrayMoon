@@ -111,6 +111,9 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     public GitChangesHeader Header => _activator.Created.OfType<GitChangesHeader>().Last();
     public ChangesListPanel List => _activator.Created.OfType<ChangesListPanel>().Last();
     public ChangesViewer Viewer => _activator.Created.OfType<ChangesViewer>().Last();
+    /// <summary>The commit box at a commit: still in the page, with its message, and not seen.</summary>
+    public const string HiddenBox = "<div hidden[^>]*>\\s*<[a-z]+ [^>]*git-changes-workspace-commit\\b";
+
     public ChangesViewButtons Buttons => _activator.Created.OfType<ChangesViewButtons>().Last();
     public BranchActivityTimeline Timeline => _activator.Created.OfType<BranchActivityTimeline>().Last();
     public BranchActivityBridge Bridge => _scope.ServiceProvider.GetRequiredService<BranchActivityBridge>();
@@ -159,6 +162,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
             services.AddScoped<NavigationManager, Navigation>();
             services.AddScoped<IToastService, ToastService>();
             services.AddScoped<WorkerNoticeService>();
+            services.AddSingleton<OverlayCommandTerminalService>();
             services.AddSingleton<GrayMoon.App.Services.Ui.CommandTerminalOverlayPreferenceService>();
             services.AddSingleton<GrayMoon.App.Services.Ui.LoadingOverlayUiSettingsService>();
             services.AddScoped<WorkspaceContextNavigationService>();

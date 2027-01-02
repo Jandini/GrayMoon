@@ -376,19 +376,20 @@ public sealed class JobLogStripTests
         await work.EndAsync();
     }
 
+    /// <summary>It covers nothing that is used meanwhile, so there is nothing to switch. The choice of the full overlay is about the overlay. Abort is a word and no framed button.</summary>
     [Fact]
-    public async Task The_person_hides_the_log_with_the_control_of_the_overlay()
+    public async Task The_log_is_always_there_and_abort_is_only_a_word()
     {
         await using var tab = new Tab();
+        tab.Services.GetRequiredService<CommandTerminalOverlayPreferenceService>().IsVisible = false;
         var work = await tab.ShowCommitAsync();
-        Assert.Contains("job-log-strip--log", await tab.HtmlAsync(), StringComparison.Ordinal);
-
-        await tab.Renderer.ClickLabelledAsync("Hide live command log");
 
         var html = await tab.HtmlAsync();
-        Assert.Contains(Label, html, StringComparison.Ordinal);
-        Assert.DoesNotContain("loading-overlay-terminal\"", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("job-log-strip--log", html, StringComparison.Ordinal);
+        Assert.Contains("loading-overlay-terminal\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("live command log", html, StringComparison.Ordinal);
+        var button = Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "<button[^>]*>([^<]*)</button>"));
+        Assert.Equal("Abort", button.Groups[1].Value);
+        Assert.DoesNotContain("btn", button.Value, StringComparison.Ordinal);
         await work.EndAsync();
     }
 
@@ -417,7 +418,7 @@ public sealed class JobLogStripTests
         await using var tab = new Tab();
         var work = await tab.ShowCommitAsync(look);
 
-        Assert.Contains($"class=\"job-log-strip {expected} job-log-strip--log", await tab.HtmlAsync(), StringComparison.Ordinal);
+        Assert.Contains($"class=\"job-log-strip {expected} ", await tab.HtmlAsync(), StringComparison.Ordinal);
         await work.EndAsync();
     }
 
@@ -443,19 +444,16 @@ public sealed class JobLogStripTests
         var reduced = css.IndexOf("@media (prefers-reduced-motion: reduce)", StringComparison.Ordinal);
         var root = FileTreeLookTests.Rule(css[..reduced], ".job-log-strip");
         var map = FileTreeLookTests.Rule(css, ".job-log-strip--map");
-        var lines = FileTreeLookTests.Rule(css, ".job-log-strip--log");
-
         var viewer = FileTreeLookTests.Rule(css, ".job-log-strip--viewer");
 
         // At the bottom of the map or the viewer, never over the left panel or the page, and as high over both.
         Assert.Contains("position: absolute;", root, StringComparison.Ordinal);
         Assert.Contains("bottom: 0;", root, StringComparison.Ordinal);
-        Assert.DoesNotMatch("(^|\\s)top:", root + map + lines + viewer);
-        Assert.Contains("max-height: 40%;", root, StringComparison.Ordinal);
-        Assert.Contains("height: 40%;", lines, StringComparison.Ordinal);
+        Assert.DoesNotMatch("(^|\\s)top:", root + map + viewer);
+        Assert.Contains(" height: 40%;", root, StringComparison.Ordinal);
         Assert.DoesNotContain("height", map + viewer, StringComparison.Ordinal);
         Assert.Contains("pointer-events: none;", map, StringComparison.Ordinal);
-        Assert.Contains("pointer-events: auto;", FileTreeLookTests.Rule(css, ".job-log-strip__line ::deep button"), StringComparison.Ordinal);
+        Assert.Contains("pointer-events: auto;", FileTreeLookTests.Rule(css, ".job-log-strip__action"), StringComparison.Ordinal);
         Assert.InRange(double.Parse(Regex.Match(map, "background: rgba\\(0, 0, 0, ([0-9.]+)\\)").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 0.05, 0.3);
 
         // The fade lasts as long as the code waits, and there is none with reduced motion.

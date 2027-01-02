@@ -38,6 +38,9 @@ public sealed partial class BranchActivityView(
     /// </summary>
     [Parameter, EditorRequired] public Func<ElementReference?> PanelElement { get; set; } = null!;
 
+    /// <summary>The element of the buttons of the view, which the page renders over the map and over the viewer. In theatre mode they fade with the tools of the map. Null without them.</summary>
+    [Parameter] public Func<ElementReference?>? ViewButtonsElement { get; set; }
+
     /// <summary>What the panel of the page shows. Raised in the same turn as the change.</summary>
     [Parameter] public EventCallback<BranchActivityPanelState> OnPanelChanged { get; set; }
 
@@ -159,11 +162,18 @@ public sealed partial class BranchActivityView(
 
     private bool HasCommits => IsOpen ? _report.StepCount > 0 : _status is { HasCommits: true };
 
-    /// <summary>One failed repository is said where it is; when it is all of them the page has nothing else to show.</summary>
-    private bool HasFailedCompletely => IsOpen && _report.RepositoryCount > 0 && _status is { Repositories.Count: > 0 } status && status.Repositories.All(r => r.State == "Failed");
+    /// <summary>A failed repository is said in the details of a commit. Without a commit there are no details, so it is said here.</summary>
+    private IReadOnlyList<BranchActivityRepositoryStatus> FailedWithoutCommits =>
+        IsOpen && _report.RepositoryCount > 0 && _status is { } status && (_report.StepCount == 0 || status.Repositories.All(r => r.State == "Failed")) ? [.. status.Repositories.Where(r => r.State == "Failed")] : [];
+
+    private const int MostReasons = 3;
+
+    private static string ReasonsOf(IReadOnlyList<BranchActivityRepositoryStatus> failed) =>
+        string.Join(" ", failed.Take(MostReasons).Select(r => $"{r.Name}: {(r.Error ?? "The log has the reason").TrimEnd('.')}."))
+        + (failed.Count > MostReasons ? $" The log has the reasons of {failed.Count - MostReasons} more." : "");
 
     private bool HasStrips => _startError is not null || _report.RendererError is not null || _report.LoadError is not null || _refreshError is not null
-        || _status is { IsReadFailed: true } || HasFailedCompletely || _report.Notice is not null;
+        || _status is { IsReadFailed: true } || FailedWithoutCommits.Count > 0 || _report.Notice is not null;
 
     private string? NoticeText => _report.Notice switch
     {
@@ -250,6 +260,7 @@ public sealed partial class BranchActivityView(
                     timeline = _timelineModule,
                     timelineElement = timeline,
                     panelElement = panel,
+                    viewButtonsElement = ViewButtonsElement?.Invoke(),
                     isCovered,
                     pageSpace = _pageSpace,
                 }),

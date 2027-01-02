@@ -49,6 +49,7 @@ public sealed partial class HistoricalChangesRows : IDisposable
     private int _shows;
     private bool _isShowing; // the browser did not say yet where the shown row is
     private bool _isMovedByHand;
+    private bool _isHeldAtStart; // see GitChangesTreeReveal.IsStart
     private bool _hasFocus; // it had it, for example on "Try again"
     private bool _isDisposed;
 
@@ -79,7 +80,15 @@ public sealed partial class HistoricalChangesRows : IDisposable
         if (Reveal.Number == _reveal)
             return;
         _reveal = Reveal.Number;
-        if (Reveal.IsAsked || !_isMovedByHand)
+        if (Reveal.IsStart)
+        {
+            (_isHeldAtStart, _isMovedByHand) = (true, false);
+            Show(0);
+            return;
+        }
+
+        _isHeldAtStart &= !Reveal.IsAsked;
+        if (Reveal.IsAsked || !_isMovedByHand && !_isHeldAtStart)
             Show(IndexOf(Rows, SelectedKey));
     }
 
@@ -88,7 +97,7 @@ public sealed partial class HistoricalChangesRows : IDisposable
         // Empty below the last row. A list that gets shorter gets no more of it: it would be behind its own end, where there are no rows.
         var empty = Math.Max(0, _top + Height - before.Count * RowHeight);
         _room = 0;
-        if (StaysAtStart && _top == 0 && !_isMovedByHand && !_hasFocus)
+        if (_top == 0 && !_isMovedByHand && (_isHeldAtStart || StaysAtStart && !_hasFocus))
             return;
         var (first, last) = (FirstInView, Math.Min(before.Count, (int)Math.Ceiling((_top + Height) / RowHeight)) - 1);
         if (first > last)
@@ -139,7 +148,7 @@ public sealed partial class HistoricalChangesRows : IDisposable
     private void Show(int row)
     {
         var top = row * RowHeight;
-        if (row < 0 || (_height > 0 && top >= _top && top + RowHeight <= _top + _height))
+        if (row < 0 || row >= Rows.Count || (_height > 0 && top >= _top && top + RowHeight <= _top + _height))
             return;
         _shows++;
         _shownKey = Rows[row].Key;

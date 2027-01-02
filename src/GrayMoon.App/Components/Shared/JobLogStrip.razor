@@ -1,37 +1,29 @@
-@using GrayMoon.App.Components.Layout
 @using GrayMoon.App.Services
 @inject IBackgroundJobService JobService
 @inject NavigationManager Nav
 @inject TimeProvider Time
-@inject CommandTerminalOverlayPreferenceService LogPreference
 @implements IDisposable
 
 @* The job of this page that says it is shown in place (BackgroundJobHandle.IsShownInPlace). It lies inside its nearest positioned parent and covers nothing
-   outside it. Not .loading-overlay.show: that class tells the scripts that the page is covered. *@
+   outside it, so its log is always there: the choice of the full overlay (CommandLogToggle) is not about it. Not .loading-overlay.show: that class tells the scripts that
+   the page is covered. *@
 @if (_isShown && _job is { } job)
 {
-    <section class="job-log-strip @LookClass @(LogPreference.IsVisible ? "job-log-strip--log" : null) @(_isLeaving ? "job-log-strip--leaving" : null)" aria-label="Running work">
+    <section class="job-log-strip @LookClass @(_isLeaving ? "job-log-strip--leaving" : null)" aria-label="Running work">
         <div class="job-log-strip__line">
             <p class="job-log-strip__text @(job.HasFailed ? "job-log-strip__text--failed" : null)" aria-live="@(HasCountdown(job) ? "off" : "polite")">@_text</p>
             @if (job.HasFailed && !_isLeaving)
             {
-                <button type="button" class="btn btn-sm loading-overlay-abort" @onclick="Close">Close</button>
+                <button type="button" class="job-log-strip__action ms-auto p-0 border-0 bg-transparent" @onclick="Close">Close</button>
             }
             else if (job is { State: BackgroundJobState.Running, IsCancelling: false })
             {
-                <button type="button" class="btn btn-sm loading-overlay-abort" @onclick="job.Abort">Abort</button>
-            }
-            @if (!_isLeaving)
-            {
-                <CommandLogToggle />
+                <button type="button" class="job-log-strip__action ms-auto p-0 border-0 bg-transparent" @onclick="job.Abort">Abort</button>
             }
         </div>
-        @if (LogPreference.IsVisible)
-        {
-            <div class="job-log-strip__log">
-                <CommandLog Buffer="job.Terminal" CanScroll="job.HasFailed" />
-            </div>
-        }
+        <div class="job-log-strip__log">
+            <CommandLog Buffer="job.Terminal" CanScroll="job.HasFailed" />
+        </div>
     </section>
 }
 
@@ -63,13 +55,10 @@
         _timer = Time.CreateTimer(_ => Refresh(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         JobService.Changed += Refresh;
         Nav.LocationChanged += OnLocationChanged;
-        LogPreference.IsVisibleChanged += OnSettingChanged;
         Update();
     }
 
     private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => Refresh();
-
-    private void OnSettingChanged(object? sender, EventArgs e) => Refresh();
 
     private void Refresh() => _ = InvokeAsync(() =>
     {
@@ -159,6 +148,5 @@
         _timer?.Dispose();
         JobService.Changed -= Refresh;
         Nav.LocationChanged -= OnLocationChanged;
-        LogPreference.IsVisibleChanged -= OnSettingChanged;
     }
 }

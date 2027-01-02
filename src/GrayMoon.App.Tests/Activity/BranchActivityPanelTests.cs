@@ -52,6 +52,36 @@ public sealed class BranchActivityPanelTests
         Assert.DoesNotContain("Review", html);
     }
 
+    /// <summary>As the icon in the list: it opens the file, and that of the open file leads to the map. The name only says which file is meant.</summary>
+    [Fact]
+    public async Task The_icon_of_a_file_changes_between_the_map_and_the_file()
+    {
+        await using var fixture = await MapFixture.CreateAsync();
+        fixture.Browser.Answer("files", _ => new BranchActivityPart<BranchActivityFile>(2, [new("src/a.cs", "src/a.cs", 2, 2, null), new("src/b.cs", "src/b.cs", 2, 2, null)]));
+        var clicks = new List<BranchActivityFileClick>();
+
+        foreach (var open in new (int, string)?[] { null, (1, "src/a.cs") })
+        {
+            await fixture.Page.RenderAsync<BranchActivityInspector>(new()
+            {
+                ["Report"] = new BranchActivityReport { StepCount = 3, Moment = Moment }, ["Script"] = fixture.Script, ["OpenFile"] = open,
+                ["OnFile"] = EventCallback.Factory.Create<BranchActivityFileClick>(new object(), clicks.Add),
+            });
+            Assert.Contains("aria-label=\"Open: src/b.cs\"", await fixture.Page.HtmlAsync());
+            await fixture.Page.ClickLabelledAsync(open is null ? "Open: src/a.cs" : "Show on the map: src/a.cs");
+        }
+
+        fixture.Browser.Answer("files", _ => new BranchActivityPart<BranchActivityFile>(1, [new("src/a.cs", "src/a.cs", 2, 2, null)]));
+        await fixture.Page.RenderAsync<BranchActivityInspector>(new()
+        {
+            ["Report"] = new BranchActivityReport { StepCount = 3, Moment = Moment with { Sha = "other" } }, ["Script"] = fixture.Script,
+            ["OnFile"] = EventCallback.Factory.Create<BranchActivityFileClick>(new object(), clicks.Add),
+        });
+        await fixture.Page.ClickWhereAsync(a => a.GetValueOrDefault("class") as string == "branch-activity-panel__item");
+        Assert.Equal([new(1, "src/a.cs", true), new(1, "src/a.cs", true), new(1, "src/a.cs", false)], clicks);
+        Assert.Empty(fixture.Browser.Commands.Where(c => c.StartsWith("select", StringComparison.Ordinal))); // the page decides what a click does
+    }
+
     [Fact]
     public async Task The_details_say_when_a_map_is_too_large_to_remember()
     {
@@ -62,16 +92,13 @@ public sealed class BranchActivityPanelTests
 
     /// <summary>The report has the newest commit at Now too, and Now is no commit.</summary>
     [Fact]
-    public async Task At_now_the_details_are_not_those_of_the_newest_commit()
+    public async Task Before_the_first_commit_the_details_are_of_the_start()
     {
         await using var fixture = await MapFixture.CreateAsync();
-        var html = await InspectAsync(fixture, new() { StepCount = 3, Moment = Moment, IsNow = true, Stop = new(true, true, false, null) });
-        Assert.Matches("<h3[^>]*>Now</h3>", html);
+        Assert.Contains("Git author", await InspectAsync(fixture, new() { StepCount = 3, Moment = Moment }));
+        var html = await InspectAsync(fixture, new() { StepCount = 3 });
+        Assert.Matches("<h3[^>]*>Start of the branch</h3>", html);
         Assert.DoesNotContain("Git author", html);
-        Assert.DoesNotContain("2 files", html);
-        // On the way there the commit that is played is shown.
-        Assert.Contains("Git author", await InspectAsync(fixture, new() { StepCount = 3, Moment = Moment, IsNow = true }));
-        Assert.Contains("No commits yet", await InspectAsync(fixture, new() { IsNow = true, Stop = new(true, true, false, null) }));
     }
 
     [Fact]
@@ -450,7 +477,7 @@ public sealed class BranchActivityPanelTests
         var html = await InspectAsync(fixture, new() { StepCount = 3, Moment = Moment, Selection = File with { Net = 1, Sign = 0 } });
 
         // As in the tree of Changes: the icon, the name, and the letter at the right edge.
-        Assert.Matches("branch-activity-panel__item\"[^>]*>\\s*<i class=\"bi bi-file-earmark\" aria-hidden=\"true\"></i>(?:(?!</button>)[\\s\\S])*a\\.cs(?:(?!</button>)[\\s\\S])*git-changes-tree__status--deleted\" role=\"img\" aria-label=\"Deleted\" title=\"Deleted\"[^>]*>D</span>\\s*</button>", html);
+        Assert.Matches("<i class=\"bi bi-file-earmark\" aria-hidden=\"true\"></i></button>\\s*<button[^>]*branch-activity-panel__item\"[^>]*>(?:(?!</button>)[\\s\\S])*a\\.cs(?:(?!</button>)[\\s\\S])*git-changes-tree__status--deleted\" role=\"img\" aria-label=\"Deleted\" title=\"Deleted\"[^>]*>D</span>\\s*</button>", html);
         Assert.Matches("branch-activity-panel__detail(?:(?!</button>)[\\s\\S])*git-changes-tree__status--modified\" role=\"img\" aria-label=\"Modified\" title=\"Modified\"[^>]*>M</span>\\s*</button>", html);
         Assert.DoesNotMatch(">\\s*(Deleted|Modified)\\s*</span>", html);
         // There the word stands, and its first letter has the color.

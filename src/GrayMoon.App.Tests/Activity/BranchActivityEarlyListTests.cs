@@ -196,28 +196,24 @@ public sealed class BranchActivityEarlyListTests
         UncommittedFiles = repositories.Any(r => r.PendingState == BranchActivityPendingState.Unknown) ? null : 0,
     };
 
-    private static async Task<string> SayAsync(BranchActivityStatus? status, BranchActivityWorkingFiles files = BranchActivityWorkingFiles.None, bool isHistoryFailed = false, bool hasCommits = true, bool isMapReady = true)
+    private static async Task<string> SayAsync(BranchActivityStatus? status, BranchActivityWorkingFiles files = BranchActivityWorkingFiles.None, bool isHistoryFailed = false)
     {
         await using var fixture = await MapFixture.CreateAsync();
         await fixture.Page.RenderAsync<BranchActivityNowState>(new()
         {
-            ["Now"] = BranchActivityNowText.Of(status, files, isHistoryFailed), ["HasFiles"] = files == BranchActivityWorkingFiles.Some, ["HasCommits"] = hasCommits, ["IsMapReady"] = isMapReady,
+            ["Now"] = BranchActivityNowText.Of(status, files, isHistoryFailed), ["HasFiles"] = files == BranchActivityWorkingFiles.Some,
         });
         return await fixture.Page.HtmlAsync();
     }
 
-    private const string NotKnown = "It is not known what is uncommitted", Clean = "Nothing to commit", Newest = "Review the newest commit";
+    private const string NotKnown = "It is not known what is uncommitted", Clean = "Nothing to commit";
 
     [Fact]
-    public async Task A_clean_context_says_so_and_offers_the_newest_commit()
+    public async Task A_clean_context_says_so_and_no_more()
     {
         var clean = Status(Repository(1, "api"), Repository(2, "web", hasCheckout: false));
         Assert.True(clean.IsClean);
         var html = await SayAsync(clean);
-        Assert.Contains(Clean, html);
-        Assert.Matches($"<button(?![^>]*\\sdisabled)[^>]*>{Newest}</button>", html);
-        Assert.Matches($"<button[^>]*\\sdisabled[^>]*>{Newest}</button>", await SayAsync(clean, isMapReady: false));
-        html = await SayAsync(clean, hasCommits: false);
         Assert.Contains(Clean, html);
         Assert.DoesNotContain("<button", html);
     }
@@ -244,7 +240,6 @@ public sealed class BranchActivityEarlyListTests
         var html = await SayAsync(status, files);
         Assert.All(texts, text => Assert.Contains(text, html));
         Assert.DoesNotContain(Clean, html);
-        Assert.DoesNotContain(Newest, html);
     }
 
     /// <summary>The page or the bridge is a moment behind the other one.</summary>
@@ -330,8 +325,7 @@ public sealed class BranchActivityEarlyListTests
     [Fact]
     public async Task The_buttons_are_outside_the_spoken_text()
     {
-        foreach (var html in new[] { await SayAsync(Status(Repository(1, "api"))), await SayAsync(null, isHistoryFailed: true) })
-            Assert.Matches("<div role=\"status\">(?:(?!<button)[\\s\\S])*?</div>\\s*<button", html);
+        Assert.Matches("<div role=\"status\">(?:(?!<button)[\\s\\S])*?</div>\\s*<button", await SayAsync(null, isHistoryFailed: true));
     }
 
     [Fact]

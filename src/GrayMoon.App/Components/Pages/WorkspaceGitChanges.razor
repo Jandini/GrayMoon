@@ -79,8 +79,6 @@
                                   ShowsDetails="_showsDetails"
                                   ShowsDetailsChanged="isShown => _showsDetails = isShown"
                                   Now="@Now"
-                                  HasCommits="_panelState.HasCommits"
-                                  OnShowNewest="@(() => RunOnMapAsync("previous"))"
                                   OnRetryHistory="RetryActivityAsync"
                                   Report="_panelState.Report"
                                   Status="_panelState.Status"
@@ -88,6 +86,8 @@
                                   IsMapReady="_panelState.IsMapReady"
                                   NoMapText="@_panelState.NoMapText"
                                   OnRefresh="RefreshRepositoryAsync"
+                                  OpenFile="@(_page is { IsFileShown: true, File: { } open } ? (open.RepositoryId, open.Path) : null)"
+                                  OnFileOfDetails="OnFileOfDetailsAsync"
                                   SearchText="@_filterQuery"
                                   IsSearching="_searchInFlight"
                                   SearchSummary="@SearchSummaryText"
@@ -118,7 +118,7 @@
             <div class="graymoon-splitter__handle git-changes-splitter__handle" data-activity="handle" aria-hidden="true"></div>
 
             <div class="graymoon-splitter__right git-changes-splitter__right">
-                <div class="changes-stage">
+                <div class="changes-stage @(_page.IsFullPage ? "changes-stage--full-page" : null)">
                     @* Below the file the map stays as it is, and takes no input. Its messages are above both. *@
                     <div class="changes-stage__map">
                         @if (_remembered is not null)
@@ -130,6 +130,7 @@
                                                 IsExpanded="_page.IsFullPage"
                                                 TimelineElement="TimelineElementOf"
                                                 PanelElement="() => _listPanel?.Element"
+                                                ViewButtonsElement="() => _viewButtons?.Element"
                                                 OnTimelineChanged="_onTimelineChanged"
                                                 OnPanelChanged="_onPanelChanged"
                                                 OnStopChanged="stop => IsSelected(shown) ? OnStopChanged(stop) : Task.CompletedTask"
@@ -158,13 +159,24 @@
                                        OnShowCommit="ShowCommitAsync"
                                        OnClose="() => ShowFileAsync(false)" />
                     </div>
-                    <ChangesViewButtons IsPanelShown="_page.IsPanelShown"
-                                        IsPanelShownChanged="ShowPanelAsync"
-                                        IsFullPage="_page.IsFullPage"
-                                        IsFullPageChanged="isFullPage => _page = _page with { IsFullPage = isFullPage }"
-                                        IsFileShown="_page.IsFileShown"
-                                        IsFileShownChanged="ShowFileAsync"
-                                        LastFile="@(_page.File is { } last ? System.IO.Path.GetFileName(last.Path) : null)" />
+                    <RenderPart @ref="_viewButtonsPart">
+                        <ChangesViewButtons @ref="_viewButtons"
+                                            IsPanelShown="_page.IsPanelShown"
+                                            IsPanelShownChanged="ShowPanelAsync"
+                                            IsFullPage="_page.IsFullPage"
+                                            IsFullPageChanged="isFullPage => _page = _page with { IsFullPage = isFullPage }"
+                                            IsFileShown="_page.IsFileShown"
+                                            IsFileShownChanged="ShowFileAsync"
+                                            LastFile="@(_page.File is { } last ? System.IO.Path.GetFileName(last.Path) : null)"
+                                            IsMapReady="_panelState.IsMapReady"
+                                            IsTheatreOn="_panelState.Report.IsTheatreOn"
+                                            IsTheatreOnChanged="@(isOn => RunOnMapAsync("setTheatre", isOn))"
+                                            TheatreProblem="@_panelState.Report.TheatreProblem"
+                                            OnPrevious="() => StepAsync(-1)"
+                                            OnNext="() => StepAsync(1)"
+                                            IsPreviousDisabled="@(!CanStep(-1))"
+                                            IsNextDisabled="@(!CanStep(1))" />
+                    </RenderPart>
                     @* Last, so that it lies over the map or the viewer. The panel and the timeline are outside. *@
                     <JobLogStrip Look="@(_page.IsFileShown ? JobLogStripLook.Viewer : JobLogStripLook.Map)" />
                 </div>
@@ -223,12 +235,11 @@
               OnCancel="@CloseConfirmModal" />
 
 @code {
-    private RenderFragment<RenderFragment> CommitBox => CommitBoxOf(_commitMessageBoxKey);
+    private RenderFragment CommitBox => CommitBoxOf(_commitMessageBoxKey);
 
-    private RenderFragment<RenderFragment> CommitBoxOf(int box) => afterButtons =>
+    private RenderFragment CommitBoxOf(int box) =>
         @<ChangesCommitBox Message="@_workspaceCommitMessage"
                               MessageBoxKey="box"
-                              AfterButtons="afterButtons"
                               Placeholder="@CommitMessagePlaceholder"
                               OnMessageInput="e => OnWorkspaceCommitMessageInput(e, box)"
                               GeneratesMessage="@CommitGeneratesMessage"

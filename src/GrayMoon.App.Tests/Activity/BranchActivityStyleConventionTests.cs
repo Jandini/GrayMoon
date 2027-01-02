@@ -56,7 +56,8 @@ public sealed class BranchActivityStyleConventionTests
     {
         const string Faded = ".branch-activity__stage[data-activity-tools-faded] > .branch-activity__tools[data-activity=\"tools\"]";
         Assert.Equal("opacity: 0; pointer-events: none;", Regex.Replace(Rule(Faded), "\\s+", " ").Trim());
-        Assert.Equal([Faded], Regex.Matches(Css, "([^{}]+)\\{").SelectMany(m => m.Groups[1].Value.Split(',')).Select(s => s.Trim()).Where(s => s.Contains("tools-faded", StringComparison.Ordinal)));
+        Assert.Equal("opacity: 0; pointer-events: none;", Regex.Replace(Rule(FadedView), "\\s+", " ").Trim()); // only in theatre mode
+        Assert.Equal([Faded, FadedView], Regex.Matches(Css, "([^{}]+)\\{").SelectMany(m => m.Groups[1].Value.Split(',')).Select(s => s.Trim()).Where(s => s.Contains("tools-faded", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -141,13 +142,13 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void No_button_keeps_a_frame_after_a_click_and_the_keyboard_has_a_line()
     {
-        const string All = ":is(.branch-activity, .changes-playback, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button)";
+        const string All = ":is(.branch-activity, .changes-playback, .changes-view-buttons, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button)";
         // What looks like two buttons and is one has the line in both parts.
-        const string Line = ":is(.branch-activity, .changes-playback, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn)";
+        const string Line = ":is(.branch-activity, .changes-playback, .changes-view-buttons, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn)";
         Assert.Contains("box-shadow: none;", Rule(All + ":focus"), StringComparison.Ordinal);
         Assert.Contains("box-shadow: inset 0 -2px 0 var(--focus-ring-outer);", Rule(Line), StringComparison.Ordinal);
         Assert.True(Css.IndexOf(All + ":focus {", StringComparison.Ordinal) < Css.IndexOf(Line + " {", StringComparison.Ordinal)); // as strong, so the later one wins
-        Assert.Contains("background-color: var(--bg-tertiary);", Rule(":is(.branch-activity, .changes-playback, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active)"), StringComparison.Ordinal);
+        Assert.Contains("background-color: var(--bg-tertiary);", Rule(":is(.branch-activity, .changes-playback, .changes-view-buttons, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active)"), StringComparison.Ordinal);
         Assert.Single(Regex.Matches(Css, "focus-visible[^{}]*\\{[^}]*box-shadow")); // none for a single button
 
         // It is as strong as the rules it must win over, so it has to come after them.
@@ -158,7 +159,7 @@ public sealed class BranchActivityStyleConventionTests
         // Everything of the view is in that element, and a new kind of button has to say what its focus looks like.
         Assert.Matches("(?s)<section class=\"branch-activity[\" ].*</section>", File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")));
         var buttons = Regex.Matches(Markup(), "<button[^>]*? class=\"([^\" ]+)").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal);
-        Assert.Equal(["branch-activity-menu__button", "branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
+        Assert.Equal(["branch-activity-menu__button", "branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "git-changes-tree__icon", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu; the icon of a file is that of the tree
         Assert.Contains("button:focus:not(:focus-visible){outline:0}", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "bootstrap", "bootstrap.min.css")), StringComparison.Ordinal);
     }
 
@@ -220,12 +221,11 @@ public sealed class BranchActivityStyleConventionTests
     public void Below_the_map_the_panel_has_all_of_the_width() =>
         Assert.Matches("@media \\(max-width: 56rem\\) \\{[\\s\\S]*?\\.git-changes-splitter > \\.git-changes-splitter__left \\{[^}]*min-width: 100%;", InChanges);
 
-    /// <summary>"Details" and the switches stand at the same place at Now and at a commit: each has this line, and nothing else has it.</summary>
+    /// <summary>"Details" and the switches of a commit have this line, and nothing else has it.</summary>
     [Fact]
-    public void The_line_of_the_panel_is_the_same_at_Now_and_at_a_commit()
+    public void The_line_of_the_panel_has_measures_of_its_own()
     {
-        foreach (var head in new[] { "ChangesNowHead.razor", "ChangesCommitHead.razor" })
-            Assert.Contains("<div class=\"branch-activity-panel__switches\">", File.ReadAllText(Path.Combine(Path.GetDirectoryName(Panel)!, head)), StringComparison.Ordinal);
+        Assert.Contains("<div class=\"branch-activity-panel__switches\">", File.ReadAllText(Path.Combine(Path.GetDirectoryName(Panel)!, "ChangesCommitHead.razor")), StringComparison.Ordinal);
         Assert.DoesNotMatch("(?<!<div class=\")branch-activity-panel__switches", Markup());
 
         // All of its measures are its own; no line is below it.
@@ -323,14 +323,17 @@ public sealed class BranchActivityStyleConventionTests
             Regex.Matches(app, "(--activity-[a-z-]+):\\s*(#[0-9a-f]{6});").Select(m => $"{m.Groups[1].Value} {m.Groups[2].Value}"));
         Assert.DoesNotContain("var(--activity-", app, StringComparison.Ordinal);
         Assert.Contains("--activity-theatre-tint: rgba(5, 7, 12, 0.08);", app, StringComparison.Ordinal);
+        Assert.Contains("--activity-theatre-file: rgba(5, 7, 12, 0.84);", app, StringComparison.Ordinal);
 
         var users = Rules.Where(r => r.Body.Contains("--activity-", StringComparison.Ordinal)).ToList();
-        Assert.Equal([ThePanel], users.Select(r => r.Selector).Distinct());
-        Assert.All(users.SelectMany(r => Regex.Matches(r.Body, "--activity-[a-z-]+")), m => Assert.Equal("--activity-theatre-tint", m.Value));
+        Assert.Equal(new HashSet<string> { ThePanel, TheFile }, users.Select(r => r.Selector).ToHashSet());
+        Assert.All(users, r => Assert.Equal([r.Selector == TheFile ? "--activity-theatre-file" : "--activity-theatre-tint"], Regex.Matches(r.Body, "--activity-[a-z-]+").Select(m => m.Value).Distinct()));
     }
 
     private const string Theatre = ".branch-activity[data-activity-theatre]", ThePanel = ".branch-activity-panel[data-activity-theatre]";
     private const string Splitter = ".git-changes-splitter", Around = Splitter + ":has(" + Theatre + ")";
+    private const string TheFile = Around + " .changes-stage__file", FadedView = ".changes-view-buttons[data-activity-theatre][data-activity-tools-faded]";
+    private const string OnTheFile = TheFile + " :is(.changes-viewer__bar, .git-diff-pane-headers, .git-diff-markdown-container, .markdown-diff-viewer-header, .monaco-editor, .monaco-diff-editor, .monaco-editor-background, .monaco-editor .margin)";
     private const string Messages = ".git-changes-page:has(.branch-activity--expanded[data-activity-theatre]) .gm-strips";
     private const string Scrolling = ":is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)";
     private const string ThumbColor = "--gm-thin-scrollbar-thumb";
@@ -361,7 +364,7 @@ public sealed class BranchActivityStyleConventionTests
     {
         Assert.NotEmpty(TheatreRules);
         // The page messages are outside of the section, and only the full page has stars behind them.
-        Assert.Equal([Messages], Rules.Where(r => Regex.IsMatch(r.Selector, "theatre|panel-used")).Except(TheatreRules).Select(r => r.Selector));
+        Assert.Equal([FadedView, Messages], Rules.Where(r => Regex.IsMatch(r.Selector, "theatre|panel-used")).Except(TheatreRules).Select(r => r.Selector));
         Assert.Equal("position: relative; z-index: 1;", Only(Messages));
         // The class of the full page is that of the page itself.
         Assert.Contains("IsExpanded=\"_page.IsFullPage\"", File.ReadAllText(Page), StringComparison.Ordinal);
@@ -394,7 +397,9 @@ public sealed class BranchActivityStyleConventionTests
                 Theatre + " .branch-activity__stage",
                 ThePanel + " " + Scrolling,
                 LineAtRest,
-                ThumbAtRest
+                ThumbAtRest,
+                TheFile,
+                OnTheFile
             }.Order(StringComparer.Ordinal),
             TheatreRules.Select(r => r.Selector).Distinct().Order(StringComparer.Ordinal));
 

@@ -31,7 +31,7 @@ public sealed class ViewerKeysAndLookTests
         var app = ChangesPageFixture.AppSource();
         var css = string.Concat(new[] { "git-changes.css", "branch-activity.css" }.Select(f => File.ReadAllText(Path.Combine(app, "wwwroot", "css", f))));
         var rules = Regex.Matches(Regex.Replace(css, "(?s)/\\*.*?\\*/", ""), "([^{}]+)\\{([^{}]*)\\}")
-            .Where(r => Regex.IsMatch(r.Groups[1].Value, "\\.changes-(stage|view)")).ToList();
+            .Where(r => Regex.IsMatch(r.Groups[1].Value, "\\.changes-(stage|viewer)")).ToList();
         Assert.Contains(rules, r => r.Groups[1].Value.Trim() == ".changes-stage__file[hidden]" && r.Groups[2].Value.Contains("display: none", StringComparison.Ordinal));
         var scoped = File.ReadAllText(Path.Combine(app, "Components", "Changes", "ChangesViewer.razor.css"));
 

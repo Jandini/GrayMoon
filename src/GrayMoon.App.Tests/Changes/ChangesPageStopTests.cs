@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
+using GrayMoon.App.Components.BranchActivity;
 using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services.BranchActivity;
@@ -75,8 +76,8 @@ public sealed class ChangesPageStopTests
         Assert.Contains(all, h => h.Contains(">old.cs<", StringComparison.Ordinal));
         Assert.Contains(all, h => Regex.IsMatch(h, Action));
         // Of a render that is wrong: what it has of both stops.
-        Assert.Empty(all.Where(h => h.Contains(">old.cs<", StringComparison.Ordinal) && (Regex.IsMatch(h, Action) || h.Contains(">work.cs<", StringComparison.Ordinal) || !Regex.IsMatch(h, "class=\"changes-now-head\"[^>]* hidden")))
-            .Select(h => string.Join(" | ", Regex.Matches(h, Action + "[^\"]*\"|>(old|work)\\.cs<|class=\"changes-now-head\"[^>]*|inert").Select(m => m.Value))));
+        Assert.Empty(all.Where(h => h.Contains(">old.cs<", StringComparison.Ordinal) && (Regex.IsMatch(h, Action) || h.Contains(">work.cs<", StringComparison.Ordinal) || !Regex.IsMatch(h, HiddenBox)))
+            .Select(h => string.Join(" | ", Regex.Matches(h, Action + "[^\"]*\"|>(old|work)\\.cs<|git-changes-workspace-commit\"|inert").Select(m => m.Value))));
     }
 
     /// <summary>The search hides the open file. The steps go on from its place among all files, and it stays open.</summary>
@@ -146,7 +147,8 @@ public sealed class ChangesPageStopTests
         await ShowsRowAsync(page, "site.css");
         Assert.Equal([FakeHistory.ApiId, FakeHistory.WebId], History(page).Asked);
         await page.OpenFileAsync("site.css");
-        await page.GoToNowAsync();
+        await page.GoToCommitAsync(At(comparison: "commit"));
+        await ShowsRowAsync(page, Old);
 
         await page.GoToCommitAsync(At(comparison: "branch"));
         await ShowsRowAsync(page, "site.css");
@@ -224,10 +226,9 @@ public sealed class ChangesPageStopTests
         await page.GoToCommitAsync();
         await ShowsRowAsync(page, Work);
         await page.OpenFileAsync(Work);
-        await page.GoToNowAsync();
         var files = History(page).Hold("repo:api");
 
-        await page.GoToCommitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        await page.GoToCommitAsync(At(comparison: "branch")).WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Equal((Work, true), Open(page));
         Assert.Null(page.Tree.SelectedRow);
 
@@ -262,12 +263,76 @@ public sealed class ChangesPageStopTests
         if (!isFileOpen)
             return;
 
-        Assert.Equal((Old, true), Open(page));
-        Assert.Contains("as the branch began", await page.WhenAsync(h => h.Contains("as the branch began") || page.ShownTexts.LastOrDefault() == "as the branch began") + page.ShownTexts.Last(), StringComparison.Ordinal);
+        Assert.Equal((Old, false), Open(page)); // it was a file of the commit
+    }
 
-        await page.ReportAsync(At(0));
+    /// <summary>The open file belongs to its stop. At another one no file is selected, and the map shows what the stop is. A newer comparison of the same commit is no other stop.</summary>
+    [Theory]
+    [InlineData("next commit")]
+    [InlineData("now")]
+    [InlineData("start")]
+    [InlineData("playing")]
+    public async Task At_another_stop_the_map_takes_the_place_of_the_file(string to)
+    {
+        await using var page = await OpenAsync(Old);
+        await page.GoToCommitAsync();
         await ShowsRowAsync(page, Old);
-        await page.UntilAsync(() => page.ShownTexts.LastOrDefault() == "after of " + Old, "the file of the commit again");
+        await page.OpenFileAsync(Old);
+        await page.ReportAsync(At(comparison: "branch"));
+        Assert.Equal((Old, true), Open(page));
+
+        await page.ReportAsync(to switch { "now" => AtNow, "start" => AtStart, "playing" => Playing(), _ => At(2, GrayMoon.App.Tests.Activity.Rig.Sha("another")) });
+
+        Assert.Equal((Old, false), Open(page));
+        Assert.False(ShowsFile(await page.Renderer.HtmlAsync()));
+    }
+
+    /// <summary>The icon in the details does what the one in the list does, and the name opens a file only while the viewer is shown.</summary>
+    [Fact]
+    public async Task A_file_of_the_details_is_opened_by_its_icon_and_leads_back_to_the_map()
+    {
+        await using var page = await OpenAsync(Old, "src/other.cs");
+        await page.GoToCommitAsync();
+        await ShowsRowAsync(page, Old);
+        Task ClickAsync(string path, bool isIcon) => page.CallAsync("OnFileOfDetailsAsync", new BranchActivityFileClick(FakeHistory.ApiId, path, isIcon));
+
+        await ClickAsync(Old, isIcon: false);
+        Assert.Null(Open(page).Path); // the map selects it
+        Assert.Contains(page.Browser.Commands, c => c.StartsWith("select(", StringComparison.Ordinal) && c.Contains(Old, StringComparison.Ordinal));
+        await ClickAsync(Old, isIcon: true);
+        Assert.Equal((Old, true), Open(page));
+        await ClickAsync("src/other.cs", isIcon: false);
+        Assert.Equal(("src/other.cs", true), Open(page));
+        await ClickAsync("src/other.cs", isIcon: true);
+        Assert.Equal(("src/other.cs", false), Open(page));
+    }
+
+    /// <summary>It is the choice of the map, and its button is there over an open file too.</summary>
+    [Fact]
+    public async Task Theatre_can_be_switched_over_an_open_file_and_in_full_page()
+    {
+        await using var page = await OpenAsync(Old);
+        await page.OpenFileAsync(Work);
+        await page.Renderer.ClickLabelledAsync("Full page");
+
+        await page.Renderer.ClickLabelledAsync("Theatre");
+
+        Assert.Equal(["setTheatre(false)"], page.Browser.Commands.Where(c => c.StartsWith("setTheatre", StringComparison.Ordinal)));
+        Assert.Equal((Work, true), Open(page));
+    }
+
+    [Fact]
+    public async Task A_working_file_is_left_when_the_page_leaves_now_and_stays_when_commits_arrive()
+    {
+        await using var page = await OpenAsync(Old);
+        await page.OpenFileAsync(Work);
+        await page.ReportAsync(AtNow with { IsNow = false, Stop = new(true, false, true, null) });
+        await page.ReportAsync(AtNow);
+        Assert.Equal((Work, true), Open(page));
+
+        await page.GoToCommitAsync();
+
+        Assert.Equal((Work, false), Open(page));
     }
 
     /// <summary>The Worker takes its time at Now. The text on screen is the one of Now meanwhile, so nothing says that it is of another stop.</summary>
@@ -278,12 +343,17 @@ public sealed class ChangesPageStopTests
         await using var page = await OpenAsync(Old);
         await page.OpenFileAsync(Work);
         await page.GoToCommitAsync();
+        await page.Renderer.ClickLabelledAsync("File");
         await page.WhenAsync(h => h.Contains(NotHere));
+        await page.ReportAsync(At(comparison: "branch"));
+        Assert.Equal((Work, true), Open(page)); // it is a file of this commit now
         var held = page.Hold<GitChangesDiffResult>();
         page.Worker.Answers["GetDiffAsync"] = _ => held.Task;
         var reads = page.Worker.Named("GetDiffAsync").Count;
 
         await page.TellAsync(AtNow);
+        await page.WhenAsync(h => !ShowsFile(h));
+        await page.OnPageAsync(() => { _ = page.Buttons.IsFileShownChanged.InvokeAsync(true); return Task.CompletedTask; });
         await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count > reads, "the file is read again");
 
         Assert.DoesNotContain(NotHere, await page.Renderer.HtmlAsync(), StringComparison.Ordinal);

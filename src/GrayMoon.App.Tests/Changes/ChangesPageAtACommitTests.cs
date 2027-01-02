@@ -221,7 +221,7 @@ public sealed class ChangesPageAtACommitTests
         Assert.Equal(said, page.Toasts.Message);
 
         await page.GoToCommitAsync();
-        Assert.Equal((Work, true), Open(page));
+        Assert.Equal((Work, false), Open(page)); // neither the file of the commit, nor that of Now at the commit
     }
 
     [Fact]
@@ -235,7 +235,7 @@ public sealed class ChangesPageAtACommitTests
         await page.GoToCommitAsync(At(step: 2, sha: GrayMoon.App.Tests.Activity.Rig.Sha("another")));
         await page.ReportAsync(At());
 
-        Assert.Equal((Work, true), Open(page));
+        Assert.Equal((Work, false), Open(page));
     }
 
     /// <summary>The page hears of a commit before the map has loaded it.</summary>
@@ -335,7 +335,7 @@ public sealed class ChangesPageAtACommitTests
 
         Assert.Equal(said, Assert.Single(page.Toasts.Toasts).Message);
         held.SetResult();
-        Assert.Equal(Work, Open(page).Path);
+        Assert.Equal((Work, !isThere), Open(page)); // at the other stop it is not the file of the stop any more
     }
 
     /// <summary>Its first change comes after its last one.</summary>

@@ -534,6 +534,9 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
+        // The rows go to the other section, one repository after the other. Whoever follows them would end at the last one, and the way back is the button of the first row.
+        _reveal = new(_reveal.Number + 1, IsAsked: true, IsStart: true);
+
         if (found is not null)
         {
             var files = targets.Select(r => new RepositoryFiles(r.WorkspaceRepositoryId, r.RepositoryName, found.In(r.WorkspaceRepositoryId, unstageStagedSection))).ToList();

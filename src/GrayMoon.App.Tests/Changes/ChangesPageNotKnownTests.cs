@@ -105,7 +105,7 @@ public sealed class ChangesPageNotKnownTests
     [Fact]
     public async Task While_the_folders_are_created_or_removed_nothing_is_called_clean()
     {
-        var bridge = new ChangesPageCommitsButtonTests.HeldHistories();
+        var bridge = new HeldHistories();
         await using var page = await CreateAsync(o => o.AddInterceptors(bridge));
         var feature = await page.AddFeatureAsync("other");
         await page.ScanAsync();
@@ -175,7 +175,7 @@ public sealed class ChangesPageNotKnownTests
     [Fact]
     public async Task Until_the_state_is_read_it_says_that_it_reads()
     {
-        var bridge = new ChangesPageCommitsButtonTests.HeldHistories();
+        var bridge = new HeldHistories();
         await using var page = await CreateAsync(o => o.AddInterceptors(bridge));
         await page.ScanAsync();
         var held = bridge.Next = page.Hold();
@@ -232,7 +232,7 @@ public sealed class ChangesPageNotKnownTests
     [Fact]
     public async Task While_only_the_page_knows_of_a_commit_nothing_new_is_said()
     {
-        var bridge = new ChangesPageCommitsButtonTests.HeldHistories();
+        var bridge = new HeldHistories();
         await using var page = await CreateAsync(o => o.AddInterceptors(bridge));
         await page.ScanAsync(files: Changed("src/a.cs"));
         await page.OpenListAsync();
@@ -297,7 +297,7 @@ public sealed class ChangesPageNotKnownTests
     [Fact]
     public async Task A_pause_that_begins_while_the_page_reads_is_never_called_clean()
     {
-        var bridge = new ChangesPageCommitsButtonTests.HeldHistories();
+        var bridge = new HeldHistories();
         await using var page = await CreateAsync(o => o.AddInterceptors(bridge));
         var feature = await page.AddFeatureAsync("other");
         await page.ScanAsync();
@@ -330,7 +330,7 @@ public sealed class ChangesPageNotKnownTests
     [Fact]
     public async Task After_try_again_nothing_is_said_before_the_bridge_answers()
     {
-        var bridge = new ChangesPageCommitsButtonTests.HeldHistories();
+        var bridge = new HeldHistories();
         await using var page = await CreateAsync(o => o.AddInterceptors(bridge));
         await page.ScanAsync();
         page.Histories.Answers["add_UnstoredReadsChanged"] = _ => throw new InvalidOperationException("no");

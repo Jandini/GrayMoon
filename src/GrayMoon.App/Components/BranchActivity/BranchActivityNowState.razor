@@ -11,7 +11,7 @@
         </div>
     }
 }
-else if (Title is not null || Now.Text is not null)
+else if (Title is not null || Text is not null)
 {
     <div class="branch-activity-panel__now">
         <div role="status">
@@ -19,16 +19,12 @@ else if (Title is not null || Now.Text is not null)
             {
                 <h3 class="branch-activity-panel__title">@Title</h3>
             }
-            @if (Now.Text is not null)
+            @if (Text is not null)
             {
-                <p class="branch-activity-panel__quiet" title="@Now.Tooltip">@Now.Text</p>
+                <p class="branch-activity-panel__quiet" title="@Now.Tooltip">@Text</p>
             }
         </div>
-        @if (Now.Kind == BranchActivityNowKind.Clean && HasCommits)
-        {
-            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="@(IsMapReady ? "Show what it changed" : "The map has to be open for it")" disabled="@(!IsMapReady)" @onclick="OnReviewNewest">@NewestText</button>
-        }
-        else if (Now.Kind == BranchActivityNowKind.HistoryFailed)
+        @if (Now.Kind == BranchActivityNowKind.HistoryFailed)
         {
             <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" @onclick="OnRetryHistory">Try again</button>
         }
@@ -41,14 +37,11 @@ else if (Title is not null || Now.Text is not null)
     /// <summary>The files are below this.</summary>
     [Parameter] public bool HasFiles { get; set; }
 
-    /// <summary>The branch has a newest commit to review.</summary>
-    [Parameter] public bool HasCommits { get; set; }
-
-    /// <summary>The map is open: it leads to the review, and the way back is to that commit.</summary>
-    [Parameter] public bool IsMapReady { get; set; }
-    [Parameter] public EventCallback OnReviewNewest { get; set; }
-    [Parameter] public string NewestText { get; set; } = "Review the newest commit";
     [Parameter] public EventCallback OnRetryHistory { get; set; }
 
-    private string? Title => Now.Kind == BranchActivityNowKind.Clean ? "Nothing to commit" : Now.Title;
+    private bool IsClean => Now.Kind == BranchActivityNowKind.Clean;
+    private string? Title => IsClean ? null : Now.Title;
+
+    /// <summary>That there is nothing to do is no headline.</summary>
+    private string? Text => IsClean ? "Nothing to commit" : Now.Text;
 }

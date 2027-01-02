@@ -1,10 +1,16 @@
-@* How the page is divided. The three stand together, at the same place beside the map and beside the viewer, and none changes what another one does. *@
-<div class="btn-group changes-view-buttons" role="group" aria-label="View">
-    <button type="button" class="btn btn-sm btn-secondary @(IsPanelShown ? "active" : null)" title="@(IsPanelShown ? "Hide the side panel" : "Show the side panel")" aria-label="Side panel"
+@* How the page is divided and looks. The buttons stand together, at the same place beside the map and beside the viewer, and none changes what another one does. What is on is seen in
+   the page itself, so no button stays lit. In theatre mode they fade with the tools of the map: activity-host.js hears this element and writes the marks on it. *@
+<div class="btn-group changes-view-buttons" role="group" aria-label="View" @ref="Element">
+    @if (IsFullPage)
+    {
+        @* The header has them, and it is not there now. *@
+        <ChangesStepButtons ButtonClass="btn-sm btn-secondary" StepsInFile="IsFileShown" OnPrevious="OnPrevious" OnNext="OnNext" IsPreviousDisabled="IsPreviousDisabled" IsNextDisabled="IsNextDisabled" />
+    }
+    <button type="button" class="btn btn-sm btn-secondary" title="@(IsPanelShown ? "Hide the side panel" : "Show the side panel")" aria-label="Side panel"
             aria-pressed="@Bool(IsPanelShown)" @onclick="() => IsPanelShownChanged.InvokeAsync(!IsPanelShown)">
         <i class="bi bi-layout-sidebar" aria-hidden="true"></i>
     </button>
-    <button type="button" class="btn btn-sm btn-secondary @(IsFullPage ? "active" : null)" title="@(IsFullPage ? "Show the page header (Esc)" : "Hide the page header")" aria-label="Full page"
+    <button type="button" class="btn btn-sm btn-secondary" title="@(IsFullPage ? "Show the page header (Esc)" : "Hide the page header")" aria-label="Full page"
             aria-pressed="@Bool(IsFullPage)" @onclick="() => IsFullPageChanged.InvokeAsync(!IsFullPage)">
         <i class="bi @(IsFullPage ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")" aria-hidden="true"></i>
     </button>
@@ -13,9 +19,16 @@
             aria-disabled="@(IsSwitchOff ? "true" : null)" @onclick="SwitchAsync">
         <i class="bi @(IsFileShown ? "bi-diagram-3" : "bi-file-earmark-diff")" aria-hidden="true"></i>
     </button>
+    <button type="button" class="btn btn-sm btn-secondary @(IsMapReady ? null : "disabled")" title="@TheatreTitle" aria-label="Theatre" aria-pressed="@Bool(IsTheatreOn)"
+            aria-disabled="@(IsMapReady ? null : "true")" @onclick="() => IsMapReady ? IsTheatreOnChanged.InvokeAsync(!IsTheatreOn) : Task.CompletedTask">
+        <i class="bi bi-film" aria-hidden="true"></i>
+    </button>
 </div>
 
 @code {
+    /// <summary>The element that <c>mount</c> of <c>activity-host.js</c> gets as <c>viewButtonsElement</c>.</summary>
+    public ElementReference Element { get; private set; }
+
     [Parameter] public bool IsPanelShown { get; set; }
     [Parameter] public EventCallback<bool> IsPanelShownChanged { get; set; }
 
@@ -30,9 +43,24 @@
     /// <summary>The file that the map leads back to; null when none was opened.</summary>
     [Parameter] public string? LastFile { get; set; }
 
+    /// <summary>The map is open. Without one nothing can have the look of the theatre mode.</summary>
+    [Parameter] public bool IsMapReady { get; set; }
+    [Parameter] public bool IsTheatreOn { get; set; }
+    [Parameter] public EventCallback<bool> IsTheatreOnChanged { get; set; }
+
+    /// <summary>Why there are no stars, or that the choice is not kept. Empty when there is nothing to say.</summary>
+    [Parameter] public string TheatreProblem { get; set; } = "";
+
+    [Parameter] public EventCallback OnPrevious { get; set; }
+    [Parameter] public EventCallback OnNext { get; set; }
+    [Parameter] public bool IsPreviousDisabled { get; set; }
+    [Parameter] public bool IsNextDisabled { get; set; }
+
     private bool IsSwitchOff => !IsFileShown && LastFile is null;
 
     private string SwitchTitle => IsFileShown ? "Show the map (Esc)" : LastFile is null ? "No file was opened yet" : $"Show {LastFile}";
+
+    private string TheatreTitle => !IsMapReady ? "Theatre needs the map" : TheatreProblem.Length > 0 ? $"Theatre. {TheatreProblem}" : "Theatre";
 
     private Task SwitchAsync() => IsSwitchOff ? Task.CompletedTask : IsFileShownChanged.InvokeAsync(!IsFileShown);
 

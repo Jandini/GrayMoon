@@ -237,7 +237,7 @@ public sealed class CommitViewTests
         var history = TwoFiles();
         history.Changes.Add(new(Range(9, "broken"), HistoricalOutcome.Failed, [], "The repository is not on this computer."));
         var held = history.Hold("repo:web");
-        await using var rig = await CommitViewRig.OpenAsync(history, Branch, MomentWith(Moment(mergedInWeb: 2, notice: "Older commits are not in this clone."), Range(9, "broken")));
+        await using var rig = await CommitViewRig.OpenAsync(history, Branch, MomentWith(Moment(notice: "Older commits are not in this clone."), Range(9, "broken")));
 
         await rig.UntilAsync(() => rig.List.State.Arrivals == 2);
         // The number says how many could be read.
@@ -250,7 +250,6 @@ public sealed class CommitViewTests
         Assert.Equal(["src/a.cs", "src/b.cs", "index.html"], FilesIn(rig));
         Assert.Contains("title=\"The repository is not on this computer.\"", html);
         Assert.Contains("web: Older commits are not in this clone.", html);
-        Assert.Contains("Includes merged changes.", html);
         // The number of files is not said to be of all repositories.
         Assert.Contains(">3 files in 2 of 3 repositories<", html);
     }
@@ -1057,18 +1056,11 @@ public sealed class CommitViewTests
     }
 
     [Fact]
-    public async Task A_merge_is_compared_with_its_first_parent_and_only_the_branch_includes_what_was_merged()
+    public async Task A_merge_is_compared_with_its_first_parent()
     {
-        await using var rig = await ReadAsync(TwoFiles(), moment: Moment(mergedInWeb: 1));
-        Assert.DoesNotContain("Includes merged changes.", await rig.HtmlAsync());
+        await using var rig = await ReadAsync(TwoFiles(), moment: Moment());
         await rig.ClickAsync("src/a.cs");
         Assert.Contains($"({Parent[..7]}, parent)", await rig.HtmlAsync());
-
-        await rig.GoToAsync(Moment(mergedInWeb: 1), Branch);
-        await rig.ReadAsync();
-        var html = await rig.HtmlAsync();
-        Assert.Contains("Includes merged changes.", html);
-        Assert.Contains("The parent branch was merged into web", html);
     }
 
     // ---- lifetime

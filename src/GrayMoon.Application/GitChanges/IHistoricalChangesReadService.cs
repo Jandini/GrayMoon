@@ -174,9 +174,6 @@ public sealed record HistoricalRepository
     /// </summary>
     public string? StartSha { get; init; }
 
-    /// <summary>Merges up to the moment that brought in the parent branch. What they brought is part of the comparison.</summary>
-    public int IntegrationMergeCount { get; init; }
-
     /// <summary>Why its history is not complete, for a person; null when it is.</summary>
     public string? Notice { get; init; }
 }

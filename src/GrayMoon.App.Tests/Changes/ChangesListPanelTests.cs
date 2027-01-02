@@ -21,11 +21,9 @@ public sealed class ChangesListPanelTests
 {
     private static readonly ChangesStop AtNow = new(IsNow: true, IsArrived: true, IsPlaying: false, Moment: null);
     private static readonly ChangesStop AtCommit = new(IsNow: false, IsArrived: true, IsPlaying: false, Moment: null);
-    private static readonly RenderFragment<RenderFragment> CommitBox = after => builder =>
-    {
-        builder.AddMarkupContent(0, "<textarea id=\"box\"></textarea>");
-        builder.AddContent(1, after);
-    };
+    private static readonly RenderFragment CommitBox = builder => builder.AddMarkupContent(0, "<textarea id=\"box\"></textarea>");
+
+    private const string HiddenBox = "<div hidden[^>]*>\\s*<textarea id=\"box\"";
 
     private sealed class Files(params string[] paths) : IChangeListSource
     {
@@ -164,14 +162,14 @@ public sealed class ChangesListPanelTests
     private static bool HasActions(string html) => Regex.IsMatch(html, "title=\"(Stage|Unstage|Undo)\"");
 
     [Fact]
-    public async Task At_now_the_head_is_the_commit_box_with_details_and_the_files_have_their_actions()
+    public async Task At_now_the_head_is_the_commit_box_alone_and_the_files_have_their_actions()
     {
         await using var rig = await Rig.OpenAsync(AtNow, new Files("a.cs"));
         var html = await rig.HtmlAsync();
 
         Assert.Contains("id=\"box\"", html);
-        // In the row of the commit button: no line of its own.
-        Assert.Matches("id=\"box\"[^>]*></textarea><button [^>]*aria-label=\"Details\"[^>]*aria-pressed=\"false\"", Regex.Replace(html, ">\\s+<", "><"));
+        Assert.DoesNotMatch(HiddenBox, html);
+        Assert.DoesNotContain("Details", html); // what they say of a commit and of its files is there at the commit
         Assert.DoesNotContain("branch-activity-panel__switches", html);
         Assert.DoesNotContain("branch-activity-switch__option", html); // neither Files/Commits nor the comparison
         Assert.True(HasActions(html));
@@ -189,7 +187,7 @@ public sealed class ChangesListPanelTests
         foreach (var text in new[] { "This commit", "Branch to here", "Files", "Commits", "Details" })
             Assert.Contains($">{text}<", html);
         // The box keeps its message and is not seen.
-        Assert.Matches("class=\"changes-now-head\"[^>]* hidden", html);
+        Assert.Matches(HiddenBox, html);
         Assert.False(HasActions(html));
     }
 
@@ -325,18 +323,27 @@ public sealed class ChangesListPanelTests
     public async Task Details_take_the_place_of_the_list_until_the_next_press()
     {
         var asked = new List<bool>();
-        await using var rig = await Rig.OpenAsync(AtNow, new Files("a.cs"), ("ShowsDetailsChanged", EventCallback.Factory.Create<bool>(new object(), asked.Add)));
+        await using var rig = await Rig.OpenAsync(AtCommit, new Files("a.cs"), ("ShowsDetailsChanged", EventCallback.Factory.Create<bool>(new object(), asked.Add)));
+        Assert.Matches(Details("false"), await rig.HtmlAsync());
 
-        await rig.Renderer.ClickLabelledAsync("Details");
+        await rig.Renderer.ClickAsync("Details");
         await rig.SetAsync("ShowsDetails", true);
         var html = await rig.HtmlAsync();
-        Assert.Contains("id=\"box\"", html);
         Assert.DoesNotContain(">a.cs<", html);
-        Assert.Matches("aria-label=\"Details\"[^>]*aria-pressed=\"true\"", html);
+        Assert.Matches(Details("true"), html);
+        Assert.Contains("title=\"Back to the list\"", html);
         Assert.Contains("The map loads", html);
 
-        await rig.Renderer.ClickLabelledAsync("Details");
+        await rig.Renderer.ClickAsync("Details");
         Assert.Equal([true, false], asked);
+
+        // At Now there is the list again, and the choice comes back with the next commit.
+        await rig.SetAsync("Stop", AtNow);
+        Assert.Contains(">a.cs<", await rig.HtmlAsync());
+        await rig.SetAsync("Stop", AtCommit);
+        Assert.DoesNotContain(">a.cs<", await rig.HtmlAsync());
+
+        static string Details(string isPressed) => $"branch-activity-switch__action[^>]*aria-pressed=\"{isPressed}\"[^>]*>Details<";
     }
 
     [Fact]
@@ -350,15 +357,14 @@ public sealed class ChangesListPanelTests
     }
 
     [Fact]
-    public async Task A_clean_context_says_that_there_is_nothing_to_commit_and_leads_to_the_newest_commit()
+    public async Task A_clean_context_says_only_that_there_is_nothing_to_commit()
     {
-        var pressed = 0;
-        await using var rig = await Rig.OpenAsync(AtNow, new Files(), ("Now", new BranchActivityNowText(BranchActivityNowKind.Clean)), ("HasCommits", true), ("IsMapReady", true),
-            ("OnShowNewest", EventCallback.Factory.Create(new object(), () => pressed++)));
+        await using var rig = await Rig.OpenAsync(AtNow, new Files(), ("Now", new BranchActivityNowText(BranchActivityNowKind.Clean)));
 
-        Assert.Contains("Nothing to commit", await rig.HtmlAsync());
-        await rig.Renderer.ClickAsync("Show the newest commit");
-        Assert.Equal(1, pressed);
+        var html = await rig.HtmlAsync();
+        Assert.Contains("Nothing to commit", html);
+        Assert.DoesNotMatch("<h\\d[^>]*>\\s*Nothing to commit", html); // a line of text, and no heading
+        Assert.DoesNotContain("<button", html);
     }
 
     [Fact]

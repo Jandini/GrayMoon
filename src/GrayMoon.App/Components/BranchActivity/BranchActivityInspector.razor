@@ -1,7 +1,7 @@
 @* What the map shows at this moment, and what is selected on it, in words. *@
 <div>
     <section class="branch-activity-panel__section" aria-label="This moment">
-        @if (Report.Moment is { } commit && !Report.Stop.Arrived)
+        @if (Report.Moment is { } commit)
         {
             <h3 class="branch-activity-panel__title"><bdi>@commit.Subject</bdi></h3>
             <dl class="branch-activity-panel__facts">
@@ -17,11 +17,14 @@
                 <BranchActivityRows TRow="BranchActivityFile" Subject="@(commit.RepositoryId + commit.Sha)" Label="Files of the commit" EmptyText="@(commit.IsMerge ? "The merge itself changed nothing." : "This commit changed no files.")"
                                     Load="(offset, count) => Script.FilesAsync(commit.RepositoryId, commit.Sha, offset, count)">
                     <RowTemplate Context="file">
-                        <button type="button" class="branch-activity-panel__item" @onclick="@(() => Script.RunAsync("select", commit.RepositoryId, file.Path))">
-                            <i class="bi bi-file-earmark" aria-hidden="true"></i>
-                            <span class="branch-activity-panel__text"><FilePath Path="@file.Title" />@From(file.From)</span>
-                            <BranchActivityLetter Kind="file.Kind" />
-                        </button>
+                        @{ var icon = OpenFile == (commit.RepositoryId, file.Path) ? "Show on the map" : "Open"; }
+                        <div class="branch-activity-panel__file">
+                            <button type="button" class="git-changes-tree__icon git-changes-tree__icon--action" title="@icon" aria-label="@($"{icon}: {file.Title}")" @onclick="() => OnFile.InvokeAsync(new(commit.RepositoryId, file.Path, IsIcon: true))"><i class="bi bi-file-earmark" aria-hidden="true"></i></button>
+                            <button type="button" class="branch-activity-panel__item" @onclick="() => OnFile.InvokeAsync(new(commit.RepositoryId, file.Path, IsIcon: false))">
+                                <span class="branch-activity-panel__text"><FilePath Path="@file.Title" />@From(file.From)</span>
+                                <BranchActivityLetter Kind="file.Kind" />
+                            </button>
+                        </div>
                     </RowTemplate>
                 </BranchActivityRows>
             </BranchActivityDetails>
@@ -58,15 +61,10 @@
                 </div>
             }
         }
-        else if (Report.StepCount > 0 && Report.Stop.Arrived)
-        {
-            <h3 class="branch-activity-panel__title">Now</h3>
-            <p class="branch-activity-panel__quiet">@(IsClean ? "This is the state after the newest commit." : "This is the state after the newest commit, with what is not committed yet.")</p>
-        }
         else
         {
-            <h3 class="branch-activity-panel__title">@(Report.StepCount > 0 ? "Start of the branch" : "No commits yet")</h3>
-            <p class="branch-activity-panel__quiet">@(Report.StepCount > 0 ? "This is the Workspace before the first commit." : "New commits appear here as they are made. The repositories can be explored already.")</p>
+            <h3 class="branch-activity-panel__title">Start of the branch</h3>
+            <p class="branch-activity-panel__quiet">This is the Workspace before the first commit.</p>
         }
     </section>
 

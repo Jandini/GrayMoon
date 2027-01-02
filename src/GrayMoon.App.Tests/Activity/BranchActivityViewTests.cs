@@ -209,9 +209,9 @@ public sealed class BranchActivityViewTests
         Assert.DoesNotContain("is in here", await fixture.ReportAsync(Open with { Selection = selection with { Missing = null } }), StringComparison.Ordinal);
     }
 
-    /// <summary>It is one of the buttons of the map: the last one, and in nothing but its icon and words another one than its neighbor.</summary>
+    /// <summary>It is one of the buttons of the map: the last one.</summary>
     [Fact]
-    public async Task The_speaker_is_the_last_button_and_looks_like_the_one_before_it()
+    public async Task The_speaker_is_the_last_button_of_the_map()
     {
         var (fixture, _) = await StartAsync();
         await using var _f = fixture;
@@ -219,11 +219,10 @@ public sealed class BranchActivityViewTests
         foreach (var isOn in new[] { false, true })
         {
             var tools = ToolsOf(await fixture.ReportAsync(Open with { IsSoundOn = isOn, IsTheatreOn = isOn, SoundProblem = isOn ? "" : "Not said while it is off." }));
-            var last = Regex.Matches(tools, "<button[\\s\\S]*?</button>").Select(b => b.Value).TakeLast(2).ToList();
-            Assert.Equal(["Theatre", "Sound"], last.Select(b => Regex.Match(b, "aria-label=\"([^\"]*)\"").Groups[1].Value));
-            Assert.Contains($"title=\"Sound (M)\" aria-label=\"Sound\" aria-pressed=\"{(isOn ? "true" : "false")}\"", last[1], StringComparison.Ordinal);
-            Assert.Contains($"<i class=\"bi {(isOn ? "bi-volume-up" : "bi-volume-mute")}\" aria-hidden=\"true\"></i>", last[1], StringComparison.Ordinal);
-            Assert.Equal(last[0].Replace("title=\"Theatre\"", "title=\"Sound (M)\"", StringComparison.Ordinal).Replace("Theatre", "Sound", StringComparison.Ordinal).Replace("bi-film", isOn ? "bi-volume-up" : "bi-volume-mute", StringComparison.Ordinal), last[1]);
+            var last = Regex.Matches(tools, "<button[\\s\\S]*?</button>").Last().Value;
+            Assert.DoesNotContain("Theatre", tools, StringComparison.Ordinal); // it is for the open file too, so it is a button of the view
+            Assert.Contains($"title=\"Sound (M)\" aria-label=\"Sound\" aria-pressed=\"{(isOn ? "true" : "false")}\"", last, StringComparison.Ordinal);
+            Assert.Contains($"<i class=\"bi {(isOn ? "bi-volume-up" : "bi-volume-mute")}\" aria-hidden=\"true\"></i>", last, StringComparison.Ordinal);
         }
     }
 
@@ -290,31 +289,6 @@ public sealed class BranchActivityViewTests
 
         // Which theme it has is a choice of the Settings.
         Assert.DoesNotContain("Sound theme", html, StringComparison.Ordinal);
-    }
-
-    /// <summary>On until the person switches it off. The icon is that of a film: the stars are the sign of the AI controls.</summary>
-    [Fact]
-    public async Task Theatre_has_a_button_that_shows_what_is_reported_and_asks_for_the_other_choice()
-    {
-        var (fixture, _) = await StartAsync();
-        await using var _f = fixture;
-        static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"Theatre\"[^>]*>[\\s\\S]*?</button>").Value;
-
-        var on = Button(await fixture.ReportAsync(Open));
-        Assert.Contains("title=\"Theatre\" aria-label=\"Theatre\" aria-pressed=\"true\"", on, StringComparison.Ordinal);
-        Assert.Contains("btn-secondary active\"", on, StringComparison.Ordinal);
-        Assert.Contains("<i class=\"bi bi-film\" aria-hidden=\"true\"></i>", on, StringComparison.Ordinal);
-        await fixture.Page.ClickLabelledAsync("Theatre");
-
-        var off = Button(await fixture.ReportAsync(Open with { IsTheatreOn = false, TheatreProblem = "This browser does not keep the choice." }));
-        Assert.Contains("title=\"Theatre. This browser does not keep the choice.\" aria-label=\"Theatre\" aria-pressed=\"false\"", off, StringComparison.Ordinal);
-        Assert.DoesNotContain("active", off, StringComparison.Ordinal);
-        await fixture.Page.ClickLabelledAsync("Theatre");
-
-        var plain = Button(await fixture.ReportAsync(Open with { TheatreProblem = "No stars while the map draws less detail." }));
-        Assert.Contains("title=\"Theatre. No stars while the map draws less detail.\" aria-label=\"Theatre\" aria-pressed=\"true\"", plain, StringComparison.Ordinal);
-
-        Assert.Equal(["setTheatre(false)", "setTheatre(true)"], fixture.Browser.Commands.Where(c => c.StartsWith("set", StringComparison.Ordinal)));
     }
 
     /// <summary>The element whose start tag has <paramref name="mark"/>, with all that is in it.</summary>
@@ -640,7 +614,7 @@ public sealed class BranchActivityViewTests
         { "newer data failed", Open with { LoadError = "GrayMoon did not answer." }, ["Newer commits could not be loaded.", "Try again"] },
         { "rewritten", Open with { Notice = "rewritten" }, ["no longer on the branch", "Close"] },
         { "storage", Open with { StorageProblem = "full" }, ["does not keep the position"] },
-        { "no commits", new() { Phase = BranchActivityPhase.Open, RepositoryCount = 2, Overview = new() }, ["No commits yet", "2 repositories"] },
+        { "no commits", new() { Phase = BranchActivityPhase.Open, RepositoryCount = 2, Overview = new() }, ["2 repositories"] },
         { "before the first commit", Open with { Moment = null }, ["Start of the branch"] },
     };
 
@@ -734,7 +708,7 @@ public sealed class BranchActivityViewTests
         static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"This commit\"[^>]*>\\s*<i class=\"bi bi-layers-half\"[^>]*></i>").Value;
 
         var off = await fixture.ReportAsync(Open);
-        Assert.Equal(["Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Theatre", "Sound"],
+        Assert.Equal(["Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Sound"],
             Regex.Matches(ToolsOf(off), "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
         Assert.Contains("aria-pressed=\"false\"", Button(off), StringComparison.Ordinal);
         Assert.DoesNotContain(" active", Button(off), StringComparison.Ordinal);

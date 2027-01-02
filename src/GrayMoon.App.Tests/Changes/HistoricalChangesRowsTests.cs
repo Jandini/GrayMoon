@@ -304,6 +304,36 @@ public sealed class HistoricalChangesRowsTests
         Assert.InRange(browser.PlaceOf("c/200"), 0, High - Row);
     }
 
+    /// <summary>
+    /// "Stage all": the files of one repository after the other come above those in view. The place would go along with them to the end of the list, and the button
+    /// that takes it back is in the first row.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(20)]
+    public async Task A_list_that_was_sent_to_its_start_stays_there_until_the_person_goes_on(int at)
+    {
+        await using var list = new Browser();
+        await list.OpenAsync(Of("b", 40));
+        await list.ScrollAsync(at * 28);
+        await list.GiveAsync(Of("b", 40), isRead: false, reveal: new(1, IsAsked: true, IsStart: true));
+        Assert.Equal(0, list.Top);
+
+        for (var more = 10; more <= 30; more += 10)
+        {
+            await list.GiveAsync([.. Of("a", more), .. Of("b", 40 - more)]);
+            await list.TellAsync();
+            Assert.Equal((0, "a0"), (list.Top, list.FirstInView));
+        }
+
+        await list.ScrollAsync(5 * 28);
+        await list.GiveAsync([.. Of("0", 3), .. Of("a", 30), .. Of("b", 10)]);
+        Assert.Equal("a5", list.FirstInView);
+
+        static List<GitChangesTreeRow> Of(string name, int count) =>
+            [.. Enumerable.Range(0, count).Select(i => new GitChangesTreeRow { Key = name + i, Kind = GitChangesTreeRowKind.File, Depth = 0, Label = name + i, FilePath = name + i })];
+    }
+
     /// <summary>The wide review hides the list, and "Next change" goes on to other files.</summary>
     [Fact]
     public async Task What_was_asked_for_while_the_list_was_hidden_is_in_view_when_it_is_shown()

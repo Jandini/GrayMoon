@@ -7,13 +7,14 @@
 @* The left side of the one view, for Now and for a commit, beside the map and beside the viewer. It stays in the page when it is closed: the script of the map knows its element. *@
 <aside class="graymoon-splitter__left git-changes-splitter__left branch-activity-panel" data-activity="panel" aria-label="Changes" @ref="Element">
     <div class="changes-list-panel" hidden="@(!IsOpen)">
-        <ChangesNowHead Stop="Stop" CommitBox="CommitBox" ShowsDetails="ShowsDetails" OnDetails="ToggleDetailsAsync" />
+        @* At a commit the box is only hidden, so that the message and its undo steps stay. *@
+        <div hidden="@(!Stop.IsNow)">@CommitBox</div>
         @if (!Stop.IsNow)
         {
             <ChangesCommitHead Moment="Moment" Commit="Report.Shown" Comparison="Comparison" ComparisonChanged="ComparisonChanged" ListsCommits="ListsCommits" ListsCommitsChanged="ListsCommitsChanged"
                                CountText="@((Files as CommitListSource)?.CountText)" ShowsDetails="ShowsDetails" OnDetails="ToggleDetailsAsync" />
         }
-        @if (ShowsDetails)
+        @if (ShowsDetails && !Stop.IsNow)
         {
             <div class="branch-activity-panel__content gm-thin-scrollbar">
                 @if (IsMapReady)
@@ -22,7 +23,7 @@
                     {
                         <BranchActivitySearchResults Search="search" Script="Script!" ContextId="ContextId" />
                     }
-                    <BranchActivityInspector Report="Report" IsClean="@(Status is { IsClean: true })" Script="Script!" Monitoring="Status?.Monitoring" OnRefresh="OnRefresh" />
+                    <BranchActivityInspector Report="Report" Script="Script!" Monitoring="Status?.Monitoring" OnRefresh="OnRefresh" OpenFile="OpenFile" OnFile="OnFileOfDetails" />
                 }
                 else
                 {
@@ -61,8 +62,7 @@
         {
             @if (Stop.IsNow)
             {
-                <BranchActivityNowState Now="Now" HasFiles="@(Files is { State.Rows.Count: > 0 } || IsSearch)" HasCommits="HasCommits" IsMapReady="IsMapReady" NewestText="Show the newest commit"
-                                        OnReviewNewest="OnShowNewest" OnRetryHistory="OnRetryHistory" />
+                <BranchActivityNowState Now="Now" HasFiles="@(Files is { State.Rows.Count: > 0 } || IsSearch)" OnRetryHistory="OnRetryHistory" />
             }
             @if (!_isKept && Files is CommitListSource { Notes: { Count: > 0 } notes })
             {

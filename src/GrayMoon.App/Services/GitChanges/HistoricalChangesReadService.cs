@@ -51,7 +51,6 @@ public sealed class HistoricalChangesReadService(
                 AnchorSha = position[i] > 0 ? timeline.AnchorSha : null,
                 Sha = position[i] > 0 ? timeline.Commits[position[i] - 1].Sha : null,
                 StartSha = timeline.AnchorSha,
-                IntegrationMergeCount = timeline.Commits.Take(position[i]).Count(c => c.Flags.HasFlag(BranchHistoryCommitFlags.IsIntegration)),
                 Notice = NoticeFor(history),
             });
         }

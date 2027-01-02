@@ -94,8 +94,8 @@ public sealed class HistoricalChangesReadServiceTests
         Assert.Equal((null, null), (first.Repositories.Single(r => r.RepositoryId == web).Sha, first.Repositories.Single(r => r.RepositoryId == web).AnchorSha));
         Assert.Equal((Sha("a2"), Sha("a1")), (last.Commit.Sha, last.Commit.ParentSha));
         Assert.Equal(
-            [(reading.Server.Rig.Ctx.RepositoryId, Sha("base"), Sha("a2"), 1), (web, Sha("wbase"), Sha("w1"), 0)],
-            last.Repositories.OrderBy(r => r.RepositoryId == web).Select(r => (r.RepositoryId, r.AnchorSha!, r.Sha!, r.IntegrationMergeCount)));
+            [(reading.Server.Rig.Ctx.RepositoryId, Sha("base"), Sha("a2")), (web, Sha("wbase"), Sha("w1"))],
+            last.Repositories.OrderBy(r => r.RepositoryId == web).Select(r => (r.RepositoryId, r.AnchorSha!, r.Sha!)));
         Assert.All(last.Repositories, r => Assert.Null(r.Notice));
         Assert.True(last.IsWorkspaceMoment);
         // The files of a repository without a commit yet are those of the start of its branch.

@@ -85,9 +85,6 @@ public sealed class CommitListSource : IChangeListSource, IDisposable
             var incomplete = _changes.Moment.Repositories.Where(r => r.Notice is not null).ToList();
             if (incomplete.Count > 0)
                 notes.Add(($"The history of {Counted(incomplete.Count)} is not complete.", string.Join(" ", incomplete.Select(r => $"{r.Name}: {Said(r.Notice)}"))));
-            var merged = _changes.Moment.Repositories.Where(r => r.IntegrationMergeCount > 0).Select(r => r.Name).ToList();
-            if (merged.Count > 0)
-                notes.Add(("Includes merged changes.", $"The parent branch was merged into {string.Join(", ", merged)}, and what it brought is part of the comparison."));
             return notes;
         }
     }

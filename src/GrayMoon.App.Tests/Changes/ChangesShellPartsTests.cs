@@ -8,7 +8,7 @@ using static GrayMoon.App.Tests.Changes.ChangesPageFixture;
 
 namespace GrayMoon.App.Tests.Changes;
 
-/// <summary>The corner of the timeline in full page at Now, and the three buttons that divide the page.</summary>
+/// <summary>The corner of the timeline in full page at Now, and the buttons of the view.</summary>
 public sealed class ChangesShellPartsTests
 {
     private const string Note = "New commits appear here";
@@ -101,11 +101,13 @@ public sealed class ChangesShellPartsTests
 
         public Buttons() => Renderer = new ComponentTestRenderer(_services);
 
-        public Task ShowAsync(bool isPanelShown = true, bool isFullPage = false, bool isFileShown = false, string? lastFile = "src/a.cs") =>
+        public Task ShowAsync(bool isPanelShown = true, bool isFullPage = false, bool isFileShown = false, string? lastFile = "src/a.cs", bool isMapReady = true, bool isTheatreOn = true, string problem = "") =>
             Renderer.RenderAsync<ChangesViewButtons>(new()
             {
                 ["IsPanelShown"] = isPanelShown, ["IsFullPage"] = isFullPage, ["IsFileShown"] = isFileShown, ["LastFile"] = lastFile,
                 ["IsPanelShownChanged"] = Callback("panel"), ["IsFullPageChanged"] = Callback("page"), ["IsFileShownChanged"] = Callback("file"),
+                ["IsMapReady"] = isMapReady, ["IsTheatreOn"] = isTheatreOn, ["TheatreProblem"] = problem, ["IsTheatreOnChanged"] = Callback("theatre"), ["IsPreviousDisabled"] = true,
+                ["OnNext"] = EventCallback.Factory.Create(this, () => Raised.Add("next")), ["OnPrevious"] = EventCallback.Factory.Create(this, () => Raised.Add("previous")),
             });
 
         private EventCallback<bool> Callback(string name) => EventCallback.Factory.Create<bool>(this, value => Raised.Add($"{name} {value}"));
@@ -128,8 +130,9 @@ public sealed class ChangesShellPartsTests
         await buttons.Renderer.ClickLabelledAsync("Side panel");
         await buttons.Renderer.ClickLabelledAsync("Full page");
         await buttons.Renderer.ClickLabelledAsync(isFileShown ? "Map" : "File");
+        await buttons.Renderer.ClickLabelledAsync("Theatre");
 
-        Assert.Equal([$"panel {!isPanelShown}", $"page {!isFullPage}", $"file {!isFileShown}"], buttons.Raised);
+        Assert.Equal([$"panel {!isPanelShown}", $"page {!isFullPage}", $"file {!isFileShown}", "theatre False"], buttons.Raised);
     }
 
     [Theory]
@@ -141,7 +144,52 @@ public sealed class ChangesShellPartsTests
         await buttons.ShowAsync(isFileShown: isFileShown);
 
         var html = await buttons.Renderer.HtmlAsync();
-        Assert.Equal(["Side panel", "Full page", third], Regex.Matches(html, "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
+        Assert.Equal(["Side panel", "Full page", third, "Theatre"], Regex.Matches(html, "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
+    }
+
+    /// <summary>The header with the two buttons is hidden then. They come first, and the others keep their order.</summary>
+    [Theory]
+    [InlineData(false, "file", "File")]
+    [InlineData(true, "change", "Map")]
+    public async Task In_full_page_next_and_previous_come_before_the_side_panel(bool isFileShown, string what, string third)
+    {
+        await using var buttons = new Buttons();
+        await buttons.ShowAsync(isFullPage: true, isFileShown: isFileShown);
+
+        Assert.Equal([$"Next {what}", $"Previous {what}", "Side panel", "Full page", third, "Theatre"],
+            Regex.Matches(await buttons.Renderer.HtmlAsync(), "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
+        await buttons.Renderer.ClickLabelledAsync($"Next {what}");
+        await buttons.Renderer.ClickLabelledAsync($"Previous {what}"); // there is none
+        Assert.Equal(["next"], buttons.Raised);
+    }
+
+    /// <summary>What a press did is seen in the page. A button that stays lit would be the brightest thing beside the map.</summary>
+    [Fact]
+    public async Task No_button_is_lit_for_what_is_on()
+    {
+        await using var buttons = new Buttons();
+        await buttons.ShowAsync(isPanelShown: true, isFullPage: true, isFileShown: true, isTheatreOn: true);
+        var html = await buttons.Renderer.HtmlAsync();
+
+        Assert.DoesNotMatch("class=\"[^\"]*\\bactive\\b", html);
+        Assert.Equal(3, Regex.Count(html, "aria-pressed=\"true\"")); // a screen reader hears it
+        var rule = Documents.FileTreeLookTests.Rule(Documents.FileTreeLookTests.Css("git-changes.css"), ".changes-view-buttons > .btn:is(:active, .disabled, :disabled)");
+        Assert.Contains("background-color: var(--bg-tertiary);", rule, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true, true, "", "Theatre", "true", "theatre False")]
+    [InlineData(true, false, "", "Theatre", "false", "theatre True")]
+    [InlineData(true, true, "No stars while the map draws less detail.", "Theatre. No stars while the map draws less detail.", "true", "theatre False")]
+    [InlineData(false, true, "", "Theatre needs the map", "true", null)]
+    public async Task Theatre_shows_what_is_on_and_asks_for_the_other_choice(bool isMapReady, bool isOn, string problem, string title, string isPressed, string? raised)
+    {
+        await using var buttons = new Buttons();
+        await buttons.ShowAsync(isMapReady: isMapReady, isTheatreOn: isOn, problem: problem);
+
+        Assert.Matches($"title=\"{Regex.Escape(title)}\" aria-label=\"Theatre\"[^>]*aria-pressed=\"{isPressed}\"", Regex.Replace(await buttons.Renderer.HtmlAsync(), "\\s+", " "));
+        await buttons.Renderer.ClickLabelledAsync("Theatre");
+        Assert.Equal(raised is null ? [] : [raised], buttons.Raised);
     }
 
     [Fact]

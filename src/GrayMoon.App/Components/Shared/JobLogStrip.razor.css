@@ -5,8 +5,9 @@
     bottom: 0;
     left: 0;
     anchor-name: --job-log-strip;
-    max-height: 40%;
-    z-index: 20; /* above what the map and the viewer stack inside themselves, below menus and dialogs */
+    height: 40%;
+    min-height: 7rem;
+    z-index: 20; /* above all of the map and the viewer, below menus */
     display: flex;
     flex-direction: column;
     transition: opacity 300ms ease; /* JobLogStrip.FadeTime */
@@ -17,11 +18,6 @@
     pointer-events: none;
     background: rgba(0, 0, 0, 0.25);
     text-shadow: 0 0 3px #000, 0 0 1px #000; /* names and lines of the map lie below the text */
-}
-
-.job-log-strip--log {
-    height: 40%;
-    min-height: 7rem;
 }
 
 .job-log-strip--viewer {
@@ -48,8 +44,18 @@
     padding: 0.35rem 0.75rem;
 }
 
-.job-log-strip__line ::deep button {
+.job-log-strip__action {
+    color: var(--text-secondary);
     pointer-events: auto;
+}
+
+.job-log-strip__action:hover {
+    color: var(--text-primary);
+}
+
+.job-log-strip__action:focus-visible {
+    outline: none;
+    box-shadow: 0 2px 0 var(--focus-ring-outer);
 }
 
 .job-log-strip__text {

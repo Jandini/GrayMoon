@@ -67,7 +67,7 @@ public sealed partial class WorkspaceGitChanges
         var isOpenOne = _page.File is { } open && (open.RepositoryId, open.Path, open.IsStagedSide) == (file.RepositoryId, file.Path, file.IsStagedSide);
         if (!isOpenOne)
             _readAt = null;
-        _page = _page.ShowFile(false).Open(isOpenOne ? _page.File! with { } : file);
+        _page = _page.ShowFile(false).Open(isOpenOne ? _page.File! with { Sha = file.Sha } : file);
         _ = WriteViewAsync();
     }
 
@@ -109,7 +109,7 @@ public sealed partial class WorkspaceGitChanges
             return;
 
         _walk = null;
-        _page = _page.ShowFile(isShown);
+        _page = isShown && _page.File is { } last ? _page.Open(last with { Sha = _page.Stop.Moment?.Sha }) : _page.ShowFile(isShown); // as this stop has it
         StateHasChanged();
         await WriteViewAsync();
         if (FileToMark is { } file && FileOf(_selectedRow) != (file.RepositoryId, file.Path))
@@ -178,12 +178,46 @@ public sealed partial class WorkspaceGitChanges
         bool IsStillWanted() => !_disposed && ReferenceEquals(_openAtCommit?.File, wanted.File);
     }
 
+    /// <summary>
+    /// The file was opened at another stop, and nobody chose one at this one: the map is shown. The walk from file to file goes through the stops with the viewer, and so
+    /// does "Show the commit" until its commit is there. After a reload the file is of the stop that the map is on its way to.
+    /// </summary>
+    private void LeaveFileOfOtherStop()
+    {
+        var stop = _page.Stop;
+        if (!_page.IsFileShown || _walk is not null || _openAtCommit is not null || _page.File is not { } file)
+            return;
+        var isKnown = stop.IsNow || stop.IsStart || stop.IsPlaying || stop.Moment is not null;
+        var isOfStop = !stop.IsStart && (stop.IsNow || !stop.IsPlaying) && file.Sha == stop.Moment?.Sha;
+        if (!isKnown || isOfStop)
+            return;
+        _page = _page.ShowFile(false);
+        _ = WriteViewAsync();
+    }
+
+    /// <summary>A click on a file in the details. The icon changes between the map and the file, as in the list; the name selects it, and with the viewer shown opens it.</summary>
+    private Task OnFileOfDetailsAsync(BranchActivityFileClick click)
+    {
+        if (_disposed || _page.Stop.IsNow)
+            return Task.CompletedTask;
+        var file = (click.RepositoryId, click.Path);
+        if (!click.IsIcon && !_page.IsFileShown)
+            return RunOnMapAsync("select", click.RepositoryId, click.Path);
+        if (click.IsIcon && _page is { IsFileShown: true, File: { } open } && (open.RepositoryId, open.Path) == file)
+        {
+            _fileToShow = new(click.RepositoryId, click.Path, IsUncommitted: false);
+            return ShowFileAsync(false);
+        }
+
+        return Task.WhenAll(OpenFromMapAsync(new(click.RepositoryId, click.Path)), SelectOnMapAsync(file));
+    }
+
     /// <summary>At the commit of "Show the commit" its file is opened. At another one the person went on.</summary>
     private void OpenAtCommit()
     {
         if (_openAtCommit is not { } wanted || _page.Stop.Moment is not { } at)
             return;
-        if (at.Sha == wanted.Sha && _page.IsFileShown && _page.File?.Path != wanted.File.Path)
+        if (at.Sha == wanted.Sha && _page.IsFileShown)
             Open(wanted.File);
         _openAtCommit = null;
     }
@@ -293,7 +327,11 @@ public sealed partial class WorkspaceGitChanges
         finally
         {
             if (ReferenceEquals(_walk, walk))
+            {
                 _walk = null;
+                LeaveFileOfOtherStop(); // it got no file at the stop where it ended
+            }
+
             if (!_disposed)
                 StateHasChanged();
         }

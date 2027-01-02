@@ -38,6 +38,55 @@ public sealed class ActivityToolsFadeScriptTests
         Assert.True(host.Go(OneFrame).Is("isFaded()"));
     }
 
+    /// <summary>
+    /// The buttons of the view stand beside the stage, in an element around both, which the open file is in too. <c>around(at, on)</c>: the browser tells that element of a movement there.
+    /// </summary>
+    private const string ViewButtons = """
+        var view = world.viewButtons = gmElement('div'), both = view.parentElement = gmElement('div'), viewButton = Object.assign(gmElement('button'), { up: view });
+        view.contains = function (e) { return e === view || e === viewButton; };
+        function isViewFaded() { return 'data-activity-tools-faded' in view.attributes; }
+        function around(at, on, type) { both.fire(type || 'pointermove', point(at, { target: on || both })); }
+        """;
+
+    /// <summary>They fade with the tools of the map. Over an open file the map is covered and hears nothing, so there a movement is heard by the element around both.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_buttons_of_the_view_fade_with_the_tools(bool isCovered)
+    {
+        var host = Faded(before: ViewButtons);
+        Assert.True(host.Is("isViewFaded()"));
+        host.Run((isCovered ? "host.setCovered(true); " : "") + "around({ x: 5, y: 5 });").Go(6000);
+        Assert.True(host.Is("isViewFaded()"));
+
+        host.Run("around({ x: 6, y: 5 });");
+        Assert.False(host.Is("isViewFaded()"));
+        FadesFromNow(host);
+        Assert.True(host.Is("isViewFaded()"));
+        host.Run("around({ x: 6, y: 5 });"); // what comes below a cursor at rest is no movement
+        Assert.True(host.Is("isViewFaded()"));
+
+        // Whoever is on a button keeps them, and the time begins when the cursor leaves it.
+        Assert.False(host.Run("around({ x: 90, y: 5 }, viewButton, 'pointerover');").Go(9000).Is("isViewFaded()"));
+        FadesFromNow(host.Run("around({ x: 91, y: 50 });"));
+        Assert.False(host.Run("around({ x: 90, y: 5 }, viewButton);").Go(9000).Is("isViewFaded()"));
+        FadesFromNow(host.Run("both.fire('pointerleave', point({ x: 0, y: 0 }));"));
+    }
+
+    [Fact]
+    public void The_keyboard_focus_holds_the_buttons_of_the_view_and_at_the_end_no_mark_is_left()
+    {
+        var host = Faded(before: ViewButtons).Run("page.activeElement = viewButton; viewButton.looks = [':focus-visible']; view.fire('focusin', { target: viewButton });");
+        Assert.False(host.Go(9000).Is("isViewFaded()"));
+        FadesFromNow(host.Run("page.activeElement = page.body; view.fire('focusout', { target: viewButton });"));
+
+        Assert.True(host.Is("'data-activity-theatre' in view.attributes")); // only then the styles let them fade
+        host.Run("host.setTheatre(false);").Go(200);
+        Assert.False(host.Is("'data-activity-theatre' in view.attributes"));
+        host.Run("host.dispose();");
+        Assert.False(host.Is("isViewFaded()"));
+    }
+
     // CTL-3.1 to 3.3.
 
     [Fact]

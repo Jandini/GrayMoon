@@ -248,6 +248,10 @@ public sealed record BranchActivityUncommittedFile(int RepositoryId, string Repo
 /// <summary>"Changes": the file that is selected on the map and not committed. Both are null without one.</summary>
 public sealed record BranchActivityWorkingFile(int? RepositoryId, string? Path);
 
+/// <summary>A file in the details was clicked.</summary>
+/// <param name="IsIcon">Its icon, which changes between the map and the file. Else its name, which selects it.</param>
+public sealed record BranchActivityFileClick(int RepositoryId, string Path, bool IsIcon);
+
 /// <summary>What is not committed in all repositories.</summary>
 /// <param name="TooMany">The repositories with more files than the App lists.</param>
 /// <param name="Unknown">The repositories whose status is not known now.</param>

@@ -25,6 +25,8 @@
 //                     names this map there, because a call can still be on its way when the map has ended
 //   timeline          the module BranchActivityTimeline.razor.js, and timelineElement its element. It is outside of `root`, and its keys are those of the map
 //   panelElement      the panel with the details and the outline, or nothing. It can be in `root`, or outside of it beside the map: then the element around both can have "space" and "handle"
+//   viewButtonsElement  the buttons of the view, or nothing. They lie over the map and over what covers it, in an element around both. Their fade is that of the tools of the map, and while
+//                     the map is covered a movement anywhere in that element shows them. They get the same marks as the stage and `root`, and only the theatre mode lets them fade
 //   isCovered         the map begins covered, see setCovered
 //   pageSpace         the element that can hold the canvas on the full page, or nothing. It is not in `root`, and the next map uses it too: the host never empties it
 // Elements of the view have data-activity="...": stage, canvas, author, minimap (with map and window in it), progress and progressText. What is in them is
@@ -105,13 +107,13 @@
         const M = activity.model, L = activity.layout, S = activity.scene, C = activity.camera, P = activity.playback, State = activity.state, Sound = activity.sound, Sky = activity.sky;
         if (!options.timelineElement) throw new Error('The map needs the element of its timeline (timelineElement): without it nothing can be played. Mount it when the timeline is in the page.');
         const page = root.ownerDocument, base = 'api/workspaces/' + options.workspaceId + '/contexts/' + options.contextId + '/activity/';
-        const parts = {};
+        const parts = {}, viewButtons = options.viewButtonsElement || null;
         ['stage', 'canvas', 'author', 'minimap', 'map', 'window', 'progress', 'progressText'].forEach(function (name) { parts[name] = root.querySelector('[data-activity="' + name + '"]'); });
         parts.panel = options.panelElement || null;
         const isPanelOutside = parts.panel !== null && !root.contains(parts.panel), around = isPanelOutside ? parts.panel.parentElement : root;
         ['space', 'handle'].forEach(function (name) { parts[name] = around.querySelector('[data-activity="' + name + '"]'); });
         /** The page draws the panel in the look of the map, wherever it is. */
-        function mark(name, on) { [root, isPanelOutside ? parts.panel : null].forEach(function (part) { if (part) part.toggleAttribute(name, on); }); }
+        function mark(name, on) { [root, isPanelOutside ? parts.panel : null, viewButtons].forEach(function (part) { if (part) part.toggleAttribute(name, on); }); }
         const surfaces = [root, options.timelineElement, parts.panel].filter(Boolean); // all that belongs to this map in the page
         const stage = parts.stage, motion = window.matchMedia('(prefers-reduced-motion: reduce)');
         const main = root.closest('main'), article = root.closest('article'), pageSpace = main && options.pageSpace || null; // the full page is all of `main` from the top of `article` on
@@ -195,8 +197,9 @@
         }
         function cancel(timer) { window.clearTimeout(timer); timers.delete(timer); }
         // The buttons of the map. What uses them holds them: 'hover', 'focus', and 'press' and 'touch' of each pointer.
-        const tools = activity.fade.create({ showMs: SHOW_MS, clock: clock, later: later, cancel: cancel, write: function (isShown) { stage.toggleAttribute(TOOLS_FADED, !isShown); } });
-        removals.push(function () { stage.toggleAttribute(TOOLS_FADED, false); });
+        const tools = activity.fade.create({ showMs: SHOW_MS, clock: clock, later: later, cancel: cancel, write: markTools });
+        function markTools(isShown) { [stage, viewButtons].forEach(function (part) { if (part) part.toggleAttribute(TOOLS_FADED, !isShown); }); }
+        removals.push(function () { markTools(true); });
         // The minimap, for whom the person moves the map by hand. It is held by 'hover', by 'drag' in it, and by 'pan' while the map is dragged. It begins faded.
         const preview = activity.fade.create({ showMs: SHOW_MS, clock: clock, later: later, cancel: cancel, write: function (isShown) { stage.toggleAttribute(PREVIEW_FADED, !isShown); } });
         stage.toggleAttribute(PREVIEW_FADED, true);
@@ -206,7 +209,7 @@
         removals.push(function () { mark(PANEL_USED, false); });
         let handedAt = -Infinity, ownScroll = null; // the last input in the panel, or scroll of the person; the list that the host scrolls itself, until that ends
         let wasFollowing = false; // what the minimap knows of it, see showMinimap
-        let cursor = null; // where the cursor was last
+        let cursor = null, seenAt = null; // where the cursor was last, on the map and in the element around it
 
         function pause() { return new Promise(function (resolve) { later(resolve, 0); }); }
         /** The map works: it loads, plays and reports. */
@@ -2056,6 +2059,15 @@
         }
         function onCursorGone() { tools.release('hover'); preview.release('hover'); }
 
+        /** The cursor is somewhere over the map, over what covers it, or on the buttons of the view. Those are not in the stage, so the stage does not hear of it. */
+        function onCursorAround(e) {
+            if (e.pointerType === 'touch') return;
+            const was = seenAt;
+            seenAt = { x: e.clientX, y: e.clientY };
+            if (was && (was.x !== seenAt.x || was.y !== seenAt.y)) tools.reveal();
+            if (viewButtons.contains(e.target)) tools.hold('view'); else tools.release('view');
+        }
+
         function onPress(e) {
             tools.reveal();
             if (e.pointerType === 'touch') tools.hold('touch', e.pointerId);
@@ -2096,7 +2108,7 @@
         /** Only a focus that the browser shows counts: a press leaves one too. */
         function syncFocus() {
             const at = page.activeElement;
-            let isSeen = isIn(at, TOOLS);
+            let isSeen = isIn(at, TOOLS) || viewButtons !== null && viewButtons.contains(at);
             if (isSeen) try { isSeen = at.matches(':focus-visible'); } catch (unknown) { isSeen = true; } // an old browser does not know it
             if (isSeen) tools.hold('focus'); else tools.release('focus');
         }
@@ -2945,6 +2957,13 @@
         ['pointermove', 'pointerover'].forEach(function (type) { listen(stage, type, onCursor, first); });
         listen(stage, 'pointerdown', onPress, first);
         listen(stage, 'pointerleave', onCursorGone);
+        if (viewButtons) {
+            const both = viewButtons.parentElement;
+            ['pointermove', 'pointerover'].forEach(function (type) { listen(both, type, onCursorAround, first); });
+            listen(both, 'pointerdown', function () { tools.reveal(); }, first);
+            listen(both, 'pointerleave', function () { tools.release('view'); });
+            ['focusin', 'focusout'].forEach(function (type) { listen(viewButtons, type, syncFocus); });
+        }
         ['pointermove', 'pointerup', 'pointercancel'].forEach(function (type) { listen(page, type, onPressEnd, first); });
         listen(window, 'blur', onBlur);
         if (parts.handle) listen(parts.handle, 'pointerdown', function (e) { bars.hold('drag', e.pointerId); }, first); // until onPressEnd or onBlur: the script of the splitter has the drag itself

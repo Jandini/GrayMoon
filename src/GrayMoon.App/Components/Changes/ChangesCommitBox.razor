@@ -12,7 +12,7 @@
     <form autocomplete="off" @onsubmit:preventDefault="true">
     <textarea id="git-changes-commit-message"
               @key="MessageBoxKey"
-              class="form-control git-changes-workspace-commit__message"
+              class="form-control git-changes-workspace-commit__message gm-thin-scrollbar"
               rows="1"
               maxlength="10000"
               placeholder="@Placeholder"
@@ -27,12 +27,10 @@
     <div class="git-changes-workspace-commit__actions">
         @{
             var generatesMessage = GeneratesMessage;
-            var primaryCommitClass = string.IsNullOrWhiteSpace(Message) && !generatesMessage
-                ? "btn btn-sm btn-outline-primary text-nowrap"
-                : "btn btn-sm btn-primary text-nowrap";
-            // Yellow with black text: files staged outside GrayMoon (git rm, an IDE, an agent) also turn
-            // Commit All into Commit Staged, and in the same blue the change was easy to miss.
-            var stagedCommitClass = primaryCommitClass.Replace("btn-primary", "btn-warning");
+            // Two colors: files staged outside GrayMoon (git rm, an IDE, an agent) also turn Commit All into Commit Staged,
+            // and in the same color the change was easy to miss. Both are as strong as each other (git-changes.css).
+            var isReady = !string.IsNullOrWhiteSpace(Message) || generatesMessage;
+            string ClassOf(string mode) => $"btn btn-sm text-nowrap {(isReady ? $"changes-commit-button changes-commit-button--{mode}" : "btn-outline-primary")}";
         }
         <div class="git-changes-workspace-commit__buttons gm-split-control" role="group" aria-label="Commit">
             @*
@@ -48,7 +46,7 @@
                 <button type="button"
                         @key="@("commit-primary-staged")"
                         data-primary-commit
-                        class="@stagedCommitClass"
+                        class="@ClassOf("staged")"
                         disabled="@IsCommitDisabled"
                         title="@TitleOf(WorkspaceCommitMode.Staged)"
                         aria-keyshortcuts="Control+Enter"
@@ -65,7 +63,7 @@
                 <button type="button"
                         @key="@("commit-primary-all")"
                         data-primary-commit
-                        class="@primaryCommitClass"
+                        class="@ClassOf("all")"
                         disabled="@IsCommitDisabled"
                         title="@TitleOf(WorkspaceCommitMode.All)"
                         aria-keyshortcuts="Control+Enter"
@@ -99,7 +97,6 @@
                 </Options>
             </AiProviderControl>
         </div>
-        @AfterButtons
     </div>
     </div>
     @* A line of its own, so that the button stays where it is at every width. *@
@@ -152,9 +149,6 @@
     /// <summary>The tooltip of the Commit button of a mode.</summary>
     [Parameter, EditorRequired] public Func<WorkspaceCommitMode, string> TitleOf { get; set; } = null!;
     [Parameter] public EventCallback<WorkspaceCommitMode> OnCommit { get; set; }
-
-    /// <summary>At the end of the row of the buttons.</summary>
-    [Parameter] public RenderFragment? AfterButtons { get; set; }
 
     [Parameter] public AiProviderMenu? AiMenu { get; set; }
     [Parameter] public bool IsGenerating { get; set; }

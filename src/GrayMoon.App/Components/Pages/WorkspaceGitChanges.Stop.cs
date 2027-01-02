@@ -22,6 +22,8 @@ public sealed partial class WorkspaceGitChanges
 
     private RenderPart? _panelPart;
     private RenderPart? _timelinePart;
+    private RenderPart? _viewButtonsPart;
+    private ChangesViewButtons? _viewButtons;
     private ChangesListPanel? _listPanel;
     private BranchActivityView? _activityView;
     private BranchActivityTimeline? _timeline;
@@ -158,6 +160,7 @@ public sealed partial class WorkspaceGitChanges
         else
             opening = CommitStop.GoToAsync(context.WorkspaceId, context.ContextId, stop.IsNow ? null : stop.Moment);
         OpenAtCommit();
+        LeaveFileOfOtherStop();
         StopArrived?.Invoke();
         LeaveRemovedContext();
         StateHasChanged();
@@ -244,10 +247,16 @@ public sealed partial class WorkspaceGitChanges
         if (isOtherMap)
             StateHasChanged();
         else
-            _panelPart?.Renew();
+            Renew();
         FollowSelectionOfMap(state.Selection);
         _ = GoToOwedCommitAsync(); // not waited for: the script goes on only after the answer to this
         return _isListOwed && state.IsMapReady ? ListCommitsAsync(_listsCommits) : Task.CompletedTask;
+
+        void Renew()
+        {
+            _panelPart?.Renew();
+            _viewButtonsPart?.Renew();
+        }
     }
 
     /// <summary>A press in the timeline, by the name of the command in <c>activity-host.js</c>.</summary>

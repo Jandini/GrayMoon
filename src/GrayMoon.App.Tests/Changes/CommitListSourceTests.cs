@@ -135,13 +135,13 @@ public sealed class CommitListSourceTests
     [Fact]
     public void The_notes_of_the_branch_name_the_repositories_and_a_commit_has_none()
     {
-        var moment = Moment(mergedInWeb: 1, notice: "It was never read.");
+        var moment = Moment(notice: "It was never read.");
         using var commit = Open(moment: moment);
         using var branch = Open(HistoricalComparison.BranchToHere, moment);
 
         Assert.Empty(commit.Notes);
         Assert.Equal(
-            [("The history of 1 repository is not complete.", "web: It was never read."), ("Includes merged changes.", "The parent branch was merged into web, and what it brought is part of the comparison.")],
+            [("The history of 1 repository is not complete.", "web: It was never read.")],
             branch.Notes);
     }
 

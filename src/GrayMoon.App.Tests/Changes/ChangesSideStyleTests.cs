@@ -94,6 +94,19 @@ public sealed class ChangesSideStyleTests
             Assert.DoesNotMatch("gm-ai-menu--start|MenuAlign", source);
     }
 
+    /// <summary>The Bootstrap of GrayMoon is 5.1, whose buttons read no variable: a color given to one of them is not painted, and the text of the button is then dark on dark.</summary>
+    [Fact]
+    public void A_button_gets_its_color_from_a_property()
+    {
+        var root = Path.Combine(ConventionSource.AppDirectory, "wwwroot");
+        Assert.DoesNotContain("--bs-btn-", File.ReadAllText(Path.Combine(root, "bootstrap", "bootstrap.min.css")), StringComparison.Ordinal);
+        Assert.All(Directory.GetFiles(Path.Combine(root, "css"), "*.css").Append(Path.Combine(root, "app.css")), f => Assert.DoesNotContain("--bs-btn-", File.ReadAllText(f), StringComparison.Ordinal));
+
+        Assert.Contains("color: #fff;", Rule(".changes-commit-button:hover"), StringComparison.Ordinal);
+        Assert.Contains("background-color: #2a567f;", Rule(".changes-commit-button--all"), StringComparison.Ordinal);
+        Assert.Contains("background-color: #2f5d46;", Rule(".changes-commit-button--staged"), StringComparison.Ordinal);
+    }
+
     /// <summary>The box and the buttons have no frame, so a line below a button says where the keyboard is, as in the switches.</summary>
     [Fact]
     public void The_keyboard_has_a_line_below_the_commit_buttons() =>

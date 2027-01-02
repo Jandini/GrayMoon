@@ -132,7 +132,7 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
     public Task<HistoricalAnswer<HistoricalMoment>> OpenSideCommitAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-    public static HistoricalMoment Moment(string? sha = null, bool isSide = false, int mergedInWeb = 0, string? notice = null) => new()
+    public static HistoricalMoment Moment(string? sha = null, bool isSide = false, string? notice = null) => new()
     {
         WorkspaceId = 1,
         ContextId = new WorkspaceFeatureContextId(3),
@@ -144,7 +144,7 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
         Repositories = isSide ? [] :
         [
             new HistoricalRepository { RepositoryId = ApiId, Name = "api", AnchorSha = Rig.Sha("start"), Sha = sha ?? Commit },
-            new HistoricalRepository { RepositoryId = WebId, Name = "web", AnchorSha = Rig.Sha("web start"), Sha = Rig.Sha("web"), IntegrationMergeCount = mergedInWeb, Notice = notice },
+            new HistoricalRepository { RepositoryId = WebId, Name = "web", AnchorSha = Rig.Sha("web start"), Sha = Rig.Sha("web"), Notice = notice },
         ],
     };
 

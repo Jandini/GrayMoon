@@ -249,7 +249,8 @@
     color: var(--text-primary);
 }
 
-.branch-activity-switch__option[aria-pressed="true"] {
+.branch-activity-switch__option[aria-pressed="true"],
+.branch-activity-panel__switches > .branch-activity-switch__action[aria-pressed="true"]:not(:disabled) {
     background: var(--accent-blue-light);
     color: var(--text-primary);
 }
@@ -272,17 +273,17 @@
 
 /* A button keeps the focus after a click, and Bootstrap and app.css (.btn:focus, .btn:active:focus, .btn-secondary:focus) frame and color it for that.
    Here nothing stays after a click, and a line below says where the keyboard is, as in the search box (.git-changes-header__segment). For every button
-   of the map, and of the line that the read-only Changes have too. As strong as those rules, so this stylesheet has to come after them. */
-:is(.branch-activity, .changes-playback, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button):focus {
+   of the map and of the view, and of the line that a commit has in the panel. As strong as those rules, so this stylesheet has to come after them. */
+:is(.branch-activity, .changes-playback, .changes-view-buttons, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button):focus {
     outline: none;
     box-shadow: none;
 }
 
-:is(.branch-activity, .changes-playback, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn) {
+:is(.branch-activity, .changes-playback, .changes-view-buttons, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn) {
     box-shadow: inset 0 -2px 0 var(--focus-ring-outer);
 }
 
-:is(.branch-activity, .changes-playback, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active) {
+:is(.branch-activity, .changes-playback, .changes-view-buttons, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active) {
     background-color: var(--bg-tertiary);
     border-color: var(--border-color);
 }
@@ -433,6 +434,12 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     background: transparent;
     color: var(--text-primary);
     text-align: left;
+}
+
+/* The icon of a file is a button of its own beside the name, as in the file trees. */
+.branch-activity-panel__file {
+    display: flex;
+    align-items: baseline;
 }
 
 .branch-activity-panel__item:hover:not(:disabled) {
@@ -654,6 +661,27 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     .branch-activity-panel[data-activity-theatre] :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
         transition: none;
     }
+}
+
+/* The buttons of the view fade with the tools of the map, and are not pressed then. Without this mode they stay. */
+.changes-view-buttons[data-activity-theatre][data-activity-tools-faded] {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* An open file lies on the same space as the panel. What covers the map is see-through, and dark enough to read on it. The map below it is one still picture, so this costs nothing while the
+   person reads. What else lies over the map would only disturb the text. */
+.git-changes-splitter:has(.branch-activity[data-activity-theatre]) .changes-stage__file {
+    background: var(--activity-theatre-file);
+}
+
+.branch-activity__stage[inert] > :is(.branch-activity__tools, .branch-activity__minimap, .branch-activity__author) {
+    visibility: hidden;
+}
+
+.git-changes-splitter:has(.branch-activity[data-activity-theatre]) .changes-stage__file :is(.changes-viewer__bar, .git-diff-pane-headers, .git-diff-markdown-container, .markdown-diff-viewer-header,
+    .monaco-editor, .monaco-diff-editor, .monaco-editor-background, .monaco-editor .margin) {
+    background-color: transparent;
 }
 
 /* On the full page the canvas is behind the margins too, and over every message above the map view that has no layer: four places of the page can have one. */

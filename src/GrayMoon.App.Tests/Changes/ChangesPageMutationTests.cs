@@ -37,6 +37,8 @@ public sealed class ChangesPageMutationTests
         await AnswerAsync(page, way);
 
         await page.UntilAsync(() => page.Mutations.Count > 0, way);
+        // All files go to the other section: then the list goes to its start, where the button that takes it back is.
+        Assert.Equal(way is "stage all" or "unstage all", page.Field<GitChangesTreeReveal>("_reveal").IsStart);
     }
 
     [Theory]

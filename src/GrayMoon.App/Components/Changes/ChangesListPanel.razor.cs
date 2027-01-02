@@ -28,7 +28,8 @@ public sealed partial class ChangesListPanel : IDisposable
 
     // ---- the heads
 
-    [Parameter] public RenderFragment<RenderFragment>? CommitBox { get; set; }
+    /// <summary>The head at Now. Null without anything to commit.</summary>
+    [Parameter] public RenderFragment? CommitBox { get; set; }
 
     /// <summary><see cref="ChangesCommitHead.Moment"/></summary>
     [Parameter] public HistoricalMoment? Moment { get; set; }
@@ -36,16 +37,14 @@ public sealed partial class ChangesListPanel : IDisposable
     [Parameter] public EventCallback<HistoricalComparison> ComparisonChanged { get; set; }
     [Parameter] public bool ListsCommits { get; set; }
     [Parameter] public EventCallback<bool> ListsCommitsChanged { get; set; }
+
+    /// <summary>The details are there in the place of the list of a commit. At Now there are none: the list, the map and the messages say all of it.</summary>
     [Parameter] public bool ShowsDetails { get; set; }
     [Parameter] public EventCallback<bool> ShowsDetailsChanged { get; set; }
 
     // ---- what is known of Now
 
     [Parameter, EditorRequired] public BranchActivityNowText Now { get; set; } = null!;
-    [Parameter] public bool HasCommits { get; set; }
-
-    /// <summary>The button of "Nothing to commit": one stop back.</summary>
-    [Parameter] public EventCallback OnShowNewest { get; set; }
     [Parameter] public EventCallback OnRetryHistory { get; set; }
 
     // ---- the map, for the details and the list of the commits
@@ -57,6 +56,12 @@ public sealed partial class ChangesListPanel : IDisposable
     [Parameter] public BranchActivityScript? Script { get; set; }
     [Parameter] public bool IsMapReady { get; set; }
     [Parameter] public string NoMapText { get; set; } = "";
+
+    /// <summary>The file that the viewer shows; null while the map is shown.</summary>
+    [Parameter] public (int RepositoryId, string Path)? OpenFile { get; set; }
+
+    /// <summary>A file in the details, or its icon, was clicked.</summary>
+    [Parameter] public EventCallback<BranchActivityFileClick> OnFileOfDetails { get; set; }
 
     /// <summary>"Refresh" of one repository.</summary>
     [Parameter] public EventCallback<int> OnRefresh { get; set; }
