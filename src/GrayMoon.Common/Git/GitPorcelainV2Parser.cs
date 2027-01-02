@@ -181,6 +181,7 @@ public static class GitPorcelainV2Parser
             IsTracked = true,
             IsConflicted = false,
             IsSubmodule = IsSubmoduleField(sub),
+            IndexId = IndexIdOf(xy, parts[7]),
         };
     }
 
@@ -200,6 +201,7 @@ public static class GitPorcelainV2Parser
             IsTracked = true,
             IsConflicted = false,
             IsSubmodule = IsSubmoduleField(sub),
+            IndexId = IndexIdOf(xy, parts[7]),
         };
     }
 
@@ -218,8 +220,11 @@ public static class GitPorcelainV2Parser
             IsTracked = true,
             IsConflicted = true,
             IsSubmodule = IsSubmoduleField(sub),
+            IndexId = IndexIdOf(xy, $"{parts[7]} {parts[8]} {parts[9]}"),
         };
     }
+
+    private static string? IndexIdOf(string xy, string id) => xy.Contains('.') ? null : id;
 
     private static GitChangeEntry ParseUntracked(string record)
     {

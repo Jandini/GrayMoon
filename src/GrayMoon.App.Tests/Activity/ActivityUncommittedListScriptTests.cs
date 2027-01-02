@@ -56,16 +56,16 @@ public sealed class ActivityUncommittedListScriptTests
         var host = Host().Run("host.setPending([list(1, 3, ['A src/new.cs'])]);").Go(1000).Run("host.select(1, 'src/new.cs'); openAll(1, ['', 'src']);").Go(100);
         Assert.Equal("src/new.cs true", host.Text("last().selection.path + ' ' + last().selection.isThere"));
         host.Run("host.goTo(1, 'api2');").Go(3000);
-        Assert.Equal("src/new.cs false false", host.Text("last().selection.path + ' ' + last().selection.isThere + ' ' + last().selection.isShownInLive"));
+        Assert.Equal("src/new.cs false false", host.Text("last().selection.path + ' ' + last().selection.isThere + ' ' + last().selection.isShownAtNow"));
         Assert.DoesNotContain("new.cs", host.Text("gmRows()"));
         host.Run("host.goLive(); host.goLive();").Go(3000);
         Assert.Equal("src/new.cs true", host.Text("last().selection.path + ' ' + last().selection.isThere"));
 
-        // Paused at the newest commit, and with the scrubber held over an earlier one.
-        host.Run("host.pause();").Go(1000);
-        Assert.Equal("false true", host.Text("last().selection.isThere + ' ' + last().selection.isShownInLive"));
-        host.Run("timelineCalls.begin(); timelineCalls.preview(2); host.setInspectorOpen(true);").Go(1000);
-        Assert.Equal("false false", host.Text("last().selection.isThere + ' ' + last().selection.isShownInLive"));
+        // At the newest commit, and with the scrubber held over an earlier one.
+        host.Run("host.previous();").Go(1000);
+        Assert.Equal("false true", host.Text("last().selection.isThere + ' ' + last().selection.isShownAtNow"));
+        host.Run("timelineCalls.begin(); timelineCalls.preview(2); host.setAllDependencies(true);").Go(1000);
+        Assert.Equal("false false", host.Text("last().selection.isThere + ' ' + last().selection.isShownAtNow"));
     }
 
     [Fact]
@@ -73,7 +73,7 @@ public sealed class ActivityUncommittedListScriptTests
     {
         var host = Host().Run("host.setPending([list(1, 3, ['A src/new.cs'])]);").Go(1000).Run("host.select(1, 'src/new.cs');").Go(1000);
         host.Run("var from = reports.length; server.data = gmThree('g2', 7); server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 6; }); host.load();").Go(9000);
-        Assert.Equal("true true", host.Text("reports.slice(from).some(function (r) { return !r.isAtNow; }) + ' ' + reports.slice(from).every(function (r) { return r.selection && r.selection.isThere && r.selection.uncommittedFile; })"));
+        Assert.Equal("true true", host.Text("reports.slice(from).some(function (r) { return r.isNow && !r.playback.atEnd; }) + ' ' + reports.slice(from).every(function (r) { return r.selection && r.selection.isThere && r.selection.uncommittedFile; })"));
     }
 
     /// <summary>The lists are read again when the version of the report is another one, and only then.</summary>
@@ -86,13 +86,12 @@ public sealed class ActivityUncommittedListScriptTests
         Assert.False(host.Is("last().outlineVersion === v"));
     }
 
-    /// <summary>A folder shows at most two hundred new files on the map. The others have no place there, and the details list them.</summary>
     [Fact]
-    public void Files_without_a_place_are_counted_and_listed()
+    public void Every_new_file_of_a_large_folder_is_listed_and_on_the_map()
     {
         var host = Host().Run("host.setPending([list(1, 3, Array.from({ length: 230 }, function (_, i) { return 'A brand/n' + (1000 + i) + '.cs'; }))]);").Go(2000);
         Assert.Equal(230, host.Number("host.uncommitted(1, 0, 9, 'brand').total"));
-        Assert.Equal("200 30", host.Text("(function (r) { var there = r.filter(function (f) { return f.isOnMap; }).length; return there + ' ' + (r.length - there); })(host.uncommitted(1, 0, 200).rows.concat(host.uncommitted(1, 200, 200).rows))"));
+        Assert.Equal("230 0", host.Text("(function (r) { var there = r.filter(function (f) { return f.isOnMap; }).length; return there + ' ' + (r.length - there); })(host.uncommitted(1, 0, 200).rows.concat(host.uncommitted(1, 200, 200).rows))"));
     }
 
     [Fact]

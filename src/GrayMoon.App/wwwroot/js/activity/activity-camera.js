@@ -53,7 +53,7 @@
             placed: false, // true when `view` is one that somebody chose, or that shows the map
             view: { cx: 0, cy: 0, k: 1 }, travel: null, following: true,
             wanted: null, // what the playback shows: bounds or 'overview'; null: it said nothing yet
-            looked: null, // what the person looks at in place of it, until the playback shows something else
+            looked: null, // what the person looks at in place of it, until the playback shows something else: bounds, 'overview' or HERE
             recent: [], reducedMotion: !!o.reducedMotion
         };
     }
@@ -96,6 +96,7 @@
 
     // What a movement is for: { bounds, most }, most: the largest zoom. Bounds that are null are the whole map, also when it changes on the way.
     const WHOLE = { bounds: null, most: MAX_OVERVIEW_K };
+    const HERE = 'here'; // where the camera is, see stay
     function near(bounds) { return { bounds: bounds, most: MAX_FRAME_K }; }
     function viewFor(c, aim) { return viewOf(c, aim.bounds || c.world, aim.most); }
 
@@ -401,6 +402,16 @@
         return true;
     }
 
+    /** The same for the whole map, which stays in view when it gets larger. */
+    function lookAtWhole(c, now) {
+        moveTo(c, WHOLE, now);
+        c.looked = 'overview';
+        if (c.travel) c.travel.follows = false;
+    }
+
+    /** The camera follows and stays where it is, until the person or a target takes it on: neither a larger map nor another size moves it. */
+    function stay(c) { c.looked = HERE; }
+
     // Surroundings.
 
     /** After a change of the map or the viewport: what the movement is for is at another place. One that only comes to a stop is for nothing. */
@@ -415,7 +426,7 @@
         const isFirst = c.world === null;
         c.world = bounds;
         if (!isFirst) {
-            if (!c.travel) { if (c.following && !c.looked && c.wanted === 'overview') moveTo(c, WHOLE, now); } else if (c.travel.aim === WHOLE) aimAgain(c, at(c, now), now);
+            if (!c.travel) { if (c.following && (c.looked || c.wanted) === 'overview') moveTo(c, WHOLE, now); } else if (c.travel.aim === WHOLE) aimAgain(c, at(c, now), now);
             return true;
         }
         if (c.first) c.view = viewFor(c, c.first);
@@ -424,6 +435,23 @@
         c.first = null;
         c.placed = true;
         return true;
+    }
+
+    function shifted(bounds, dx, dy) { return { left: bounds.left + dx, top: bounds.top + dy, right: bounds.right + dx, bottom: bounds.bottom + dy }; }
+
+    /** What the camera shows has gone so far in the world. It goes with it at once, with everything it was told about places, and the person sees no difference. */
+    function carry(c, dx, dy) {
+        function view(v) { return { cx: v.cx + dx, cy: v.cy + dy, k: v.k }; }
+        function bounds(b) { return areBounds(b) ? shifted(b, dx, dy) : b; }
+        c.view = view(c.view);
+        if (c.travel) {
+            c.travel.from = view(c.travel.from);
+            c.travel.to = view(c.travel.to);
+            if (c.travel.aim && c.travel.aim.bounds) c.travel.aim = { bounds: bounds(c.travel.aim.bounds), most: c.travel.aim.most };
+        }
+        c.wanted = bounds(c.wanted);
+        c.looked = bounds(c.looked);
+        c.recent = c.recent.map(function (r) { return { bounds: bounds(r.bounds), at: r.at }; });
     }
 
     /**
@@ -440,6 +468,7 @@
         if (c.travel || !c.world || !c.following) return;
         // At rest, or just arrived.
         const shown = c.looked || c.wanted;
+        if (shown === HERE) return;
         if (shown === 'overview') moveTo(c, WHOLE, now);
         else if (shown && !contains(c, c.view, shown)) moveTo(c, near(shown), now);
     }
@@ -455,14 +484,20 @@
         return true;
     }
 
+    /** One of these places is where nothing covers it, now or at the end of the way. */
+    function shows(c, places) {
+        const view = goal(c), safe = safeArea(c), x = c.width / 2 - view.cx * view.k, y = c.height / 2 - view.cy * view.k;
+        return places.some(function (p) { const px = p.x * view.k + x, py = p.y * view.k + y; return px >= safe.left && px <= safe.right && py >= safe.top && py <= safe.bottom; });
+    }
+
     function setReducedMotion(c, on) {
         c.reducedMotion = on;
         if (on && c.travel) { c.view = c.travel.to; c.travel = null; }
     }
 
     activity.camera = {
-        create: create, setWorld: setWorld, resize: resize, restore: restore, setReducedMotion: setReducedMotion, target: target, overview: overview, follow: follow, setFollowing: setFollowing,
-        panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, expect: expect, resume: resume, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, isClose: isClose, boundsFor: boundsFor, boundsForSaves: boundsForSaves, join: join, isWithin: isWithin, isWholeMap: isWholeMap, limits: limits,
+        create: create, setWorld: setWorld, carry: carry, shifted: shifted, resize: resize, restore: restore, setReducedMotion: setReducedMotion, target: target, overview: overview, follow: follow, setFollowing: setFollowing,
+        panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, lookAtWhole: lookAtWhole, stay: stay, expect: expect, resume: resume, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, isClose: isClose, shows: shows, boundsFor: boundsFor, boundsForSaves: boundsForSaves, join: join, isWithin: isWithin, isWholeMap: isWholeMap, limits: limits,
         PAN_LIMIT: PAN_LIMIT, ZOOM_LIMIT: ZOOM_LIMIT
     };
 })();

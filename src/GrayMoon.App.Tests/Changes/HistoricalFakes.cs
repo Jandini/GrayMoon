@@ -79,6 +79,8 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
         await WaitAsync(file.Change.Path, cancellationToken);
         if (Diffs.TryGetValue(file.Change.Path, out var set))
             return set;
+        if (new[] { file.Before, file.After }.All(s => s is null || !_files.ContainsKey((s.Sha, s.Path))))
+            return new(HistoricalOutcome.FileMissing, Error: "The file is in neither of the two commits.");
         var (before, after) = (Text(file.Before), Text(file.After));
         return new(HistoricalOutcome.Ok, new GitRevisionFileDiff
         {
@@ -105,7 +107,7 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
             return NoFiles;
         return _files.TryGetValue((side.Sha, side.Path), out var bytes)
             ? new(HistoricalOutcome.Ok, new HistoricalFileContent(bytes, null))
-            : new(HistoricalOutcome.Failed, Error: $"The file is not in commit {side.Sha[..7]}: {side.Path}");
+            : new(HistoricalOutcome.FileMissing, Error: $"The file is not in commit {side.Sha[..7]}: {side.Path}");
     }
 
     public Task<bool> IsOnBranchAsync(HistoricalMoment moment, CancellationToken cancellationToken = default) => Task.FromResult(true);
@@ -116,10 +118,21 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
     public Task<HistoricalAnswer<HistoricalMoment>> OpenCommitAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
+    /// <summary>What the repositories start from. One that is not in it starts at <see cref="Parent"/>.</summary>
+    public Dictionary<int, HistoricalAnswer<HistoricalMoment>> Starts { get; } = [];
+
+    public Task<HistoricalAnswer<HistoricalMoment>> OpenStartAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(Starts.GetValueOrDefault(repositoryId) ?? new(HistoricalOutcome.Ok, new HistoricalMoment
+        {
+            WorkspaceId = workspaceId, ContextId = contextId, Repositories = [],
+            Commit = new HistoricalCommit { RepositoryId = repositoryId, RepositoryName = "api", Sha = Parent, Subject = "Start of the branch", Author = "" },
+        }));
+
     public Task<HistoricalAnswer<HistoricalMoment>> OpenSideCommitAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-    public static HistoricalMoment Moment(string? sha = null, bool isSide = false, int mergedInWeb = 0, string? notice = null) => new()
+    public static HistoricalMoment Moment(string? sha = null, bool isSide = false, string? notice = null) => new()
     {
         WorkspaceId = 1,
         ContextId = new WorkspaceFeatureContextId(3),
@@ -131,7 +144,7 @@ internal sealed class FakeHistory : IHistoricalChangesReadService
         Repositories = isSide ? [] :
         [
             new HistoricalRepository { RepositoryId = ApiId, Name = "api", AnchorSha = Rig.Sha("start"), Sha = sha ?? Commit },
-            new HistoricalRepository { RepositoryId = WebId, Name = "web", AnchorSha = Rig.Sha("web start"), Sha = Rig.Sha("web"), IntegrationMergeCount = mergedInWeb, Notice = notice },
+            new HistoricalRepository { RepositoryId = WebId, Name = "web", AnchorSha = Rig.Sha("web start"), Sha = Rig.Sha("web"), Notice = notice },
         ],
     };
 
@@ -178,8 +191,8 @@ internal sealed class FakeUncommitted : IUncommittedChangesReadService
 
     public Task<HistoricalAnswer<HistoricalMoment>> OpenAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
-    public Task<UncommittedEnd?> FindEndAsync(HistoricalMoment moment, string path, string? fromSha, string? toSha, CancellationToken cancellationToken = default) =>
-        Task.FromResult(fromSha == toSha ? null : End);
+    public Task<UncommittedEndAnswer> FindEndAsync(HistoricalMoment moment, string path, string? fromSha, string? toSha, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new UncommittedEndAnswer(fromSha == toSha ? null : End));
 
     public async IAsyncEnumerable<HistoricalRepositoryChanges> GetChangeTreeAsync(
         HistoricalMoment moment, HistoricalComparison comparison, IReadOnlyList<int>? repositories = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -213,158 +226,6 @@ internal sealed class FakeUncommitted : IUncommittedChangesReadService
         Task.FromResult(new HistoricalAnswer<HistoricalFileContent>(HistoricalOutcome.Ok, new HistoricalFileContent(side.Sha == HistoricalRange.Folder ? FakeHistory.Png : [], "image/png")));
 }
 
-/// <summary>The historical view as a circuit would show it, with the real viewers over a script runtime that records its calls.</summary>
-internal sealed class ViewRig : IAsyncDisposable
-{
-    private readonly ServiceProvider _services;
-    private readonly Activator _activator = new();
-
-    public FakeHistory History { get; }
-    public string? Newest { get; set; }
-    public List<ReviewedCommit> Reviewed { get; } = [];
-
-    /// <summary>What the page remembers of a file from an earlier visit, and what it is told now.</summary>
-    public string? InitialFileSha { get; set; }
-    public string? InitialFilter { get; set; }
-
-    /// <summary>The folders that were closed at an earlier visit. Null: nobody chose.</summary>
-    public IReadOnlyCollection<string>? InitialClosed { get; set; }
-    public List<string?> FileShas { get; } = [];
-    public Script Js { get; } = new();
-    public ToastService Toasts { get; } = new();
-    public FakeWorkerBridge Bridge { get; } = new() { IsWorkerConnected = true };
-    public ComponentTestRenderer Renderer { get; }
-    public List<HistoricalFileKey?> Selected { get; } = [];
-    public Action? OnSelected { get; set; }
-    public Action<HistoricalSummary?>? OnSummary { get; set; }
-    public WorkerNoticeService WorkerNotice { get; }
-
-    public HistoricalChangesView View => _activator.Created.OfType<HistoricalChangesView>().Last();
-    public GitChangesTree Tree => _activator.Created.OfType<GitChangesTree>().Last();
-    public HistoricalChangesRows Rows => _activator.Created.OfType<HistoricalChangesRows>().Last();
-
-    /// <summary>The files that the list went to, in order.</summary>
-    public List<string?> Shown { get; } = [];
-    private string _lastShown = "";
-    private bool _isDisposed;
-
-    private void Hear(string html)
-    {
-        var place = System.Text.RegularExpressions.Regex.Match(html, "data-scroll-row=\"(\\d+):(\\d+):28\"");
-        // As the script: each number once. The place of a number changes when rows come above.
-        if (!place.Success || place.Groups[1].Value == _lastShown)
-            return;
-        _lastShown = place.Groups[1].Value;
-        Shown.Add(Tree.Rows.ElementAt(int.Parse(place.Groups[2].Value) / 28).FilePath);
-    }
-    private Host Page => _activator.Created.OfType<Host>().Single();
-
-    public ViewRig(FakeHistory history, FakeUncommitted? uncommitted = null)
-    {
-        History = history;
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton<IJSRuntime>(Js);
-        services.AddSingleton<IToastService>(Toasts);
-        services.AddSingleton(WorkerNotice = new WorkerNoticeService(new WorkerConnectionTracker(appSemVer: null), Bridge));
-        services.AddSingleton<IHistoricalChangesReadService>(history);
-        services.AddSingleton<IUncommittedChangesReadService>(uncommitted ?? new FakeUncommitted());
-        services.AddSingleton(new HistoricalMarkdownRenderer(history, new MarkdownProseDiffService()));
-        services.AddSingleton<IComponentActivator>(_activator);
-        _services = services.BuildServiceProvider();
-        Renderer = new ComponentTestRenderer(_services) { OnDrawn = Hear };
-    }
-
-    public async Task ShowAsync(HistoricalMoment moment, HistoricalComparison comparison = HistoricalComparison.ThisCommit, HistoricalFileKey? file = null)
-    {
-        await Renderer.RenderAsync<Host>(new() { ["Values"] = Values(moment, comparison, file) });
-        if (!_isDisposed)
-            Hear(await Renderer.HtmlAsync()); // what was there from the first render on
-    }
-
-    /// <summary>The page gives other parameters. Not awaited: a read of the test can be held back.</summary>
-    public Task ChangeAsync(HistoricalMoment moment, HistoricalComparison comparison = HistoricalComparison.ThisCommit, HistoricalFileKey? file = null, string? filter = null, bool gone = false) =>
-        Renderer.Dispatcher.InvokeAsync(() =>
-        {
-            var values = Values(moment, comparison, file);
-            values["FilterQuery"] = filter;
-            values["IsNoLongerOnBranch"] = gone;
-            Page.Set(values);
-        });
-
-    /// <summary>A click on the file in the tree.</summary>
-    public Task ClickFileAsync(string path) => Renderer.Dispatcher.InvokeAsync(() =>
-    {
-        var row = Tree.Rows.Single(r => r.Kind == GitChangesTreeRowKind.File && r.FilePath == path);
-        return Tree.OnSelectFile.InvokeAsync(new GitChangesFileSelectEventArgs(row, false, false));
-    });
-
-    public Task DoAsync(Func<HistoricalChangesView, Task> act) => Renderer.Dispatcher.InvokeAsync(() => act(View));
-
-    /// <summary>The address in the document on screen that starts like this. The view marks some of them, so a test takes them from there.</summary>
-    public string Address(string start) => System.Text.RegularExpressions.Regex.Matches(Js.Documents[^1], "href=\"([^\"]*)\"")
-        .Select(m => System.Net.WebUtility.HtmlDecode(m.Groups[1].Value)).Single(a => a.StartsWith(start, StringComparison.Ordinal));
-
-    /// <summary>What a click on a link of the document makes the script call.</summary>
-    public Task FollowLinkAsync(string href) => Renderer.Dispatcher.InvokeAsync(() => _activator.Created.OfType<MarkdownDiffViewer>().Last().OnOpenLink.InvokeAsync(href));
-
-    private Dictionary<string, object?> Values(HistoricalMoment moment, HistoricalComparison comparison, HistoricalFileKey? file) => new()
-    {
-        ["Moment"] = moment,
-        ["Comparison"] = comparison,
-        ["InitialFile"] = file,
-        ["InitialFileSha"] = InitialFileSha,
-        ["InitialClosed"] = InitialClosed,
-        ["FilterQuery"] = InitialFilter,
-        ["FileShaChanged"] = EventCallback.Factory.Create<string?>(this, FileShas.Add),
-        ["Newest"] = Newest,
-        ["OnReviewCommit"] = EventCallback.Factory.Create<ReviewedCommit>(this, Reviewed.Add),
-        ["SelectedFileChanged"] = EventCallback.Factory.Create<HistoricalFileKey?>(this, key =>
-        {
-            Selected.Add(key);
-            OnSelected?.Invoke();
-        }),
-        ["SummaryChanged"] = EventCallback.Factory.Create<HistoricalSummary?>(this, summary => OnSummary?.Invoke(summary)),
-    };
-
-    public async ValueTask DisposeAsync()
-    {
-        _isDisposed = true;
-        await Renderer.DisposeAsync();
-        await _services.DisposeAsync();
-    }
-
-    private sealed class Host : ComponentBase
-    {
-        [Parameter] public Dictionary<string, object?> Values { get; set; } = [];
-
-        public void Set(Dictionary<string, object?> values)
-        {
-            Values = values;
-            StateHasChanged();
-        }
-
-        protected override void BuildRenderTree(RenderTreeBuilder builder)
-        {
-            builder.OpenComponent<HistoricalChangesView>(0);
-            builder.AddMultipleAttributes(1, Values!);
-            builder.CloseComponent();
-        }
-    }
-
-    private sealed class Activator : IComponentActivator
-    {
-        public CreatedComponents Created { get; } = new();
-
-        public IComponent CreateInstance(Type componentType)
-        {
-            var component = componentType == typeof(Virtualize<GitChangesTreeRow>) ? new AllRows<GitChangesTreeRow>() : (IComponent)System.Activator.CreateInstance(componentType)!;
-            Created.Add(component);
-            return component;
-        }
-    }
-}
-
 /// <summary>In place of the virtualized list, which draws nothing before a browser reports its size.</summary>
 internal sealed class AllRows<T> : ComponentBase
 {
@@ -387,6 +248,9 @@ internal sealed class Script : IJSRuntime, IJSObjectReference
     /// <summary>What the script answers when asked to go to another change of the file.</summary>
     public bool HasMoreChanges { get; set; }
     public string? Preference { get; set; }
+
+    /// <summary>Text is selected, so a viewer takes no newer one.</summary>
+    public bool RefusesUpdates { get; set; }
 
     /// <summary>Monaco takes a diff only after this, when it is set.</summary>
     public TaskCompletionSource? HeldDiff { get; set; }
@@ -417,6 +281,7 @@ internal sealed class Script : IJSRuntime, IJSObjectReference
             "import" => this,
             "graymoonStorageGet" => Preference,
             "goToNextChange" or "goToPreviousChange" => HasMoreChanges,
+            "updateDiff" or "updateHtml" => !RefusesUpdates,
             _ when typeof(TValue) == typeof(bool) => true,
             _ => default(TValue),
         };

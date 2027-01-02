@@ -45,7 +45,7 @@
 </button>
 @if (_open)
 {
-    <div class="gm-ai-menu @(MenuAlign == "start" ? "gm-ai-menu--start" : null)" role="menu" aria-label="AI provider" tabindex="-1" @onkeydown="OnMenuKeyDown" @onkeydown:stopPropagation="true" @ref="_menu">
+    <div class="gm-ai-menu" role="menu" aria-label="AI provider" tabindex="-1" @onkeydown="OnMenuKeyDown" @onkeydown:stopPropagation="true" @ref="_menu">
         @{
             var available = Menu?.Options.Where(o => o.IsAvailable).ToList();
         }
@@ -125,9 +125,6 @@
     /// does - "Generate commit message", "Push committed"). The host owns their state and what they mean.
     /// </summary>
     [Parameter] public RenderFragment? Options { get; set; }
-
-    /// <summary>"end" (default) opens the menu toward the left from the chevron; "start" opens it from the control's left edge.</summary>
-    [Parameter] public string MenuAlign { get; set; } = "end";
 
     private bool _open;
     private bool _menuRendered;

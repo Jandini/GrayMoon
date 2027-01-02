@@ -19,7 +19,7 @@ public sealed class SyncCloneFailureTests
     public async Task Sso_clone_failure_stays_not_cloned_and_keeps_the_previous_branch()
     {
         await using var ctx = await SyncStateTestContext.CreateAsync();
-        ctx.WorkerBridge.Respond("SyncRepository", SsoPayload(), success: true);
+        ctx.WorkerBridge.Respond("SyncRepository", SsoPayload());
 
         var results = await SyncAsync(ctx);
         var info = results[ctx.RepositoryId];
@@ -39,6 +39,109 @@ public sealed class SyncCloneFailureTests
         Assert.Equal("feature/x", link.BranchName);
         Assert.Equal("1.0.0", link.GitVersion);
         Assert.False(await ReadInSyncAsync(ctx));
+    }
+
+    [Fact]
+    public async Task A_failed_clone_is_not_cloned_and_its_text_is_on_the_row()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        const string text = "Git could not find or access this repository. It may be missing, renamed, or hidden by permissions.";
+        ctx.WorkerBridge.Respond("SyncRepository", CloneFailure(text, GitRemoteFailureKind.RepositoryNotFound));
+        // What the Worker sends: the response failed too, and the payload says what was left behind.
+        var sent = ctx.WorkerBridge.Peek("SyncRepository")!;
+        Assert.Equal((false, text), (sent.Success, sent.Error));
+        Assert.NotNull(sent.Data);
+
+        var info = (await SyncAsync(ctx))[ctx.RepositoryId];
+
+        Assert.Equal((true, true), (info.FatalSyncFailure, info.NotCloned));
+        Assert.Equal(RepoSyncStatus.NotCloned, info.ToProgressStatus());
+        Assert.Equal(text, info.ErrorMessage);
+        Assert.Equal(RepoSyncStatus.NotCloned, (await ctx.ReadLinkAsync()).SyncStatus);
+
+        var shown = new ContextErrors();
+        shown.ApplySync(ctx.RepositoryId, info);
+        Assert.Equal(text, shown.OfRepository(ctx.RepositoryId));
+        Assert.Empty(shown.Sso);
+    }
+
+    [Fact]
+    public async Task A_long_failure_text_is_not_cut()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var text = "Git fetch failed. " + new string('x', 700) + " the reason.";
+        ctx.WorkerBridge.Respond("SyncRepository", new { success = false, errorMessage = text, gitFetchError = text, version = "-", branch = "-" });
+
+        Assert.Equal(text, (await SyncAsync(ctx))[ctx.RepositoryId].ErrorMessage);
+    }
+
+    /// <summary>A bound for the text of a failure: far above what Git writes, and every way into the row has it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failure_text_has_a_bound(bool hasPayload)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var usual = new string('x', 4_000);
+        var endless = new string('x', 50_000);
+
+        Assert.Equal(usual, await ErrorOfAsync(usual));
+        Assert.Equal(usual + "...", await ErrorOfAsync(endless));
+
+        async Task<string?> ErrorOfAsync(string text)
+        {
+            if (hasPayload)
+                ctx.WorkerBridge.Respond("SyncRepository", new { success = false, errorMessage = text, version = "-", branch = "-" });
+            else
+                ctx.WorkerBridge.Respond("SyncRepository", data: null, success: false, error: text);
+            var info = (await SyncAsync(ctx))[ctx.RepositoryId];
+            Assert.Equal(info.ErrorMessage, info.Snapshot!.ErrorMessage);
+            return info.ErrorMessage;
+        }
+    }
+
+    /// <summary>The address is taken out before the text is cut, so a cut in the middle of it leaves no part of it.</summary>
+    [Fact]
+    public async Task A_cut_failure_text_keeps_no_part_of_an_authorization_url()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var text = new string('x', 4_000 - SsoUrl.IndexOf("request=", StringComparison.Ordinal) - 4) + " " + SsoUrl + " " + new string('y', 500);
+        ctx.WorkerBridge.Respond("SyncRepository", CloneFailure(text, GitRemoteFailureKind.Unknown));
+
+        var info = (await SyncAsync(ctx))[ctx.RepositoryId];
+
+        Assert.DoesNotContain("sso?", info.ErrorMessage, StringComparison.Ordinal);
+        Assert.True(info.ErrorMessage!.Length <= 4_003);
+    }
+
+    [Fact]
+    public async Task An_authorization_url_in_the_failure_text_is_redacted()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        ctx.WorkerBridge.Respond("SyncRepository", CloneFailure("Git clone failed. Visit " + SsoUrl, GitRemoteFailureKind.Unknown));
+
+        var info = (await SyncAsync(ctx))[ctx.RepositoryId];
+
+        Assert.StartsWith("Git clone failed.", info.ErrorMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain(Secret, info.ErrorMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain(Secret, JsonSerializer.Serialize(info.Snapshot), StringComparison.Ordinal);
+    }
+
+    /// <summary>A Worker that gave no answer said nothing about the checkout, so the repository is not "not cloned".</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("unreadable")]
+    public async Task A_response_without_a_readable_payload_is_an_error_with_the_text_of_the_response(string? data)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        ctx.WorkerBridge.Respond("SyncRepository", data, success: false, error: "The Worker did not answer in time.");
+
+        var info = (await SyncAsync(ctx))[ctx.RepositoryId];
+
+        Assert.Equal((true, false), (info.FatalSyncFailure, info.NotCloned));
+        Assert.Equal("The Worker did not answer in time.", info.ErrorMessage);
+        Assert.Equal(RepoSyncStatus.Error, (await ctx.ReadLinkAsync()).SyncStatus);
+        Assert.Equal("feature/x", (await ctx.ReadLinkAsync()).BranchName);
     }
 
     [Fact]
@@ -205,6 +308,16 @@ public sealed class SyncCloneFailureTests
         Assert.False(RepositorySyncAlert.ShouldApply(jobGeneration: 1, currentGeneration: 2));
         Assert.True(RepositorySyncAlert.ShouldApply(4, 4));
     }
+
+    private static object CloneFailure(string errorMessage, string failureKind) => new
+    {
+        success = false,
+        errorMessage,
+        failureKind,
+        notCloned = true,
+        version = "-",
+        branch = "-",
+    };
 
     private static object SsoPayload() => new
     {

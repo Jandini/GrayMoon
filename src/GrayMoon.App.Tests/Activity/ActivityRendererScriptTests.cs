@@ -929,7 +929,7 @@ public sealed class ActivityRendererScriptTests
         var fragments = scripts.Get<string[]>("gl.programs.map(function (p) { return p.sources[1]; })");
 
         Assert.Equal(4, fragments.Length);
-        Assert.All(fragments, f =>
+        Assert.All(fragments[..3], f =>
         {
             Assert.Contains(Shade, f, StringComparison.Ordinal);
             // One place writes the color, and nothing comes after it.
@@ -938,6 +938,11 @@ public sealed class ActivityRendererScriptTests
             foreach (var uniform in new[] { "vec3 uShade", "vec3 uBack", "float uDpr" })
                 Assert.Single(Regex.Matches(f, $"uniform {uniform};")); // twice is an error of the card, which the stand-in does not see
         });
+        // The panel has text of its own where a name would be: of names nothing is left there, and their plates cover no mark.
+        Assert.Contains("vec4 cut(vec4 c) { return c * smoothstep(uShade.y * uDpr, (uShade.y + uShade.z) * uDpr, gl_FragCoord.x); }", fragments[3], StringComparison.Ordinal);
+        Assert.Matches(@"[^\w]color = cut\([^;]+\);\s*\}$", fragments[3]);
+        Assert.Single(Regex.Matches(fragments[3], @"\bcolor\s*[*+\-/]?=[^=]"));
+        Assert.All(new[] { "vec3 uShade", "float uDpr" }, uniform => Assert.Single(Regex.Matches(fragments[3], $"uniform {uniform};")));
         Assert.DoesNotContain("shade(", scripts.Run(Night + "r.setLook(night); r.draw(list, at, sky);").Text("gl.programs[4].sources.join()"), StringComparison.Ordinal);
     }
 

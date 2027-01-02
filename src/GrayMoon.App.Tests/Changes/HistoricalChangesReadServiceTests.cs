@@ -94,10 +94,36 @@ public sealed class HistoricalChangesReadServiceTests
         Assert.Equal((null, null), (first.Repositories.Single(r => r.RepositoryId == web).Sha, first.Repositories.Single(r => r.RepositoryId == web).AnchorSha));
         Assert.Equal((Sha("a2"), Sha("a1")), (last.Commit.Sha, last.Commit.ParentSha));
         Assert.Equal(
-            [(reading.Server.Rig.Ctx.RepositoryId, Sha("base"), Sha("a2"), 1), (web, Sha("wbase"), Sha("w1"), 0)],
-            last.Repositories.OrderBy(r => r.RepositoryId == web).Select(r => (r.RepositoryId, r.AnchorSha!, r.Sha!, r.IntegrationMergeCount)));
+            [(reading.Server.Rig.Ctx.RepositoryId, Sha("base"), Sha("a2")), (web, Sha("wbase"), Sha("w1"))],
+            last.Repositories.OrderBy(r => r.RepositoryId == web).Select(r => (r.RepositoryId, r.AnchorSha!, r.Sha!)));
         Assert.All(last.Repositories, r => Assert.Null(r.Notice));
         Assert.True(last.IsWorkspaceMoment);
+        // The files of a repository without a commit yet are those of the start of its branch.
+        Assert.Equal(Sha("wbase"), first.Repositories.Single(r => r.RepositoryId == web).StartSha);
+    }
+
+    [Fact]
+    public async Task Before_the_first_commit_every_repository_is_at_the_commit_that_its_branch_starts_from()
+    {
+        var (reading, web) = await TwoRepositoriesAsync();
+        await using var _ = reading;
+        var api = reading.Server.Rig.Ctx.RepositoryId;
+        Task<HistoricalAnswer<HistoricalMoment>> StartAsync(int repository, int? context = null) =>
+            reading.Service.OpenStartAsync(reading.Server.Rig.Ctx.WorkspaceId, context is { } other ? new(other) : reading.Server.Rig.Workspace, repository);
+
+        var unread = await StartAsync(api);
+        Assert.Equal((HistoricalOutcome.NotFound, "Its history was not read yet."), (unread.Outcome, unread.Error));
+
+        await reading.OpenAsync(0);
+        foreach (var (repository, start) in new[] { (api, "base"), (web, "wbase") })
+        {
+            var moment = (await StartAsync(repository)).Value!;
+            Assert.Equal((repository, Sha(start)), (moment.Commit.RepositoryId, moment.Commit.Sha));
+            Assert.Empty(moment.Repositories);
+        }
+
+        Assert.Equal(HistoricalOutcome.NotFound, (await StartAsync(9999)).Outcome);
+        Assert.Equal(HistoricalOutcome.NotFound, (await StartAsync(api, context: 9999)).Outcome);
     }
 
     [Fact]
@@ -513,7 +539,7 @@ public sealed class HistoricalChangesReadServiceTests
         var moment = (await reading.OpenAsync(2)).Value!;
         var bridge = reading.Server.Rig.Ctx.WorkerBridge;
         bridge.Respond(WorkerHubMethods.GetGitRevisionFile, new { success = true, contentBase64 = Convert.ToBase64String("text"u8), contentType = "text/plain" });
-        bridge.Respond(WorkerHubMethods.GetGitRevisionFileDiff, new { success = false, errorMessage = "The file is in neither of the two commits." });
+        bridge.Respond(WorkerHubMethods.GetGitRevisionFileDiff, new { success = false, errorMessage = "The file is in neither of the two commits.", errorCode = "FileMissing" });
 
         var file = await reading.Service.GetFileAsync(moment, new HistoricalSide(moment.Commit.RepositoryId, Sha("a1"), "old/a.md", HistoricalSideKind.Before));
         Assert.Equal("text"u8.ToArray(), file.Value!.Bytes);
@@ -521,7 +547,7 @@ public sealed class HistoricalChangesReadServiceTests
         Assert.Equal((Sha("a1"), "old/a.md", "graymoon-api"), (sent.GetProperty("sha").GetString(), sent.GetProperty("path").GetString(), sent.GetProperty("repositoryName").GetString()));
 
         var diff = await reading.Service.GetFileDiffAsync(moment, new HistoricalFile(new(moment.Commit.RepositoryId, "forged", Sha("a1"), Sha("a2")), new() { Kind = GitChangeKind.Renamed, Path = "n", OriginalPath = "o" }));
-        Assert.Equal((HistoricalOutcome.Failed, "The file is in neither of the two commits."), (diff.Outcome, diff.Error));
+        Assert.Equal((HistoricalOutcome.FileMissing, "The file is in neither of the two commits."), (diff.Outcome, diff.Error));
         sent = JsonSerializer.SerializeToElement(bridge.Calls.Last().Args);
         Assert.Equal(("n", "o", "graymoon-api"), (sent.GetProperty("path").GetString(), sent.GetProperty("originalPath").GetString(), sent.GetProperty("repositoryName").GetString()));
 
@@ -606,6 +632,8 @@ public sealed class HistoricalChangesReadServiceTests
         var moment = (await reading.OpenAsync(0)).Value!;
 
         Assert.Equal((story["c1"], null, false), (moment.Commit.Sha, moment.Commit.ParentSha, moment.Commit.IsParentMissing));
+        var rig = reading.Server.Rig;
+        Assert.Equal(HistoricalOutcome.FileMissing, (await reading.Service.OpenStartAsync(rig.Ctx.WorkspaceId, rig.Workspace, rig.Ctx.RepositoryId)).Outcome);
         foreach (var comparison in Enum.GetValues<HistoricalComparison>())
             await reading.TreeAsync(moment, comparison);
         Assert.Equal((JsonValueKind.Null, story["c1"]), (Assert.Single(reading.Compared).GetProperty("fromSha").ValueKind, reading.Compared[0].GetProperty("toSha").GetString()));

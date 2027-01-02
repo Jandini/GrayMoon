@@ -263,7 +263,7 @@ public sealed partial class WorkspaceDocuments
             {
                 // A document starts at its beginning. Back and Forward return to where it was left.
                 await _viewer.SetHtmlAsync(
-                    html, heading, loaded.Location.RelativePath, restorePosition: step == DocumentTrailStep.Jump);
+                    html, heading, loaded.Location.RelativePath, restorePosition: step == DocumentTrailStep.Jump, isolateDiagrams: false);
             }
             return ShowOutcome.Shown;
         }
@@ -364,7 +364,7 @@ public sealed partial class WorkspaceDocuments
 
             // False: replaced meanwhile, or text is selected in a part that changed. Then the page keeps the state of
             // the text on screen, so the reload that follows finds the difference again.
-            var updated = await viewer.UpdateHtmlAsync(html, shown.Location.RelativePath);
+            var updated = await viewer.UpdateHtmlAsync(html, shown.Location.RelativePath, isolateDiagrams: false);
             if (Superseded() || !updated)
                 return;
 
@@ -758,7 +758,7 @@ public sealed partial class WorkspaceDocuments
 
             _outline = DocumentOutline.Extract(html);
             if (_viewer is not null)
-                await _viewer.SetHtmlAsync(html);
+                await _viewer.SetHtmlAsync(html, isolateDiagrams: false);
         }
         catch (OperationCanceledException)
         {

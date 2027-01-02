@@ -32,7 +32,7 @@ public sealed class MarkdownDiffViewerLoadTests
         await rig.ArriveAsync();
 
         Assert.Equal(["setHtml"], rig.Asked);
-        Assert.Equal(["<p>new</p>", "heading", "docs/a.md", true], rig.Js.Calls.Single(c => c.Name == "setHtml").Args[1..]);
+        Assert.Equal(["<p>new</p>", "heading", "docs/a.md", true, true], rig.Js.Calls.Single(c => c.Name == "setHtml").Args[1..]);
         var html = await rig.Renderer.HtmlAsync();
         Assert.DoesNotContain(Loading, html);
         Assert.DoesNotContain(Failure, html);

@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using GrayMoon.App.Data;
-using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.Application.BranchActivity;
 using GrayMoon.Application.Features;
@@ -58,25 +57,28 @@ public sealed class UncommittedChangesReadService(
             ? activity.GetPendingFileAsync(moment.WorkspaceId, moment.ContextId, side.RepositoryId, side.Path, cancellationToken)
             : commits.GetFileAsync(moment, side, cancellationToken);
 
-    public async Task<UncommittedEnd?> FindEndAsync(HistoricalMoment moment, string path, string? fromSha, string? toSha, CancellationToken cancellationToken = default)
+    public async Task<UncommittedEndAnswer> FindEndAsync(HistoricalMoment moment, string path, string? fromSha, string? toSha, CancellationToken cancellationToken = default)
     {
         if (fromSha == toSha)
-            return null;
+            return new(null);
 
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var history = await db.WorkspaceGitContextBranchHistories.AsNoTracking()
             .Where(h => h.WorkspaceFeatureContextId == moment.ContextId.Value && h.WorkspaceRepository!.RepositoryId == moment.Commit.RepositoryId)
             .Select(h => new { h.Id, h.TipSha, h.AnchorSha })
             .FirstOrDefaultAsync(cancellationToken);
-        if (history is null || toSha is null || history.TipSha != toSha)
-            return null;
+        // The same as the map goes by when it lets go of the files that were committed.
+        if (history is null || history.TipSha != toSha)
+            return new(null, IsKnown: false);
+        if (toSha is null)
+            return new(null);
 
         // The step the file was read at. A commit that is not on the line any more was rewritten, and nothing says what came after it.
         var from = fromSha == history.AnchorSha
             ? 0
             : await db.WorkspaceGitContextCommits.Where(c => c.HistoryId == history.Id && c.Sha == fromSha).Select(c => c.SpineIndex).FirstOrDefaultAsync(cancellationToken);
         if (from is null)
-            return null;
+            return new(null);
 
         var commit = await db.WorkspaceGitContextCommits
             .Where(c => c.HistoryId == history.Id && c.SpineIndex > from && c.Files.Any(f => f.Path == path || f.OriginalPath == path))
@@ -88,8 +90,10 @@ public sealed class UncommittedChangesReadService(
                 Path = c.Files.Where(f => f.Path == path || f.OriginalPath == path).OrderByDescending(f => f.Path == path).ThenBy(f => f.Seq).Select(f => f.Path).First(),
             })
             .FirstOrDefaultAsync(cancellationToken);
-        return commit is null ? null : new(commit.Sha, commit.Path);
+        return new(commit is null ? null : new(commit.Sha, commit.Path));
     }
+
+    internal const string ConflictNote = "In conflict. The text is that of the folder, with the marks of the conflict when Git wrote them.";
 
     private static GitRevisionFileChange ToChange(ActivityPendingEntry entry) => new()
     {
@@ -108,7 +112,7 @@ public sealed class UncommittedChangesReadService(
 
     private static UncommittedFile ToFile(ActivityPendingEntry entry) => new(
         $"{entry.Kind}|{entry.IsConflicted}|{entry.Stamp}|{entry.OldPath}",
-        entry.IsConflicted ? "In conflict. The text is that of the folder, with the marks of the conflict when Git wrote them."
+        entry.IsConflicted ? ConflictNote
             : entry is { IsStaged: true, IsChanged: true } ? "A part of this is staged. This is everything since the last commit."
             : null);
 }

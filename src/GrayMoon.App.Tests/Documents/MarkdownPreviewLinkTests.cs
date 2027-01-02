@@ -21,8 +21,8 @@ public sealed class MarkdownPreviewLinkTests
     private static readonly string ViewerMarkup = File.ReadAllText(Path.Combine(
         ConventionSource.AppDirectory, "Components", "GitChanges", "MarkdownDiffViewer.razor"));
 
-    private static readonly string PageMarkup = File.ReadAllText(Path.Combine(
-        ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor"));
+    private static readonly string FileViewerMarkup = File.ReadAllText(Path.Combine(
+        ConventionSource.AppDirectory, "Components", "Changes", "ChangesViewer.razor"));
 
     private static string Function(string name)
     {
@@ -332,7 +332,7 @@ public sealed class MarkdownPreviewLinkTests
     public void A_heading_of_the_opened_file_is_scrolled_to_after_the_diagrams_are_drawn()
     {
         var set = Function("setHtml");
-        var render = set.IndexOf("await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry)]);", StringComparison.Ordinal);
+        var render = set.IndexOf("await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry, isIsolated)]);", StringComparison.Ordinal);
         var scroll = set.IndexOf("scrollToHeadingIn(entry, headingId);", StringComparison.Ordinal);
         Assert.True(render >= 0 && scroll > render);
         // A document that was replaced meanwhile is not scrolled.
@@ -348,10 +348,11 @@ public sealed class MarkdownPreviewLinkTests
         Assert.Contains("@onclick=\"OnGoBack\"", ViewerMarkup);
         Assert.Contains("title=\"@FilePath\">@FileName</strong>", ViewerMarkup);
 
-        Assert.Contains("FileName=\"@System.IO.Path.GetFileName(MarkdownPreviewFilePath)\"", PageMarkup);
-        Assert.Contains("CanGoBack=\"@CanGoBackInPreview\"", PageMarkup);
-        Assert.Contains("OnGoBack=\"GoBackInPreviewAsync\"", PageMarkup);
-        Assert.Contains("OnOpenLink=\"OpenMarkdownLinkAsync\"", PageMarkup);
+        Assert.Contains("FileName=\"@FileNameOf(PreviewPath)\"", FileViewerMarkup);
+        Assert.Contains("FilePath=\"@PreviewPath\"", FileViewerMarkup);
+        Assert.Contains("CanGoBack=\"@(_back.Count > 0)\"", FileViewerMarkup);
+        Assert.Contains("OnGoBack=\"GoBackAsync\"", FileViewerMarkup);
+        Assert.Contains("OnOpenLink=\"OpenLinkAsync\"", FileViewerMarkup);
     }
 
     /// <summary>
@@ -397,9 +398,8 @@ public sealed class MarkdownPreviewLinkTests
     [Fact]
     public void A_linked_file_that_is_not_a_change_has_no_diff_controls()
     {
-        var guard = PageMarkup.IndexOf("@if (_linkedDocument == null)", StringComparison.Ordinal);
-        var surface = PageMarkup.IndexOf("aria-label=\"Markdown surface\"", StringComparison.Ordinal);
-        var actions = PageMarkup.IndexOf("git-diff-chrome__actions", StringComparison.Ordinal);
-        Assert.True(guard >= 0 && surface > guard && actions > surface);
+        // Its text can be seen as source. What compares two sides is only there for a change.
+        Assert.Matches("@if \\(IsPreview && _screen!\\.Document\\.Label is null\\)\\s*\\{\\s*<div [^>]*aria-label=\"Markdown preview mode\"", FileViewerMarkup);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(FileViewerMarkup, "Markdown preview mode"));
     }
 }

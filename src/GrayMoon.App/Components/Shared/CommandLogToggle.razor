@@ -1,0 +1,11 @@
+@using GrayMoon.App.Services
+@inject CommandTerminalOverlayPreferenceService Preference
+
+@* Who renders it also renders the log, and listens to the preference for both. *@
+<button type="button"
+        class="loading-overlay__terminal-toggle @(Preference.IsVisible ? "loading-overlay__terminal-toggle--on" : "")"
+        aria-label="@(Preference.IsVisible ? "Hide live command log" : "Show live command log")"
+        aria-pressed="@(Preference.IsVisible ? "true" : "false")"
+        @onclick="Preference.Toggle">
+    <i class="bi bi-terminal" aria-hidden="true"></i>
+</button>

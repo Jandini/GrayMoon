@@ -8,9 +8,10 @@ namespace GrayMoon.App.Components.Pages;
 /// <summary>
 /// "Undo" (discard) actions for unstaged changes only - File, Folder, Repository, multi-selected files,
 /// and the whole Changed section. Every entry point shows a destructive-action confirmation modal
-/// stating how many files will be discarded before doing any git work, then - unlike the lightweight
+/// stating how many files will be discarded before doing any git work. Only the files of that question are discarded: one that
+/// came after it was never named, so it stays and the list has it afterwards. Then - unlike the lightweight
 /// inline indicator used for single-file Stage/Unstage clicks - every discard runs behind the page's
-/// <see cref="StartPageJob"/> LoadingOverlay/terminal with a "Reverting x of y..." progress message, since
+/// <see cref="StartPageJob"/> strip with an "Undone x of y..." progress message, since
 /// discard is destructive and should always give the user visible feedback while it runs. Reuses
 /// <see cref="PersistMutationResultAsync"/> so discard's resulting snapshot flows through the same
 /// write-queue pipeline as every other Git Changes mutation and cannot race with them (only one page job
@@ -73,14 +74,11 @@ public sealed partial class WorkspaceGitChanges
 
     /// <summary>Undo for a single File (<see cref="GitChangeOperationScope.ExplicitPaths"/>), Folder, or
     /// Repository row. Computes the affected file count from the persisted view before asking for
-    /// confirmation - never from the rendered/filtered tree - so the count is accurate even under an
-    /// active filter.</summary>
+    /// confirmation - never from the rendered rows, which lack those of closed folders. While there is a text in the
+    /// search, only the files that it found are counted and taken.</summary>
     private async Task ConfirmDiscardFileOrFolderAsync(int workspaceRepositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, string rowKey)
     {
-        if (StartMutation() is not { } mutation)
-            return;
-
-        if (WorkerNotice.RefuseIfUnavailable())
+        if (StartMutation(workspaceRepositoryId) is not { } mutation || !IsWorkingRow(workspaceRepositoryId, rowKey))
             return;
 
         if (IsMutating(workspaceRepositoryId))
@@ -94,27 +92,18 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
-        IReadOnlyList<string> affectedFiles = [];
+        var files = paths;
         if (scope != GitChangeOperationScope.ExplicitPaths)
         {
-            try
-            {
-                affectedFiles = await GetChangedPathsUnderAsync(
-                    mutation, repo, scope == GitChangeOperationScope.Folder ? paths[0] : string.Empty);
-            }
-            catch (Exception ex)
-            {
-                // Never confirm (or silently skip) a destructive action without knowing what it will touch.
-                Logger.LogWarning(ex, "Failed to read Git Changes paths for undo in workspace {WorkspaceId}", WorkspaceId);
-                ToastService.ShowError("Could not read the files to undo.");
+            if (await ReadFilesToUndoAsync(mutation, [repo], scope == GitChangeOperationScope.Folder ? paths[0] : string.Empty) is not [var read])
                 return;
-            }
+            files = read.Paths;
         }
 
         var (fileCount, details) = scope switch
         {
-            GitChangeOperationScope.Repository => BuildRepositoryUndoDetails(repo, affectedFiles),
-            GitChangeOperationScope.Folder => BuildFolderUndoDetails(repo, paths[0], affectedFiles),
+            GitChangeOperationScope.Repository => BuildRepositoryUndoDetails(repo, files),
+            GitChangeOperationScope.Folder => BuildFolderUndoDetails(repo, paths[0], files),
             _ => BuildFileUndoDetails(repo, paths),
         };
 
@@ -127,12 +116,41 @@ public sealed partial class WorkspaceGitChanges
         var message = $"Undo changes to {fileCount} file{(fileCount == 1 ? "" : "s")}?";
 
         ShowConfirm(mutation, message, () => scope == GitChangeOperationScope.Repository
-            ? RunRepositoryScopedDiscardJobAsync(mutation, workspaceRepositoryId)
+            ? RunRepositoryScopedDiscardJobAsync(mutation, workspaceRepositoryId, files)
             : RunMutationAsync(mutation, workspaceRepositoryId, rowKey, isDiscard: true, async checkout =>
             {
-                var result = await DiscardAsync(checkout, scope, paths, CancellationToken.None);
+                var result = await DiscardAsync(checkout, scope, paths, files, CancellationToken.None);
                 await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage);
             }), "Undo", details, UndoFooterNote, confirmIsDanger: true);
+    }
+
+    /// <summary>
+    /// The unstaged files of these repositories at or under <paramref name="folderPath"/>, as the question names them: with a search those that it found.
+    /// Null when they could not be read, which is said: nothing destructive is asked, or left out without a word, when it is not known what it takes.
+    /// </summary>
+    private async Task<IReadOnlyList<RepositoryFiles>?> ReadFilesToUndoAsync(PageMutation mutation, IReadOnlyList<WorkspaceGitChangesRepositoryView> repositories, string folderPath)
+    {
+        if (IsSearched)
+        {
+            // The buttons are off while this is not known, but a click can be on its way.
+            return FoundFiles is { } found
+                ? repositories.Select(r => new RepositoryFiles(r.WorkspaceRepositoryId, r.RepositoryName, found.In(r.WorkspaceRepositoryId, isStaged: false, folderPath))).ToList()
+                : null;
+        }
+
+        try
+        {
+            var files = new List<RepositoryFiles>();
+            foreach (var repo in repositories)
+                files.Add(new(repo.WorkspaceRepositoryId, repo.RepositoryName, await GetChangedPathsUnderAsync(mutation, repo, folderPath)));
+            return files;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to read Git Changes paths for undo in workspace {WorkspaceId}", mutation.WorkspaceId);
+            ToastService.ShowError("Could not read the files to undo.");
+            return null;
+        }
     }
 
     /// <summary>
@@ -219,22 +237,15 @@ public sealed partial class WorkspaceGitChanges
         return texts.Select(t => new ConfirmDetailItem(t)).ToList();
     }
 
-    private Task<GitChangesMutationResult> DiscardAsync(MutationCheckout checkout, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken ct) =>
-        GitChangesOperations.DiscardAsync(checkout.Mutation.WorkspaceId, checkout.Mutation.ContextId, checkout.RepositoryId, scope, paths, ct);
+    private Task<GitChangesMutationResult> DiscardAsync(MutationCheckout checkout, GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> files, CancellationToken ct) =>
+        GitChangesOperations.DiscardAsync(checkout.Mutation.WorkspaceId, checkout.Mutation.ContextId, checkout.RepositoryId, scope, paths, files, ct);
 
     /// <summary>Repository-scope discard, mirroring <see cref="RunRepositoryScopedMutationJobAsync"/> -
-    /// runs behind the page's LoadingOverlay/terminal job since it can touch every unstaged file/directory
+    /// runs as a page job since it can touch every unstaged file/directory
     /// in the repository (via `git clean`/`git restore`).</summary>
-    private Task RunRepositoryScopedDiscardJobAsync(PageMutation mutation, int workspaceRepositoryId)
+    /// <param name="files">Those of the question.</param>
+    private Task RunRepositoryScopedDiscardJobAsync(PageMutation mutation, int workspaceRepositoryId, IReadOnlyList<string> files)
     {
-        if (WorkerNotice.RefuseIfUnavailable())
-            return Task.CompletedTask;
-
-        if (IsJobRunning)
-        {
-            return Task.CompletedTask;
-        }
-
         StartPageJob(mutation, "Undoing changes in 1 repository...", OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
             var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
@@ -244,11 +255,11 @@ public sealed partial class WorkspaceGitChanges
                 return;
             }
 
-            var result = await DiscardAsync(checkout, GitChangeOperationScope.Repository, [], ct);
+            var result = await DiscardAsync(checkout, GitChangeOperationScope.Repository, [], files, ct);
             if (result.Success)
                 job.ReportProgress("Undone 1 of 1 repositories...");
 
-            // reload:false - StartPageJob's own ReloadOnSuccess does the final LoadAsync() once this job
+            // reload:false - StartPageJob itself does the final LoadAsync() once this job
             // body returns, same as the repository-scoped Stage/Unstage job.
             await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
         });
@@ -257,26 +268,18 @@ public sealed partial class WorkspaceGitChanges
     }
 
     /// <summary>Undo for every unstaged change across every repository in the Changed section - the discard
-    /// equivalent of <see cref="StageAllChangedAsync"/>. Same bounded fan-out idiom (shared
-    /// <see cref="GitChangesOptions"/> concurrency limit, LoadingOverlay job) as <see cref="BulkSectionActionAsync"/>.</summary>
-    private void ConfirmDiscardAllChanged()
+    /// equivalent of <see cref="StageAllChangedAsync"/>.</summary>
+    private async Task ConfirmDiscardAllChangedAsync()
     {
         if (StartMutation() is not { } mutation)
             return;
 
-        if (WorkerNotice.RefuseIfUnavailable())
+        var found = FoundFiles;
+        if (IsSearched && found is null)
             return;
 
-        // Undo across all repositories never touches one that is read only or on a tag; its own Undo action still does.
-        var plan = WorkspaceDiscardTargetPlanner.PlanAll(_view?.Repositories ?? []);
-        var leftOut = plan.LeftOut;
-        var targets = plan.Targets.ToList();
-        if (IsJobRunning)
-        {
-            return;
-        }
-
-        if (targets.Count == 0)
+        var (repositories, leftOut) = SplitSection(isStaged: false, isUndo: true);
+        if (repositories.Count == 0)
         {
             if (leftOut.Count > 0)
             {
@@ -286,38 +289,74 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
-        var fileCount = targets.Sum(r => r.ChangedCount);
-        var message = $"Undo all changes across {targets.Count} repositor{(targets.Count == 1 ? "y" : "ies")} ({fileCount} file{(fileCount == 1 ? "" : "s")})?";
+        if (await ReadFilesToUndoAsync(mutation, repositories, string.Empty) is not { } read)
+            return;
+
+        // The files were read meanwhile: nothing is asked about a page that shows something else by now.
+        var targets = read.Where(r => r.Paths.Count > 0).ToList();
+        if (targets.Count == 0 || !MayConfirm(mutation))
+            return;
+
+        var fileCount = targets.Sum(r => r.Paths.Count);
+        var message = found is null
+            ? $"Undo all changes across {targets.Count} repositor{(targets.Count == 1 ? "y" : "ies")} ({fileCount} file{(fileCount == 1 ? "" : "s")})?"
+            : $"Undo changes to {fileCount} found file{(fileCount == 1 ? "" : "s")} across {targets.Count} repositor{(targets.Count == 1 ? "y" : "ies")}?";
         var details = new List<ConfirmDetailGroup>
         {
             new("Repositories", targets
-                .Select(r => new ConfirmDetailItem(r.RepositoryName, FileCountLabel(r.ChangedCount)))
+                .Select(r => new ConfirmDetailItem(r.RepositoryName, FileCountLabel(r.Paths.Count)))
                 .ToList()),
         };
         if (leftOut.Count > 0)
         {
             var lockedText = WorkspaceCommitTargetPlanner.DescribeLocked(leftOut);
             details.Add(new($"{char.ToUpperInvariant(lockedText[0])}{lockedText[1..]}, left as they are", leftOut
-                .Select(r => new ConfirmDetailItem(r.RepositoryName, FileCountLabel(r.ChangedCount)))
+                .Select(r => new ConfirmDetailItem(r.RepositoryName, FileCountLabel(found?.In(r.WorkspaceRepositoryId, isStaged: false).Count ?? r.ChangedCount)))
                 .ToList()));
         }
 
         ShowConfirm(mutation, message, () =>
         {
-            RunDiscardAllChangedJob(mutation, targets);
+            StartUndoJob(
+                mutation,
+                $"Undoing changes in {targets.Count} {(targets.Count == 1 ? "repository" : "repositories")}...",
+                GitChangeOperationScope.Repository,
+                targets);
             return Task.CompletedTask;
         }, "Undo", details, UndoFooterNote, confirmIsDanger: true);
     }
 
-    private void RunDiscardAllChangedJob(PageMutation mutation, List<WorkspaceGitChangesRepositoryView> targets)
+    private void ConfirmDiscardSelected() => ConfirmDiscardFiles(SelectedRows);
+
+    /// <summary>Undo for these files, as the list had them at the click - the discard equivalent of <see cref="StageFiles"/>.
+    /// A staged row has no Undo of its own, so those of a mixed selection are left out.</summary>
+    private void ConfirmDiscardFiles(IEnumerable<GitChangesTreeRow> files)
     {
-        if (IsJobRunning)
+        if (StartMutation(RepositoriesOf(files)) is not { } mutation)
+            return;
+
+        var targets = ByRepository(files.Where(r => !r.IsStagedSection));
+        if (targets.Count == 0)
         {
             return;
         }
 
-        var label = $"Undoing changes in {targets.Count} {(targets.Count == 1 ? "repository" : "repositories")}...";
+        var fileCount = targets.Sum(t => t.Paths.Count);
+        var message = $"Undo changes to {fileCount} selected file{(fileCount == 1 ? "" : "s")}?";
+        var details = targets
+            .Select(t => new ConfirmDetailGroup(t.RepositoryName, CapDetailItems(t.Paths)))
+            .ToList();
 
+        ShowConfirm(mutation, message, () =>
+        {
+            StartUndoJob(mutation, $"Undoing {fileCount} selected file{(fileCount == 1 ? "" : "s")}...", GitChangeOperationScope.ExplicitPaths, targets);
+            return Task.CompletedTask;
+        }, "Undo", details, UndoFooterNote, confirmIsDanger: true);
+    }
+
+    /// <summary>Undo in several repositories, with the limit and the scopes of <see cref="StartStageJob"/>. The targets name the files of the question for both scopes.</summary>
+    private void StartUndoJob(PageMutation mutation, string label, GitChangeOperationScope scope, IReadOnlyList<RepositoryFiles> targets)
+    {
         StartPageJob(mutation, label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
         {
             var undone = 0;
@@ -335,7 +374,7 @@ public sealed partial class WorkspaceGitChanges
                         return;
                     }
 
-                    var result = await DiscardAsync(checkout, GitChangeOperationScope.Repository, [], ct);
+                    var result = await DiscardAsync(checkout, scope, scope == GitChangeOperationScope.Repository ? [] : repo.Paths, repo.Paths, ct);
                     if (result.Success)
                         job.ReportProgress($"Undone {Interlocked.Increment(ref undone)} of {targets.Count} repositories...");
 
@@ -344,7 +383,7 @@ public sealed partial class WorkspaceGitChanges
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    Logger.LogError(ex, "Discard-all-changed failed for repository {RepositoryName}", repo.RepositoryName);
+                    Logger.LogError(ex, "Undo failed for repository {RepositoryName}", repo.RepositoryName);
                     await SayFailureAsync(mutation, $"{repo.RepositoryName}: the undo failed. See logs for details.");
                 }
                 finally
@@ -354,98 +393,9 @@ public sealed partial class WorkspaceGitChanges
             });
 
             await Task.WhenAll(tasks);
-        });
-    }
 
-    /// <summary>Undo for every currently multi-selected unstaged File row - the discard equivalent of
-    /// <see cref="RunSelectedSectionMutationAsync"/>. Multi-selection only ever contains unstaged rows for
-    /// discard since the undo icon does not exist on Staged rows, so no section filter is needed here.</summary>
-    private void ConfirmDiscardSelected()
-    {
-        if (StartMutation() is not { } mutation)
-            return;
-
-        if (WorkerNotice.RefuseIfUnavailable())
-            return;
-
-        if (IsJobRunning)
-        {
-            return;
-        }
-
-        var targets = _rows
-            .Where(r => r.Kind == GitChangesTreeRowKind.File && !r.IsStagedSection && _multiSelectedKeys.Contains(r.Key))
-            .GroupBy(r => r.WorkspaceRepositoryId)
-            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Select(r => r.FilePath!).ToList());
-
-        if (targets.Count == 0)
-        {
-            return;
-        }
-
-        var fileCount = targets.Sum(t => t.Value.Count);
-        var message = $"Undo changes to {fileCount} selected file{(fileCount == 1 ? "" : "s")}?";
-        var names = NamesOf(targets.Keys);
-        var details = targets
-            .Select(kvp => new ConfirmDetailGroup(names[kvp.Key], CapDetailItems(kvp.Value)))
-            .ToList();
-
-        ShowConfirm(mutation, message, () =>
-        {
-            RunDiscardSelectedJob(mutation, targets, names);
-            return Task.CompletedTask;
-        }, "Undo", details, UndoFooterNote, confirmIsDanger: true);
-    }
-
-    private void RunDiscardSelectedJob(PageMutation mutation, Dictionary<int, IReadOnlyList<string>> targets, IReadOnlyDictionary<int, string> names)
-    {
-        if (IsJobRunning)
-        {
-            return;
-        }
-
-        var fileCount = targets.Sum(t => t.Value.Count);
-        var label = $"Undoing {fileCount} selected file{(fileCount == 1 ? "" : "s")}...";
-
-        StartPageJob(mutation, label, OperationDescriptors.ChangesDiscard, async (job, ct) =>
-        {
-            var undone = 0;
-            using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
-
-            var tasks = targets.Select(async kvp =>
-            {
-                var (workspaceRepositoryId, paths) = (kvp.Key, kvp.Value);
-                await semaphore.WaitAsync(ct);
-                try
-                {
-                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
-                    if (checkout is null)
-                    {
-                        await SayFailureAsync(mutation, $"{names[workspaceRepositoryId]}: {refusal}");
-                        return;
-                    }
-
-                    var result = await DiscardAsync(checkout, GitChangeOperationScope.ExplicitPaths, paths, ct);
-                    if (result.Success)
-                        job.ReportProgress($"Undone {Interlocked.Increment(ref undone)} of {targets.Count} repositories...");
-
-                    var error = $"{names[workspaceRepositoryId]}: {result.ErrorMessage ?? "the undo failed."}";
-                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, error, reload: false);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    Logger.LogError(ex, "Multi-select discard failed for workspace-repository {WorkspaceRepositoryId}", workspaceRepositoryId);
-                    await SayFailureAsync(mutation, $"{names[workspaceRepositoryId]}: the undo failed. See logs for details.");
-                }
-                finally
-                {
-                    semaphore.Release();
-                }
-            });
-
-            await Task.WhenAll(tasks);
-
-            SafeInvoke(ClearMultiSelection);
+            if (scope == GitChangeOperationScope.ExplicitPaths)
+                SafeInvoke(ClearMultiSelection);
         });
     }
 

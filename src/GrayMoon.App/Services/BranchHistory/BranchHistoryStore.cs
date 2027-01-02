@@ -77,7 +77,7 @@ public sealed class BranchHistoryStore(
         var watchedSince = WatchedSince;
         var moved = await (
             from history in InUse(db)
-            join status in db.WorkspaceGitContextRepositoryStatuses
+            join status in db.WorkspaceGitContextRepositoryStatuses.Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
                 on new { history.WorkspaceFeatureContextId, history.WorkspaceRepositoryId }
                 equals new { status.WorkspaceFeatureContextId, status.WorkspaceRepositoryId }
             where history.WorkspaceFeatureContext!.WorkspaceId == workspaceId
@@ -205,6 +205,7 @@ public sealed class BranchHistoryStore(
 
         // Only saves a second question: the answer says which branch it is about.
         var status = await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+            .Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             .Where(s => s.WorkspaceFeatureContextId == key.ContextId && s.WorkspaceRepositoryId == key.WorkspaceRepositoryId)
             .FirstOrDefaultAsync(cancellationToken);
         var likelyBranch = status is { HeadCommit: not null }
@@ -222,6 +223,7 @@ public sealed class BranchHistoryStore(
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         return await db.WorkspaceGitContextRepositoryStatuses
+            .Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             .Where(s => s.WorkspaceFeatureContextId == key.ContextId && s.WorkspaceRepositoryId == key.WorkspaceRepositoryId)
             .Select(s => (long?)s.SnapshotVersion)
             .FirstOrDefaultAsync(cancellationToken);
@@ -624,7 +626,7 @@ public sealed class BranchHistoryStore(
     }
 
     private static ScannedCheckout Scanned(WorkspaceGitContextRepositoryStatus status) => new(
-        new CheckoutView(status.HeadCommit, status.BranchName, status.IsDetachedHead, status.IsUnbornBranch), status.SnapshotVersion);
+        new CheckoutView(status.HeadCommit, status.BranchName, status.IsDetachedHead, status.IsUnbornBranch, status.LastErrorCode is not null), status.SnapshotVersion);
 
     private static string? Trimmed(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 

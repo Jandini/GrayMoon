@@ -5,15 +5,20 @@
 // and a load that failed. The host calls `advance(playback, now)` once after `open`, `adopt` and every other command, and in every frame while
 // `isRunning(playback)`. Its answer says what to do; without it the commands show nothing.
 //
+// After the newest commit there is one more stop: Now, where the map shows what is not committed. It has no position of its own. Two facts stand beside the
+// position:
+//   isNow    at Now, or on the way there: a first story, or new commits that are played. False at every commit where the person stopped, also at the newest one, and
+//            in a replay
+//   live     the choice of the person for Live. It counts at Now only, and a step away from Now does not change it
+//
 // States:
-//   Idle     nothing to play: not opened yet, or no commits
-//   Playing  goes on by the schedule until the end, then Live
-//   Paused   stays where it is, whatever arrives
-//   Live     at the end, or on the way to the end after new commits; the only state in which new commits move the position
-// A position at the end is Live, however it was reached, unless Pause was pressed there.
+//   Idle     nothing to play: not opened yet, or no commits. A branch without commits is at Now
+//   Playing  goes on by the schedule until the end, then Now. With isNow it is a first story, else a replay
+//   Paused   stays where it is, whatever arrives. With isNow it is Now with Live off: new commits are there at once, and nothing moves
+//   Live     at Now with Live on, or on the way there after new commits; the only state in which new commits are played
 //
 // A drag of the scrubber is not a state: until it ends, position, clock, state and status are what they were, and only `advance` answers with the
-// previewed position. play, pause, next, previous, seek, replay and goLive end the drag where it is and are then carried out. setSpeed and
+// previewed place. play, pause, next, previous, seek, stopAt, toNow, replay and goLive end the drag where it is and are then carried out. setSpeed and
 // setReducedMotion do not end it. `adopt` returns null during a drag and keeps nothing: call it again after it. `open` forgets the drag.
 //
 // The schedule gives every step a time to start and a time to look at it, in milliseconds at 1x, the lowest speed:
@@ -67,13 +72,13 @@
     /** `options`: { speed, reducedMotion }. */
     function create(options) {
         const p = {
-            model: null, schedule: null, state: 'Idle', position: 0, clock: 0, speed: 1, reducedMotion: !!(options && options.reducedMotion),
+            model: null, schedule: null, state: 'Idle', isNow: true, live: true, position: 0, clock: 0, speed: 1, reducedMotion: !!(options && options.reducedMotion),
             last: null, // time of the last frame; null: the next one only starts the clock
             rested: false, // the last step had its time, and nothing moves any more
-            drag: null, // the previewed position, and what the camera showed before
+            drag: null, // the previewed place, { position, isNow }, and what the camera showed before
             isFirstVisit: false, // opened for the first time, and there was nothing to play yet
             unseen: new Set(), // steps that arrived while the person looked at an earlier moment
-            reported: null, reportedUnseen: 0, // what the last `advance` answered
+            reported: null, reportedUnseen: 0, reportedNow: null, // what the last `advance` answered
             shot: 0, sight: null, // the position up to which the camera was told; what it was told last
             due: null, steady: false, flash: [], // for the next `advance`: a focus to go back to; no new focus at this position; steps to mark
             revision: 0, known: '',
@@ -84,6 +89,10 @@
     }
 
     function total(p) { return p.model ? p.model.stepCount : 0; }
+    /** At the last stop, with nothing on the way there. A first story is there when its last commit had its time. */
+    function isAtNow(p) { return p.isNow && p.state !== 'Playing' && p.position === total(p); }
+    /** The same, and no drag points at another stop: only then the map shows what is not committed. */
+    function arrived(p) { return p.model !== null && isAtNow(p) && (p.drag === null || p.drag.isNow); }
     function timeAt(p, position) { return position === 0 ? 0 : p.schedule.start[position - 1]; }
     /** The clock when the last step had its time. */
     function endOf(p) { return total(p) === 0 ? LEAD_IN : p.schedule.end[total(p) - 1]; }
@@ -97,11 +106,12 @@
 
     /**
      * Starts with the complete data of a Workspace or Feature. `how`:
-     *   { firstVisit: true }         plays from the start; with reduced motion it opens at the end
-     *   { position: n }              a restored moment: Paused there
-     *   { position: n, playing: true }  a story that was left while it played: goes on from there; with reduced motion it opens at the end, as a first visit
-     *   { position: n, live: true }  a person who was at the end n: the commits after it are animated
-     *   {}                           at the end
+     *   { firstVisit: true }         plays from the start; with reduced motion it opens at Now
+     *   { position: n }              a restored moment: Paused there, also at the newest commit
+     *   { position: n, playing: true }  a replay that was left: goes on from there; with reduced motion it opens at Now. With isNow it is a first story
+     *   { position: n, live: true }  a person who was at Now with Live on, after the commit n: those after it are animated
+     *   { live: false }              a person who was at Now with Live off
+     *   {}                           at Now with Live on
      *   unseen                       steps that are new to the person, for the count
      */
     function open(p, model, how) {
@@ -115,11 +125,16 @@
         p.shot = 0;
         p.flash = [];
         p.isFirstVisit = !!wanted.firstVisit && end === 0;
+        p.live = wanted.live !== false;
+        p.isNow = true;
+        p.reportedNow = null;
         const given = Number.isFinite(wanted.position), at = given ? Math.max(0, Math.min(end, Math.floor(wanted.position))) : end;
         if (end === 0) { place(p, 0); p.state = 'Idle'; }
-        else if (wanted.firstVisit || wanted.playing) go(p, p.reducedMotion ? end : wanted.firstVisit ? 0 : at, 'Playing');
-        else if (wanted.live || !given) go(p, catchUpFrom(p, at), 'Live');
-        else { place(p, at); p.state = 'Paused'; p.unseen.delete(at - 1); } // also at the end, where new commits can be before it
+        else if (!p.live) arriveStill(p);
+        else if (wanted.firstVisit || wanted.playing) { if (p.reducedMotion) go(p, end, 'Live', true); else go(p, wanted.firstVisit ? 0 : at, 'Playing', !!(wanted.firstVisit || wanted.isNow)); }
+        else if (wanted.live && at === end) { arriveStill(p); p.state = 'Live'; p.unseen.clear(); } // nothing is new, and the camera stays too
+        else if (wanted.live || !given) go(p, catchUpFrom(p, at), 'Live', true);
+        else { place(p, at); p.state = 'Paused'; p.isNow = false; p.unseen.delete(at - 1); } // also at the end, where new commits can be before it
     }
 
     function catchUpFrom(p, position) { return p.reducedMotion ? total(p) : Math.max(position, total(p) - MOST_CATCH_UP); }
@@ -131,9 +146,10 @@
         p.rested = false;
     }
 
-    function go(p, position, then) {
+    function go(p, position, state, isNow) {
         place(p, position);
-        p.state = position === total(p) ? 'Live' : then;
+        p.state = state;
+        p.isNow = isNow;
         p.steady = false;
         p.due = null;
         p.shot = 0;
@@ -141,28 +157,67 @@
         if (p.state === 'Live') p.unseen.clear();
     }
 
+    /** At Now with Live off, at once: no commit is played on the way, and those that nobody saw stay counted. */
+    function arrive(p) {
+        if (p.position !== total(p)) p.reported = null; // one position more would be a step that was made
+        place(p, total(p));
+        p.clock = endOf(p);
+        p.rested = p.isNow = true;
+        p.state = 'Paused';
+        p.steady = false;
+        p.due = null;
+        p.shot = 0;
+    }
+
+    /** The same, and the camera stays where it is. */
+    function arriveStill(p) {
+        arrive(p);
+        p.steady = true;
+        p.sight = { first: p.position - 1, last: p.position };
+    }
+
+    /** From the newest commit on to Now, from an earlier one to the end of the story, and at Now Live is on. */
     function play(p) {
         endSeek(p);
+        if (isAtNow(p)) { goLive(p); return; }
         if (p.state !== 'Paused') return;
+        if (p.position === total(p)) { toNow(p); return; }
         p.last = null;
-        p.state = p.position === total(p) ? 'Live' : 'Playing';
-        if (p.state === 'Live') p.unseen.clear();
+        p.state = 'Playing';
     }
 
-    /** Stays at the shown position. */
+    /** A story stays at the shown commit. Live is off from now on: new commits that are still played are there at once, and count as not seen. */
     function pause(p) {
         endSeek(p);
-        if (total(p) > 0) p.state = 'Paused';
+        if (p.state === 'Playing') { stopAt(p, p.position); return; }
+        if (p.state === 'Paused') return;
+        p.live = false;
+        if (p.state === 'Idle') return;
+        for (let s = p.position; s < total(p); s++) p.unseen.add(s);
+        if (p.position < total(p)) arriveStill(p); else p.state = 'Paused';
     }
 
-    /** One step on or back, and Paused there. */
-    function next(p) { endSeek(p); if (p.position < total(p)) go(p, p.position + 1, 'Paused'); }
-    function previous(p) { endSeek(p); if (p.position > 0) go(p, p.position - 1, 'Paused'); }
+    /** One step on or back, and Paused there. After the newest commit comes Now. */
+    function next(p) { endSeek(p); if (p.position < total(p)) stopAt(p, p.position + 1); else toNow(p); }
+    function previous(p) { endSeek(p); if (isAtNow(p)) stopAt(p, p.position); else if (p.position > 0) stopAt(p, p.position - 1); }
 
-    /** Playing goes on from there; in every other state it is Paused there. */
+    /** A story goes on from there, when there is something after it; in every other state it is Paused there. */
     function seek(p, position) {
         endSeek(p);
-        if (total(p) > 0 && Number.isFinite(position)) go(p, Math.max(0, Math.min(total(p), Math.floor(position))), p.state === 'Playing' ? 'Playing' : 'Paused');
+        if (!Number.isFinite(position)) return;
+        const at = Math.max(0, Math.min(total(p), Math.floor(position)));
+        if (p.state === 'Playing' && at < total(p)) go(p, at, 'Playing', p.isNow); else stopAt(p, at);
+    }
+
+    /** Stops at a commit, or before the first one. That is never Now, also at the newest commit, and the choice for Live stays. */
+    function stopAt(p, position) {
+        endSeek(p);
+        if (total(p) === 0 || !Number.isFinite(position)) return;
+        const at = Math.max(0, Math.min(total(p), Math.floor(position)));
+        if (at === p.position && !isAtNow(p)) { p.state = 'Paused'; p.isNow = false; return; } // it is shown already, and keeps the time it had
+        const isSame = at === p.position;
+        go(p, at, 'Paused', false);
+        if (isSame) p.due = { first: at - 1, last: at }; // at Now the camera was not at the commit
     }
 
     /**
@@ -171,23 +226,27 @@
      */
     function beginSeek(p) {
         if (p.drag || total(p) === 0) return false;
-        p.drag = { position: p.position, sight: p.due || p.sight };
+        p.drag = { position: p.position, isNow: isAtNow(p), sight: p.due || p.sight };
         return true;
     }
 
+    /** `position`: one more than there are commits is Now. */
     function preview(p, position) {
         if (!p.drag) return false;
-        if (Number.isFinite(position)) p.drag.position = Math.max(0, Math.min(total(p), Math.floor(position)));
+        if (Number.isFinite(position)) {
+            p.drag.position = Math.max(0, Math.min(total(p), Math.floor(position)));
+            p.drag.isNow = position >= total(p) + 1;
+        }
         return true;
     }
 
-    /** Playing goes on from there; in every other state it is Paused there. Where the drag began nothing has happened. */
+    /** At Now, or as after `seek`. Where the drag began nothing has happened. */
     function endSeek(p) {
         const drag = p.drag;
         if (!drag) return false;
-        if (p.position === drag.position) return cancelSeek(p);
+        if (p.position === drag.position && drag.isNow === isAtNow(p)) return cancelSeek(p);
         p.drag = null;
-        go(p, drag.position, p.state === 'Playing' ? 'Playing' : 'Paused');
+        if (drag.isNow) toNow(p); else seek(p, drag.position);
         return true;
     }
 
@@ -204,23 +263,37 @@
     }
 
     /** With reduced motion Live is at the end, not on the way there. */
-    function skipTheWay(p) { if (p.reducedMotion && p.state === 'Live' && p.position < total(p)) go(p, total(p), 'Live'); }
+    function skipTheWay(p) { if (p.reducedMotion && p.state === 'Live' && p.position < total(p)) go(p, total(p), 'Live', true); }
 
-    function replay(p) { endSeek(p); if (total(p) > 0) go(p, 0, 'Playing'); }
+    function replay(p) { endSeek(p); if (total(p) > 0) go(p, 0, 'Playing', false); }
 
-    /** To the end. New commits that nobody saw yet are animated on the way when they are the last ones; Go live while that runs jumps to the end. */
-    function goLive(p) {
+    /**
+     * To Now at once, with the choice for Live as it is. Only with `plays` and Live on, new commits that nobody saw yet are animated on the way when they are the last ones, and
+     * while that runs it jumps to the end.
+     */
+    function toNow(p, plays) {
         endSeek(p);
         const end = total(p);
         if (end === 0) return;
+        if (!p.live) { if (isAtNow(p)) p.state = 'Paused'; else arrive(p); return; }
         let from = end;
         while (from > 0 && p.unseen.has(from - 1)) from--;
-        const to = p.state === 'Live' ? end : catchUpFrom(p, Math.max(from, p.position));
+        const to = !plays || p.state === 'Live' ? end : catchUpFrom(p, Math.max(from, p.position));
         // From the same place it goes on, and an end that was reached is not reached again.
-        if (to !== p.position) go(p, to, 'Live');
+        if (to !== p.position) go(p, to, 'Live', true);
         p.state = 'Live';
+        p.isNow = true;
         p.last = null;
         p.unseen.clear();
+    }
+
+    /** To Now with Live on. */
+    function goLive(p) { endSeek(p); p.live = true; toNow(p, true); }
+
+    /** The choice for Live, without going anywhere. At Now and on the way there in Live it is what the button does; at a commit and in a story it says what Now will be. */
+    function setLive(p, on) {
+        if (p.live === !!on) return;
+        if (p.isNow && p.state !== 'Playing') { if (on) goLive(p); else pause(p); } else p.live = !!on;
     }
 
     /** One of SPEEDS. Another value changes nothing and returns false. */
@@ -245,8 +318,8 @@
     function clockAfter(p, position, into) { return Math.min(leaveAt(p, position), timeAt(p, position) + into); }
 
     /**
-     * Newer data of the same context, complete. The position is where the same commit is now. Live goes on to the new end; in every other state the
-     * position stays and the new commits are counted as unseen. After a first visit that found nothing, the history plays from the start. Returns null during a drag: call it again after it. Else:
+     * Newer data of the same context, complete. The position is where the same commit is now. Live goes on to the new end, and at Now with Live off
+     * the new end is there at once; else the position stays. Without Live the new commits are counted as unseen. After a first visit that found nothing, the history plays from the start. Returns null during a drag: call it again after it. Else:
      *   exact    false: the commit at the position is gone, and the position is after the last one before it that is still there
      *   added    steps that are new, in the new numbers; removed: steps that are gone, in the old numbers
      *   arrived  those of `added` that were made since: the others came with a history that was not read before
@@ -257,7 +330,7 @@
         if (!was) throw new Error('Nothing is open yet: open the first data.');
         requireComplete(model);
         if (p.drag) return null;
-        const map = activity.model.mapPosition(model, was, p.position), numbers = new Map(), follows = p.state === 'Live' || was.stepCount === 0;
+        const map = activity.model.mapPosition(model, was, p.position), numbers = new Map(), follows = p.live && (p.state === 'Live' || was.stepCount === 0), isStill = !p.live && isAtNow(p);
         const into = p.clock - timeAt(p, p.position), state = p.state, rested = p.rested, wasDue = p.due !== null, sight = p.due || p.sight, unseen = new Set();
         const arrived = map.added.filter(function (s) { return wasRead(was, model.manifest.repositories[model.stepRepo[s]].id); });
         for (let s = 0; s < model.stepCount; s++) numbers.set(nameOf(model, s), s);
@@ -270,16 +343,22 @@
         p.schedule = createSchedule(model, p.reducedMotion);
         p.reported = null;
         place(p, map.position);
-        if (model.stepCount === 0) { p.state = 'Idle'; p.unseen.clear(); }
+        if (model.stepCount === 0) { p.state = 'Idle'; p.isNow = true; p.unseen.clear(); }
+        else if (isStill) {
+            p.isFirstVisit = false;
+            p.flash = [];
+            arriveStill(p);
+            return { exact: map.exact, added: map.added, removed: map.removed, arrived: arrived, shown: [] };
+        }
         else if (p.isFirstVisit) {
             p.isFirstVisit = false;
             p.unseen.clear();
-            go(p, p.reducedMotion ? model.stepCount : 0, 'Playing');
+            if (p.reducedMotion) go(p, model.stepCount, 'Live', true); else go(p, 0, 'Playing', true);
         }
         else if (follows) {
             // A commit with an older time is not at the end: it is shown where it is, without going back.
             p.flash = p.flash.concat(arrived);
-            go(p, catchUpFrom(p, map.position), 'Live');
+            go(p, catchUpFrom(p, map.position), 'Live', true);
         } else p.state = state;
         p.flash = p.flash.filter(function (s) { return s < map.position; }).slice(-MOST_PARTS); // one that is gone has no number
         const stays = p.position === map.position;
@@ -307,14 +386,15 @@
     /**
      * Moves the clock to `now` (milliseconds). Returns:
      *   position, changed   seek the model to `position` when `changed`; also true after a command moved it
-     *   unseen, show        how many commits are new to the person. When `show`, the position or this count is another one: the browser writes them itself
+     *   isNow               the place is Now, and not the commit at the position; while the scrubber is held, the one where it is held
+     *   unseen, show        how many commits are new to the person. When `show`, the position, isNow or this count is another one: the browser writes them itself
      *   steps               steps that were applied one after the other since the last call. After a jump there are none.
      *   pulses              the steps to animate; none with reduced motion
      *   focus               what the camera should show: { first, last } (steps, `last` excluded), 'overview', or null when that did not change
      *   settled             true once when the end was reached and the last step had its time
      */
     function advance(p, now) {
-        const result = { position: p.position, changed: false, unseen: 0, show: false, steps: [], pulses: [], focus: null, settled: false };
+        const result = { position: p.position, changed: false, isNow: false, unseen: 0, show: false, steps: [], pulses: [], focus: null, settled: false };
         if (!p.model) return result;
         const from = p.reported;
         if (!p.drag) {
@@ -323,8 +403,9 @@
         }
         result.position = p.drag ? p.drag.position : p.position;
         result.changed = result.position !== from;
+        result.isNow = p.drag ? p.drag.isNow : isAtNow(p);
         result.unseen = p.unseen.size;
-        result.show = result.changed || result.unseen !== p.reportedUnseen;
+        result.show = result.changed || result.isNow !== p.reportedNow || result.unseen !== p.reportedUnseen;
         result.pulses = p.reducedMotion ? [] : p.flash.concat(result.steps);
         p.flash = [];
         const isAway = p.drag !== null && p.drag.position !== p.position;
@@ -334,6 +415,7 @@
         p.due = null;
         p.steady = false;
         p.reported = result.position;
+        p.reportedNow = result.isNow;
         p.reportedUnseen = result.unseen;
         noteRevision(p);
         return result;
@@ -343,7 +425,7 @@
         const start = p.schedule.start, end = total(p);
         if (!Number.isFinite(now)) {
             // It would run for ever without a step: playing stops where it is, and Live is at the end.
-            if (p.state === 'Playing') { p.state = 'Paused'; return; }
+            if (p.state === 'Playing') { p.state = 'Paused'; p.isNow = false; return; }
             p.position = end;
             p.clock = endOf(p);
         } else {
@@ -357,8 +439,9 @@
         if (p.position < end) return;
         p.clock = Math.min(p.clock, endOf(p));
         if (p.clock < endOf(p)) return;
-        p.state = 'Live';
-        p.unseen.clear();
+        p.state = p.live ? 'Live' : 'Paused';
+        p.isNow = true;
+        if (p.live) p.unseen.clear();
         p.rested = true;
         result.settled = true;
     }
@@ -407,14 +490,11 @@
 
     /**
      * What the page shows of the playback, for .NET: it changes with a command, with new data and at both ends, not with a step or a new count. A drag
-     * changes it once at most, when it ends at another place.
+     * changes it once at most, when it ends at another place. isNow and live: see the top; before `open` nothing is at Now.
      */
     function status(p) {
-        return { state: p.state, isPlaying: p.state === 'Playing' || p.state === 'Live', stepCount: total(p), atStart: p.position === 0, atEnd: p.position === total(p), speed: p.speed };
+        return { state: p.state, isNow: p.model !== null && p.isNow, live: p.live, isPlaying: p.state === 'Playing' || p.state === 'Live', stepCount: total(p), atStart: p.position === 0, atEnd: p.position === total(p), speed: p.speed };
     }
-
-    /** The newest commits are what is awaited: Live, and Idle, where there are none yet. For the map and for the sound. */
-    function isLiveState(state) { return state === 'Live' || state === 'Idle'; }
 
     /** Another number when `status` is another one than after the last `advance`: only then it goes to .NET. */
     function revision(p) { return p.revision; }
@@ -427,10 +507,10 @@
         if (now !== p.known) { p.known = now; p.revision++; }
     }
 
-    /** What the text next to the scrubber says. Names and subjects are untrusted text; `time` is in seconds since 1970, or null. */
-    function describe(model, position) {
-        const result = { position: position, stepCount: model.stepCount, time: null, repository: '', subject: '', author: '', sha: '' }, s = position - 1;
-        if (s < 0 || s >= model.stepCount) return result;
+    /** What the text next to the scrubber says; at Now nothing of a commit. Names and subjects are untrusted text; `time` is in seconds since 1970, or null. */
+    function describe(model, position, isNow) {
+        const result = { position: position, stepCount: model.stepCount, isNow: !!isNow, time: null, repository: '', subject: '', author: '', sha: '' }, s = position - 1;
+        if (isNow || s < 0 || s >= model.stepCount) return result;
         result.time = model.stepCommittedAt[s];
         result.repository = model.name[model.stepRepo[s]];
         result.subject = model.stepSubject[s];
@@ -513,9 +593,9 @@
     }
 
     activity.playback = {
-        create: create, open: open, adopt: adopt, advance: advance, isRunning: isRunning, timeToNextFocus: timeToNextFocus, stepsShown: stepsShown, play: play, pause: pause, next: next, previous: previous, seek: seek,
+        create: create, open: open, adopt: adopt, advance: advance, isRunning: isRunning, timeToNextFocus: timeToNextFocus, stepsShown: stepsShown, play: play, pause: pause, next: next, previous: previous, seek: seek, stopAt: stopAt, toNow: toNow, setLive: setLive, arrived: arrived,
         beginSeek: beginSeek, preview: preview, endSeek: endSeek, cancelSeek: cancelSeek, replay: replay, goLive: goLive, setSpeed: setSpeed, setReducedMotion: setReducedMotion,
-        status: status, isLiveState: isLiveState, revision: revision, unseenSteps: unseenSteps, describe: describe, track: track, partsOf: partsOf, focusNodes: focusNodes,
+        status: status, revision: revision, unseenSteps: unseenSteps, describe: describe, track: track, partsOf: partsOf, focusNodes: focusNodes,
         createSchedule: createSchedule, SPEEDS: SPEEDS
     };
 })();

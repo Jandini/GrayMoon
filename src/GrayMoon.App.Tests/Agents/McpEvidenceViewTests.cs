@@ -138,6 +138,26 @@ public sealed class McpEvidenceViewTests
         Assert.Equal([f.RepositoryIds[2]], Ids(payload, "unknown"));
     }
 
+    /// <summary>The commit leaves it out, so its old staged files say nothing about what the commit would take.</summary>
+    [Fact]
+    public async Task The_mode_does_not_follow_a_repository_whose_last_read_failed()
+    {
+        await using var f = await Fixture.StartAsync((1, 0, 0), (0, 2, 0));
+        await using (var db = await f.Server.CreateDbAsync())
+        {
+            await db.WorkspaceGitContextRepositoryStatuses.Where(s => s.StagedCount == 1)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.SnapshotVersion, 10).SetProperty(r => r.LastErrorCode, "GitStatusFailed").SetProperty(r => r.LastErrorVersion, 11));
+        }
+
+        await using var client = await f.Server.ConnectAsync(await f.Server.GrantAsync("claude", McpCapabilities.Read));
+
+        var (_, payload) = McpResultReader.Read(await Call(client, new { workspaceId = f.WorkspaceId, view = "evidence" }));
+
+        Assert.Equal("all", payload.GetProperty("mode").GetString());
+        Assert.Equal([f.RepositoryIds[1]], f.Collected);
+        Assert.Equal([f.RepositoryIds[0]], Ids(payload, "unknown"));
+    }
+
     [Fact]
     public async Task Nothing_to_commit_and_a_foreign_repository_collect_nothing()
     {

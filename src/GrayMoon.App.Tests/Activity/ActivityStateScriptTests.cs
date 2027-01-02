@@ -40,15 +40,22 @@ public sealed class ActivityStateScriptTests
         }
         // Everything set to something that is not the default.
         function gmFull() {
-            return { intent: 'ExplicitActivity', cursor: { repositoryId: 2, sha: 'b1', time: 200 }, followLive: false, isPlaying: true, followCamera: false, speed: 4, camera: { cx: 1.5, cy: -2, k: 0.75 },
+            return { cursor: { repositoryId: 2, sha: 'b1', time: 200 }, followLive: false, isNow: false, isPlaying: true, followCamera: false, speed: 4, camera: { cx: 1.5, cy: -2, k: 0.75 },
                 layout: { version: 1, repositories: [{ id: 1, x: 1 / 3, y: -7, commits: 2, sha: 'a1', earlier: [{ path: 'src', x: 1 / 7, y: 2, since: 1, until: 2 }] }, { id: 2, x: 5, y: 6, commits: 0, sha: null },
                     { id: 3, x: 7, y: 8, commits: null, sha: null }],
                     pins: [{ repositoryId: 1, path: '', x: 1 / 3, y: -7, since: 2 }, { repositoryId: 1, path: '__proto__/constructor', x: 3, y: 4, since: 0 }] },
-                selected: { repositoryId: 1, path: 'src/a.cs' },
-                lastSeen: [{ repositoryId: 1, sha: 'a1', time: 200 }, { repositoryId: 2, sha: '', time: null }], inspectorOpen: false, showAllEdges: true,
-                showsOutline: true, listsCommits: true, showsCommit: true, outlineOpen: [{ repositoryId: 2, path: 'lib' }, { repositoryId: 1, path: '' }], outlineShut: [{ repositoryId: 1, path: 'docs' }] };
+                selected: { repositoryId: 1, path: 'src/a.cs' }, isHolding: true,
+                lastSeen: [{ repositoryId: 1, sha: 'a1', time: 200 }, { repositoryId: 2, sha: '', time: null }], showAllEdges: true,
+                listsCommits: true, showsCommit: true, looked: [], outlineOpen: [{ repositoryId: 2, path: 'lib' }, { repositoryId: 1, path: '' }], outlineShut: [{ repositoryId: 1, path: 'docs' }] };
         }
         function gmReopen(storage) { return T.open(storage, 1, 1); }
+        // gmFull as version 1 stored it, without isNow and isHolding.
+        function gmFirstVersion(followLive) {
+            return '{"schema":1,"intent":"ExplicitActivity","cursor":[2,"b1",200],"followLive":' + followLive + ',"isPlaying":true,"followCamera":false,"speed":4,"camera":[1.5,-2,0.75],"layoutVersion":1,' +
+                '"places":[[1,' + 1 / 3 + ',-7,2,"a1",[["src",' + 1 / 7 + ',2,1,2]]],[2,5,6,0,null],[3,7,8,null,null]],"pins":[[1,"",' + 1 / 3 + ',-7,2],[1,"__proto__/constructor",3,4,0]],' +
+                '"selected":[1,"src/a.cs"],"lastSeen":[[1,"a1",200],[2,"",null]],"inspectorOpen":false,"showAllEdges":true,"showsOutline":true,"listsCommits":true,"showsCommit":true,' +
+                '"outlineOpen":[[2,"lib"],[1,""]],"outlineShut":[[1,"docs"]],"savedAt":1}';
+        }
         // Without whose state it is, and of `begin` only what it says about the start.
         function gmJson(v) { return JSON.stringify(v, function (key, value) { return key === 'owner' || key === 'state' ? undefined : value; }); }
         """;
@@ -216,14 +223,36 @@ public sealed class ActivityStateScriptTests
         Assert.True(scripts.Is("second.saved"));
     }
 
+    /// <summary>The versions before the page had one view stored which view was chosen and whether the panel was open. Nobody asks for it any more, and nothing else is lost.</summary>
+    [Fact]
+    public void A_record_with_parts_that_there_are_no_more_is_read_without_a_loss_and_the_next_save_leaves_them_out()
+    {
+        var scripts = Scripts().Run("""
+            var storage = gmStorage(), old = Object.assign(JSON.parse(JSON.stringify(T.encode(gmFull()))), { intent: 'ExplicitWorking', inspectorOpen: false, showsOutline: true }); storage.setItem(KEY, JSON.stringify(old));
+            var store = gmReopen(storage), state = store.state;
+            """);
+
+        Assert.Equal(0, scripts.Number("store.damaged.length"));
+        Assert.Equal(scripts.Text("gmJson(gmFull())"), scripts.Text("gmJson(state)"));
+        // Places, moment and camera, each of them there and not a default.
+        Assert.Equal("3 2 b1 0.75", scripts.Text("[state.layout.repositories.length, state.layout.pins.length, state.cursor.sha, state.camera.k].join(' ')"));
+
+        scripts.Run("var saved = T.save(store, T.capture(state, { showAllEdges: false }), 5).saved, raw = JSON.parse(storage.getItem(KEY)), again = gmReopen(storage).state;");
+        Assert.True(scripts.Is("saved && !('intent' in raw) && !('inspectorOpen' in raw) && !('showsOutline' in raw) && !again.showAllEdges"));
+        Assert.Equal(scripts.Text("gmJson(Object.assign(gmFull(), { showAllEdges: false }))"), scripts.Text("gmJson(again)"));
+    }
+
     /// <summary>Each change damages one part. Only that part is lost.</summary>
     [Theory]
-    [InlineData("raw.intent = 'Everything'", "intent")]
-    [InlineData("raw.intent = '__proto__'", "intent")]
+    [InlineData("raw.speed = '__proto__'", "speed")]
     [InlineData("raw.cursor = 7", "cursor")]
     [InlineData("raw.cursor = [2, 'b1', 'yesterday']", "cursor")]
     [InlineData("raw.cursor = [-1, 'b1', 5]", "cursor")]
     [InlineData("raw.followLive = 1", "followLive")]
+    [InlineData("raw.isNow = 1", "isNow")]
+    [InlineData("delete raw.isNow", "isNow")]
+    [InlineData("raw.isHolding = null", "isHolding")]
+    [InlineData("delete raw.isHolding", "isHolding")]
     [InlineData("raw.speed = 1e9", "speed")]
     [InlineData("raw.speed = null", "speed")]
     [InlineData("raw.camera = [null, 0, 1]", "camera")]
@@ -234,7 +263,7 @@ public sealed class ActivityStateScriptTests
     [InlineData("raw.outlineOpen = { length: 1e9 }", "outlineOpen")]
     [InlineData("raw.lastSeen = 'a1'", "lastSeen")]
     [InlineData("raw.showAllEdges = 'yes'", "showAllEdges")]
-    [InlineData("raw.showsOutline = 1", "showsOutline")]
+    [InlineData("raw.listsCommits = 1", "listsCommits")]
     [InlineData("delete raw.listsCommits", "listsCommits")]
     [InlineData("raw.showsCommit = 'yes'", "showsCommit")]
     [InlineData("raw.outlineOpen = 'src'", "outlineOpen")]
@@ -277,6 +306,35 @@ public sealed class ActivityStateScriptTests
         Assert.Equal(scripts.Text("gmJson(Object.assign(expected, { showAllEdges: false }))"), scripts.Text("gmJson(next.state)"));
     }
 
+    /// <summary>A record from before version 2 loses nothing: layout, pins, camera and choices stay, and nothing counts as damaged. The next save stores version 2.</summary>
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void A_record_of_version_1_opens_whole_and_is_at_now_when_it_was_live(string followLive)
+    {
+        var scripts = Scripts().Run($$"""
+            var storage = gmStorage(); storage.setItem(KEY, gmFirstVersion({{followLive}}));
+            var store = gmReopen(storage), opened = gmJson(store.state), damaged = store.damaged.join(), expected = Object.assign(gmFull(), { followLive: {{followLive}}, isNow: {{followLive}}, isHolding: false });
+            var saved = T.save(store, store.state, 2).saved, raw = JSON.parse(storage.getItem(KEY)), again = gmReopen(storage);
+            """);
+
+        Assert.Equal("", scripts.Text("damaged"));
+        Assert.Equal(scripts.Text("gmJson(expected)"), scripts.Text("opened"));
+        Assert.True(scripts.Is($"saved && raw.schema === 2 && raw.isNow === {followLive} && raw.isHolding === false"));
+        Assert.True(scripts.Is("again.damaged.length === 0 && gmJson(again.state) === gmJson(expected)"));
+    }
+
+    [Fact]
+    public void A_record_of_version_1_with_a_damaged_live_loses_only_that()
+    {
+        var scripts = Scripts().Run("""
+            var storage = gmStorage(); storage.setItem(KEY, gmFirstVersion('"yes"')); var found = gmReopen(storage);
+            """);
+
+        Assert.Equal("followLive", scripts.Text("found.damaged.join()"));
+        Assert.Equal(scripts.Text("gmJson(Object.assign(gmFull(), { followLive: true, isNow: true, isHolding: false }))"), scripts.Text("gmJson(found.state)"));
+    }
+
     [Fact]
     public void Of_a_list_only_the_damaged_entries_are_lost()
     {
@@ -306,7 +364,8 @@ public sealed class ActivityStateScriptTests
     [InlineData("'[]'")]
     [InlineData("'12'")]
     [InlineData("'\"text\"'")]
-    [InlineData("'{\"schema\":2,\"intent\":\"ExplicitWorking\"}'")]
+    [InlineData("'{\"schema\":3,\"speed\":4}'")]
+    [InlineData("'{\"schema\":\"1\",\"speed\":4}'")]
     [InlineData("'{\"__proto__\":{\"schema\":1}}'")]
     [InlineData("'{\"schema\":1,\"intent\":\"' + 'x'.repeat(300000) + '\"}'")]
     public void What_is_not_a_state_of_this_version_is_a_first_visit_and_is_replaced(string text)
@@ -446,7 +505,7 @@ public sealed class ActivityStateScriptTests
             var result = T.save(gmReopen(storage), state, 1), found = gmReopen(storage).state;
             """);
 
-        Assert.Equal("""{"outlineOpen":3,"outlineShut":1,"earlier":0,"pins":2,"places":0,"lastSeen":0,"contexts":0}""", scripts.Text("gmJson(result.dropped)"));
+        Assert.Equal("""{"outlineOpen":3,"outlineShut":1,"earlier":0,"pins":2,"places":0,"lastSeen":0,"whole":0,"contexts":0}""", scripts.Text("gmJson(result.dropped)"));
         Assert.Equal("2000 e3 e2002 2000 p2 p2001", scripts.Text(
             "[found.outlineOpen.length, found.outlineOpen[0].path, found.outlineOpen[1999].path, found.layout.pins.length, found.layout.pins[0].path, found.layout.pins[1999].path].join(' ')"));
     }
@@ -473,6 +532,27 @@ public sealed class ActivityStateScriptTests
         Assert.Empty(scripts.Get<string[]>("found.damaged"));
         // Where there are none, the row is what the version before wrote.
         Assert.Equal(6, scripts.Number("JSON.parse(storage.getItem(KEY)).places[2].length"));
+    }
+
+    /// <summary>The arrangement itself, of a repository with too many uncommitted files to repeat each step.</summary>
+    [Theory]
+    [InlineData("0", "")]
+    [InlineData("raw.places[0][7] = 'x'", "places")]
+    [InlineData("raw.places[0][7].pop()", "places")]
+    [InlineData("raw.places[0][7][1][0][0] = 5", "places")]
+    [InlineData("raw.places[0].push(1)", "places")]
+    [InlineData("raw.places[0][7][0][2] = -1", "places")] // what only the layout knows
+    [InlineData("raw.places[0][7][1][0][4] = 0", "places")]
+    [InlineData("raw.places[0][7][1][1].pop()", "places")]
+    public void A_whole_arrangement_comes_back_as_it_was_or_not_at_all(string damage, string damaged)
+    {
+        var scripts = Scripts().Run(Kept).Run($$"""
+            var whole = Object.assign(gmRow(1, [file]), { whole: { circles: [0, 1, 2, 3, 4, 5], bubbles: [['', 0, 0, 4, 1, 0, [0, 2]], ['src', 1.5, -2, 9, 0.5, 3]] } }), bare = Object.assign(gmRow(2), { whole: whole.whole });
+            var storage = gmStorage(); T.save(gmReopen(storage), gmWith([whole, bare]), 1);
+            var raw = JSON.parse(storage.getItem(KEY)); {{damage}}; storage.setItem(KEY, JSON.stringify(raw)); var found = gmReopen(storage);
+            """);
+        Assert.Equal(damaged, scripts.Text("found.damaged.join()"));
+        Assert.Equal(scripts.Text($"JSON.stringify([{(damaged == "" ? "whole" : "{ id: 1, x: 5, y: 6, commits: null, sha: null }")}, bare])"), scripts.Text("rows(storage)"));
     }
 
     /// <summary>A part of them would put what was committed in between at other places: the arrangement is good as a whole or not at all.</summary>
@@ -507,6 +587,24 @@ public sealed class ActivityStateScriptTests
         Assert.True(scripts.Is("kept.every(function (r) { return JSON.stringify(r) === JSON.stringify(all[r.id - 1]); })"));
         Assert.True(scripts.Is("found.state.layout.repositories.length === 5 && found.state.layout.repositories.every(function (r) { return r.x === 5 && (r.commits !== null || !r.kept && !r.earlier && r.sha === null); })"));
         Assert.Equal(201 * (5 - scripts.Number("kept.length")), scripts.Number("result.dropped.earlier"));
+    }
+
+    /// <summary>The whole arrangements are by far the largest. What a person opened in the outline stays, and the repositories they looked at stay longest as they were.</summary>
+    [Fact]
+    public void Over_the_size_limit_whole_arrangements_go_first_from_the_repository_that_nobody_looked_at_for_longest()
+    {
+        var scripts = Scripts().Run(Kept).Run("""
+            var storage = gmStorage(), long = 'x'.repeat(80), bubbles = Array.from({ length: 900 }, function (_, i) { return [long + i, 1.125, -2, 1, 1, 0]; });
+            var all = [1, 2, 3, 4, 5].map(function (id) { return Object.assign(gmRow(id, [file]), { whole: { circles: [0, 1, 2, 3, 4, 5], bubbles: bubbles } }); }), state = gmWith(all);
+            state.looked = [5, 2, 1];
+            state.outlineOpen = Array.from({ length: 50 }, function (_, i) { return { repositoryId: 1, path: 'open' + i }; });
+            var result = T.save(gmReopen(storage), state, 1), found = gmReopen(storage), rest = found.state.layout.repositories, pins = state.layout.pins.length;
+            """);
+        Assert.True(scripts.Is("result.saved && found.damaged.length === 0"));
+        Assert.Equal("1,2", scripts.Text("rest.filter(function (r) { return r.whole; }).map(function (r) { return r.id; }).join()"));
+        Assert.Equal("""{"outlineOpen":0,"outlineShut":0,"earlier":0,"pins":0,"places":0,"lastSeen":0,"whole":3,"contexts":0}""", scripts.Text("JSON.stringify(result.dropped)"));
+        Assert.Equal([50, 1, 5, scripts.Number("pins")], scripts.Get<double[]>("[found.state.outlineOpen.length, found.state.outlineShut.length, rest.filter(function (r) { return r.x === 5 && r.y === 6; }).length, found.state.layout.pins.length]"));
+        Assert.Equal("5,2,1", scripts.Text("found.state.looked.join()"));
     }
 
     [Fact]
@@ -609,7 +707,7 @@ public sealed class ActivityStateScriptTests
             var storage = gmStorage(); T.save(gmReopen(storage), gmFull(), 1);
             var a = gmReopen(storage), b = gmReopen(storage), one = gmFull(), two = gmFull();
             one.camera = { cx: 9, cy: 9, k: 2 }; one.layout.pins.push({ repositoryId: 2, path: 'a', x: 1, y: 1, since: 0 }); one.outlineOpen.shift(); one.speed = 2;
-            two.intent = 'Auto'; two.layout.pins = two.layout.pins.slice(1).concat({ repositoryId: 2, path: 'b', x: 2, y: 2, since: 0 }); two.speed = 8;
+            two.showsCommit = false; two.layout.pins = two.layout.pins.slice(1).concat({ repositoryId: 2, path: 'b', x: 2, y: 2, since: 0 }); two.speed = 8;
             two.outlineOpen.push({ repositoryId: 2, path: 'opened' }); // the first tab closed 2/lib meanwhile, and it stays closed
             two.lastSeen[1] = { repositoryId: 2, sha: 'b5', time: 500 };
             T.save(a, one, 2); T.save(b, two, 3);
@@ -618,11 +716,34 @@ public sealed class ActivityStateScriptTests
             var after = gmReopen(storage).state;
             """);
 
-        Assert.Equal("Auto 9 8", scripts.Text("[both.intent, both.camera.cx, both.speed].join(' ')")); // both changed the speed: the last one wins
+        Assert.Equal("false 9 8", scripts.Text("[both.showsCommit, both.camera.cx, both.speed].join(' ')")); // both changed the speed: the last one wins
         Assert.Equal(["1/__proto__/constructor", "2/a", "2/b"], scripts.Get<string[]>("both.layout.pins.map(function (p) { return p.repositoryId + '/' + p.path; })"));
         Assert.Equal(["", "opened"], scripts.Get<string[]>("both.outlineOpen.map(function (e) { return e.path; })"));
         Assert.Equal("b5", scripts.Text("both.lastSeen[1].sha"));
         Assert.Equal(scripts.Text("gmJson(both)"), scripts.Text("gmJson(after)"));
+    }
+
+    /// <summary>Now, the commit, Live and playing say one thing together: a mix of two tabs would be a moment that nobody was at.</summary>
+    [Fact]
+    public void Of_two_tabs_now_goes_with_the_moment_it_belongs_to()
+    {
+        var scripts = Scripts().Run("""
+            function moment(state) { return [state.cursor.sha, state.followLive, state.isNow, state.isPlaying].join(' '); }
+            function gmAt(sha, live, isNow) { return Object.assign(gmFull(), { cursor: { repositoryId: 2, sha: sha, time: 200 }, followLive: live, isNow: isNow, isPlaying: false }); }
+            function gmBoth(one, two) {
+                var storage = gmStorage(); T.save(gmReopen(storage), gmAt('b1', true, true), 1);
+                var a = gmReopen(storage), b = gmReopen(storage);
+                T.save(a, one, 2); T.save(b, two, 3);
+                return gmReopen(storage).state;
+            }
+            // The first tab goes back, the second one only moves the camera.
+            var back = gmBoth(gmAt('b0', false, false), Object.assign(gmAt('b1', true, true), { camera: { cx: 9, cy: 9, k: 2 } }));
+            // The first tab goes back, the second one leaves Now at the same commit: the last one wins with all of it.
+            var left = gmBoth(gmAt('b0', false, false), gmAt('b1', true, false));
+            """);
+
+        Assert.Equal("b0 false false false 9", scripts.Text("moment(back) + ' ' + back.camera.cx"));
+        Assert.Equal("b1 true false false", scripts.Text("moment(left)"));
     }
 
     [Fact]
@@ -631,7 +752,7 @@ public sealed class ActivityStateScriptTests
         var scripts = Scripts().Run("""
             var storage = gmStorage(), store = gmReopen(storage); T.save(store, gmFull(), 1);
             storage.removeItem(KEY); T.save(store, gmFull(), 2); var gone = gmReopen(storage).state;
-            var raw = JSON.parse(storage.getItem(KEY)); raw.pins = 5; raw.intent = 5; storage.setItem(KEY, JSON.stringify(raw));
+            var raw = JSON.parse(storage.getItem(KEY)); raw.pins = 5; raw.speed = 5; storage.setItem(KEY, JSON.stringify(raw));
             T.save(store, gmFull(), 3); var damaged = gmReopen(storage).state;
             """);
 
@@ -656,8 +777,8 @@ public sealed class ActivityStateScriptTests
         Assert.Equal("""{"how":{"firstVisit":true},"notice":null}""", scripts.Text("gmJson(T.begin(state, waiting))"));
         scripts.Run("loading.manifest.repositories[1].state = 'Loading';");
         Assert.True(scripts.Is("T.begin(state, waiting) === null"));
-        // The page stores what the person clicked before Activity was ever open.
-        scripts.Run("loading.manifest.repositories[1].state = 'Ready'; state = T.capture(state, { intent: 'ExplicitWorking' });");
+        // A choice that was stored before the first story is no visit.
+        scripts.Run("loading.manifest.repositories[1].state = 'Ready'; state = T.capture(state, { listsCommits: true });");
         Assert.True(scripts.Is("T.begin(state, waiting).how.firstVisit === true"));
     }
 
@@ -688,9 +809,9 @@ public sealed class ActivityStateScriptTests
             P.pause(p); var paused = again({});
             """);
 
-        Assert.Equal("""{"position":0,"playing":true,"unseen":[3]} Playing 0""", scripts.Text("atOnce"));
-        Assert.Equal("""{"position":2,"playing":true,"unseen":[3]} Playing 2""", scripts.Text("later"));
-        Assert.Equal("""{"position":2,"playing":true,"unseen":[3]} Live 4""", scripts.Text("still")); // as at a first visit: nothing moves by itself
+        Assert.Equal("""{"position":0,"unseen":[3],"playing":true,"isNow":true} Playing 0""", scripts.Text("atOnce"));
+        Assert.Equal("""{"position":2,"unseen":[3],"playing":true,"isNow":true} Playing 2""", scripts.Text("later"));
+        Assert.Equal("""{"position":2,"unseen":[3],"playing":true,"isNow":true} Live 4""", scripts.Text("still")); // as at a first visit: nothing moves by itself
         Assert.Equal("""{"position":2,"unseen":[3]} Paused 2""", scripts.Text("paused"));
         // Also when the page went before anything was captured, and one stored before this was known.
         Assert.True(scripts.Is("T.begin(first.state, model).how.playing === true && T.decode(Object.assign(T.encode(stored), { isPlaying: 1 })).state.isPlaying === false"));
@@ -784,6 +905,82 @@ public sealed class ActivityStateScriptTests
         Assert.Equal("[1,3]", scripts.Text("gmJson(later.how.unseen)")); // a1 b1 a2 a3
     }
 
+    /// <summary>A first story is on its way to Now, unlike a replay from an earlier moment.</summary>
+    [Theory]
+    [InlineData("['a1']", false)]
+    [InlineData("[]", true)]
+    public void A_first_visit_is_at_now(string commits, bool isLive)
+    {
+        var scripts = Scripts().Run($$"""
+            var storage = gmStorage(), store = gmReopen(storage); T.save(store, T.begin(Object.assign(store.state, { isNow: false }), gmOf(gmTwo({{commits}}, []))).state, 1);
+            var state = gmReopen(storage).state;
+            """);
+
+        Assert.True(scripts.Is("state.isNow"));
+        Assert.Equal(isLive, scripts.Is("state.followLive"));
+        Assert.Equal(!isLive, scripts.Is("state.isPlaying"));
+    }
+
+    [Fact]
+    public void What_is_remembered_of_now_is_what_the_playback_says()
+    {
+        var scripts = Scripts().Run("""
+            var model = gmOf(gmTwo(['a1', 'a2'], ['b1'])), p = P.create({}), told = [];
+            function tell(m) { var s = T.capture(T.empty(), { model: m, playback: p }); told.push(s.isNow === P.status(p).isNow ? s.isNow + ' ' + s.isHolding : 'differs'); }
+            P.open(p, model, {}); tell(model); P.seek(p, 1); tell(model);
+            var none = gmOf(gmTwo([], [])); P.open(p, none, {}); tell(none);
+            """);
+
+        Assert.Equal(["true false", "false false", "true false"], scripts.Get<string[]>("told"));
+    }
+
+    /// <summary>A file is held only by a camera that follows, and only while one is selected.</summary>
+    [Theory]
+    [InlineData("isHolding: true, selected: file, camera: camera(true)", "true")]
+    [InlineData("isHolding: true, selected: file, camera: camera(false)", "false")]
+    [InlineData("isHolding: true, selected: -1, camera: camera(true)", "false")]
+    [InlineData("isHolding: false, selected: file, camera: camera(true)", "false")]
+    public void A_held_file_is_remembered_with_its_selection_and_the_camera(string parts, string expected)
+    {
+        var scripts = Scripts().Run($$"""
+            var model = gmOf(gmTwo(['a1', 'a2'], ['b1'])), file = Array.from(model.isFile).lastIndexOf(1);
+            function camera(isOn) { var c = window.grayMoonActivity.camera.create(); c.following = isOn; return c; }
+            var state = T.capture(T.empty(), { model: model, {{parts}} });
+            """);
+        Assert.Equal(expected, scripts.Text("String(state.isHolding)"));
+    }
+
+    /// <summary>The file and whether it is held are one setting: of two tabs the last one says both.</summary>
+    [Fact]
+    public void Two_tabs_do_not_mix_a_file_with_the_hold_of_another()
+    {
+        var scripts = Scripts().Run("""
+            var storage = gmStorage(), one = gmReopen(storage);
+            T.save(one, Object.assign(gmFull(), { followCamera: true, isHolding: false }), 1);
+            var a = gmReopen(storage), b = gmReopen(storage);
+            T.save(a, Object.assign({}, a.state, { selected: { repositoryId: 1, path: 'src/b.cs' }, isHolding: true }), 2);
+            T.save(b, Object.assign({}, b.state, { speed: 4 }), 3);
+            var after = gmReopen(storage).state;
+            """);
+        Assert.Equal("src/b.cs true 4", scripts.Text("after.selected.path + ' ' + after.isHolding + ' ' + after.speed"));
+    }
+
+    /// <summary>Without commits the state is Idle whatever was chosen for Live, so the choice itself is stored.</summary>
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void Of_a_branch_without_commits_the_choice_for_live_is_remembered(string live)
+    {
+        var scripts = Scripts().Run($$"""
+            var storage = gmStorage(), store = gmReopen(storage), model = gmOf(gmTwo([], [])), p = P.create({}), status = P.status; P.open(p, model, {});
+            P.status = function (playback) { return Object.assign(status(playback), { live: {{live}} }); };
+            T.save(store, T.capture(store.state, { model: model, playback: p }), 1); P.status = status;
+            var s = gmReopen(storage).state;
+            """);
+
+        Assert.Equal($"Idle true {live} false", scripts.Text("[p.state, s.isNow, s.followLive, s.isPlaying].join(' ')"));
+    }
+
     [Fact]
     public void The_first_visit_of_a_context_without_commits_follows_what_comes()
     {
@@ -801,11 +998,11 @@ public sealed class ActivityStateScriptTests
             T.save(store, gmFull(), 1);
             var state = gmReopen(storage).state, before = storage.getItem(KEY), refused = [of(2), of(1, 2)].map(function (model) {
                 var q = P.create({}); P.open(q, model, {});
-                var after = T.capture(state, { model: model, playback: q, layout: L.create(model, null), intent: 'Auto', visible: true });
+                var after = T.capture(state, { model: model, playback: q, layout: L.create(model, null), listsCommits: false, visible: true });
                 return after === state && T.begin(state, model) === null;
             });
             // A state that belongs to the other context, and one that began empty and saw its data.
-            var foreign = T.capture(T.empty(), { model: of(2), intent: 'Auto' }), result = T.save(store, foreign, 2), other = T.save(T.open(storage, 1, 2), state, 2);
+            var foreign = T.capture(T.empty(), { model: of(2), listsCommits: false }), result = T.save(store, foreign, 2), other = T.save(T.open(storage, 1, 2), state, 2);
             """);
 
         Assert.Equal([true, true], scripts.Get<bool[]>("refused"));
@@ -1096,8 +1293,19 @@ public sealed class ActivityStateScriptTests
         Assert.True(scripts.Is("none.camera === null && !state.followCamera && gmJson(state.camera) === gmJson({ cx: c.view.cx, cy: c.view.cy, k: c.view.k })"));
     }
 
-    [Fact]
-    public void The_intents_are_those_of_the_page() =>
-        Assert.Equal(Enum.GetNames<ChangesPageIntent>(), Scripts().Get<string[]>(
-            "['Auto', 'ExplicitWorking', 'ExplicitActivity', 'Historical'].filter(function (i) { var s = T.empty(); s.intent = i; return T.decode(T.encode(s)).damaged.length === 0; })"));
+    /// <summary>Now is there whatever became of the commits, so it opens without a notice, and with the choice for Live.</summary>
+    [Theory]
+    [InlineData("P.pause(p);", "gmTwo(['a1', 'a2', 'a3'], ['b1'])", "{\"live\":false,\"unseen\":[3]} null Paused 4 true")]
+    [InlineData("P.pause(p);", "gmTwo(['x1'], ['y1'])", "{\"live\":false,\"unseen\":[]} null Paused 2 true")]
+    [InlineData("P.previous(p);", "gmTwo(['a1', 'a2', 'a3'], ['b1'])", "{\"position\":3,\"unseen\":[3]} null Paused 3 false")]
+    [InlineData("P.pause(p); P.previous(p);", "gmTwo(['a1', 'a2', 'a3'], ['b1'])", "{\"position\":3,\"unseen\":[3]} null Paused 3 false")] // the choice is kept at Now only
+    public void The_stop_is_the_same_after_a_reload(string act, string next, string expected)
+    {
+        var scripts = Scripts().Run($$"""
+            var model = gmOf(gmTwo(['a1', 'a2'], ['b1'])), next = gmOf({{next}}), first = T.begin(T.empty(), model), p = P.create({}); P.open(p, model, {}); {{act}}
+            var left = T.decode(T.encode(T.capture(first.state, { model: model, playback: p, visible: true }))).state, start = T.begin(left, next), q = P.create({}); P.open(q, next, start.how);
+            """);
+        Assert.Equal(expected, scripts.Text("gmJson(start.how) + ' ' + start.notice + ' ' + gmState(q) + ' ' + P.arrived(q)"));
+        Assert.Equal(act == "P.pause(p);" ? "false" : "true", scripts.Text("String(P.status(q).live)"));
+    }
 }

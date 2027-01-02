@@ -1,6 +1,7 @@
 using GrayMoon.App.Data;
 using GrayMoon.App.Models;
 using GrayMoon.App.Services.Features;
+using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
 using Microsoft.EntityFrameworkCore;
 using ModelContextProtocol.Protocol;
@@ -68,9 +69,13 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
         var states = await db.WorkspaceRepositoryContextStates.AsNoTracking()
             .Where(s => s.WorkspaceFeatureContextId == context.ContextId && linkIds.Contains(s.WorkspaceRepositoryId))
             .ToDictionaryAsync(s => s.WorkspaceRepositoryId, cancellationToken);
-        var changes = await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
-            .Where(s => s.WorkspaceFeatureContextId == context.ContextId && linkIds.Contains(s.WorkspaceRepositoryId))
-            .ToDictionaryAsync(s => s.WorkspaceRepositoryId, cancellationToken);
+        // A repository without a checkout has no status, also when a read was tried and found no folder. Here, so that each tool says the same.
+        var changes = (await db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+                .Where(s => s.WorkspaceFeatureContextId == context.ContextId && linkIds.Contains(s.WorkspaceRepositoryId))
+                .ToListAsync(cancellationToken))
+            .Where(s => !RepositoryCheckout.IsMissing(
+                states.GetValueOrDefault(s.WorkspaceRepositoryId)?.SyncStatus == RepoSyncStatus.NotCloned, hasStatusRow: true, s.LastErrorCode))
+            .ToDictionary(s => s.WorkspaceRepositoryId);
 
         Dictionary<int, McpPullRequestRow> pullRequests;
         if (context.IsWorkspace)
@@ -162,7 +167,7 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
         row.State?.BranchHasUpstream,
         row.State?.EffectiveVersion ?? row.State?.GitVersion,
         row.State?.DependencyLevel,
-        row.Changes is null ? null : new McpChangeCounts(row.Changes.StagedCount, row.Changes.ChangedCount, row.Changes.ConflictCount),
+        row.Changes is not { HasResult: true } ? null : new McpChangeCounts(row.Changes.StagedCount, row.Changes.ChangedCount, row.Changes.ConflictCount),
         row.Changes is null ? "unknown" : row.Changes.LastErrorCode is not null ? "error" : "scanned",
         row.PullRequest?.Number,
         row.PullRequest?.State);
@@ -177,13 +182,22 @@ public sealed class McpContextReads(IDbContextFactory<AppDbContext> dbContextFac
         row.State?.Dependencies,
         row.State?.UnmatchedDeps,
         row.State?.OutOfDateFileLines,
-        row.Changes?.WorkerScannedAt,
-        row.Changes?.LastErrorMessage,
+        row.Changes is { HasResult: true } ? row.Changes.WorkerScannedAt : null,
+        row.Changes?.LastErrorMessage ?? row.Changes?.LastErrorCode,
         row.Changes is null ? null
             : row.Changes.IsMerging ? "merge" : row.Changes.IsRebasing ? "rebase" : row.Changes.IsCherryPicking ? "cherry_pick" : null,
         row.PullRequest is null ? null : new McpPullRequestDetails(
             row.PullRequest.Number, row.PullRequest.State, row.PullRequest.Mergeable, row.PullRequest.MergeableState,
             row.PullRequest.Url, row.PullRequest.LastCheckedAt));
+
+    /// <summary>True when no read of the repository ever brought a result: there was none, or the first one failed.</summary>
+    public static bool IsNeverScanned(McpRepositoryRow row) => row.Changes is not { HasResult: true };
+
+    /// <summary>
+    /// True when the uncommitted files of now are not known: no read ever brought a result, or the last one failed. What an agent is told as
+    /// "unknown"; the counts of the last good read can be there beside it.
+    /// </summary>
+    public static bool IsUnknown(McpRepositoryRow row) => IsNeverScanned(row) || row.Changes!.LastErrorCode is not null;
 
     /// <summary>True when the repository needs the user's or the agent's attention: anything not settled or not known.</summary>
     public static bool NeedsAttention(McpRepositoryRow row) =>

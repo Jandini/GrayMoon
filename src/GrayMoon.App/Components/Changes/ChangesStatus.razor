@@ -1,0 +1,44 @@
+@using GrayMoon.App.Components.BranchActivity
+@using GrayMoon.App.Services.GitChanges
+@* What is uncommitted, in numbers. The header has it, and in full page the corner of the timeline. Each part is an element of its own, without one around them all:
+   the gap between them is that of the place, and git-changes-header-fit.js hides them one by one. *@
+@if (Now?.Label is { } notKnown)
+{
+    <span class="git-changes-header__summary-item git-changes-header__not-known" title="@Now.Tooltip">@notKnown</span>
+}
+@ChildContent
+@if (Stats is { } stats)
+{
+    @foreach (var kind in stats.Kinds)
+    {
+        <span class="git-changes-header__summary-item git-changes-header__summary-item--active" title="@kind.Label">
+            <span class="git-changes-tree__status git-changes-tree__status--@kind.StatusClass">@kind.Letter</span>
+            @kind.Count
+        </span>
+    }
+    @if (stats.HasLineStats)
+    {
+        <span class="git-changes-header__summary-item git-changes-header__summary-item--active" title="Lines added and deleted">
+            <span class="git-changes-tree__status git-changes-tree__status--added">+@stats.Insertions</span>
+            <span class="git-changes-tree__status git-changes-tree__status--deleted">-@stats.Deletions</span>
+        </span>
+    }
+    else if (stats.LinesNote is { } note)
+    {
+        <span class="git-changes-header__summary-item" title="@note.Title">@note.Text</span>
+    }
+}
+
+@code {
+    /// <summary>What is not known of the uncommitted files, or of a commit.</summary>
+    [Parameter] public BranchActivityNowText? Now { get; set; }
+
+    [Parameter] public GitChangesSummaryStats? Stats { get; set; }
+
+    /// <summary>Stands between what is not known and the kinds.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>The numbers of the uncommitted files.</summary>
+    public static GitChangesSummaryStats StatsAtNow(WorkspaceGitChangesView? view, GitChangesLineCountStatus lineCount, BranchActivityNowText? now) =>
+        GitChangesSummaryStats.From(view, lineCount with { IsDoubtShown = now is { Kind: BranchActivityNowKind.NotKnown } });
+}

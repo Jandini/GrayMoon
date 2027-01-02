@@ -144,6 +144,26 @@ public sealed class ServiceGapCharacterizationTests
         Assert.Equal([ProducerName], RepositoryNames(ctx, "UnstageGitChanges"));
     }
 
+    /// <summary>The Worker undoes only what is on this list, so it goes with every scope, and also when it is empty.</summary>
+    [Theory]
+    [InlineData(GitChangeOperationScope.ExplicitPaths, "src/a.cs")]
+    [InlineData(GitChangeOperationScope.Folder, "src/a.cs", "src/b.cs")]
+    [InlineData(GitChangeOperationScope.Repository, "src/a.cs")]
+    [InlineData(GitChangeOperationScope.Repository)]
+    public async Task Git_changes_discard_sends_the_confirmed_files(GitChangeOperationScope scope, params string[] confirmed)
+    {
+        await using var ctx = await PinnedAsync();
+        var special = await ctx.GetSpecialContextIdAsync();
+
+        await using var scopeOfCall = ctx.CreateScope();
+        await scopeOfCall.ServiceProvider.GetRequiredService<IWorkspaceGitChangesOperations>()
+            .DiscardAsync(ctx.WorkspaceId, special, ctx.RepositoryId, scope, scope == GitChangeOperationScope.Folder ? ["src"] : [], confirmed, CancellationToken.None);
+
+        var sent = Assert.Single(Calls(ctx, "DiscardGitChanges"));
+        Assert.Equal((int)scope, sent.GetProperty("scope").GetInt32());
+        Assert.Equal(confirmed, sent.GetProperty("confirmedPaths").EnumerateArray().Select(p => p.GetString()));
+    }
+
     [Fact]
     public async Task Update_branch_from_default_of_a_tag_pinned_repository_is_refused()
     {

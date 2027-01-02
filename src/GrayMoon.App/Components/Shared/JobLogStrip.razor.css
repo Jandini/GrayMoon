@@ -1,0 +1,83 @@
+/* At the bottom of its nearest positioned parent, which the page makes as large as the map or the viewer. The message corner (messages.css) stands above it. */
+.job-log-strip {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    anchor-name: --job-log-strip;
+    height: 40%;
+    min-height: 7rem;
+    z-index: 20; /* above all of the map and the viewer, below menus */
+    display: flex;
+    flex-direction: column;
+    transition: opacity 300ms ease; /* JobLogStrip.FadeTime */
+}
+
+/* Clicks go through to the map, except on the buttons and on the lines of a failure. */
+.job-log-strip--map {
+    pointer-events: none;
+    background: rgba(0, 0, 0, 0.25);
+    text-shadow: 0 0 3px #000, 0 0 1px #000; /* names and lines of the map lie below the text */
+}
+
+.job-log-strip--viewer {
+    background: var(--bg-primary);
+    border-top: 1px solid var(--border-color);
+}
+
+.job-log-strip--leaving {
+    opacity: 0;
+    pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .job-log-strip {
+        transition: none;
+    }
+}
+
+.job-log-strip__line {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 0;
+    padding: 0.35rem 0.75rem;
+}
+
+.job-log-strip__action {
+    color: var(--text-secondary);
+    pointer-events: auto;
+}
+
+.job-log-strip__action:hover {
+    color: var(--text-primary);
+}
+
+.job-log-strip__action:focus-visible {
+    outline: none;
+    box-shadow: 0 2px 0 var(--focus-ring-outer);
+}
+
+.job-log-strip__text {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+}
+
+.job-log-strip__text--failed {
+    align-self: stretch;
+    overflow-y: auto;
+    pointer-events: auto;
+    white-space: normal; /* it can name every repository that failed */
+    overflow-wrap: anywhere;
+    color: var(--error);
+}
+
+.job-log-strip__log {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+}

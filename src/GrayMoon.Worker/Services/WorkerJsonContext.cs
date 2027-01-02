@@ -30,6 +30,7 @@ namespace GrayMoon.Worker.Services;
 [JsonSerializable(typeof(WorkerCommandResponse))]
 [JsonSerializable(typeof(RepositorySyncNotification))]
 [JsonSerializable(typeof(GitChangesSnapshotNotification))]
+[JsonSerializable(typeof(GitChangesScanFailedNotification))]
 // GitVersion output, App HTTP answers (the hook payload is in WorkerStrictJsonContext)
 
 [JsonSerializable(typeof(GitVersionResult))]

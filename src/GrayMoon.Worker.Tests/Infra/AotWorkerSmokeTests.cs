@@ -128,8 +128,35 @@ public sealed class AotWorkerSmokeTests
             var gone = await Send(WorkerHubMethods.CompareGitRevisions, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", toSha = new string('a', 40) });
             Assert.False(gone.GetProperty("success").GetBoolean(), gone.GetRawText());
             Assert.Equal(GitRevisionErrorCodes.CommitMissing, gone.GetProperty("data").GetProperty("errorCode").GetString());
+            // And a file that the commit does not have.
+            var noFile = await Send(WorkerHubMethods.GetGitRevisionFileDiff, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "repo", fromSha = sha, toSha = sha, path = "absent.md" });
+            Assert.Equal(GitRevisionErrorCodes.FileMissing, noFile.GetProperty("data").GetProperty("errorCode").GetString());
 
             await CheckUncommittedFilesAsync(Send, root);
+            await CheckLineCountsAsync(Send, root);
+
+            // The App stores the list from what is pushed, not from the answer.
+            var pushed = await state.Snapshot.Task.WaitAsync(Timeout);
+            Assert.Equal(40, ChangeOf(pushed.GetProperty("snapshot"), "README.md").GetProperty("indexId").GetString()!.Length);
+            Assert.Equal(20_005, pushed.GetProperty("snapshot").GetProperty("insertions").GetInt32());
+
+            // A repository that is there and damaged is a failure, one that is not there an answer.
+            GitScenarios.CommittedRepository(Path.Combine(root, "ws", "damaged"));
+            File.Delete(Path.Combine(root, "ws", "damaged", ".git", "HEAD"));
+            var damaged = await Send(WorkerHubMethods.GetGitBranchHistory, new { workspaceRoot = root, workspaceName = "ws", repositoryName = "damaged", range });
+            Assert.False(damaged.GetProperty("success").GetBoolean(), damaged.GetRawText());
+            Assert.Equal("Git cannot open this repository.", damaged.GetProperty("error").GetString());
+            var notThere = await Send("SyncRepository", new { workspaceRoot = root, workspaceName = "ws", repositoryName = "not-there", workspaceId = 1, repositoryId = 4, cloneUrl = Path.Combine(root, "none.git") });
+            Assert.False(notThere.GetProperty("success").GetBoolean(), notThere.GetRawText());
+            Assert.True(notThere.GetProperty("data").GetProperty("notCloned").GetBoolean(), notThere.GetRawText());
+
+            // A failed read is answered and also pushed, for the state that the App keeps.
+            var absent = await Send("GetGitChangeStatus", new { workspaceRoot = root, workspaceName = "ws", repositoryName = "absent", workspaceId = 1, repositoryId = 7 });
+            Assert.False(absent.GetProperty("success").GetBoolean(), absent.GetRawText());
+            var failedScan = await state.ScanFailed.Task.WaitAsync(Timeout);
+            Assert.Equal(7, failedScan.GetProperty("repositoryId").GetInt32());
+            Assert.Equal(GitChangesScanErrorCodes.RepositoryNotFound, failedScan.GetProperty("errorCode").GetString());
+            Assert.True(failedScan.GetProperty("version").GetInt64() > 0, failedScan.GetRawText());
 
             // No index in this Workspace: the answer says so whether CodeGraph is installed here or not.
             var symbols = await Send(WorkerHubMethods.QueryCodeSymbols, new { workspaceRoot = root, workspaceName = "ws", text = "Main" });
@@ -219,6 +246,7 @@ public sealed class AotWorkerSmokeTests
         try
         {
             await CheckUncommittedFilesAsync(Send, root);
+            await CheckLineCountsAsync(Send, root);
         }
         finally
         {
@@ -280,6 +308,9 @@ public sealed class AotWorkerSmokeTests
         Assert.Equal("x\n", document.GetProperty("originalContent").GetString());
         Assert.Equal("x\nmore\n", document.GetProperty("modifiedContent").GetString());
 
+        var absent = await send("GetGitFileDiff", new { workspaceRoot = root, workspaceName = "ws", repositoryName = name, path = "absent.md", comparison = (int)GitDiffComparison.WorkingTree });
+        Assert.Equal(GitRevisionErrorCodes.FileMissing, absent.GetProperty("data").GetProperty("diff").GetProperty("errorCode").GetString());
+
         var text = await Contents("new.txt", asBase64: false);
         Assert.Equal("new\n", text.GetProperty("content").GetString());
         var bytes = await Contents("new.txt", asBase64: true);
@@ -305,6 +336,49 @@ public sealed class AotWorkerSmokeTests
             return file.GetProperty("data");
         }
     }
+
+    /// <summary>
+    /// The id of the staged part of a file that was changed again, the lines of new files, which are read side by side and in blocks of 128 KB, and the reason for a count that
+    /// is missing.
+    /// </summary>
+    private static async Task CheckLineCountsAsync(Func<string, object?, Task<JsonElement>> send, string root)
+    {
+        const string name = "counted";
+        var repo = Path.Combine(root, "ws", name);
+        GitScenarios.CommittedRepository(repo);
+        File.WriteAllText(Path.Combine(repo, "README.md"), "x\nstaged\n");
+        GitConfigTestSupport.Git(repo, "add README.md");
+        File.WriteAllText(Path.Combine(repo, "README.md"), "x\nstaged\nmore\n");
+        foreach (var file in new[] { "a.txt", "b.txt", "c.txt" })
+            File.WriteAllText(Path.Combine(repo, file), "one\n");
+        File.WriteAllText(Path.Combine(repo, "large.txt"), string.Concat(Enumerable.Repeat("0123456789\n", 20_000)) + "end");
+
+        var counted = await SnapshotAsync();
+        Assert.Equal(GitConfigTestSupport.Git(repo, "rev-parse :README.md").Trim(), ChangeOf(counted, "README.md").GetProperty("indexId").GetString());
+        Assert.Equal((20_005, 1), (counted.GetProperty("insertions").GetInt32(), counted.GetProperty("stagedInsertions").GetInt32()));
+        Assert.Equal(JsonValueKind.Null, counted.GetProperty("lineStatsReason").ValueKind);
+
+        // Without the content of the staged file Git cannot count it.
+        var id = ChangeOf(counted, "README.md").GetProperty("indexId").GetString()!;
+        var content = Path.Combine(repo, ".git", "objects", id[..2], id[2..]);
+        File.SetAttributes(content, FileAttributes.Normal);
+        File.Delete(content);
+        var uncounted = await SnapshotAsync();
+        Assert.Equal(GitLineStatsReasons.NumstatFailed, uncounted.GetProperty("stagedLineStatsReason").GetString());
+        Assert.Equal(JsonValueKind.Null, uncounted.GetProperty("stagedInsertions").ValueKind);
+
+        async Task<JsonElement> SnapshotAsync()
+        {
+            var status = await send("GetGitChangeStatus", new { workspaceRoot = root, workspaceName = "ws", repositoryName = name, workspaceId = 1, repositoryId = CountedId, includeLineStats = true });
+            Assert.True(status.GetProperty("success").GetBoolean(), status.GetRawText());
+            return status.GetProperty("data").GetProperty("snapshot");
+        }
+    }
+
+    private const int CountedId = 3;
+
+    private static JsonElement ChangeOf(JsonElement snapshot, string path) =>
+        snapshot.GetProperty("changes").EnumerateArray().Single(c => c.GetProperty("path").GetString() == path);
 
     private static Process StartWorker(string exe, string hubUrl, int listenPort, StringBuilder output)
     {
@@ -334,6 +408,10 @@ public sealed class AotWorkerSmokeTests
 
         public TaskCompletionSource<string> SemVer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string> InstallDamage { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<JsonElement> ScanFailed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>The first pushed list of <see cref="CountedId"/> that has its line counts.</summary>
+        public TaskCompletionSource<JsonElement> Snapshot { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> QueueStatus { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<JsonElement> Expect(string requestId) =>
@@ -358,6 +436,15 @@ public sealed class AotWorkerSmokeTests
 
         public void ReportQueueStatus(int total, Dictionary<int, int> byWorkspace) => state.QueueStatus.TrySetResult(true);
 
-        public void GitChangesSnapshotUpdated(JsonElement notification) { }
+        public void GitChangesSnapshotUpdated(JsonElement notification)
+        {
+            if (notification.GetProperty("repositoryId").GetInt32() == CountedId
+                && notification.GetProperty("snapshot").GetProperty("insertions").ValueKind == JsonValueKind.Number)
+            {
+                state.Snapshot.TrySetResult(notification.Clone());
+            }
+        }
+
+        public void GitChangesScanFailed(JsonElement notification) => state.ScanFailed.TrySetResult(notification.Clone());
     }
 }

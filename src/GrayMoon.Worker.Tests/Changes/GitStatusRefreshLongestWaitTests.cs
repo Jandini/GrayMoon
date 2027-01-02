@@ -318,24 +318,23 @@ public sealed class GitStatusRefreshLongestWaitTests : IDisposable
         await AssertNextScanAfterAsync(TimeSpan.FromSeconds(1), scansBefore: 2);
     }
 
-    /// <summary>A second caller makes the scan of the first one run again, and that takes the change over too.</summary>
+    /// <summary>The scan for a second caller comes after that of the first one, and takes the change over too.</summary>
     [Fact]
-    public async Task A_change_during_the_scan_of_a_caller_waits_on_when_the_follow_up_is_cancelled()
+    public async Task A_change_during_the_scan_of_a_caller_waits_on_when_the_follow_up_fails()
     {
-        using var cancel = new CancellationTokenSource();
         var first = _service.Hold();
-        var owner = _coordinator.RefreshNowAsync(Repo, cancel.Token);
+        var owner = _coordinator.RefreshNowAsync(Repo, CancellationToken.None);
         _coordinator.MarkDirty(Repo);
         var other = _coordinator.RefreshNowAsync(Repo, CancellationToken.None);
         using var second = _service.Hold();
         first.Dispose();
         Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref _service.CallCount) == 2, TimeSpan.FromSeconds(30)));
 
-        await cancel.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => owner);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => other);
+        Assert.True((await owner).Success);
+        _service.Throws = new InvalidOperationException("git is not there.");
         second.Dispose();
-        await AssertNextScanAfterAsync(TimeSpan.FromMilliseconds(400), scansBefore: 2);
+        Assert.Equal("git is not there.", (await other).ErrorMessage);
+        await AssertNextScanAfterAsync(TimeSpan.FromSeconds(1), scansBefore: 2);
     }
 
     [Fact]

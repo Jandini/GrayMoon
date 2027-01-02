@@ -1,0 +1,7 @@
+@* Shows the details in the place of the list, until the next press. Pressed it looks as the chosen side of the switch beside it. *@
+<button type="button" class="btn btn-outline-secondary branch-activity-switch__action text-nowrap" title="@(IsPressed ? "Back to the list" : "Show the details of the commit and of what is selected")" aria-pressed="@(IsPressed ? "true" : "false")" @onclick="OnPressed">Details</button>
+
+@code {
+    [Parameter] public bool IsPressed { get; set; }
+    [Parameter] public EventCallback OnPressed { get; set; }
+}

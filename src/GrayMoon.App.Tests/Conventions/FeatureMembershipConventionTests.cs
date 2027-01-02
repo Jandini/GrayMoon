@@ -58,7 +58,6 @@ public sealed class FeatureMembershipConventionTests
     private static readonly Dictionary<string, Site> Sites = new(StringComparer.Ordinal)
     {
         ["WorkspaceGitChanges.CopyPathAsync"] = new(Mark.Classified, 1, "The path of the row that was clicked; for several rows, the members among them."),
-        ["WorkspaceGitChanges.LoadDiffAsync"] = new(Mark.Classified, 1, "The difference of one file."),
         ["WorkspaceGitChanges.ResolveRepositoryAsync"] = new(Mark.Classified, 1, "The checkout a click on the page works in."),
         ["WorkspaceVersions.LoadAsync"] = new(Mark.Members, 1, "The repositories and files the page shows."),
         ["WorkspaceAiGenerationOperations.SendEvidenceAsync"] = new(Mark.Classified, 1, "Each repository of the request."),
@@ -117,6 +116,8 @@ public sealed class FeatureMembershipConventionTests
         ["GitRevisionWorkerClient.SendAsync"] = new(Mark.Classified, 1, "One repository, by name."),
         ["EffectiveVersionResolver.ProbeAsync"] = new(Mark.Members, 1, "The links ResolveAsync loaded.", HandedBy: ["EffectiveVersionResolver.ResolveAsync"]),
         ["WorkspaceBranchActivityOperations.ReadAsync"] = new(Mark.History, 1, "One repository of FeatureMembership.WithHistory, found by the projection store before the folder is asked for."),
+        ["WorkingFileReader.GetSideAsync"] = new(Mark.History, 1, "One repository of FeatureMembership.WithHistory, looked up before the folder is asked for."),
+        ["WorkingFileReader.RenderAsync"] = new(Mark.History, 1, "One repository of FeatureMembership.WithHistory, looked up before the folder is asked for."),
         ["BranchHistoryHydrator.ReadAsync"] = new(Mark.History, 1, "The history rows in use, of FeatureMembership.WithHistory (BranchHistoryStore)."),
         ["FeatureCodeGraphService.HasWorkspaceConfigAsync"] = new(Mark.RootOnly, 1, "Reads codegraph.json of the root."),
         ["WorkspaceFeatureOperations.RollbackFeatureCoreAsync"] = new(Mark.RootOnly, 2, "The folder of the Feature and that of the Workspace; the worktrees come from the rows."),

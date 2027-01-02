@@ -138,7 +138,7 @@ public sealed class ActivityPlaybackScriptTests
             P.previous(p);
             """);
 
-        Assert.Equal([.. Enumerable.Range(1, 11).Select(i => $"Paused {i}"), "Live 12"], scripts.Get<string[]>("there"));
+        Assert.Equal(Enumerable.Range(1, 12).Select(i => $"Paused {i}"), scripts.Get<string[]>("there"));
         Assert.Equal(Enumerable.Range(0, 12), scripts.Get<int[]>("shown"));
         Assert.Equal(Enumerable.Range(0, 12).Reverse().Select(i => $"Paused {i}"), scripts.Get<string[]>("back"));
         Assert.Equal("Paused 0", scripts.Text("gmState(p)"));
@@ -168,7 +168,7 @@ public sealed class ActivityPlaybackScriptTests
         Assert.True(scripts.Is("r.changed && r.steps.length === 0")); // a jump is not an animation
         Assert.Equal([15, 16, 17, 18, 19], scripts.Get<int[]>("gmPlay(p, 32, 16, 60000).steps"));
         Assert.Equal("Paused 4", scripts.Text("(P.seek(p, 4), gmState(p))"));
-        Assert.Equal("Live 20", scripts.Text("(P.seek(p, 999), gmState(p))"));
+        Assert.Equal("Paused 20", scripts.Text("(P.seek(p, 999), gmState(p))")); // the newest commit, and not Now
         Assert.Equal("Paused 0", scripts.Text("(P.seek(p, -5), gmState(p))"));
         Assert.Equal("Paused 0", scripts.Text("(P.seek(p, NaN), P.seek(p, undefined), gmState(p))"));
     }
@@ -202,9 +202,11 @@ public sealed class ActivityPlaybackScriptTests
             P.endSeek(p); var after = gmState(p);
             P.pause(p); P.beginSeek(p); P.preview(p, 12); P.endSeek(p); var paused = gmState(p);
             P.goLive(p); P.beginSeek(p); P.preview(p, 12); P.endSeek(p); var fromLive = gmState(p);
-            P.beginSeek(p); P.preview(p, 20); P.endSeek(p);
+            P.beginSeek(p); P.preview(p, 20); P.endSeek(p); var newest = gmState(p);
+            P.beginSeek(p); P.preview(p, 21); P.endSeek(p);
             """);
 
+        Assert.Equal("Paused 20", scripts.Text("newest"));
         Assert.Equal(["9 0 Playing true", "20 0 Playing true", "3 0 Playing true"], scripts.Get<string[]>("shown"));
         Assert.False(scripts.Is("running"));
         Assert.Equal("Playing 3", scripts.Text("after"));
@@ -281,7 +283,7 @@ public sealed class ActivityPlaybackScriptTests
     public void A_drag_that_ends_where_it_began_changes_nothing()
     {
         var scripts = Playing("gmLoaded([gmStory(gmEven(20))])", "{}").Run(Snapshot).Run("""
-            function drag() { var was = gmAll(p), at = p.position; P.beginSeek(p); P.preview(p, 9); P.advance(p, 90000); P.preview(p, at); P.advance(p, 90001); return P.endSeek(p) && gmAll(p) === was; }
+            function drag() { var was = gmAll(p), at = p.position; P.beginSeek(p); P.preview(p, 9); P.advance(p, 90000); P.preview(p, P.status(p).isNow && p.state === 'Live' ? at + 1 : at); P.advance(p, 90001); return P.endSeek(p) && gmAll(p) === was; }
             gmPlay(p, 0, 16, 60000); var end = drag(), later = gmPlay(p, 90002, 16, 60000); P.replay(p); gmPlay(p, 100000, 16, 4000); var playing = drag();
             """);
 
@@ -290,9 +292,11 @@ public sealed class ActivityPlaybackScriptTests
 
     [Theory]
     [InlineData("{ position: 5 }", 9, 0, "Paused")] // from one moment to another
-    [InlineData("{ position: 5 }", 20, 1, "Live")]
+    [InlineData("{ position: 5 }", 20, 1, "Paused")]
+    [InlineData("{ position: 5 }", 21, 1, "Live")]
     [InlineData("{}", 19, 1, "Paused")]
-    [InlineData("{}", 20, 0, "Live")] // let go where it began
+    [InlineData("{}", 20, 1, "Paused")] // the newest commit is not Now
+    [InlineData("{}", 21, 0, "Live")] // let go where it began
     [InlineData("{ firstVisit: true }", 9, 1, "Playing")] // it left the start
     public void The_status_changes_at_most_once_with_a_drag_and_only_at_its_end(string how, int to, int changes, string state)
     {
@@ -485,9 +489,9 @@ public sealed class ActivityPlaybackScriptTests
     }
 
     [Fact]
-    public void Pause_at_the_end_keeps_the_position_when_commits_arrive()
+    public void At_the_newest_commit_the_position_stays_when_commits_arrive()
     {
-        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200]), {}); gmPlay(p, 0, 16, 10000); P.pause(p); P.adopt(p, gmTwo([100, 200, 300])); P.advance(p, 1);");
+        var scripts = PlaybackScripts.Create().Run(Two + "var p = P.create({ speed: 2 }); P.open(p, gmTwo([100, 200]), {}); gmPlay(p, 0, 16, 10000); P.previous(p); P.adopt(p, gmTwo([100, 200, 300])); P.advance(p, 1);");
 
         Assert.Equal("Paused 2", scripts.Text("gmState(p)"));
         Assert.Equal(1, scripts.Number("p.unseen.size"));
@@ -619,7 +623,7 @@ public sealed class ActivityPlaybackScriptTests
         Assert.Equal(1, scripts.Number("adopted")); // the number of steps
         Assert.Equal([5, 5, 4, 3, 2, 1], scripts.Get<int[]>("counts"));
         Assert.Equal(0, scripts.Number("p.revision - revision"));
-        Assert.Equal(["atEnd", "atStart", "isPlaying", "speed", "state", "stepCount"], scripts.Get<string[]>("Object.keys(P.status(p)).sort()"));
+        Assert.Equal(["atEnd", "atStart", "isNow", "isPlaying", "live", "speed", "state", "stepCount"], scripts.Get<string[]>("Object.keys(P.status(p)).sort()"));
     }
 
     [Fact]
@@ -945,5 +949,195 @@ public sealed class ActivityPlaybackScriptTests
         Assert.Equal(5000, scripts.Number("p.position"));
         scripts.Run("function work(n) { for (var i = 0; i < n; i++) P.advance(p, 1000 + i * 16); }").Run("P.replay(p); work(5000);");
         Assert.True(scripts.Number("p.position") > 100);
+    }
+
+    // Now: the stop after the newest commit.
+
+    /// <summary>Twenty commits at 2x. at: the state, the position, "now" where the map shows Now and "to now" on the way there, and the choice for Live. off: Now with Live off.</summary>
+    private static ActivityScripts Stops(string how = "{}") => Playing("gmLoaded([gmStory(gmEven(20))])", how).Run("""
+        function at() { var s = P.status(p); return [s.state, p.position, P.arrived(p) ? 'now' : s.isNow ? 'to now' : 'stop', s.live ? 'on' : 'off'].join(' '); }
+        function after(act) { act(p); return at(); }
+        function more(count) { return gmLoaded([gmStory(gmEven(count))]); }
+        P.advance(p, 0);
+        """);
+
+    [Theory]
+    [InlineData("{}", "Live 20 now on", "on")]
+    [InlineData("{ live: false }", "Paused 20 now off", "off")]
+    public void Now_is_one_stop_after_the_newest_commit_and_a_step_does_not_change_live(string how, string now, string live)
+    {
+        var scripts = Stops(how);
+        Assert.Equal(now, scripts.Text("at()"));
+        Assert.Equal(now, scripts.Text("after(P.next)")); // the last stop
+        Assert.Equal($"Paused 20 stop {live}", scripts.Text("after(P.previous)"));
+        Assert.Equal($"Paused 19 stop {live}", scripts.Text("after(P.previous)"));
+        Assert.Equal($"Paused 20 stop {live}", scripts.Text("after(P.next)"));
+        Assert.Equal(now, scripts.Text("after(P.next)"));
+        Assert.Equal($"Paused 0 stop {live}", scripts.Text("(P.stopAt(p, 0), at())"));
+        Assert.Equal(now, scripts.Text("after(P.toNow)"));
+        Assert.Equal($"Paused 20 stop {live}", scripts.Text("(P.seek(p, 20), at())"));
+        Assert.Equal(now, scripts.Text("after(P.play)")); // from the newest commit to Now
+    }
+
+    [Fact]
+    public void Play_and_pause_switch_live_at_now_only()
+    {
+        var scripts = Stops();
+        Assert.Equal("Paused 20 now off", scripts.Text("after(P.pause)"));
+        Assert.Equal("Live 20 now on", scripts.Text("after(P.play)"));
+        // A story stops at its commit, and Live is as before.
+        Assert.Equal("Playing 0 stop on", scripts.Text("after(P.replay)"));
+        Assert.Equal("Paused 7 stop on", scripts.Text("(P.seek(p, 7), P.pause(p), at())"));
+        Assert.Equal("Playing 7 stop on", scripts.Text("after(P.play)"));
+        Assert.Equal("Live 20 now on", scripts.Text("(gmPlay(p, 0, 16, 60000), at())"));
+
+        var story = Stops("{ firstVisit: true }");
+        Assert.Equal("Playing 0 to now on", story.Text("at()"));
+        Assert.Equal("Paused 0 stop on", story.Text("after(P.pause)"));
+        // With Live off the last step of a replay ends at Now all the same, and nothing more is played.
+        var off = Stops("{ live: false }");
+        Assert.Equal("Paused 20 now off", off.Text("(P.replay(p), run = gmPlay(p, 0, 16, 60000), at())"));
+        Assert.Equal("20 1 false", off.Text("run.steps.length + ' ' + run.settled + ' ' + P.isRunning(p)"));
+    }
+
+    /// <summary>The last commit of a story has its time before the map is at Now: until then what is not committed would be on a map that still plays.</summary>
+    [Fact]
+    public void A_story_is_at_now_only_when_its_last_commit_had_its_time()
+    {
+        var scripts = Stops("{ firstVisit: true }").Run("var seen = []; for (var t = 0; t < 60000 && !P.arrived(p); t += 16) { var r = P.advance(p, t); if (r.position === 20 && !r.isNow) seen.push(at()); }");
+        Assert.True(scripts.Is("seen.length > 5 && seen.every(function (s) { return s === 'Playing 20 to now on'; })"), scripts.Text("seen.join()"));
+        Assert.Equal("Live 20 now on", scripts.Text("at()"));
+    }
+
+    [Fact]
+    public void With_live_off_new_commits_are_there_at_once_and_are_counted()
+    {
+        var scripts = Stops("{ live: false }").Run("gmPlay(p, 0, 16, 5000); var moved = P.adopt(p, more(23)), run = gmPlay(p, 5000, 16, 20000), r = P.advance(p, 30000);");
+        Assert.Equal("Paused 23 now off", scripts.Text("at()"));
+        Assert.Equal("0 0 0 3 0", scripts.Text("[run.steps.length, run.focus.length, run.settled, r.unseen, moved.shown.length].join(' ')"));
+        Assert.False(scripts.Is("P.isRunning(p)"));
+        // Live clears the count, and plays nothing that is shown already.
+        Assert.Equal("Live 23 now on", scripts.Text("after(P.goLive)"));
+        Assert.Equal("0 0", scripts.Text("(run = gmPlay(p, 30000, 16, 20000), [run.steps.length, P.advance(p, 60000).unseen].join(' '))"));
+    }
+
+    /// <summary>The first new commit is played already.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public void Live_off_on_the_way_to_new_commits_shows_now_without_a_step(int left)
+    {
+        var scripts = Stops().Run($"gmPlay(p, 0, 16, 5000); P.adopt(p, more({21 + left})); P.advance(p, 5001);");
+        Assert.Equal("Live 21 to now on", scripts.Text("at()"));
+        scripts.Run("P.pause(p); var r = P.advance(p, 5002), run = gmPlay(p, 5003, 16, 20000);");
+        Assert.Equal($"Paused {21 + left} now off", scripts.Text("at()"));
+        Assert.Equal($"true 0 0 null {left} 0 0", scripts.Text("[r.changed, r.steps.length, r.pulses.length, r.focus, r.unseen, run.steps.length, run.focus.length].join(' ').replace('  ', ' null ')"));
+    }
+
+    /// <summary>Also from one commit before the newest, where one position more would be a step that was made, with its circles and its sound.</summary>
+    [Theory]
+    [InlineData(19)]
+    [InlineData(5)]
+    public void To_now_with_live_off_moves_the_camera_and_makes_no_step(int from)
+    {
+        var scripts = Stops("{ live: false }").Run($"P.advance(p, 1); P.stopAt(p, {from}); P.advance(p, 2); P.toNow(p); var r = P.advance(p, 3);");
+        Assert.Equal("Paused 20 now off", scripts.Text("at()"));
+        Assert.Equal("true 0 0 true", scripts.Text("[r.changed, r.steps.length, r.pulses.length, r.focus !== null].join(' ')"));
+    }
+
+    [Fact]
+    public void Previous_on_the_way_to_new_commits_is_one_commit_back()
+    {
+        var scripts = Stops().Run("gmPlay(p, 0, 16, 5000); P.adopt(p, more(25)); var t = 5000; while (p.position < 23) P.advance(p, t += 16);");
+        Assert.Equal("Paused 22 stop on", scripts.Text("after(P.previous)"));
+    }
+
+    [Fact]
+    public void The_browser_is_told_when_now_comes_or_goes_at_the_same_position()
+    {
+        var scripts = Stops().Run("P.advance(p, 1); function shown() { var r = P.advance(p, 2); return [r.show, r.isNow, r.position].join(' '); }");
+        Assert.Equal("false true 20", scripts.Text("shown()"));
+        Assert.Equal("true false 20", scripts.Text("(P.previous(p), shown())"));
+        Assert.Equal("true true 20", scripts.Text("(P.next(p), shown())"));
+        // One more than there are commits is Now, and no position.
+        Assert.Equal("true false 20|true true 20|false true 20", scripts.Text("(P.beginSeek(p), P.preview(p, 20), shown()) + '|' + (P.preview(p, 21), shown()) + '|' + (P.preview(p, 99), shown())"));
+        Assert.Equal("Live 20 now on", scripts.Text("after(P.endSeek)"));
+        Assert.Equal("Now Fix", scripts.Text("[P.describe(model, 20, true).isNow ? 'Now' : '', P.describe(model, 20, true).sha, P.describe(model, 20, false).sha ? 'Fix' : ''].join(' ').replace('  ', ' ')"));
+    }
+
+    /// <summary>The person reads where the scrubber is held. What is not committed is on the map only when the map is there.</summary>
+    [Theory]
+    [InlineData("P.stopAt(p, 5);", "false 5|true 20 false|false 7")]
+    [InlineData("P.stopAt(p, 20);", "false 20|true 20 false|false 7")]
+    [InlineData("P.replay(p);", "false 0|true 20 false|false 7")]
+    [InlineData("", "true 20|true 20 true|false 7")]
+    public void The_text_follows_the_scrubber_that_is_held(string from, string expected)
+    {
+        var scripts = Stops().Run($"{from} function text() {{ var r = P.advance(p, 2); return r.isNow + ' ' + r.position; }}");
+        Assert.Equal(expected, scripts.Text("[text(), (P.beginSeek(p), P.preview(p, 21), text() + ' ' + P.arrived(p)), (P.preview(p, 7), text())].join('|')"));
+    }
+
+    /// <summary>At Now the state and the choice say the same. At a commit and in a story it is a choice only.</summary>
+    [Theory]
+    [InlineData("", "false", "Paused 20 now off")]
+    [InlineData("P.pause(p);", "true", "Live 20 now on")]
+    [InlineData("P.pause(p);", "false", "Paused 20 now off")]
+    [InlineData("P.adopt(p, more(25)); P.advance(p, 2);", "false", "Paused 25 now off")] // on the way there, as the button does it
+    [InlineData("P.stopAt(p, 20);", "false", "Paused 20 stop off")]
+    [InlineData("P.replay(p);", "false", "Playing 0 stop off")]
+    public void The_choice_for_live_and_the_state_at_now_are_never_apart(string before, string on, string expected)
+    {
+        var scripts = Stops().Run($"P.advance(p, 1); {before} P.setLive(p, {on});");
+        Assert.Equal(expected, scripts.Text("at()"));
+    }
+
+    /// <summary>With Live on everything is seen, also a commit that has an older time than the newest one.</summary>
+    [Theory]
+    [InlineData("{ position: 20, live: true, unseen: [7, 8] }", "Live 20 now on 0")]
+    [InlineData("{ live: false, unseen: [7, 8] }", "Paused 20 now off 2")]
+    public void A_reload_at_now_with_live_on_counts_nothing(string how, string expected)
+    {
+        var scripts = Stops().Run($"P.open(p, p.model, {how}); P.advance(p, 1);");
+        Assert.Equal(expected, scripts.Text("at() + ' ' + P.unseenSteps(p).length"));
+    }
+
+    /// <summary>"Now" is a place to go to. Only the command that switches Live on plays what nobody saw.</summary>
+    [Theory]
+    [InlineData("P.toNow(p)", "Live 25 now on 0")]
+    [InlineData("P.goLive(p)", "Live 20 to now on 0")]
+    public void Only_go_live_plays_the_counted_commits(string act, string expected)
+    {
+        var scripts = Stops().Run($"P.advance(p, 1); P.stopAt(p, 20); P.adopt(p, more(25)); var counted = P.advance(p, 2).unseen; {act};");
+        Assert.Equal(5, scripts.Number("counted"));
+        Assert.Equal(expected, scripts.Text("at() + ' ' + P.unseenSteps(p).length"));
+    }
+
+    /// <summary>The camera goes to the newest commit from Now, and to Now with Live off once. Nothing else of Live off moves it.</summary>
+    [Fact]
+    public void A_step_from_now_to_the_newest_commit_is_a_place_for_the_camera()
+    {
+        var scripts = Stops().Run("gmPlay(p, 0, 16, 5000); function goal() { var f = P.advance(p, 6000).focus; return f ? [f.first, f.last].join('-') : 'none'; }");
+        Assert.Equal("19-20", scripts.Text("(P.previous(p), goal())"));
+        scripts.Run("P.pause(p); P.toNow(p); P.pause(p); P.stopAt(p, 5); goal();");
+        Assert.Equal("19-20", scripts.Text("(P.toNow(p), goal())"));
+        Assert.Equal("none", scripts.Text("goal()"));
+        Assert.Equal("Paused 20 now off", scripts.Text("at()"));
+    }
+
+    [Fact]
+    public void Without_commits_now_is_the_one_stop_and_live_is_the_choice()
+    {
+        var scripts = Stops().Run("p = P.create({ speed: 2 });");
+        Assert.Equal("Idle 0 stop on", scripts.Text("at()")); // not opened yet
+        scripts.Run("P.open(p, more(0), { firstVisit: true }); P.advance(p, 0);");
+        Assert.Equal("Idle 0 now on", scripts.Text("at()"));
+        Assert.Equal("Idle 0 now off", scripts.Text("after(P.pause)"));
+        Assert.Equal("Idle 0 now on", scripts.Text("after(P.play)"));
+        Assert.Equal("Idle 0 now off", scripts.Text("(P.pause(p), P.previous(p), P.next(p), P.stopAt(p, 0), P.toNow(p), at())"));
+        // With Live off the first commits are no story.
+        Assert.Equal("Paused 3 now off 3", scripts.Text("(P.adopt(p, more(3)), at() + ' ' + p.unseen.size)"));
+        Assert.Equal(0, scripts.Number("gmPlay(p, 0, 16, 20000).steps.length"));
+        // And when all commits go it is Now again.
+        Assert.Equal("Idle 0 now off", scripts.Text("(P.previous(p), P.adopt(p, more(0)), at())"));
     }
 }

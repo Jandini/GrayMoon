@@ -1,6 +1,7 @@
 using GrayMoon.App.Hubs;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Common.Git;
+using Microsoft.EntityFrameworkCore;
 
 namespace GrayMoon.App.Tests.Changes;
 
@@ -12,11 +13,11 @@ public class GitChangesContentDigestTests
         WorktreeChange = worktree,
     };
 
-    private static string Digest(IEnumerable<GitChangeEntry> entries, string? branch = "main", int? insertions = null) =>
+    private static string Digest(IEnumerable<GitChangeEntry> entries, string? branch = "main", int? insertions = null, string? reason = null, string? stagedReason = null) =>
         GitChangesContentDigest.Compute(
             entries, branch, "abc", false, false, false, false, false,
             stagedCount: 0, changedCount: 3, conflictCount: 0,
-            insertions, null, null, null);
+            insertions, null, null, null, reason, stagedReason);
 
     [Fact]
     public void Same_entries_in_any_order_give_the_same_digest()
@@ -37,10 +38,14 @@ public class GitChangesContentDigestTests
         Assert.NotEqual(baseline, Digest([Entry("a.txt"), Entry("b.txt", GitChangeKind.Deleted)]));
         Assert.NotEqual(baseline, Digest([Entry("a.txt"), Entry("b.txt")], branch: "other"));
         Assert.NotEqual(baseline, Digest([Entry("a.txt"), Entry("b.txt")], insertions: 5));
+        Assert.NotEqual(baseline, Digest([Entry("a.txt"), Entry("b.txt")], reason: GitLineStatsReasons.NumstatFailed));
+        Assert.NotEqual(
+            Digest([Entry("a.txt"), Entry("b.txt")], reason: GitLineStatsReasons.NumstatFailed),
+            Digest([Entry("a.txt"), Entry("b.txt")], stagedReason: GitLineStatsReasons.NumstatFailed));
     }
 
     [Fact]
-    public async Task Identical_content_at_a_newer_version_keeps_the_digest_and_broadcasts_it()
+    public async Task Identical_content_at_a_newer_version_keeps_the_digest_and_is_told()
     {
         await using var ctx = await GitChangesTestDbContext.CreateAsync();
         var hubContext = new FakeHubContext<WorkspaceSyncHub>();
@@ -73,6 +78,8 @@ public class GitChangesContentDigestTests
             Snapshot = Snapshot(2, Entry("b.txt"), Entry("a.txt")),
         }, CancellationToken.None);
 
+        Assert.Equal(firstDigest, await StoredDigestAsync());
+
         await handler.HandleAsync(new GitChangesSnapshotNotification
         {
             WorkspaceId = ctx.WorkspaceId,
@@ -85,8 +92,8 @@ public class GitChangesContentDigestTests
             .ToList();
         Assert.Equal(3, broadcasts.Count);
         Assert.Equal(ctx.RepositoryId, broadcasts[0].Args[2]);
-        Assert.Equal(firstDigest, broadcasts[0].Args[3]);
-        Assert.Equal(firstDigest, broadcasts[1].Args[3]);
-        Assert.NotEqual(firstDigest, broadcasts[2].Args[3]);
+        Assert.NotEqual(firstDigest, await StoredDigestAsync());
+
+        Task<string?> StoredDigestAsync() => ctx.DbContext.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Select(s => s.ContentDigest).SingleAsync();
     }
 }

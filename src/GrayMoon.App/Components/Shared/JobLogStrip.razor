@@ -1,0 +1,152 @@
+@using GrayMoon.App.Services
+@inject IBackgroundJobService JobService
+@inject NavigationManager Nav
+@inject TimeProvider Time
+@implements IDisposable
+
+@* The job of this page that says it is shown in place (BackgroundJobHandle.IsShownInPlace). It lies inside its nearest positioned parent and covers nothing
+   outside it, so its log is always there: the choice of the full overlay (CommandLogToggle) is not about it. Not .loading-overlay.show: that class tells the scripts that
+   the page is covered. *@
+@if (_isShown && _job is { } job)
+{
+    <section class="job-log-strip @LookClass @(_isLeaving ? "job-log-strip--leaving" : null)" aria-label="Running work">
+        <div class="job-log-strip__line">
+            <p class="job-log-strip__text @(job.HasFailed ? "job-log-strip__text--failed" : null)" aria-live="@(HasCountdown(job) ? "off" : "polite")">@_text</p>
+            @if (job.HasFailed && !_isLeaving)
+            {
+                <button type="button" class="job-log-strip__action ms-auto p-0 border-0 bg-transparent" @onclick="Close">Close</button>
+            }
+            else if (job is { State: BackgroundJobState.Running, IsCancelling: false })
+            {
+                <button type="button" class="job-log-strip__action ms-auto p-0 border-0 bg-transparent" @onclick="job.Abort">Abort</button>
+            }
+        </div>
+        <div class="job-log-strip__log">
+            <CommandLog Buffer="job.Terminal" CanScroll="job.HasFailed" />
+        </div>
+    </section>
+}
+
+@code {
+    /// <summary>Work that ends before this shows nothing, unless it fails.</summary>
+    internal static readonly TimeSpan ShowAfter = TimeSpan.FromMilliseconds(400);
+
+    /// <summary>As long as the transition in JobLogStrip.razor.css.</summary>
+    internal static readonly TimeSpan FadeTime = TimeSpan.FromMilliseconds(300);
+
+    [Parameter, EditorRequired] public JobLogStripLook Look { get; set; }
+
+    private BackgroundJobHandle? _job;
+    private string? _pageKey;
+    private string _text = "";
+    private bool _isShown;
+    private bool _isLeaving;
+
+    /// <summary>When the job was first seen, or when the strip began to fade.</summary>
+    private DateTimeOffset _since;
+
+    private ITimer? _timer;
+    private bool _disposed;
+
+    private string LookClass => Look == JobLogStripLook.Map ? "job-log-strip--map" : "job-log-strip--viewer";
+
+    protected override void OnInitialized()
+    {
+        _timer = Time.CreateTimer(_ => Refresh(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        JobService.Changed += Refresh;
+        Nav.LocationChanged += OnLocationChanged;
+        Update();
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => Refresh();
+
+    private void Refresh() => _ = InvokeAsync(() =>
+    {
+        if (_disposed)
+            return;
+        Update();
+        StateHasChanged();
+    });
+
+    private void Update()
+    {
+        var uri = new Uri(Nav.Uri);
+        var pageKey = WorkspaceJobKeys.ContextPageKey(uri);
+        if (pageKey != _pageKey)
+        {
+            // Another context: what the strip showed is not of this page any more.
+            _pageKey = pageKey;
+            _job = null;
+            _isShown = _isLeaving = false;
+        }
+
+        _timer!.Change(JobService.FindJobShownInPlace(uri) is { } job ? Show(job) : Leave(), Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>Returns when to look again.</summary>
+    private TimeSpan Show(BackgroundJobHandle job)
+    {
+        var now = Time.GetUtcNow();
+        if (!ReferenceEquals(job, _job))
+        {
+            _job = job;
+            _since = now;
+        }
+
+        // A strip that is still there takes the next job at once: the AI message and its commit are one piece of work for the person.
+        _isLeaving = false;
+        _isShown |= job.HasFailed || now - _since >= ShowAfter;
+        _text = Text(job, now);
+        if (!_isShown)
+            return ShowAfter - (now - _since);
+        return HasCountdown(job) ? TimeSpan.FromSeconds(1) : Timeout.InfiniteTimeSpan;
+    }
+
+    private TimeSpan Leave()
+    {
+        var now = Time.GetUtcNow();
+        if (_isShown && !_isLeaving)
+        {
+            _isLeaving = true;
+            _since = now;
+        }
+
+        if (_isLeaving && now - _since < FadeTime)
+            return FadeTime - (now - _since);
+
+        _job = null;
+        _isShown = _isLeaving = false;
+        return Timeout.InfiniteTimeSpan;
+    }
+
+    private static bool HasCountdown(BackgroundJobHandle job) =>
+        job is { State: BackgroundJobState.Running, IsCancelling: false, Progress.Wait.Deadline: not null };
+
+    private static string Text(BackgroundJobHandle job, DateTimeOffset now)
+    {
+        if (job.IsCancelling)
+            return BackgroundJobOverlay.CancellingMessage;
+
+        if (job is { HasFailed: true, FailureText: { } failure })
+            return failure;
+
+        // The message, the time left and the level stand on lines of their own in the overlay. Here they are one line.
+        var text = job.Progress is { HasDetail: true } progress ? OperationProgressView.OverlayMessage(progress, now) : job.DisplayMessage;
+        var line = string.Join(" - ", text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        return job.HasFailed ? $"Failed: {line.TrimEnd('.')}" : line;
+    }
+
+    private void Close()
+    {
+        _job?.CloseFailure();
+        Update();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _timer?.Dispose();
+        JobService.Changed -= Refresh;
+        Nav.LocationChanged -= OnLocationChanged;
+    }
+}

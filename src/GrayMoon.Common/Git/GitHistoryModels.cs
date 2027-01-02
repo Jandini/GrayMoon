@@ -51,7 +51,7 @@ public enum GitHistoryCoverage
     /// <summary>A merge, rebase, cherry-pick or revert is in progress, so HEAD is not where it will end up.</summary>
     Deferred,
 
-    /// <summary>The checkout is not there, or this computer cannot read it.</summary>
+    /// <summary>The checkout is not there, or the Git of this computer is too old. One that is there and damaged is a failed read.</summary>
     Unavailable,
 }
 

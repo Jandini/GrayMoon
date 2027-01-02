@@ -298,12 +298,20 @@ public sealed class BranchHistoryHydrator(
             // another one (an old Git). No times are compared: the Worker can run on another computer.
             var mayBeBack = last.IsUnreachable && !last.WasReachedAgain && candidate.Checkout.Version != last.ScanWhenUnreachable;
             last.WasReachedAgain |= mayBeBack;
+            if (mayBeBack || last.Checkout is not { } seen)
+                return true;
+            if (candidate.State == BranchHistoryState.Ready)
+                return seen.Version != candidate.Checkout.Version;
 
-            return mayBeBack
-                || last.Checkout is not { } seen
-                || (candidate.State == BranchHistoryState.Ready
-                    ? seen.Version != candidate.Checkout.Version
-                    : seen.View != candidate.Checkout.View);
+            // That the scan fails now does not help a read, and a read beside it can make the next scan of a large
+            // repository too slow as well. It is noted, so that the next scan that works is news.
+            if (candidate.Checkout.View == seen.View with { CannotBeScanned = true })
+            {
+                last.Checkout = seen with { View = candidate.Checkout.View };
+                return false;
+            }
+
+            return seen.View != candidate.Checkout.View;
         }
     }
 

@@ -1,0 +1,28 @@
+@using GrayMoon.App.Components.BranchActivity
+@using GrayMoon.App.Services.GitChanges
+@* The corner of the timeline in full page at Now. The header is not there then, so this has its numbers. Without any it says what Live does. *@
+@if (HasStatus)
+{
+    <div class="changes-corner">
+        <ChangesStatus Now="Now" Stats="Stats" />
+        @if (IsScanRunning)
+        {
+            <ChangesScanStatus Text="@ScanText" OnAbort="OnAbortScan" />
+        }
+    </div>
+}
+else if (IsLive)
+{
+    <span>New commits appear here</span>
+}
+
+@code {
+    [Parameter] public BranchActivityNowText? Now { get; set; }
+    [Parameter] public GitChangesSummaryStats? Stats { get; set; }
+    [Parameter] public bool IsScanRunning { get; set; }
+    [Parameter] public string? ScanText { get; set; }
+    [Parameter] public EventCallback OnAbortScan { get; set; }
+    [Parameter] public bool IsLive { get; set; }
+
+    private bool HasStatus => IsScanRunning || Now?.Label is not null || Stats is { Kinds.Count: > 0 } or { HasLineStats: true } or { LinesNote: not null };
+}

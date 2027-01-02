@@ -69,9 +69,43 @@ public sealed class BackgroundJobHandle
     /// <summary>True when this handle shows an operation that locks the whole Workspace.</summary>
     public bool IsStructural => _view?.IsStructural ?? _operation?.IsStructural == true;
 
-    internal BackgroundJobHandle(string jobKey, string displayMessage)
+    private readonly bool _isShownInPlace;
+
+    /// <summary>
+    /// True when the page of <see cref="JobKey"/> shows this job itself (<c>JobLogStrip</c>), so the page overlay leaves it
+    /// out. The one who starts the job says so.
+    /// </summary>
+    public bool IsShownInPlace => _view?.IsShownInPlace ?? _operation?.IsShownInPlace ?? _isShownInPlace;
+
+    private readonly ReportedFailure _reportedFailure = new();
+
+    /// <summary>
+    /// The work goes on or ends normally, but a part of it failed: one repository of several refused the commit. It changes
+    /// neither <see cref="State"/> nor the outcome; a page that shows the job in place keeps its lines and
+    /// <paramref name="text"/> for the person. Several texts are shown one after the other.
+    /// </summary>
+    public void ReportFailure(string text)
+    {
+        if (_view == null)
+            (_operation?.ReportedFailure ?? _reportedFailure).Add(text);
+    }
+
+    /// <summary>What <see cref="ReportFailure"/> was told; null when nothing.</summary>
+    public string? FailureText => _view != null ? _view.FailureText : (_operation?.ReportedFailure ?? _reportedFailure).Text;
+
+    /// <summary>True when the job has ended and the person has a failure to read. An aborted job has none: the person stopped it.</summary>
+    public bool HasFailed => State == BackgroundJobState.Faulted
+        || (State == BackgroundJobState.Completed && FailureText is not null);
+
+    /// <summary>True when the person has closed the failure of this job in this tab.</summary>
+    public bool IsFailureClosed { get; private set; }
+
+    public void CloseFailure() => IsFailureClosed = true;
+
+    internal BackgroundJobHandle(string jobKey, string displayMessage, bool isShownInPlace = false)
     {
         JobKey = jobKey;
+        _isShownInPlace = isShownInPlace;
         _displayMessage = displayMessage;
         _cts = new CancellationTokenSource();
         _ownedTerminal = new JobTerminalBuffer();

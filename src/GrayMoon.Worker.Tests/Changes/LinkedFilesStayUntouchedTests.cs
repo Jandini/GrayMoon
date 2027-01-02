@@ -109,6 +109,10 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
     private static GitStageOperationRequest Paths(string[] paths) =>
         paths.Length == 0 ? All : new(GitChangeOperationScope.ExplicitPaths, paths);
 
+    /// <summary>What a discard names: files by themselves, or folders with everything below them.</summary>
+    private static GitStageOperationRequest Discarded(string[] paths) =>
+        paths.Length == 0 ? All : new(paths.All(Path.HasExtension) ? GitChangeOperationScope.ExplicitPaths : GitChangeOperationScope.Folder, paths);
+
     private static void AssertRefused(bool success, string? message, string path, string nothing)
     {
         Assert.False(success);
@@ -132,7 +136,7 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
         _repo.WriteFile("new.txt", "new\n");
         var before = Outside();
 
-        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Paths(paths), 1, CancellationToken.None);
+        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Discarded(paths), 1, CancellationToken.None);
 
         Assert.Equal(before, Outside());
         if (!OperatingSystem.IsWindows())
@@ -154,7 +158,7 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
         _repo.WriteFile("src/s.txt", "changed\n");
         var before = Outside();
 
-        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Paths(paths), 1, CancellationToken.None);
+        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Discarded(paths), 1, CancellationToken.None);
 
         Assert.Equal(before, Outside());
         if (!OperatingSystem.IsWindows())
@@ -196,6 +200,23 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
         Assert.DoesNotContain(_links, IsLink);
         Assert.False(Directory.Exists(InRepo("deep")));
         Assert.Equal("a\n", _repo.ReadFile("a.txt"));
+    }
+
+    /// <summary>A link that came after the question is not on the list, so it stays.</summary>
+    [Fact]
+    public async Task Discard_of_confirmed_files_removes_only_the_link_that_holds_them()
+    {
+        await LinkAsync(InRepo("one"), _outside);
+        await LinkAsync(InRepo("late"), _outside);
+        _repo.WriteFile("new.txt", "new\n");
+        var before = Outside();
+        // On Linux the link itself is the entry.
+        string[] confirmed = OperatingSystem.IsWindows() ? ["one/x.txt", "one/sub/y.txt", "new.txt"] : ["one", "new.txt"];
+
+        var result = await Changes().DiscardAsync(_repo.RepositoryPath, All with { ConfirmedPaths = confirmed }, 1, CancellationToken.None);
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal((before, false, true, false), (Outside(), IsLink(InRepo("one")), IsLink(InRepo("late")), File.Exists(InRepo("new.txt"))));
     }
 
     /// <summary>The files outside equal those of the last commit, so Git lists only the one it does not know.</summary>
@@ -276,7 +297,7 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
         _repo.WriteFile("new.txt", "new\n");
         var before = Files(folder);
 
-        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Paths(paths), 1, CancellationToken.None);
+        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Discarded(paths), 1, CancellationToken.None);
 
         Assert.Equal(before, Files(folder));
         if (!OperatingSystem.IsWindows())
@@ -367,7 +388,7 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
         await LinkAsync(InRepo("sub/deep/link"), _outside);
         var before = Files(_outside);
 
-        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Paths(paths), 1, CancellationToken.None);
+        var result = await Changes().DiscardAsync(_repo.RepositoryPath, Discarded(paths), 1, CancellationToken.None);
 
         Assert.Equal((false, before), (result.Success, Files(_outside)));
         Assert.StartsWith("sub/deep/link: ", result.ErrorMessage);
@@ -442,7 +463,7 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
         await LinkAsync(InRepo("deep/er/still/link"), _outside);
         var before = Files(_outside);
 
-        await Changes().DiscardAsync(_repo.RepositoryPath, Paths(paths), 1, CancellationToken.None);
+        await Changes().DiscardAsync(_repo.RepositoryPath, Discarded(paths), 1, CancellationToken.None);
 
         Assert.Equal(before, Files(_outside));
         Assert.True(File.Exists(Path.Combine(_outside, ".git", "HEAD")));
@@ -884,7 +905,7 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
 
             var staged = await Changes().StageAsync(_repo.RepositoryPath, All, 1, CancellationToken.None);
             var discarded = await Changes().DiscardAsync(_repo.RepositoryPath, All, 2, CancellationToken.None);
-            var named = await Changes().DiscardAsync(_repo.RepositoryPath, Paths([name]), 3, CancellationToken.None);
+            var named = await Changes().DiscardAsync(_repo.RepositoryPath, Discarded([name]), 3, CancellationToken.None);
 
             Assert.DoesNotContain(" link", staged.ErrorMessage + discarded.ErrorMessage + named.ErrorMessage);
         }
@@ -918,7 +939,7 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
 
         var reason = RepositoryPathContainment.GetEscapeReason(_repo.RepositoryPath, InRepo("src/link/x.txt"));
         var stage = await Changes().StageAsync(_repo.RepositoryPath, All, 1, CancellationToken.None);
-        var one = await Changes().DiscardAsync(_repo.RepositoryPath, Paths(["src/link/x.txt"]), 2, CancellationToken.None);
+        var one = await Changes().DiscardAsync(_repo.RepositoryPath, Discarded(["src/link/x.txt"]), 2, CancellationToken.None);
 
         Assert.Equal(RepositoryPathContainment.LeavesThroughLink, reason);
         Assert.Null(RepositoryPathContainment.GetEscapeReason(_repo.RepositoryPath, theirs));
@@ -1017,7 +1038,7 @@ public sealed class LinkedFilesStayUntouchedTests : IDisposable
         var staged = await Changes().StageAsync(_repo.RepositoryPath, Paths(["a.txt"]), 1, CancellationToken.None);
         var folder = await Changes().StageAsync(_repo.RepositoryPath, new(GitChangeOperationScope.Folder, ["lib"]), 2, CancellationToken.None);
         _repo.WriteFile("src/s.txt", "changed\n");
-        var discarded = await Changes().DiscardAsync(_repo.RepositoryPath, Paths(["src/s.txt"]), 3, CancellationToken.None);
+        var discarded = await Changes().DiscardAsync(_repo.RepositoryPath, Discarded(["src/s.txt"]), 3, CancellationToken.None);
         var (success, committed, message) = await Git().StageAndCommitAsync(_repo.RepositoryPath, ["a.txt"], "named", CancellationToken.None);
 
         Assert.Equal((null, null, null, null), (staged.ErrorMessage, folder.ErrorMessage, discarded.ErrorMessage, message));

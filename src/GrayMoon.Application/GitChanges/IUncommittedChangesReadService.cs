@@ -11,13 +11,17 @@ public interface IUncommittedChangesReadService : IReviewSource
     Task<HistoricalAnswer<HistoricalMoment>> OpenAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The commit that took the changes of a file, from the stored history. Null when none is known: that says nothing about where the changes are, and the
-    /// history can also not reach from one commit to the other (not read yet, failed, or rewritten).
+    /// The commit that took the changes of a file, from the stored history. None says nothing about where the changes are, and the history can also not reach
+    /// from one commit to the other (it was not read, or it was rewritten).
     /// </summary>
     /// <param name="fromSha">The last commit when the file was read; null when there was none.</param>
     /// <param name="toSha">The last commit of the newest list.</param>
-    Task<UncommittedEnd?> FindEndAsync(HistoricalMoment moment, string path, string? fromSha, string? toSha, CancellationToken cancellationToken = default);
+    Task<UncommittedEndAnswer> FindEndAsync(HistoricalMoment moment, string path, string? fromSha, string? toSha, CancellationToken cancellationToken = default);
 }
+
+/// <param name="End">Null when no such commit is stored.</param>
+/// <param name="IsKnown">False when the stored history is not of the last commit, for whatever reason and for however long: there can be such a commit then.</param>
+public sealed record UncommittedEndAnswer(UncommittedEnd? End, bool IsKnown = true);
 
 /// <param name="Sha">The newest commit that changed the file.</param>
 /// <param name="Path">The path of the file in that commit, which can have renamed it.</param>

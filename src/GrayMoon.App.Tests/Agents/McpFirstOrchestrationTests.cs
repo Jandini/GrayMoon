@@ -28,6 +28,7 @@ public sealed class McpFirstOrchestrationTests
         public List<(string Kind, int RepositoryId, GitChangeOperationScope Scope, IReadOnlyList<string> Paths, string? Message, bool StageAll)> Seen { get; } = [];
 
         public HashSet<int> Failing { get; } = [];
+        public string FailingReason { get; set; } = "Nothing is staged.";
 
         public Task<WorkspaceGitChangesView?> GetAsync(int workspaceId, WorkspaceFeatureContextId contextId, CancellationToken cancellationToken) =>
             Task.FromResult<WorkspaceGitChangesView?>(null);
@@ -37,7 +38,7 @@ public sealed class McpFirstOrchestrationTests
             lock (Seen)
                 Seen.Add(("commit", repositoryId, GitChangeOperationScope.Repository, [], commitMessage, stageAllFirst));
             return Task.FromResult(Failing.Contains(repositoryId)
-                ? new GitChangesCommitResult { Success = false, ErrorMessage = "Nothing is staged." }
+                ? new GitChangesCommitResult { Success = false, ErrorMessage = FailingReason }
                 : new GitChangesCommitResult { Success = true, CommitSha = $"{repositoryId:x8}89abcdef0123456789abcdef01234567" });
         }
 
@@ -55,7 +56,7 @@ public sealed class McpFirstOrchestrationTests
             return Task.FromResult(new GitChangesMutationResult { Success = true });
         }
 
-        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
+        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> confirmedPaths, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }
 
@@ -338,6 +339,33 @@ public sealed class McpFirstOrchestrationTests
         Assert.StartsWith("Committed. alpha-repo0 ", all);
         Assert.Equal([(ids[0], true), (ids[1], true)], changes.Seen.Select(s => (s.RepositoryId, s.StageAll)));
         Assert.EndsWith("Not pushed. Left out with changes (read only or on a tag): alpha-repo2, alpha-repo3.", all);
+    }
+
+    // Git lists a file in conflict as staged and as changed. That repository alone made the mode "staged" for all of them, and the
+    // repositories with plain changes were left out without a word.
+    [Fact]
+    public async Task A_repository_in_conflict_is_named_with_its_reason_and_the_others_are_committed()
+    {
+        const string reason = "src/a.cs: This file has a conflict. Nothing was committed. Solve the conflict, then stage this file by itself.";
+        var changes = new RecordingGitChanges { FailingReason = reason };
+        await using var server = await McpTestServer.StartAsync(s => s.AddSingleton<IWorkspaceGitChangesOperations>(changes));
+        var seed = await SeedAsync(server);
+        changes.Failing.Add(seed.RepositoryIds[1]);
+        await using (var db = await server.CreateDbAsync())
+        {
+            var conflicted = await db.WorkspaceRepositories.Where(l => l.RepositoryId == seed.RepositoryIds[1]).Select(l => l.WorkspaceRepositoryId).SingleAsync();
+            await db.WorkspaceGitContextRepositoryStatuses.Where(s => s.WorkspaceRepositoryId == conflicted)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.StagedCount, 1).SetProperty(r => r.ConflictCount, 1));
+        }
+
+        await using var client = await server.ConnectAsync(await server.GrantAsync("claude", McpCapabilities.Default | McpCapabilities.Commit));
+        var receipt = Payload(await Call(client, "gm_changes_commit", new { workspaceId = seed.WorkspaceId, message = "m", waitMs = 15000 }));
+
+        Assert.Equal([(seed.RepositoryIds[0], true), (seed.RepositoryIds[1], true)], changes.Seen.Select(s => (s.RepositoryId, s.StageAll)).Order());
+        Assert.Equal("Partial", receipt.GetProperty("outcome").GetString());
+        var targets = receipt.GetProperty("targets").EnumerateArray().ToList();
+        Assert.Equal(["Succeeded", "Failed"], targets.Select(t => t.GetProperty("status").GetString()));
+        Assert.Equal(reason, targets[1].GetProperty("message").GetString());
     }
 
     // MCP parity (2026-12-17): the Changes page warns before a commit lands on a default branch; MCP committed silently.

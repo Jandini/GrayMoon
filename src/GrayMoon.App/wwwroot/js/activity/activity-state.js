@@ -4,21 +4,29 @@
 // The state is a plain object that nobody changes: every function that has a newer one returns it.
 //   owner           '{workspaceId}.{contextId}' it belongs to, null for one from `empty` that saw no data yet. Not stored: it is the key. A model or a store of
 //                   another one is refused, so a late answer after a switch cannot mix two of them
-//   intent          'Auto', 'ExplicitWorking' or 'ExplicitActivity' (ChangesPageMode.cs)
 //   cursor          { repositoryId, sha, time } of the step that was applied last; START before the first step; null when nothing is known. Never a
 //                   step number, because a new commit can land anywhere in the story
-//   followLive      new commits are followed
+//   followLive      Live is on: new commits are followed
+//   isNow           the person was at Now or on the way there: with isPlaying a first story, without followLive and isPlaying Now with Live off. False is an earlier
+//                   moment or a replay
 //   isPlaying       the story was playing when the person left, on its way from an earlier moment: the next visit goes on with it. Only what somebody stopped is
 //                   a moment to come back to
-//   followCamera, speed, camera ({ cx, cy, k } or null: the whole map), inspectorOpen, showAllEdges
+//   followCamera, speed, camera ({ cx, cy, k } or null: the whole map), showAllEdges
 //   showsCommit     what the shown commit did not touch is dark ("This commit"), and not the branch up to it
-//   showsOutline, listsCommits   the tab of the panel, and what the outline lists
+//   listsCommits    the panel lists the commits, and not the files
 //   outlineOpen     the folders and repositories that a person opened in the outline, { repositoryId, path }, the one opened last at the end
 //   outlineShut     those that a person closed in the outline of "This commit", where all are open
 //   layout          the `snapshot` of activity.layout, unchanged, or null: arrange everything anew
+//   looked          the ids of the repositories that a person looked at, the one looked at last at the end: what is too much to remember goes from the others first
 //   selected        { repositoryId, path } or null
+//   isHolding       the camera follows and stays at the selected file. Never without both
 //   lastSeen        { repositoryId, sha, time } for each repository: its last commit when the person was live at the end with the map in view, or
 //                   when the first visit opened: what is there then is not news. The SHA is '' when it had no commits then
+//
+// A record of an older version can have parts that there are no more (`intent`, `inspectorOpen`, `showsOutline`): they are not read, and the next save leaves them out.
+//
+// The stored form has a version. Version 1 had no isNow and no isHolding: who was live then was at Now, and no file was held. It is read without a loss and
+// stored as version 2 with the next save. Every other version is damaged as a whole.
 //
 // What is kept when something is gone:
 // - A repository that is no longer in the Workspace or Feature: everything about it is dropped with the next `capture`.
@@ -39,19 +47,18 @@
     'use strict';
     const activity = window.grayMoonActivity = window.grayMoonActivity || {};
 
-    const VERSION = 1, LAYOUT_VERSION = 1;
+    const VERSION = 2, FIRST_VERSION = 1, LAYOUT_VERSION = 1;
     const PREFIX = 'graymoon.activity.v1.', INDEX = PREFIX + 'index', SOUND = PREFIX + 'sound', SOUND_THEME = PREFIX + 'soundTheme', OWN_KEY = /^graymoon\.activity\.v1\.(\d{1,15}\.\d{1,15})$/;
     const THEATRE = PREFIX + 'sky'; // the old name on purpose: theatre mode took the place of the stars and their choice. Another key would lose it, or need a second path for the old one forever
     const MOST_CHARACTERS = 256 * 1024, MOST_CONTEXTS = 30;
-    const MOST = { outlineOpen: 2000, outlineShut: 2000, pins: 2000, places: 2000, lastSeen: 2000 };
+    const MOST = { looked: 2000, outlineOpen: 2000, outlineShut: 2000, pins: 2000, places: 2000, lastSeen: 2000 };
     const MOST_PATH = 4096, MOST_SHA = 64, MOST_EARLIER = 200, MOST_KEPT = 400, FARTHEST = 1e9, FARTHEST_ON_MAP = 1e6; // the last four as in the modules that use them
-    const INTENTS = ['Auto', 'ExplicitWorking', 'ExplicitActivity'];
     const START = Object.freeze({ repositoryId: 0, sha: '', time: null });
 
     function empty() {
         return {
-            owner: null, intent: 'Auto', cursor: null, followLive: true, isPlaying: false, followCamera: true, speed: 1, camera: null, layout: null, selected: null,
-            lastSeen: [], inspectorOpen: true, showAllEdges: false, showsOutline: false, listsCommits: false, showsCommit: false, outlineOpen: [], outlineShut: []
+            owner: null, cursor: null, followLive: true, isNow: true, isPlaying: false, followCamera: true, speed: 1, camera: null, layout: null, selected: null, isHolding: false,
+            lastSeen: [], showAllEdges: false, listsCommits: false, showsCommit: false, looked: [], outlineOpen: [], outlineShut: []
         };
     }
 
@@ -60,20 +67,21 @@
     function encode(state) {
         const layout = state.layout || { repositories: [], pins: [] };
         return {
-            schema: VERSION, intent: state.intent, cursor: state.cursor && commitRow(state.cursor), followLive: state.followLive, isPlaying: state.isPlaying, followCamera: state.followCamera, speed: state.speed,
+            schema: VERSION, cursor: state.cursor && commitRow(state.cursor), followLive: state.followLive, isNow: state.isNow, isPlaying: state.isPlaying, followCamera: state.followCamera, speed: state.speed,
             camera: state.camera && [state.camera.cx, state.camera.cy, state.camera.k],
             layoutVersion: LAYOUT_VERSION,
             places: layout.repositories.map(function (r) {
                 const row = [r.id, r.x, r.y, r.commits, r.sha];
                 const kept = r.kept || [], earlier = r.earlier || [];
-                if (earlier.length + kept.length > 0) row.push(earlier.map(function (p) { return [p.path, p.x, p.y, p.since, p.until]; }));
-                if (kept.length > 0) row.push(kept.map(keptRow));
+                if (earlier.length + kept.length > 0 || r.whole) row.push(earlier.map(function (p) { return [p.path, p.x, p.y, p.since, p.until]; }));
+                if (kept.length > 0 || r.whole) row.push(kept.map(keptRow));
+                if (r.whole) row.push([r.whole.circles, r.whole.bubbles]);
                 return row;
             }),
             pins: layout.pins.map(function (p) { return [p.repositoryId, p.path, p.x, p.y, p.since]; }),
-            selected: state.selected && pathRow(state.selected), lastSeen: state.lastSeen.map(commitRow),
-            inspectorOpen: state.inspectorOpen, showAllEdges: state.showAllEdges,
-            showsOutline: state.showsOutline, listsCommits: state.listsCommits, showsCommit: state.showsCommit, outlineOpen: state.outlineOpen.map(pathRow), outlineShut: state.outlineShut.map(pathRow)
+            selected: state.selected && pathRow(state.selected), isHolding: state.isHolding, lastSeen: state.lastSeen.map(commitRow),
+            showAllEdges: state.showAllEdges,
+            listsCommits: state.listsCommits, showsCommit: state.showsCommit, looked: state.looked, outlineOpen: state.outlineOpen.map(pathRow), outlineShut: state.outlineShut.map(pathRow)
         };
     }
 
@@ -105,18 +113,21 @@
         if (v.length !== 5 || !isCount(v[4])) noteDamage();
         return { repositoryId: v[0], path: v[1], x: v[2], y: v[3], since: isCount(v[4]) ? v[4] : null };
     }
-    /** The basis (commits, sha, earlier pins, kept places) is only good as a whole. Without it the repository keeps its place and is arranged anew there. */
+    /** The basis (commits, sha, earlier pins, kept places, or the whole arrangement) is only good as a whole. Without it the repository keeps its place and is arranged anew there. */
     function readPlace(v, noteDamage) {
         if (!Array.isArray(v) || !isId(v[0]) || !isOnMap(v[1]) || !isOnMap(v[2])) return undefined;
         const place = { id: v[0], x: v[1], y: v[2], commits: null, sha: null }, earlier = v.length > 5 ? readEarlier(v[5]) : [], kept = v.length > 6 ? readKept(v[6]) : [];
         if (v[3] === null && v[4] === null && v.length === 5) return place; // it had none
-        if (v.length > 7 || !earlier || !kept || !isCount(v[3]) || !(v[3] === 0 ? v[4] === null : isSha(v[4]) && v[4] !== '')) { noteDamage(); return place; }
+        if (v.length > 8 || v.length === 8 && !isWhole(v[7]) || !earlier || !kept || !isCount(v[3]) || !(v[3] === 0 ? v[4] === null : isSha(v[4]) && v[4] !== '')) { noteDamage(); return place; }
         place.commits = v[3];
         place.sha = v[4];
         if (earlier.length > 0) place.earlier = earlier;
         if (kept.length > 0) place.kept = kept;
+        if (v.length === 8) place.whole = { circles: v[7][0], bubbles: v[7][1] };
         return place;
     }
+    /** The arrangement itself, in place of a basis to repeat. The layout knows its numbers. */
+    function isWhole(v) { return isRow(v, 2) && activity.layout.isArrangement({ circles: v[0], bubbles: v[1] }) && v[1].every(function (b) { return isPath(b[0]); }); }
     function readEarlier(v) {
         const isWhole = Array.isArray(v) && v.length <= MOST_EARLIER &&
             v.every(function (p) { return isRow(p, 5) && isPath(p[0]) && isOnMap(p[1]) && isOnMap(p[2]) && isCount(p[3]) && isCount(p[4]); });
@@ -147,8 +158,8 @@
 
     /** The state in a parsed value of any kind. `damaged` names the parts that were not usable, whole or in part; everything else is kept. */
     function decode(raw) {
-        const state = empty(), damaged = [];
-        if (typeof raw !== 'object' || raw === null || Array.isArray(raw) || own(raw, 'schema') !== VERSION) return { state: null, damaged: ['everything'] };
+        const state = empty(), damaged = [], version = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? own(raw, 'schema') : undefined;
+        if (version !== VERSION && version !== FIRST_VERSION) return { state: null, damaged: ['everything'] };
         function take(name, read) {
             const value = read(own(raw, name));
             if (value === undefined) { damaged.push(name); return; }
@@ -169,19 +180,19 @@
         }
         function oneOf(values) { return function (v) { return values.indexOf(v) >= 0 ? v : undefined; }; }
         const flag = oneOf([true, false]);
-        take('intent', oneOf(INTENTS));
         take('cursor', readCursor);
         take('followLive', flag);
+        if (version === FIRST_VERSION) state.isNow = state.followLive; else take('isNow', flag);
         take('isPlaying', flag);
         take('followCamera', flag);
         take('speed', oneOf(activity.playback.SPEEDS));
         take('camera', readCamera);
         take('selected', function (v) { return v === null ? null : readPath(v); });
-        take('inspectorOpen', flag);
+        if (version !== FIRST_VERSION) take('isHolding', flag);
         take('showAllEdges', flag);
-        take('showsOutline', flag);
         take('listsCommits', flag);
         take('showsCommit', flag);
+        if (own(raw, 'looked') !== undefined) state.looked = list('looked', function (v) { return isId(v) ? v : undefined; }, String); // a record from before has none
         state.outlineOpen = list('outlineOpen', readPath, pathKeyOf);
         state.outlineShut = list('outlineShut', readPath, pathKeyOf);
         state.lastSeen = list('lastSeen', readCommit, idOf);
@@ -232,7 +243,7 @@
      * Remembers a state. `now`: milliseconds since 1970. Call it a moment after a change, and when the page is hidden or left. Returns:
      *   saved     false when it is not remembered; `store.problem` says why. The next call tries again
      *   refused   true when the state belongs to another Workspace or context: nothing was written
-     *   dropped   how many entries did not fit: { outlineOpen, outlineShut, earlier (with the kept places), pins, places, lastSeen }, and how many other contexts had to go because the storage of
+     *   dropped   how many entries did not fit: { outlineOpen, outlineShut, earlier (with the kept places), pins, places, lastSeen }, of how many repositories the whole arrangement did not: whole, and how many other contexts had to go because the storage of
      *             the browser is full: contexts
      */
     function save(store, state, now) {
@@ -260,7 +271,7 @@
         return { saved: true, refused: false, dropped: dropped };
     }
 
-    function nothing() { return { outlineOpen: 0, outlineShut: 0, earlier: 0, pins: 0, places: 0, lastSeen: 0, contexts: 0 }; }
+    function nothing() { return { outlineOpen: 0, outlineShut: 0, earlier: 0, pins: 0, places: 0, lastSeen: 0, whole: 0, contexts: 0 }; }
 
     /**
      * Writes the state. When the browser has no room, other contexts of GrayMoon make some, the one saved longest ago first; never this one, and nothing that
@@ -295,7 +306,8 @@
     function isFull(e) { return !!e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED'); }
 
     /**
-     * Takes entries out until the text fits, and says how many. First the folders of the outline, those that were closed before those that were opened; then the earlier pins, which only keep some folders where they are,
+     * Takes entries out until the text fits, and says how many. First the whole arrangements, which are by far the largest: of the repositories that nobody looked at, then of the one looked at longest ago. Such a repository keeps its place and is
+     * arranged anew there. Then the folders of the outline, those that were closed before those that were opened; then the earlier pins, which only keep some folders where they are,
      * all of one repository after the other. Without its kept places what was committed after them would land elsewhere, so there the whole basis goes. Then the pins of folders and files, then those of repositories, then the places, then the last seen commits; in
      * each list from its start, where the oldest are. The settings and the cursor always fit.
      */
@@ -307,11 +319,19 @@
             all[name] = all[name].filter(function (row) {
                 if (over <= 0 || !isLoose(row)) return true;
                 over -= JSON.stringify(row).length + 1;
-                dropped[name]++;
+                dropped[name] = (dropped[name] || 0) + 1;
                 return false;
             });
         }
         function any() { return true; }
+        function lookedAt(row) { return all.looked.indexOf(row[0]); }
+        all.places.filter(function (row) { return row.length === 8; }).sort(function (a, b) { return lookedAt(a) - lookedAt(b); }).forEach(function (row) {
+            if (over <= 0) return;
+            const less = row.slice(0, 3).concat(null, null);
+            over -= JSON.stringify(row).length - JSON.stringify(less).length;
+            dropped.whole++;
+            all.places[all.places.indexOf(row)] = less;
+        });
         drop('outlineShut', any);
         drop('outlineOpen', any);
         all.places = all.places.map(function (row) {
@@ -325,6 +345,8 @@
         drop('pins', any);
         drop('places', any);
         drop('lastSeen', any);
+        drop('looked', any);
+        delete dropped.looked; // it is no loss that a person can see
         return dropped;
     }
 
@@ -348,10 +370,11 @@
             here.forEach(function (e, key) { if (isMine(e, key)) all.push(e); });
             return all;
         }
-        setting(['intent']);
-        setting(['cursor', 'followLive', 'isPlaying']);
+        setting(['cursor', 'followLive', 'isNow', 'isPlaying']);
         setting(['camera', 'followCamera']);
-        ['speed', 'selected', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits', 'showsCommit'].forEach(function (name) { setting([name]); });
+        setting(['selected', 'isHolding']);
+        ['speed', 'showAllEdges', 'listsCommits', 'showsCommit'].forEach(function (name) { setting([name]); });
+        result.looked = entries('looked', String, function (s) { return s.looked; });
         result.outlineOpen = entries('outlineOpen', pathKeyOf, function (s) { return s.outlineOpen; });
         result.outlineShut = entries('outlineShut', pathKeyOf, function (s) { return s.outlineShut; });
         result.lastSeen = entries('lastSeen', idOf, function (s) { return s.lastSeen; });
@@ -438,28 +461,32 @@
      * Go on with that state and save it at once: at the first visit it says that everything which is there was seen, also when the replay is not watched to
      * its end. The notice is null or
      *   'earlier'   the commit the person was at is gone; it opens at the last one before it, by time, of that repository
-     *   'end'       it is gone and nothing says what came before it; it opens at the end
+     *   'end'       it is gone and nothing says what came before it; it opens at Now
+     * Now is there whatever became of a commit, so who was there, or in a first story on the way there, gets no notice.
      */
     function begin(state, model) {
         if (!activity.model.isComplete(model) || !isOf(state, model) || model.manifest.repositories.some(isAwaited)) return null;
         if (state.cursor === null && state.lastSeen.length === 0) {
-            return { how: { firstVisit: true }, notice: null, state: Object.assign({}, state, { owner: ownerOf(model), cursor: START, followLive: model.stepCount === 0, isPlaying: model.stepCount > 0, lastSeen: tipsOf(model, []) }) };
+            return { how: { firstVisit: true }, notice: null, state: Object.assign({}, state, { owner: ownerOf(model), cursor: START, followLive: model.stepCount === 0, isNow: true, isPlaying: model.stepCount > 0, lastSeen: tipsOf(model, []) }) };
         }
         return Object.assign(resume(state, model), { state: state });
     }
 
     function resume(state, model) {
         const unseen = unseenSteps(state, model), cursor = state.cursor;
+        if (state.isNow && !state.followLive && !state.isPlaying) return { how: { live: false, unseen: unseen }, notice: null };
         if (cursor === null) return { how: { unseen: unseen }, notice: null };
         const at = cursor.repositoryId === 0 ? { position: 0, isExact: true } : findStep(model, cursor);
-        if (state.followLive) {
+        if (state.isNow && state.followLive) {
             // Everything new is animated. Without the commit the person was at, that begins at the first new one.
             const from = at && at.isExact ? at.position : unseen.length > 0 ? unseen[0] : model.stepCount;
             return { how: { position: from, live: true, unseen: unseen }, notice: null };
         }
-        if (!at) return { how: { unseen: unseen }, notice: 'end' };
-        const how = state.isPlaying ? { position: at.position, playing: true, unseen: unseen } : { position: at.position, unseen: unseen };
-        return { how: how, notice: at.isExact ? null : 'earlier' };
+        if (!at) return { how: { unseen: unseen }, notice: state.isNow ? null : 'end' };
+        const how = { position: at.position, unseen: unseen };
+        if (state.isPlaying) how.playing = true;
+        if (state.isNow) how.isNow = true; // a first story, and not a replay
+        return { how: how, notice: at.isExact || state.isNow ? null : 'earlier' };
     }
 
     function findStep(model, commit) {
@@ -493,12 +520,14 @@
     /**
      * The state with what is on the screen now; the same state when the model is one of another Workspace or context. `parts`, each of them optional; one that
      * is left out stays as it was:
-     *   intent, inspectorOpen, showAllEdges, showsOutline, listsCommits, showsCommit
+     *   showAllEdges, listsCommits, showsCommit
      *   outlineOpen, outlineShut  { repositoryId, path } of each, the one opened or closed last at the end
+     *   looked       the id of the repository that the person looks at
      *   model        complete. Needed for everything below
      *   layout, playback, camera   the objects of the modules. A layout or playback that still has another model is left out: while the layout for newer data is
      *                made in parts, the old one says nothing about this model
      *   selected     a node, or -1
+     *   isHolding    the camera stays at the selected file. It is stored only with a camera that follows and with a selection
      *   visible      true when the map is in view. Only then, and only live at the end, the commits count as seen
      */
     function capture(state, parts) {
@@ -506,13 +535,15 @@
         if (model && !isOf(state, model)) return state;
         const next = Object.assign({}, state);
         if (model) next.owner = ownerOf(model);
-        ['intent', 'inspectorOpen', 'showAllEdges', 'showsOutline', 'listsCommits', 'showsCommit', 'outlineOpen', 'outlineShut'].forEach(function (name) { if (parts[name] !== undefined) next[name] = parts[name]; });
+        ['showAllEdges', 'listsCommits', 'showsCommit', 'outlineOpen', 'outlineShut'].forEach(function (name) { if (parts[name] !== undefined) next[name] = parts[name]; });
         if (!model || model.repoCount === 0 || !activity.model.isComplete(model)) return next;
         const byId = new Map(model.manifest.repositories.map(function (r) { return [r.id, r]; }));
         function isHere(entry) { return byId.has(entry.repositoryId); }
 
         if (parts.layout && parts.layout.model === model) next.layout = activity.layout.snapshot(parts.layout);
         if (next.layout) next.layout = layoutOf(next.layout.repositories.filter(function (r) { return byId.has(r.id); }), next.layout.pins.filter(isHere));
+        next.looked = next.looked.filter(function (id) { return byId.has(id) && id !== parts.looked; });
+        if (byId.has(parts.looked)) next.looked.push(parts.looked);
         next.outlineOpen = next.outlineOpen.filter(isHere);
         next.outlineShut = next.outlineShut.filter(isHere);
         if (parts.selected !== undefined) next.selected = parts.selected >= 0 ? entryOf(model, parts.selected) : null;
@@ -522,6 +553,7 @@
             next.followCamera = camera.following;
             if (camera.view) next.camera = camera.view;
         }
+        if (parts.isHolding !== undefined) next.isHolding = parts.isHolding && next.followCamera && next.selected !== null;
         next.lastSeen = state.lastSeen.filter(isHere);
         if (parts.playback && parts.playback.model === model) capturePlayback(next, model, parts);
         return next;
@@ -531,7 +563,8 @@
         const p = parts.playback, status = activity.playback.status(p), repositories = model.manifest.repositories;
         next.speed = status.speed;
         if (model.stepCount === 0 && !repositories.every(wasRead)) return; // not empty, only unknown
-        next.followLive = activity.playback.isLiveState(status.state);
+        next.followLive = status.state === 'Live' || (status.state === 'Idle' && status.live); // without commits the state does not say it
+        next.isNow = status.isNow;
         next.isPlaying = status.state === 'Playing';
         next.cursor = p.position === 0 ? START : commitOf(model, p.position - 1);
         if (parts.visible !== true || !next.followLive || p.position !== model.stepCount) return;
@@ -608,6 +641,9 @@
         return wanted;
     }
 
+    /** Something is uncommitted, and the list that says what is not here yet. */
+    function isListMissing(pending) { return Array.from(pending.values()).some(function (e) { return e.state === 'Known' && e.count > 0 && !e.isFailed && e.wanted > e.version; }); }
+
     function askPending(pending, repositoryId, version) { return withPending(pending, repositoryId, { asked: version }); }
 
     /** The list of this version did not come. The status can have gone on since then: that version is not what failed. */
@@ -671,7 +707,7 @@
     function pendingState(entry) { return !entry || !entry.state || entry.isFailed ? 'Unknown' : entry.state; }
 
     activity.state = {
-        noPending: noPending, pendingStatus: pendingStatus, wantedPending: wantedPending, askPending: askPending, pendingFailed: pendingFailed, takePending: takePending, pendingMissed: pendingMissed, changedFiles: changedFiles, goneFiles: goneFiles, pendingState: pendingState,
+        noPending: noPending, pendingStatus: pendingStatus, wantedPending: wantedPending, isListMissing: isListMissing, askPending: askPending, pendingFailed: pendingFailed, takePending: takePending, pendingMissed: pendingMissed, changedFiles: changedFiles, goneFiles: goneFiles, pendingState: pendingState,
         empty: empty, open: open, save: save, hasSound: hasSound, keepSound: keepSound, soundThemeOf: soundThemeOf, keepSoundTheme: keepSoundTheme, hasTheatre: hasTheatre, keepTheatre: keepTheatre, begin: begin, unseenSteps: unseenSteps, capture: capture, resetLayout: resetLayout,
         encode: encode, decode: decode, START: START, PREFIX: PREFIX, INDEX: INDEX, MOST: MOST, MOST_CHARACTERS: MOST_CHARACTERS, MOST_CONTEXTS: MOST_CONTEXTS
     };

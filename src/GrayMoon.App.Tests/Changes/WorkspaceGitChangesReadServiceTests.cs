@@ -37,6 +37,23 @@ public class WorkspaceGitChangesReadServiceTests
         // No exception, no worker bridge required to construct the service - nothing further to assert.
     }
 
+    /// <summary>The page counts the rows ("0 of 2 repositories"). A repository that was never read is not one without changes.</summary>
+    [Fact]
+    public async Task A_first_read_that_failed_gives_the_page_no_repository()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var factory = new GitChangesTestDbContext.TestDbContextFactory(ctx.Options);
+        await GitChangesPushHandlerTestFactory.Create(ctx, new FakeHubContext<WorkspaceSyncHub>()).HandleFailureAsync(
+            new GitChangesScanFailedNotification { WorkspaceId = ctx.WorkspaceId, RepositoryId = ctx.RepositoryId, Version = 1, ErrorCode = "NoAnswer" }, CancellationToken.None);
+        var contextId = new WorkspaceFeatureContextId((await ctx.DbContext.WorkspaceGitContextRepositoryStatuses.SingleAsync()).WorkspaceFeatureContextId);
+        var readService = new WorkspaceGitChangesReadService(factory);
+
+        Assert.Empty((await readService.GetContextAsync(ctx.WorkspaceId, contextId, CancellationToken.None)).Repositories);
+        Assert.Empty((await readService.GetContextSummariesAsync(ctx.WorkspaceId, contextId, CancellationToken.None)).Repositories);
+        Assert.Null(await readService.GetRepositoryAsync(ctx.WorkspaceId, contextId, ctx.RepositoryId, CancellationToken.None));
+        Assert.Null(await readService.GetRepositorySummaryAsync(ctx.WorkspaceId, contextId, ctx.RepositoryId, CancellationToken.None));
+    }
+
     [Fact]
     public async Task Returns_persisted_status_and_change_entries_for_the_repository()
     {
@@ -95,6 +112,30 @@ public class WorkspaceGitChangesReadServiceTests
         Assert.Equal(3, repo.Deletions);
         Assert.Equal(5, repo.StagedInsertions);
         Assert.Equal(1, repo.StagedDeletions);
+    }
+
+    /// <summary>Without numbers the page has to say why, in the normal list and in the one of a large workspace.</summary>
+    [Fact]
+    public async Task Every_view_has_the_reasons_for_line_counts_that_are_not_there()
+    {
+        await using var ctx = await GitChangesTestDbContext.CreateAsync();
+        var factory = new GitChangesTestDbContext.TestDbContextFactory(ctx.Options);
+        await PersistSnapshotAsync(ctx, factory, 1, [new GitChangeEntry { Path = "file.txt", WorktreeChange = GitChangeKind.Modified }]);
+        await ctx.DbContext.WorkspaceGitContextRepositoryStatuses.ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.LineStatsReason, GitLineStatsReasons.NewFileNotRead)
+            .SetProperty(x => x.StagedLineStatsReason, GitLineStatsReasons.NumstatFailed));
+        var contextId = await SpecialContextIdAsync(ctx, factory);
+        var readService = new WorkspaceGitChangesReadService(factory);
+
+        var full = Assert.Single((await readService.GetContextAsync(ctx.WorkspaceId, contextId, CancellationToken.None)).Repositories);
+        var summaries = await readService.GetContextSummariesAsync(ctx.WorkspaceId, contextId, CancellationToken.None);
+        var summary = Assert.Single(summaries.Repositories);
+        var large = Assert.Single(GitChangesTreeBuilder.ViewFromSummaries(summaries).Repositories);
+
+        Assert.All(
+            [(full.LineStatsReason, full.StagedLineStatsReason), (summary.LineStatsReason, summary.StagedLineStatsReason), (large.LineStatsReason, large.StagedLineStatsReason)],
+            reasons => Assert.Equal((GitLineStatsReasons.NewFileNotRead, GitLineStatsReasons.NumstatFailed), reasons));
+        Assert.Null(full.Insertions);
     }
 
     [Fact]

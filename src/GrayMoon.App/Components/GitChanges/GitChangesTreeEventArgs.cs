@@ -19,4 +19,5 @@ public sealed record GitChangesFileSelectEventArgs(GitChangesTreeRow Row, bool C
 
 /// <param name="Number">Another one is another wish.</param>
 /// <param name="IsAsked">The person went to the file. Without that the list stays where the person scrolled it.</param>
-public readonly record struct GitChangesTreeReveal(int Number, bool IsAsked);
+/// <param name="IsStart">To the start of the list and not to the file. The list stays there while rows come and go, until the person scrolls or goes to a file.</param>
+public readonly record struct GitChangesTreeReveal(int Number, bool IsAsked, bool IsStart = false);

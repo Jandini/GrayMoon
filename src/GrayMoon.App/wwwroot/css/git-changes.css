@@ -23,7 +23,13 @@
     white-space: nowrap;
 }
 
-.git-changes-header__summary .git-changes-tree__status {
+/* Without a repository count the flex gap is the only space after the name. */
+.git-changes-header__lead .workspace-subtitle-name:last-child {
+    margin-inline-end: 0;
+}
+
+/* In a tree the letter of a kind has a column of its own. In the header and in the corner of the timeline it stands in a line of text, and looks like that line. */
+:is(.git-changes-header__summary, .changes-corner) .git-changes-tree__status {
     width: auto;
     min-width: 0;
     font-size: inherit;
@@ -43,6 +49,10 @@
    The branch goes first so the M / + / - stats can stay. */
 .git-changes-header__summary-item.is-collapsed {
     display: none;
+}
+
+.git-changes-header__not-known {
+    color: var(--text-primary);
 }
 
 .git-changes-header__summary-icon {
@@ -128,7 +138,7 @@
     color: var(--text-primary);
 }
 
-/* The Activity toggle and Refresh: segments at the end of the search box, inside its frame. */
+/* Refresh: a segment at the end of the search box, inside its frame. */
 .git-changes-header__segment {
     position: relative;
     display: inline-flex;
@@ -150,11 +160,6 @@
     color: var(--text-primary);
 }
 
-.git-changes-header__segment[aria-pressed="true"] {
-    background-color: var(--accent-blue-light);
-    color: var(--text-primary);
-}
-
 /* Over the frame of .btn:focus and .btn:active:focus (app.css), which stays after a click. */
 .git-changes-header__segment:focus,
 .git-changes-header__segment:active:focus {
@@ -166,24 +171,6 @@
 .git-changes-header__segment:active:focus-visible {
     box-shadow: inset 0 -2px 0 var(--focus-ring-outer);
     color: var(--text-primary);
-}
-
-/* In Activity: how many files wait in Working Changes. */
-.git-changes-header__count {
-    margin-left: 0.375rem;
-    font-size: 0.8125rem;
-    font-variant-numeric: tabular-nums;
-}
-
-/* In Working Changes: Activity has commits nobody has seen. */
-.git-changes-header__dot {
-    position: absolute;
-    top: 0.3rem;
-    right: 0.45rem;
-    width: 0.4rem;
-    height: 0.4rem;
-    border-radius: 50%;
-    background-color: var(--info);
 }
 
 .git-changes-header__matches {
@@ -230,66 +217,119 @@
     flex-direction: column;
 }
 
-.git-changes-page .grid-page-body > .gm-callout,
-.git-changes-page .grid-page-body > .git-changes-empty,
-.git-changes-page .grid-page-body > .git-changes-activity,
-.git-changes-page .grid-page-body > .graymoon-splitter {
+.git-changes-page .grid-page-body > .gm-callout {
     flex: 1 1 0;
     min-height: 0;
 }
 
-/* Around Branch Activity, which fills it. */
-.git-changes-activity {
-    display: flex;
-    flex-direction: column;
-}
-
-.git-changes-empty {
+/* The right side. The map fills it, and an open file covers it: the map stays as it is below. The buttons of the view and the log of a job (JobLogStrip) lie over both. */
+.changes-stage {
     position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.75rem;
-    padding: 3rem 1rem;
-    font-size: 0.95rem;
-    overflow: hidden;
+    display: grid;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); /* the messages, and below them the map or the file */
+    flex: 1 1 0;
+    min-height: 0;
 }
 
-.git-changes-empty__bg-icon {
+.changes-stage__map {
+    display: grid;
+    grid-row: 1 / 3;
+    grid-column: 1;
+    grid-template: subgrid / minmax(0, 1fr);
+}
+
+.changes-stage__file {
+    display: flex;
+    flex-direction: column;
+    grid-row: 2;
+    grid-column: 1;
+    min-width: 0;
+    min-height: 0;
+    position: relative; /* over the map, whose parts are positioned */
+    background: var(--bg-primary);
+}
+
+.changes-stage__file[hidden] {
+    display: none;
+}
+
+/* Over the map and over the bar of the viewer (ChangesViewer.razor.css, which leaves the place free and has this height), so that they never move. */
+.changes-view-buttons {
     position: absolute;
-    top: 56%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    font-size: min(40rem, 60vh, 60vw);
-    line-height: 1;
-    color: var(--border-color);
-    opacity: 0.25;
-    pointer-events: none;
-    z-index: 0;
+    top: 0.25rem;
+    right: 0.5rem;
+    z-index: 21; /* over the strip of a job (JobLogStrip.razor.css) */
+    transition: opacity 0.2s linear; /* in theatre mode, see branch-activity.css */
 }
 
-.git-changes-empty > *:not(.git-changes-empty__bg-icon) {
-    position: relative;
-    z-index: 1;
+/* In the bar of the viewer: as far from each other as the icons of the zoom beside them. */
+.changes-view-buttons--in-viewer {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 1.5rem;
 }
 
-.git-changes-empty__label {
-    font-weight: 300;
-    color: var(--text-muted);
+.changes-view-buttons > .git-diff-expand-btn[aria-disabled="true"] {
+    color: var(--text-secondary);
+    opacity: 0.4;
+    cursor: default;
 }
 
-.git-changes-empty__button {
-    color: var(--text-muted);
+/* Their place, for what lies beside them. In full page there are two more. */
+.changes-stage {
+    --view-buttons-room: 9rem;
+}
+
+.changes-stage--full-page {
+    --view-buttons-room: 13rem;
+}
+
+.changes-stage--file {
+    --view-buttons-room: 7.9rem;
+}
+
+.changes-stage--file.changes-stage--full-page {
+    --view-buttons-room: 11.6rem;
+}
+
+/* The messages in the first row end before them. */
+.changes-stage__map .gm-strips {
+    margin-right: var(--view-buttons-room);
+}
+
+/* None of them lights up: what a press did is seen in the page. */
+.changes-view-buttons > .btn {
+    height: 1.5rem;
+    padding-block: 0;
+}
+
+/* Bootstrap gives both of these a lighter gray, which looks like a switch that is on. */
+.changes-view-buttons > .btn:is(:active, .disabled, :disabled) {
     border-color: var(--border-color);
-}
-
-.git-changes-empty__button:hover {
+    background-color: var(--bg-tertiary);
     color: var(--text-primary);
 }
 
-/* Splitter - single bordered frame for tree + diff (+ commit in the left column). */
+@media (prefers-reduced-motion: reduce) {
+    .changes-view-buttons {
+        transition: none;
+    }
+}
+
+/* The timeline, below the panel and the right side. Its narrow layout begins at its own width. It is positioned to be over the canvas of the full page in theatre mode, which is
+   before it in the page. */
+.changes-playback {
+    container: branch-activity / inline-size;
+    position: relative;
+    flex: 0 0 auto;
+    margin-top: 0.5rem;
+}
+
+/* One frame around the panel and the right side. Its layers are its own, so the canvas of the theatre mode is behind all of it and still before the page. */
 .git-changes-splitter {
+    position: relative;
+    isolation: isolate;
     display: flex;
     flex: 1 1 0;
     min-height: 0;
@@ -302,11 +342,10 @@
     background-color: var(--bg-card, var(--bg-secondary));
 }
 
-/* The left side of Changes, of the map, of the review and of Documents: one width, so that nothing jumps from one to the next. Below the map it is as wide as
-   the view (.branch-activity__body > .branch-activity-panel, branch-activity.css). */
+/* The left side of Changes and of Documents: one width, so that nothing jumps from one to the other. */
 .git-changes-splitter__left {
     flex: 0 0 22rem;
-    min-width: 20rem; /* both switches of the map and "Changes", its widest button, in one line */
+    min-width: 20rem; /* both switches of a commit and "Details" in one line */
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -336,18 +375,41 @@
     opacity: 0.4;
 }
 
-/* Wide review: hide tree + splitter so Monaco / markdown preview can use full width. */
-.git-changes-splitter--review-expanded .git-changes-splitter__left,
-.git-changes-splitter--review-expanded .git-changes-splitter__handle {
+.git-changes-splitter--panel-hidden > :is(.git-changes-splitter__left, .git-changes-splitter__handle) {
     display: none;
 }
 
-.git-changes-splitter--review-expanded .git-changes-splitter__right {
-    border-left: none;
+/* The canvas of the full page in theatre mode is in the right side and comes after them. */
+.git-changes-splitter > :is(.git-changes-splitter__left, .git-changes-splitter__handle) {
+    position: relative;
+    z-index: 1;
 }
 
-/* The first line of Changes. With a message of one line it has the place, the height and the text size of the line that the map and the review
-   have there (.branch-activity-panel__switches), and as there no line is below it. */
+/* No room for both beside each other (43rem, beside the menu of the App): the panel is below the map and the viewer. In rem, as the panel is. */
+@media (max-width: 56rem) {
+    .git-changes-splitter:not(.git-changes-splitter--panel-hidden) {
+        display: grid;
+        grid-template: minmax(0, 3fr) minmax(0, 2fr) / minmax(0, 1fr);
+    }
+
+    .git-changes-splitter > .git-changes-splitter__handle {
+        display: none;
+    }
+
+    .git-changes-splitter > .git-changes-splitter__right {
+        grid-row: 1;
+    }
+
+    .git-changes-splitter > .git-changes-splitter__left {
+        grid-row: 2;
+        min-width: 100%; /* over the width that the splitter wrote for the two beside each other */
+        border-top: 1px solid var(--border-color);
+        border-right: 0;
+    }
+}
+
+/* The first line of Changes. With a message of one line it has the place, the height and the text size of the line that a commit
+   has there (.branch-activity-panel__switches), and as there no line is below it. */
 .git-changes-workspace-commit {
     flex: 0 0 auto;
     padding: 0.5rem;
@@ -371,10 +433,7 @@ textarea.git-changes-workspace-commit__message {
     min-height: var(--side-control-height);
     max-height: calc(10.5em + var(--side-control-height)); /* 7 more lines */
     resize: none;
-    overflow-y: auto;
-    scrollbar-width: auto;
-    /* Transparent track: an opaque one paints a square strip over the box's rounded right corners. */
-    scrollbar-color: #5a5a5a transparent;
+    overflow-y: auto; /* with the scrollbar of .gm-thin-scrollbar (ai-generation.css) */
 }
 
 /* The box looks the same focused or not. */
@@ -386,28 +445,9 @@ textarea.git-changes-workspace-commit__message {
     color: var(--text-primary);
 }
 
-.git-changes-workspace-commit__message::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-}
-
 /* Inset from the top and bottom so the thumb never reaches the rounded corners. */
 .git-changes-workspace-commit__message::-webkit-scrollbar-track {
-    background: transparent;
     margin-block: 0.375rem;
-}
-
-.git-changes-workspace-commit__message::-webkit-scrollbar-corner {
-    background: transparent;
-}
-
-.git-changes-workspace-commit__message::-webkit-scrollbar-thumb {
-    background: #5a5a5a;
-    border-radius: 4px;
-}
-
-.git-changes-workspace-commit__message::-webkit-scrollbar-thumb:hover {
-    background: #6a6a6a;
 }
 
 /* field-sizing: content (above) sizes the box to fit whatever is rendered inside it — including
@@ -424,9 +464,7 @@ textarea.git-changes-workspace-commit__message {
 .git-changes-workspace-commit__actions {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    flex-wrap: nowrap;
-    gap: 0.5rem;
+    justify-content: flex-end; /* the right edge of the control stays when it goes below the box */
     margin-top: 0.4rem;
     /* Query container for the AI menu's width (100cqw), so it never spills past the file-tree pane. */
     container-type: inline-size;
@@ -439,7 +477,7 @@ textarea.git-changes-workspace-commit__message {
     flex-shrink: 0;
 }
 
-/* As flat as "Review" in the map (.branch-activity-switch__action). */
+/* As flat as "Details" at a commit (.branch-activity-switch__action). */
 .git-changes-workspace-commit__buttons > .btn {
     height: var(--side-control-height);
     padding: 0 0.5rem;
@@ -447,6 +485,36 @@ textarea.git-changes-workspace-commit__message {
     border-radius: 0.25rem;
     font-size: 0.85rem;
     white-space: nowrap;
+}
+
+/* Commit All and Commit Staged: two calm colors of the same strength, blue for all and green for what is staged already. White on each of them has a contrast of 6:1 or more. */
+.changes-commit-button,
+.changes-commit-button:hover {
+    color: #fff;
+}
+
+.changes-commit-button--all {
+    background-color: #2a567f;
+}
+
+.changes-commit-button--all:hover {
+    background-color: #33658f;
+}
+
+.changes-commit-button--all:active {
+    background-color: #234a6e;
+}
+
+.changes-commit-button--staged {
+    background-color: #2f5d46;
+}
+
+.changes-commit-button--staged:hover {
+    background-color: #396d53;
+}
+
+.changes-commit-button--staged:active {
+    background-color: #284f3c;
 }
 
 .git-changes-workspace-commit__buttons > .gm-ai-segment {
@@ -505,7 +573,7 @@ textarea.git-changes-workspace-commit__message {
 }
 
 /* No query container here: in a row it would size to nothing. The AI menu's 100cqw then measures the whole
-   commit area, which it fits exactly since it opens from the area's right edge (below). */
+   commit area. */
 .git-changes-workspace-commit__composer:not([data-message-long]) .git-changes-workspace-commit__actions {
     flex: 0 0 auto;
     align-items: stretch;
@@ -526,11 +594,6 @@ textarea.git-changes-workspace-commit__message {
     border-bottom-left-radius: 0;
 }
 
-.git-changes-workspace-commit__composer:not([data-message-long]) .gm-ai-menu--start {
-    left: auto;
-    right: 0;
-}
-
 .git-changes-diff-placeholder {
     display: flex;
     align-items: center;
@@ -538,12 +601,6 @@ textarea.git-changes-workspace-commit__message {
     flex: 1 1 auto;
     text-align: center;
     padding: 2rem;
-}
-
-.git-changes-diff-placeholder__path {
-    font-family: var(--bs-font-monospace, monospace);
-    color: var(--text-primary);
-    margin-bottom: 0.5rem;
 }
 
 .git-diff-viewer-wrap {
@@ -630,6 +687,12 @@ textarea.git-changes-workspace-commit__message {
     z-index: 0;
 }
 
+/* Monaco draws a blue line around each of the two texts, always and not only with the focus. Its own background covers most of it, and in theatre mode there is none. The caret and
+   the current line say where the keyboard is. */
+.git-diff-viewer .monaco-editor {
+    outline: none;
+}
+
 /* Tree scrolls inside the left column; flex-basis 0 keeps overflow-y active when rows exceed panel height. */
 .git-changes-tree {
     flex: 1 1 0;
@@ -642,52 +705,10 @@ textarea.git-changes-workspace-commit__message {
     -webkit-user-select: none;
 }
 
-/* The inset of the Outline (.branch-activity-panel__content), for the trees that are themselves in the side: Changes, the review and Documents. A margin, so that
-   the scrollbar is at the same place too. The uncommitted Outline is a tree inside of that panel and has the inset already. */
+/* The inset of the Outline (.branch-activity-panel__content), for a tree that is itself in the side: Documents. A margin, so that
+   the scrollbar is at the same place too. */
 .graymoon-splitter__left > .git-changes-tree {
     margin-inline: 0.5rem;
-}
-
-/* The number of files above the tree of read-only Changes, in the line that the panel of the map has too (.branch-activity-panel__switches).
-   One line high: a number that has no room goes to the next line, out of sight, and is never cut into another number. */
-.git-changes-tree__header-count {
-    display: flex;
-    flex: 1 1 0;
-    flex-wrap: wrap;
-    min-width: 0;
-    height: 1lh;
-    overflow: hidden;
-    white-space: nowrap;
-    color: var(--text-secondary);
-    container-type: inline-size;
-}
-
-.git-changes-tree__header-count > span + span {
-    margin-left: 0.25em;
-}
-
-/* While the files are read. Without room for all of the text it is only heard, and the numbers are seen. */
-.git-changes-tree__header-count > .git-changes-tree__header-count-short {
-    display: none;
-}
-
-@container (max-width: 14rem) {
-    .git-changes-tree__header-count-long {
-        position: absolute;
-        width: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-    }
-
-    .git-changes-tree__header-count > .git-changes-tree__header-count-short {
-        display: inline;
-        margin-left: 0;
-    }
-}
-
-.git-changes-tree__header-count::before {
-    content: "";
-    height: 1lh;
 }
 
 /* Its rows and its place change in one step (HistoricalChangesRows): the browser must not move it a second time. */
@@ -704,7 +725,7 @@ textarea.git-changes-workspace-commit__message {
     cursor: default;
 }
 
-/* What a repository of the review has in place of files. */
+/* What a repository of a commit has in place of files. */
 .git-changes-tree__state {
     flex-shrink: 0;
     color: var(--text-secondary);
@@ -721,7 +742,7 @@ textarea.git-changes-workspace-commit__message {
     --file-tree-button-size: 1.5rem;
 }
 
-/* The row of every file tree: Changes, the review, Documents, and the Outline of Branch Activity (which is no .git-changes-tree, see
+/* The row of every file tree: Changes, Documents, and the Outline of Branch Activity (which is no .git-changes-tree, see
    FileTreeLookTests). The height is FileTree.RowHeightPx. The list beside the dependency graph has its own measures. */
 .git-changes-tree__row {
     display: flex;
@@ -738,24 +759,12 @@ textarea.git-changes-workspace-commit__message {
     overflow: hidden;
 }
 
-/* Spinner in place of the arrow while children are fetched (no "Loading..." child row). */
-.git-changes-tree__toggle .git-changes-tree__action-spinner {
-    width: 0.75rem;
-    height: 0.75rem;
-}
-
 .git-changes-tree__row:hover {
     background: var(--bg-hover);
 }
 
 .git-changes-tree__row--selected {
     background: var(--bg-active);
-}
-
-/* Changed by the shown commit of Branch Activity. The corners at the line are square: a shadow inside of the row bends with them. */
-.git-changes-tree__row--current {
-    border-radius: 0 0.25rem 0.25rem 0;
-    box-shadow: inset 2px 0 0 var(--info);
 }
 
 /* Ctrl/Shift multi-selected File rows - a lighter highlight than the single focused/diff row above,
@@ -952,9 +961,9 @@ textarea.git-changes-workspace-commit__message {
 .git-changes-tree__status--conflict { color: var(--error); font-weight: 900; }
 
 /* The letter and the number of files are at the end of the row, as in the views without buttons. The buttons have no place of their own at rest (and are
-   there for Tab), and under the pointer, with the keyboard and while one of them works they take the place of the letter or the number. After a click
-   the focus stays, and :focus-visible does not. A row without a button keeps what it shows. No transition: the buttons would fade
-   over the letter that is back. The margin puts the middle of the last button on the middle of the letters. */
+   there for Tab). They take the place of the letter or the number when the pointer is in the right part of the row (.git-changes-tree__near) or rests on the row for a second, with
+   the keyboard and while one of them works. So a pointer that goes over the list leaves the letters. After a click the focus stays, and :focus-visible does not. A row without a button
+   keeps what it shows. They do not fade: that would be over the letter. The margin puts the middle of the last button on the middle of the letters. */
 .git-changes-tree__row:has(> .git-changes-tree__actions) {
     position: relative;
 }
@@ -970,15 +979,34 @@ textarea.git-changes-workspace-commit__message {
     pointer-events: none;
 }
 
-.git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__actions .git-changes-tree__action-spinner)):has(.git-changes-tree__action-btn) > .git-changes-tree__actions {
-    position: static;
+.git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__at-work)):has(.git-changes-tree__action-btn) > .git-changes-tree__actions {
+    position: relative; /* over .git-changes-tree__near */
+    inset: auto;
     flex: 0 0 auto;
     opacity: 1;
     pointer-events: auto;
 }
 
-.git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__actions .git-changes-tree__action-spinner)):has(.git-changes-tree__action-btn) > :is(.git-changes-tree__detail, .git-changes-tree__status) {
+.git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__at-work)):has(.git-changes-tree__action-btn) > :is(.git-changes-tree__detail, .git-changes-tree__status) {
     display: none;
+}
+
+/* The second. Only the way in waits. "none" ends a wait that began when the pointer goes on to the right part: with the initial value, "all", it would go on to its end. */
+.git-changes-tree__row > :is(.git-changes-tree__actions, .git-changes-tree__detail, .git-changes-tree__status) {
+    transition: none;
+}
+
+.git-changes-tree__row:hover:not(:has(:is(.git-changes-tree__near, .git-changes-tree__actions):hover, .git-changes-tree__action-btn:focus-visible, .git-changes-tree__at-work)) > :is(.git-changes-tree__actions, .git-changes-tree__detail, .git-changes-tree__status) {
+    transition: position 0s 1s, inset 0s 1s, opacity 0s 1s, pointer-events 0s 1s, display 0s 1s;
+    transition-behavior: allow-discrete;
+}
+
+/* At least as wide as three buttons. */
+.git-changes-tree__near {
+    position: absolute;
+    inset-block: 0;
+    right: 0;
+    width: max(5.5rem, 33%);
 }
 
 /* Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the
@@ -1008,48 +1036,8 @@ textarea.git-changes-workspace-commit__message {
     opacity: 0.4;
 }
 
-/* Small inline spinner that swaps in for the +/- glyph on File/Folder rows (non-repo-level
-   actions) while their repository's lightweight mutation indicator is active. Sized to match
-   the existing bi-plus-lg/bi-dash-lg glyphs so the button's own size (and therefore the row
-   height) never changes. */
-.git-changes-tree__action-spinner {
-    display: inline-block;
-    width: 0.65rem;
-    height: 0.65rem;
-    box-sizing: border-box;
-    border: 0.1rem solid currentColor;
-    border-right-color: transparent;
-    border-radius: 50%;
-    animation: git-changes-tree-spin 0.6s linear infinite;
-}
 
-@keyframes git-changes-tree-spin {
-    to { transform: rotate(360deg); }
-}
-
-/* ---- Diff / markdown review chrome (Git Changes) ---- */
-
-/* The line above an uncommitted file under review. Of one height whatever it says, so that the text below stays where it is. */
-.git-changes-uncommitted {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex: 0 0 2rem;
-    min-width: 0;
-    padding: 0 0.35rem 0 0.5rem;
-    border-bottom: 1px solid var(--border-color);
-    color: var(--text-secondary);
-    font-size: 0.8125rem;
-}
-
-.git-changes-uncommitted .btn {
-    flex: 0 0 auto;
-    padding-block: 0;
-}
-
-.git-changes-uncommitted ~ .git-diff-expand-btn--float {
-    top: 2.3rem;
-}
+/* ---- The line above a document or a diff ---- */
 
 .git-diff-chrome {
     display: flex;
@@ -1078,7 +1066,7 @@ textarea.git-changes-workspace-commit__message {
     white-space: nowrap;
 }
 
-/* Right-hand icons of the chrome: document zoom (Preview only) and the expand control. */
+/* Right-hand icons of the chrome: document zoom. */
 .git-diff-chrome__actions {
     display: flex;
     flex-wrap: nowrap;
@@ -1087,7 +1075,7 @@ textarea.git-changes-workspace-commit__message {
     flex-shrink: 0;
 }
 
-/* Shared miniature frameless icon control (expand / shrink, document zoom). */
+/* Shared miniature frameless icon control (document zoom). */
 .git-diff-expand-btn {
     width: 1.35rem;
     height: 1.35rem;
@@ -1119,14 +1107,6 @@ textarea.git-changes-workspace-commit__message {
 .git-diff-expand-btn:focus-visible {
     outline: 1px solid var(--accent-blue, #4da3ff);
     outline-offset: 1px;
-}
-
-/* Non-markdown: float over the Monaco pane instead of an empty chrome row. */
-.git-diff-expand-btn--float {
-    position: absolute;
-    top: 0.3rem;
-    right: 0.35rem;
-    z-index: 6;
 }
 
 .git-diff-markdown-container {

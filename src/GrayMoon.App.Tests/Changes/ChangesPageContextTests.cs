@@ -2,6 +2,7 @@ using System.Reflection;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Jobs;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.Pages;
 using GrayMoon.App.Data;
 using GrayMoon.Application;
@@ -102,7 +103,7 @@ public sealed class ChangesPageContextTests
         await page.UntilAsync(() => page.Mutations.Count == 1, "the Worker has it");
 
         await page.RemoveFeatureAsync(feature!.Value);
-        await page.UntilAsync(() => page.Field<ChangesPageMode>("_mode").IsContextRemoved, "it is known");
+        await page.UntilAsync(() => page.Field<ChangesPageState>("_page").IsContextRemoved, "it is known");
         Assert.Equal(feature, await page.Renderer.Dispatcher.InvokeAsync(() => page.Field<WorkspaceFeatureContextId?>("_selectedContextId")));
 
         worker.SetResult(new GitChangesMutationResult { Success = false, ErrorMessage = "gone" });
@@ -114,7 +115,8 @@ public sealed class ChangesPageContextTests
     public async Task The_same_file_in_another_context_has_its_own_difference()
     {
         await using var page = await OpenFeatureAsync("stage file");
-        await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "src/a.cs"), false, false)));
+        await page.WhenHistoriesAreKnownAsync();
+        await page.OpenFileAsync("src/a.cs");
         await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count == 1, "the difference in the Feature");
         var checkout = await page.Ctx.Resolve<IWorkspaceContextPathResolver>().GetWorkerArgsAsync(page.Workspace);
 
@@ -123,8 +125,11 @@ public sealed class ChangesPageContextTests
 
         await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(page.Workspace));
         await page.Renderer.HtmlAsync();
-        Assert.Single(page.Worker.Named("GetDiffAsync")); // Which file it is, only the files of the Workspace say.
+        Assert.Single(page.Worker.Named("GetDiffAsync")); // Another context closes the file.
         slow.SetResult();
+        await page.UntilAsync(() => page.Field<WorkspaceFeatureContextId?>("_treeContextId") == page.Workspace, "the files of the Workspace");
+        await page.WhenHistoriesAreKnownAsync();
+        await page.OpenFileAsync("src/a.cs");
 
         await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count == 2, "the difference in the Workspace");
         Assert.Equal((checkout.WorkspaceRoot, checkout.WorkspaceFolderName), (page.Worker.Named("GetDiffAsync")[1][0], page.Worker.Named("GetDiffAsync")[1][1]));
@@ -145,8 +150,9 @@ public sealed class ChangesPageContextTests
 
         if (what == "difference")
         {
-            await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(row, false, false)));
-            await page.UntilAsync(() => page.Field<string?>("_diffError") == reason, "the reason");
+            await page.OnPageAsync(() => page.Tree.OnOpenFile.InvokeAsync(row));
+            // The card has the first sentence as its title.
+            await page.WhenAsync(h => reason.Split(". ") is [var title, var text] && h.Contains($">{title}.<") && h.Contains($">{text}<"));
         }
         else
         {
@@ -175,17 +181,18 @@ public sealed class ChangesPageContextTests
         var reading = SelectAsync("one.cs");
         await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count == 1, "the first file is read");
         await SelectAsync("two.cs");
-        await page.UntilAsync(() => page.Field<GitDiffDocument?>("_selectedDiff")?.Path == "two.cs", "the second file");
+        await page.UntilAsync(() => page.ShownTexts is ["text"], "the second file");
 
         first.SetException(new IOException("pipe closed"));
         await reading;
         // The page goes on in its own turn; the next one comes after it.
         await page.Renderer.HtmlAsync();
 
-        Assert.Null(page.Field<string?>("_diffError"));
-        Assert.Equal("two.cs", page.Field<GitDiffDocument?>("_selectedDiff")?.Path);
+        Assert.DoesNotContain(">Retry<", await page.Renderer.HtmlAsync());
+        Assert.Equal(["text"], page.ShownTexts);
+        Assert.Equal("two.cs", page.Viewer.File!.Path);
 
-        Task SelectAsync(string path) => page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == path), false, false)));
+        Task SelectAsync(string path) => page.OpenFileAsync(path);
     }
 
     /// <summary>The name of the Workspace is read first. That it failed ended the circuit or was never said.</summary>
@@ -222,75 +229,11 @@ public sealed class ChangesPageContextTests
         await page.OpenListAsync();
         await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "shared/a.cs"), "the file");
 
-        await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "shared/a.cs"), false, false)));
+        await page.OpenFileAsync("shared/a.cs");
 
-        await page.UntilAsync(() => page.Field<string?>("_diffError") == refusal, "the reason");
+        await page.WhenAsync(h => h.Contains(refusal));
         Assert.Contains(page.Tree.Rows, r => r.FilePath == "shared/a.cs");
-        Assert.Null(page.Field<GitDiffDocument?>("_selectedDiff"));
-    }
-
-    /// <summary>The preview of a document waits for its pictures. One that waited longer than the next document is not shown over it.</summary>
-    [Fact]
-    public async Task The_preview_shows_the_document_that_was_chosen_last()
-    {
-        await using var page = await ChangesPageFixture.CreateAsync();
-        page.Worker.Answers["GetDiffAsync"] = args => Task.FromResult(new GitChangesDiffResult
-        {
-            Success = true,
-            Diff = new GitDiffDocument { Path = (string)args[4]!, Comparison = (GitDiffComparison)args[5]!, State = GitDiffContentState.Normal, OriginalContent = "", ModifiedContent = "text of " + args[4] },
-        });
-        await page.ScanAsync(files: [ChangesPageFixture.Changed("one.md"), ChangesPageFixture.Changed("two.md")]);
-        await page.OpenListAsync();
-        await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "two.md"), "the files");
-        await SelectAsync("one.md");
-        await page.UntilAsync(() => Shown().Contains("one.md"), "the first document");
-
-        // Its preview is shown again, as after a change of the mode.
-        var slow = page.HoldDatabase();
-        var push = typeof(WorkspaceGitChanges).GetMethod("PushMarkdownPreviewAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var first = page.OnPageAsync(() => (Task)push.Invoke(page.Page, null)!);
-        await page.UntilAsync(() => slow.IsAsked, "its pictures");
-        await SelectAsync("two.md");
-        await page.UntilAsync(() => Shown().Contains("two.md"), "the second document");
-        slow.Release();
-        await first;
-
-        Assert.Contains("two.md", Shown());
-        Assert.False(page.Field<bool>("_isMarkdownPreviewLoading"));
-
-        Task SelectAsync(string path) => page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == path), false, false)));
-
-        string Shown() => page.Browser.Calls.LastOrDefault(c => c.Name.EndsWith("setHtml", StringComparison.Ordinal)).Args?[1] as string ?? "";
-    }
-
-    /// <summary>The preview is empty until the document is drawn. "No change" in that time would take the person past it.</summary>
-    [Fact]
-    public async Task Next_change_does_not_pass_a_document_that_is_not_drawn_yet()
-    {
-        await using var page = await ChangesPageFixture.CreateAsync();
-        page.Worker.Answers["GetDiffAsync"] = args => Task.FromResult(new GitChangesDiffResult
-        {
-            Success = true,
-            Diff = new GitDiffDocument { Path = (string)args[4]!, Comparison = (GitDiffComparison)args[5]!, State = GitDiffContentState.Normal, OriginalContent = "old", ModifiedContent = "text of " + args[4] },
-        });
-        await page.ScanAsync(files: [ChangesPageFixture.Changed("one.md"), ChangesPageFixture.Changed("two.md")]);
-        await page.OpenListAsync();
-        await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "two.md"), "the files");
-        var slow = page.Hold();
-        page.Browser.Wait = name => name == "setDiff" ? slow.Task : Task.CompletedTask;
-        var click = page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "one.md"), false, false)));
-        await page.UntilAsync(() => page.Browser.Count("setDiff") == 1, "the text is there, and the preview comes after it");
-
-        var step = page.CallAsync("GoToNextChangeAsync");
-        await page.Renderer.HtmlAsync();
-        var open = page.Field<GitChangesTreeRow?>("_selectedRow")?.FilePath;
-        slow.SetResult();
-        await click;
-        await step;
-        Assert.Equal("one.md", open);
-
-        await page.CallAsync("GoToNextChangeAsync");
-        Assert.Equal("two.md", page.Field<GitChangesTreeRow?>("_selectedRow")?.FilePath);
+        Assert.Empty(page.ShownTexts);
     }
 
     /// <summary>A viewer that cannot show the file holds nobody in it.</summary>
@@ -307,12 +250,13 @@ public sealed class ChangesPageContextTests
         await page.OpenListAsync();
         await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "two.md"), "the files");
         page.Browser.Failures["setDiff"] = new Microsoft.JSInterop.JSException("no");
-        await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "one.md"), false, false)));
-        Assert.Equal("Failed to load diff.", page.Field<string?>("_diffError"));
+        page.Browser.Failures["setHtml"] = page.Browser.Failures["setDiff"];
+        await page.OpenFileAsync("one.md");
+        await page.WhenAsync(h => h.Contains("The file could not be shown."));
 
-        await page.CallAsync("GoToNextChangeAsync");
+        await page.CallAsync("StepAsync", 1);
 
-        Assert.Equal("two.md", page.Field<GitChangesTreeRow?>("_selectedRow")?.FilePath);
+        await page.UntilAsync(() => page.Viewer.File?.Path == "two.md", "the next file");
     }
 
     /// <summary>The files of a context that is slow to read never show up under the name of the next one, and nothing starts from them.</summary>
@@ -421,22 +365,23 @@ public sealed class ChangesPageContextTests
     {
         await using var page = await OpenFeatureAsync("stage file");
         GitChangesTreeRow Row(string path) => page.Tree.Rows.Single(r => r.FilePath == path);
-        await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(Row("src/a.cs"), false, false)));
+        await page.WhenHistoriesAreKnownAsync();
+        await page.OnPageAsync(() => page.Tree.OnOpenFile.InvokeAsync(Row("src/a.cs")));
         await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count == 1, "the difference in the Feature");
+        var (open, late) = (page.Tree.OnOpenFile, Row("src/b.cs"));
         var slow = page.Hold();
         page.Reads.Answers["GetContextSummariesAsync"] = args => ReadAsync(page, slow.Task, args);
         await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(page.Workspace));
 
-        await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(Row("src/b.cs"), false, false)));
-        await page.CallAsync("GoToNextChangeAsync");
+        await page.OnPageAsync(() => open.InvokeAsync(late));
+        await page.CallAsync("StepAsync", 1);
+        await page.Renderer.HtmlAsync();
+        slow.SetResult();
+        await page.UntilAsync(() => page.Field<WorkspaceFeatureContextId?>("_treeContextId") == page.Workspace, "the files of the Workspace");
+
         await page.Renderer.HtmlAsync();
         Assert.Single(page.Worker.Named("GetDiffAsync"));
-        slow.SetResult();
-
-        await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count == 2, "the difference in the Workspace");
-        Assert.Equal("src/a.cs", page.Worker.Named("GetDiffAsync")[1][4]);
-        Assert.True(page.Get<WorkspaceGitChangesSelectionMemory>().TryGet(page.Ctx.WorkspaceId, page.Workspace, out var remembered));
-        Assert.Equal("src/a.cs", remembered.FilePath);
+        Assert.Null(page.Field<ChangesPageState>("_page").File);
     }
 
     /// <summary>The Feature's files arrive after those of the Workspace, which was chosen later.</summary>
@@ -467,13 +412,14 @@ public sealed class ChangesPageContextTests
 
     /// <summary>In a large tree the database is asked whether the open file still exists. Until then nothing is open there.</summary>
     [Fact]
-    public async Task The_open_file_leaves_with_the_files_of_its_context()
+    public async Task The_selected_file_leaves_with_the_files_of_its_context()
     {
         await using var page = await OpenFeatureAsync("stage file", isLarge: true);
-        await page.CallAsync("GoToNextChangeAsync");
+        await page.CallAsync("StepAsync", 1);
         var file = page.Field<GitChangesTreeRow?>("_selectedRow")!.FilePath;
+        page.Remember(selected: file);
         var slow = page.Hold<bool>();
-        page.Reads.Answers["EntryExistsAsync"] = _ => slow.Task;
+        page.Reads.Answers["EntryExistsAsync"] = args => ExistsAsync(args);
         page.Browser.Wait = name => name == "graymoonStorageGet" ? slow.Task : Task.CompletedTask;
 
         await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(page.Workspace));
@@ -482,7 +428,12 @@ public sealed class ChangesPageContextTests
         Assert.Null(page.Field<GitChangesTreeRow?>("_selectedRow"));
         slow.SetResult(true);
         await page.UntilAsync(() => page.Field<GitChangesTreeRow?>("_selectedRow")?.FilePath == file, "the same file");
+
+        async Task<bool> ExistsAsync(object?[] args) => await slow.Task && await AskAsync(page, args);
     }
+
+    private static Task<bool> AskAsync(ChangesPageFixture page, object?[] args) => page.Get<WorkspaceGitChangesReadService>().EntryExistsAsync(
+        (int)args[0]!, (WorkspaceFeatureContextId)args[1]!, (int)args[2]!, (bool)args[3]!, (string)args[4]!, CancellationToken.None);
 
     /// <summary>A large tree of the Feature still asks the database for something when the Workspace is there. The answer is not about the Workspace.</summary>
     [Theory]
@@ -492,7 +443,8 @@ public sealed class ChangesPageContextTests
     {
         await using var page = await OpenFeatureAsync("stage file", isLarge: true);
         var feature = page.Field<WorkspaceFeatureContextId?>("_selectedContextId")!.Value;
-        await page.CallAsync("GoToNextChangeAsync");
+        await page.CallAsync("StepAsync", 1);
+        HoldNews(page);
         await page.ScanAsync(feature, files: [.. Enumerable.Range(0, 9).SelectMany(i => new[] { Changed($"other/{i}.cs"), Staged($"more/{i}.cs") })]);
         if (question == "SearchEntriesAsync")
             ChangesPageMutationTests.SetField(page, "_filterQuery", "cs");
@@ -503,6 +455,8 @@ public sealed class ChangesPageContextTests
         await page.UntilAsync(() => page.Reads.Named(question).Any(c => c[1]!.Equals(feature)), "the question");
         await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(page.Workspace));
         await page.UntilAsync(() => page.Field<Task>("_initialLoadTask").IsCompleted && page.Field<WorkspaceFeatureContextId?>("_treeContextId") == page.Workspace, "the files of the Workspace");
+        if (question == "EntryExistsAsync")
+            await page.CallAsync("StepAsync", 1);
         var (row, search) = (page.Field<GitChangesTreeRow?>("_selectedRow"), page.Field<object?>("_search"));
         Assert.NotNull(question == "SearchEntriesAsync" ? search : row);
 
@@ -516,7 +470,7 @@ public sealed class ChangesPageContextTests
         {
             if (question == "EntryExistsAsync" && args[1]!.Equals(feature))
                 await late.Task;
-            return !args[1]!.Equals(feature);
+            return !args[1]!.Equals(feature) && await AskAsync(page, args);
         }
 
         async Task<GitChangesSearchPage> SearchAsync(object?[] args)
@@ -599,23 +553,23 @@ public sealed class ChangesPageContextTests
         }
     }
 
-    /// <summary>The same repository can have the same digest in both contexts. That says nothing about the files of the chosen one.</summary>
+    /// <summary>The tree still shows the files of the context before. They say nothing about those of the chosen one.</summary>
     [Fact]
     public async Task An_update_is_compared_only_with_the_files_of_its_own_context()
     {
         await using var page = await OpenFeatureAsync("stage file");
         var slow = page.Hold();
         page.Reads.Answers["GetContextSummariesAsync"] = args => ReadAsync(page, slow.Task, args);
-        var digest = page.Field<WorkspaceGitChangesView?>("_view")!.Repositories.Single().ContentDigest;
-        Assert.True(await IsUnchangedAsync());
-
         await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(page.Workspace));
+        var patches = page.Reads.Named("GetRepositoryAsync").Count;
 
-        Assert.False(await IsUnchangedAsync());
+        await page.ScanAsync(page.Workspace, files: Changed("src/workspace.cs"));
+        await page.OnPageAsync(() => Task.CompletedTask);
+
+        Assert.Equal(patches, page.Reads.Named("GetRepositoryAsync").Count);
+        Assert.DoesNotContain(page.Tree.Rows, r => r.FilePath == "src/workspace.cs");
         slow.SetResult();
-
-        Task<bool> IsUnchangedAsync() => page.Renderer.Dispatcher.InvokeAsync(() => (bool)typeof(WorkspaceGitChanges)
-            .GetMethod("IsLiveUpdateDigestUnchanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page.Page, [page.Ctx.RepositoryId, digest])!);
+        await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "src/workspace.cs"), "the files of the Workspace");
     }
 
     // ---- the address
@@ -642,12 +596,12 @@ public sealed class ChangesPageContextTests
         await page.ChooseAsync(to, async () =>
         {
             await page.UntilAsync(() => page.Field<WorkspaceFeatureContextId?>("_treeContextId") == to, "the files of the next one");
-            await page.ToggleAsync();
+            await page.Renderer.ClickLabelledAsync("Full page");
         });
 
         await page.UntilAsync(() => page.Field<WorkspaceFeatureContextId?>("_treeContextId") == to, "its files");
         Assert.Equal((pages, to, reads + 1), (page.Pages, Shown(page), ReadsOf(to)));
-        Assert.Equal(ChangesPageView.Working, page.Field<ChangesPageMode>("_mode").View);
+        Assert.True(page.Field<ChangesPageState>("_page").IsFullPage);
 
         // Back.
         await page.FollowAddressAsync(from == feature ? $"/workspaces/1/changes?context={feature.Value}" : "/workspaces/1/changes");
@@ -729,8 +683,7 @@ public sealed class ChangesPageContextTests
     private static async Task<TaskCompletionSource<GitChangesScanOutcome>> AskForAnotherScanAsync(ChangesPageFixture page)
     {
         await page.UntilAsync(() => !page.IsScanRunning, "no scan runs");
-        await page.ToggleAsync();
-        await page.WhenAsync(ShowsActivity);
+        await page.OpenMapAsync();
         await page.UntilAsync(() => !page.IsScanRunning, "no scan runs");
         var scan = page.Hold<GitChangesScanOutcome>();
         page.Scanner.Answers["ScanWorkspaceAsync"] = _ => scan.Task;
@@ -961,10 +914,10 @@ public sealed class ChangesPageContextTests
 
         await ClickAsync(page, way);
 
-        await page.UntilAsync(() => page.Toasts.Toasts.Count == 2 && !page.IsJobRunning, "the messages");
-        Assert.Equal(
-            ["graymoon-api: the undo failed. See logs for details.", "graymoon-web: the undo failed. See logs for details."],
-            page.Toasts.Toasts.Select(t => t.Message).Order());
+        await page.UntilAsync(() => page.LastJob is { State: BackgroundJobState.Completed }, "the end");
+        var (api, web) = ("graymoon-api: the undo failed. See logs for details.", "graymoon-web: the undo failed. See logs for details.");
+        Assert.Contains(page.LastJob!.FailureText, new[] { $"{api} {web}", $"{web} {api}" });
+        Assert.Empty(page.Toasts.Toasts);
     }
 
     [Theory]
@@ -1026,7 +979,7 @@ public sealed class ChangesPageContextTests
         var feature = page.Field<WorkspaceFeatureContextId?>("_selectedContextId")!.Value;
         if (isGone)
             page.WhenThePathIsRead(() => page.RemoveFeatureAsync(feature));
-        page.Operations.Answers["StageAsync"] = page.Operations.Answers["DiscardAsync"] = _ => Task.FromResult(new GitChangesMutationResult { ErrorMessage = "locked" });
+        page.Operations.Answers["StageAsync"] = page.Operations.Answers["DiscardAsync"] = _ => RefuseAsync();
         var threads = new List<bool>();
         page.Toasts.OnShow += () => threads.Add(page.Renderer.Dispatcher.CheckAccess());
 
@@ -1034,6 +987,12 @@ public sealed class ChangesPageContextTests
 
         await page.UntilAsync(() => page.Toasts.Toasts.Count > 0, "the message");
         Assert.All(threads, Assert.True);
+
+        async Task<GitChangesMutationResult> RefuseAsync()
+        {
+            await page.OnPageAsync(() => page.Page.DisposeAsync().AsTask()); // on the page the strip says it
+            return new GitChangesMutationResult { ErrorMessage = "locked" };
+        }
     }
 
     [Fact]
@@ -1048,8 +1007,8 @@ public sealed class ChangesPageContextTests
 
         held.Release();
 
-        await page.UntilAsync(() => page.Toasts.Toasts.Count > 0, "the result");
-        Assert.Contains("graymoon-api (locked)", page.Toasts.Message);
+        await page.UntilAsync(() => page.LastJob is { State: BackgroundJobState.Completed }, "the result");
+        Assert.Contains("graymoon-api (locked)", page.LastJob!.FailureText);
     }
 
     /// <summary>One repository after the other, so that something can happen between them.</summary>
@@ -1067,15 +1026,38 @@ public sealed class ChangesPageContextTests
     private static async Task<(TaskCompletionSource Browser, Task Late)> HoldLateLoadAsync(ChangesPageFixture page)
     {
         var feature = page.Field<WorkspaceFeatureContextId?>("_selectedContextId")!.Value;
-        await page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "src/a.cs"), false, false)));
-        await page.UntilAsync(() => page.Browser.Count("setDiff") == 1, "the difference in the Feature");
+        HoldNews(page);
         await page.ScanAsync(feature, files: Changed("src/feature.cs"));
         var browser = page.Hold();
-        page.Browser.Wait = name => name == "clear" ? browser.Task : Task.CompletedTask;
-        var asked = page.Browser.Count("clear");
+        var (isHeld, reads) = (true, 0);
+        page.Reads.Answers["GetContextAsync"] = args => ReadThenWaitAsync(args);
         var late = page.CallAsync("LoadAsync");
-        await page.UntilAsync(() => page.Browser.Count("clear") > asked, "the load waits for the browser");
+        await page.UntilAsync(() => reads == 1, "the load has read its files");
+        isHeld = false;
         return (browser, late);
+
+        async Task<WorkspaceGitChangesView> ReadThenWaitAsync(object?[] args)
+        {
+            var isLate = isHeld;
+            var read = await page.Get<WorkspaceGitChangesReadService>().GetContextAsync((int)args[0]!, (WorkspaceFeatureContextId)args[1]!, CancellationToken.None);
+            reads++;
+            if (isLate)
+                await browser.Task;
+            return read;
+        }
+    }
+
+    /// <summary>The page does not follow the next scan by itself, so that the load of the test is what finds it.</summary>
+    private static void HoldNews(ChangesPageFixture page)
+    {
+        var news = page.Hold();
+        page.Reads.Answers["GetContextStampsAsync"] = _ => NeverAsync();
+
+        async Task<IReadOnlyList<GitChangesRepositoryStamp>> NeverAsync()
+        {
+            await news.Task;
+            return [];
+        }
     }
 
     private static async Task<WorkspaceGitChangesSummariesView> ReadAsync(ChangesPageFixture page, Task gate, object?[] args)
@@ -1095,7 +1077,7 @@ public sealed class ChangesPageContextTests
         page.Ctx.Resolve<WorkspaceGitChangesCommitMessageMemory>().Set(page.Ctx.WorkspaceId, feature.Value, "Message");
         page.Url.NavigateTo($"/workspaces/{page.Ctx.WorkspaceId}/changes?context={feature.Value}");
         await page.OnPageAsync(() => page.Header.SelectedContextIdChanged.InvokeAsync(feature));
-        await page.WhenAsync(ShowsWorking);
+        await page.WhenAsync(h => ShowsFiles(h) && page.Field<WorkspaceFeatureContextId?>("_treeContextId") == feature);
         await ChangesPageMutationTests.SelectAsync(page, way);
 
         page.Operations.Answers["StageAsync"] = page.Operations.Answers["UnstageAsync"] = page.Operations.Answers["DiscardAsync"] =

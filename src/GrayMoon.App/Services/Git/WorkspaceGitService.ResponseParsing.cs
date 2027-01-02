@@ -35,11 +35,15 @@ public sealed partial class WorkspaceGitService
             .ToList();
     }
 
+    /// <summary>
+    /// A payload is read also when the response failed: the Worker marks the response of a failed command as failed, and only
+    /// the payload says whether a checkout is left and how GitHub SSO can be authorized. Without one there was no answer.
+    /// </summary>
     private static RepoGitVersionInfo ParseSyncRepositoryResponse(WorkerCommandResponse response)
     {
-        if (!response.Success || response.Data == null)
+        if (response.Data == null || ReadSyncPayload(response.Data) is not { } payload)
         {
-            var transportError = GitHubSsoAuthorization.Redact(response.Error) ?? "Sync failed";
+            var transportError = RedactAndBound(response.Error, MaxFailureLength) ?? "Sync failed";
             return new RepoGitVersionInfo
             {
                 Version = "-",
@@ -54,13 +58,12 @@ public sealed partial class WorkspaceGitService
             };
         }
 
-        var payload = ReadSyncPayload(response.Data);
         var version = payload.Version;
         var branch = payload.Branch;
         var tag = payload.Tag;
         var gitVersionError = payload.GitVersionError;
         var gitFetchError = payload.GitFetchError;
-        var commandSucceeded = payload.CommandSucceeded;
+        var commandSucceeded = response.Success && payload.CommandSucceeded;
         var commit = payload.Commit;
         var projectsCount = GetProjects(response.Data);
         var projectsDetail = GetProjectsDetail(response.Data);
@@ -69,10 +72,11 @@ public sealed partial class WorkspaceGitService
         var (hasUpstream, upstreamProbed) = GetUpstream(response.Data);
         // Prefer Tag from the top-level response, fall back to currentTag from the branches block.
         var resolvedTag = !string.IsNullOrWhiteSpace(tag) ? tag : currentTag;
-        var combinedError = GitHubSsoAuthorization.Redact(CombineRepoErrors(payload.ErrorMessage, gitFetchError, gitVersionError));
+        var combinedError = CombineRepoErrors(
+            payload.ErrorMessage, gitFetchError, gitVersionError, maxLength: commandSucceeded ? MaxWarningLength : MaxFailureLength);
         var fatal = !commandSucceeded;
         if (fatal && string.IsNullOrWhiteSpace(combinedError))
-            combinedError = "Sync failed.";
+            combinedError = RedactAndBound(response.Error, MaxFailureLength) ?? "Sync failed.";
 
         var authorizationUrl = GitHubSsoAuthorization.TryValidateAuthorizationUrl(payload.SsoAuthorizationUrl);
         var sso = string.Equals(payload.FailureKind, GitRemoteFailureKind.SsoAuthorizationRequired, StringComparison.Ordinal)
@@ -80,8 +84,7 @@ public sealed partial class WorkspaceGitService
         if (!sso)
             authorizationUrl = null;
 
-        // The transport envelope only says the command ran; the payload says whether it did its job.
-        // When it bailed out (a failed fetch, say) every field below is absent rather than genuinely
+        // When the command bailed out (a failed fetch, say) every field below is absent rather than genuinely
         // null, so nothing is marked probed and no column gets cleared on the strength of a null.
         var probed = commandSucceeded;
         var onTag = !string.IsNullOrWhiteSpace(resolvedTag);
@@ -146,7 +149,7 @@ public sealed partial class WorkspaceGitService
         if (!response.Success || response.Data == null)
             return new RepoGitVersionInfo { Version = "-", Branch = "-", Snapshot = new RepositoryStateSnapshot() };
 
-        var (version, branch, tag, gitVersionError, gitFetchError, _, commit) = GetVersionBranch(response.Data);
+        var (version, branch, tag, gitVersionError, gitFetchError, commit) = GetVersionBranch(response.Data);
         var (outgoingCommits, incomingCommits, defaultBehind, defaultAhead) = GetCommitCounts(response.Data);
         var (hasUpstream, remoteBranches, localBranches) = GetRefreshBranchesAndUpstream(response.Data);
         var combinedError = CombineRepoErrors(gitFetchError, gitVersionError);
@@ -206,10 +209,10 @@ public sealed partial class WorkspaceGitService
         return (r?.HasUpstream, remote?.Count > 0 ? remote : null, local?.Count > 0 ? local : null);
     }
 
-    private static (string version, string branch, string? tag, string? gitVersionError, string? gitFetchError, bool commandSucceeded, string? commit) GetVersionBranch(object data)
+    private static (string version, string branch, string? tag, string? gitVersionError, string? gitFetchError, string? commit) GetVersionBranch(object data)
     {
-        var payload = ReadSyncPayload(data);
-        return (payload.Version, payload.Branch, payload.Tag, payload.GitVersionError, payload.GitFetchError, payload.CommandSucceeded, payload.Commit);
+        var payload = ReadSyncPayload(data) ?? new SyncCommandPayload();
+        return (payload.Version, payload.Branch, payload.Tag, payload.GitVersionError, payload.GitFetchError, payload.Commit);
     }
 
     private sealed class SyncCommandPayload
@@ -229,37 +232,52 @@ public sealed partial class WorkspaceGitService
         public bool NotCloned { get; init; }
     }
 
-    private static SyncCommandPayload ReadSyncPayload(object data)
+    /// <summary>Null when the payload cannot be read.</summary>
+    private static SyncCommandPayload? ReadSyncPayload(object data)
     {
-        var r = WorkerResponseJson.DeserializeWorkerResponse<WorkerVersionBranchResponse>(data);
+        if (WorkerResponseJson.DeserializeWorkerResponse<WorkerVersionBranchResponse>(data) is not { } r)
+            return null;
+
         // Commands that do not report their own result are treated as successful, which is what they were before.
-        var commandSucceeded = r?.Success ?? true;
-        var tag = string.IsNullOrWhiteSpace(r?.Tag) ? null : r!.Tag;
-        var commit = WorkspaceDefinitionTagPin.IsFullCommitHash(r?.Commit)
-            ? r!.Commit!.Trim().ToLowerInvariant()
+        var commandSucceeded = r.Success ?? true;
+        var tag = string.IsNullOrWhiteSpace(r.Tag) ? null : r.Tag;
+        var commit = WorkspaceDefinitionTagPin.IsFullCommitHash(r.Commit)
+            ? r.Commit!.Trim().ToLowerInvariant()
             : null;
         return new SyncCommandPayload
         {
-            Version = r?.Version ?? "-",
-            Branch = r?.Branch ?? "-",
+            Version = r.Version ?? "-",
+            Branch = r.Branch ?? "-",
             Tag = tag,
             Commit = commit,
-            GitVersionError = r?.GitVersionError,
-            GitFetchError = r?.GitFetchError,
-            ErrorMessage = r?.ErrorMessage,
+            GitVersionError = r.GitVersionError,
+            GitFetchError = r.GitFetchError,
+            ErrorMessage = r.ErrorMessage,
             CommandSucceeded = commandSucceeded,
-            FailureKind = r?.FailureKind,
-            SsoAuthorizationUrl = r?.SsoAuthorizationUrl,
-            SsoOAuthApplication = r?.SsoOAuthApplication,
-            SsoOrganization = r?.SsoOrganization,
-            NotCloned = r?.NotCloned ?? false,
+            FailureKind = r.FailureKind,
+            SsoAuthorizationUrl = r.SsoAuthorizationUrl,
+            SsoOAuthApplication = r.SsoOAuthApplication,
+            SsoOrganization = r.SsoOrganization,
+            NotCloned = r.NotCloned,
         };
     }
 
-    private static string? CombineRepoErrors(string? fetchError, string? versionError)
-        => CombineRepoErrors(null, fetchError, versionError);
+    private const int MaxWarningLength = 500;
 
-    private static string? CombineRepoErrors(string? primary, string? fetchError, string? versionError)
+    /// <summary>The text of a failure is what the person acts on: no usual Git text is this long, and an endless one still ends.</summary>
+    private const int MaxFailureLength = 4_000;
+
+    /// <summary>Redacts before it cuts: a secret address that is cut in the middle would no longer be recognized.</summary>
+    private static string? RedactAndBound(string? text, int maxLength)
+    {
+        var redacted = GitHubSsoAuthorization.Redact(text);
+        return redacted is null || redacted.Length <= maxLength ? redacted : redacted[..maxLength] + "...";
+    }
+
+    private static string? CombineRepoErrors(string? fetchError, string? versionError)
+        => CombineRepoErrors(null, fetchError, versionError, MaxWarningLength);
+
+    private static string? CombineRepoErrors(string? primary, string? fetchError, string? versionError, int maxLength)
     {
         var parts = new List<string>(3);
         void Add(string? value)
@@ -280,9 +298,7 @@ public sealed partial class WorkspaceGitService
         if (parts.Count == 0)
             return null;
 
-        var text = string.Join("\n", parts);
-        const int max = 500;
-        return text.Length <= max ? text : text[..max] + "...";
+        return RedactAndBound(string.Join("\n", parts), maxLength);
     }
 
     private static int? GetProjects(object data)

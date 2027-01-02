@@ -35,7 +35,7 @@ public class WorkerJsonContextTests
     private static readonly Type[] OtherRootTypes =
     [
         typeof(string), typeof(int), typeof(JsonElement?), typeof(Dictionary<int, int>),
-        typeof(WorkerCommandResponse), typeof(RepositorySyncNotification), typeof(GitChangesSnapshotNotification),
+        typeof(WorkerCommandResponse), typeof(RepositorySyncNotification), typeof(GitChangesSnapshotNotification), typeof(GitChangesScanFailedNotification),
         typeof(GitVersionResult), typeof(WorkerTokenProvider.ConnectorTokenResponse), typeof(RepositoryOperationCapabilities)
     ];
 

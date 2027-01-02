@@ -125,36 +125,18 @@ public sealed class WorkspaceCommitSyncHandler(
             var startedAt = RepositoryStateFreshness.Now();
             var response = await workerBridge.SendCommandAsync("CommitSyncRepository", args, cancellationToken);
 
-            if (!response.Success)
-            {
-                var err = response.Error ?? "Commit sync failed.";
-                logger.LogWarning("CommitSync failed for repository {RepositoryId}: {Error}", repositoryId, err);
-                setRepositoryError(repositoryId, err);
-                await SetSyncStatusErrorAsync(stateWriter, contextId, workspaceId, repositoryId, cancellationToken);
-                await hubContext.Clients.All.SendAsync("WorkspaceSynced", workspaceId, cancellationToken);
-                return;
-            }
-
+            // The Worker sends the state it left also with a failure.
             var result = WorkerResponseJson.DeserializeWorkerResponse<CommitSyncResponse>(response.Data);
+            if (!response.Success)
+                logger.LogWarning("CommitSync failed for repository {RepositoryId}: {Error}", repositoryId, response.Error);
             await ApplyResultToDbAsync(stateWriter, contextId, workspaceId, repositoryId, result, startedAt, deferProjects: false, cancellationToken);
-            if (pullOnly)
+            if (pullOnly && response.Success)
                 await RecordReferenceRevisionAsync(workspaceId, contextId, repositoryId, result, cancellationToken);
-            if (result != null)
+            if (ChangedStoredState(result))
                 await CompletePullAsync(workspaceId, contextId, [], setPageError, cancellationToken);
             await hubContext.Clients.All.SendAsync("WorkspaceSynced", workspaceId, cancellationToken);
 
-            if (result != null && !string.IsNullOrWhiteSpace(result.ErrorMessage))
-            {
-                setRepositoryError(repositoryId, result.ErrorMessage);
-            }
-            else if (result is { MergeConflict: true })
-            {
-                setRepositoryError(repositoryId, "Merge conflict detected. Merge aborted.");
-            }
-            else
-            {
-                setRepositoryError(repositoryId, null);
-            }
+            setRepositoryError(repositoryId, ErrorOf(response.Success, response.Error, result));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -204,7 +186,7 @@ public sealed class WorkspaceCommitSyncHandler(
         // The repositories are pulled at the same time. Each writes its own row as it finishes; their projects are
         // held back and written as one projection after all of them, followed by one recompute for the whole pull.
         var pulled = new System.Collections.Concurrent.ConcurrentBag<(int RepositoryId, RepositoryStateSnapshot Snapshot)>();
-        var anyResult = 0;
+        var anyStateChange = 0;
 
         var tasks = repositoryIds.Select(async repositoryId =>
         {
@@ -217,26 +199,13 @@ public sealed class WorkspaceCommitSyncHandler(
                     return;
                 }
 
-                if (!response.Success)
-                {
-                    setRepositoryError(repositoryId, response.Error ?? "Commit sync failed.");
-                    return;
-                }
-
                 var result = response.Result;
-                if (result != null)
-                {
-                    Interlocked.Exchange(ref anyResult, 1);
-                    if (result.State is { ProjectsProbed: true } state)
-                        pulled.Add((repositoryId, state));
-                }
+                if (ChangedStoredState(result))
+                    Interlocked.Exchange(ref anyStateChange, 1);
+                if (result?.State is { ProjectsProbed: true } state)
+                    pulled.Add((repositoryId, state));
 
-                if (result != null && !string.IsNullOrWhiteSpace(result.ErrorMessage))
-                    setRepositoryError(repositoryId, result.ErrorMessage);
-                else if (result is { MergeConflict: true })
-                    setRepositoryError(repositoryId, "Merge conflict detected. Merge aborted.");
-                else
-                    setRepositoryError(repositoryId, null);
+                setRepositoryError(repositoryId, ErrorOf(response.Success, response.Error, result));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -259,7 +228,7 @@ public sealed class WorkspaceCommitSyncHandler(
             // Caller handles reload on cancel.
         }
 
-        if (anyResult == 1 && !cancellationToken.IsCancellationRequested)
+        if (anyStateChange == 1 && !cancellationToken.IsCancellationRequested)
         {
             await CompletePullAsync(workspaceId, contextId, pulled.ToList(), setPageError, cancellationToken);
             await hubContext.Clients.All.SendAsync("WorkspaceSynced", workspaceId, cancellationToken);
@@ -309,7 +278,7 @@ public sealed class WorkspaceCommitSyncHandler(
             try
             {
                 var response = await PullOneAsync(pull, repositoryId, cancellationToken, CancellationToken.None, () => sent = true);
-                if (response is { Success: true, Result: { State: { ProjectsProbed: true } state } })
+                if (response?.Result?.State is { ProjectsProbed: true } state)
                     projects.Add((repositoryId, state));
                 answers.Add(response is null
                     ? new PullAnswer(repositoryId, PullAnswerKind.NotSent, "Repository not found.")
@@ -327,7 +296,7 @@ public sealed class WorkspaceCommitSyncHandler(
         }
 
         string? refreshError = null;
-        if (answers.Any(a => a.Result is { Success: true }))
+        if (answers.Any(a => ChangedStoredState(a.Result)))
         {
             await CompletePullAsync(workspaceId, contextId, projects, error => refreshError = error, CancellationToken.None);
             await hubContext.Clients.All.SendAsync("WorkspaceSynced", workspaceId, CancellationToken.None);
@@ -407,16 +376,11 @@ public sealed class WorkspaceCommitSyncHandler(
         var result = WorkerResponseJson.DeserializeWorkerResponse<CommitSyncResponse>(response.Data);
 
         if (!response.Success)
-        {
             logger.LogError("CommitSync failed for repository {RepositoryId}: {Error}", repositoryId, response.Error);
-            await SetSyncStatusErrorAsync(scopedStateWriter, pull.ContextId, pull.WorkspaceId, repositoryId, storeToken);
-        }
-        else
-        {
-            await ApplyResultToDbAsync(scopedStateWriter, pull.ContextId, pull.WorkspaceId, repositoryId, result, startedAt, deferProjects: true, storeToken);
-            if (pullOnly)
-                await RecordReferenceRevisionAsync(pull.WorkspaceId, pull.ContextId, repositoryId, result, storeToken);
-        }
+        // The Worker sends the state it left also with a failure.
+        await ApplyResultToDbAsync(scopedStateWriter, pull.ContextId, pull.WorkspaceId, repositoryId, result, startedAt, deferProjects: true, storeToken);
+        if (pullOnly && response.Success)
+            await RecordReferenceRevisionAsync(pull.WorkspaceId, pull.ContextId, repositoryId, result, storeToken);
 
         await hubContext.Clients.All.SendAsync("WorkspaceSynced", pull.WorkspaceId, storeToken);
         return new WorkerAnswer(response.Success, response.Error, result);
@@ -480,6 +444,19 @@ public sealed class WorkspaceCommitSyncHandler(
         var branch = result.State?.BranchName ?? result.Branch;
         await revisionRecorder.RecordAsync(workspaceId, contextId, repositoryId, branch, commit, cancellationToken);
     }
+
+    /// <summary>
+    /// True when the pull gave the context something to recompute from: it succeeded, or the Worker read the checkout after
+    /// the failure. A failure before that (no folder, no branch, no fetch) changed only the sync status of the row.
+    /// </summary>
+    private static bool ChangedStoredState(CommitSyncResponse? result) => result is { Success: true } or { State: not null };
+
+    /// <summary>What the row shows after a pull; null when it went well.</summary>
+    private static string? ErrorOf(bool success, string? error, CommitSyncResponse? result) =>
+        !string.IsNullOrWhiteSpace(result?.ErrorMessage) ? result.ErrorMessage
+        : result is { MergeConflict: true } ? "Merge conflict detected. Merge aborted."
+        : success ? null
+        : error ?? "Commit sync failed.";
 
     private static async Task ApplyResultToDbAsync(
         WorkspaceRepositoryStateWriter stateWriter,

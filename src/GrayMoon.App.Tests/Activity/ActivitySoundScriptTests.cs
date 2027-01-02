@@ -1060,7 +1060,7 @@ public sealed class ActivitySoundScriptTests
 
         scripts.Run("while (P.isRunning(page.p)) page.go(200);");
         Assert.False(scripts.Is("sound.isReplay"));
-        Assert.Equal("Paused", scripts.Run("P.pause(page.p); P.previous(page.p); page.tick();").Text("sound.state"));
+        Assert.Equal("Paused", scripts.Run("P.previous(page.p); P.previous(page.p); page.tick();").Text("sound.state"));
         scripts.Run("gmRun(9);").Run("page.isEmpty = false; P.next(page.p); page.tick();").Run("");
         Assert.Equal(1, scripts.Number("sound.graph.voices.length"));
     }
@@ -1229,5 +1229,26 @@ public sealed class ActivitySoundScriptTests
 
         Assert.InRange(scripts.Number("fly(function (c) { return c.view; }) - T.flightFloor"), 10, scripts.Number("T.flightTop - T.flightFloor"));
         Assert.Equal(scripts.Number("T.flightFloor"), scripts.Number("fly(function (c) { return C.snapshot(c).view; })"));
+    }
+
+    /// <summary>A replay ends at Now. With Live off it stands still there at once, and has the chord of its end all the same.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("P.setLive(page.p, false);")]
+    public void A_replay_ends_with_its_chord_with_live_on_and_off(string choice)
+    {
+        var scripts = Playing().Run("A.setOn(sound, true, page.p);").Run(choice + "P.play(page.p); page.tick(); A.start(sound, page.p); while (P.isRunning(page.p)) page.go(20);");
+        Assert.Equal(choice.Length == 0 ? "Live 12" : "Paused 12", scripts.Text("gmState(page.p)"));
+        Assert.True(scripts.Is("gmIsHeard()"));
+        scripts.Run("page.go(8000);");
+        Assert.False(scripts.Is("gmIsHeard()"));
+    }
+
+    /// <summary>Without commits the playback is Idle also with Live off: then a save is not heard.</summary>
+    [Fact]
+    public void A_save_on_a_branch_without_commits_is_heard_in_live_only()
+    {
+        foreach (var (choice, expected) in new[] { ("", "Idle"), ("P.pause(page.p);", "Paused") })
+            Assert.Equal(expected, Playing().Run("P.adopt(page.p, gmLoaded([gmStory([])]));" + choice + "A.setOn(sound, true, page.p);").Text("sound.state"));
     }
 }

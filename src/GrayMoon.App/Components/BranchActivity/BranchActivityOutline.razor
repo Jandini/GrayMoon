@@ -1,5 +1,4 @@
-@* The map as text: every repository, folder and file up to the shown moment, and every commit. It is the way to all data without the canvas, for a
-   keyboard and a screen reader. The list has the focus, and its marked row is the active descendant.
+@* Every commit of the map as text, for a keyboard and a screen reader. The list has the focus, and its marked row is the active descendant.
    All rows are one list; only those in view and some before and after them are in the page. *@
 <div class="branch-activity-outline">
     @if (Search is { } search)
@@ -8,79 +7,32 @@
         @* What is searched for is said once, and not again with every commit of a replay. *@
         <p class="visually-hidden" role="status">@_said</p>
     }
-    @if (_showsCommits)
-    {
-        <div @ref="_list" class="branch-activity-outline__rows gm-thin-scrollbar" data-scroll-to="@_jump" data-scroll-size role="listbox" tabindex="0" aria-label="Commits, the newest first" aria-activedescendant="@ActiveId" data-activity-keys data-activity-outline="commits" @onkeydown="OnKeyAsync">
-            @Spacer(_offset)
-            @for (var i = 0; i < _commits.Rows.Count; i++)
-            {
-                var index = _offset + i;
-                var commit = _commits.Rows[i];
-                <div @key="(commit.RepositoryId, commit.Sha)" id="@RowId(index)" role="option" aria-selected="@(commit.IsCurrent ? "true" : "false")" aria-posinset="@(index + 1)" aria-setsize="@_commits.Total"
-                     class="git-changes-tree__row branch-activity-outline__commit @(commit.IsCurrent ? "git-changes-tree__row--selected" : "") @(index == _active ? "branch-activity-outline__active" : "") @(commit.IsAhead ? "branch-activity-outline__commit--ahead" : "")" @onclick="() => ActAsync(index)">
-                    @if (commit.IsAhead)
-                    {
-                        <span class="visually-hidden">Later,</span>
-                    }
-                    <span class="git-changes-tree__label"><bdi>@commit.Subject</bdi></span>
-                    @if (commit.IsNew)
-                    {
-                        <span class="badge branch-activity-outline__new">New</span>
-                    }
-                    <span class="branch-activity-outline__detail"><bdi>@commit.Repository</bdi></span>
-                    <code class="branch-activity-panel__sha">@BranchActivityText.Sha(commit.Sha)</code>
-                </div>
-            }
-            @Spacer(Total - _offset - RowCount)
-        </div>
-    }
-    else
-    {
-        <div @ref="_list" class="branch-activity-outline__rows gm-thin-scrollbar" data-scroll-to="@_jump" data-scroll-size role="tree" tabindex="0" aria-label="@(IsOfCommit ? "Repositories, folders and files of this commit" : "Repositories, folders and files up to this moment")" aria-activedescendant="@ActiveId" data-activity-keys data-activity-outline="files" @onkeydown="OnKeyAsync">
-            @Spacer(_offset)
-            @for (var i = 0; i < _nodes.Rows.Count; i++)
-            {
-                var index = _offset + i;
-                var node = _nodes.Rows[i];
-                <div @key="(node.RepositoryId, node.Path)" id="@RowId(index)" role="treeitem" aria-level="@(node.Depth + 1)" aria-posinset="@node.Place" aria-setsize="@node.Siblings" aria-selected="@(node.IsSelected ? "true" : "false")" aria-expanded="@Expanded(node)"
-                     class="git-changes-tree__row @(node.Kind == BranchActivityNodeKind.Repository ? "git-changes-tree__row--repository" : node.Kind == BranchActivityNodeKind.Folder ? "git-changes-tree__row--folder" : "") @(node.IsSelected ? "git-changes-tree__row--selected" : "") @(index == _active ? "branch-activity-outline__active" : "") @(node.IsCurrent ? "git-changes-tree__row--current" : "")"
-                     style="@FileTree.Indent(node.Depth)" @onclick="() => ActAsync(index)">
-                    <span class="git-changes-tree__toggle" @onclick="() => node.CanExpand ? ToggleAsync(index) : Task.CompletedTask" @onclick:stopPropagation="node.CanExpand">
-                        @if (node.CanExpand)
-                        {
-                            <i class="bi @(node.IsExpanded ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
-                        }
-                    </span>
-                    @if (node.Kind == BranchActivityNodeKind.File)
-                    {
-                        <button type="button" tabindex="-1" class="git-changes-tree__icon git-changes-tree__icon--action" title="Review this file" aria-label="@($"Review this file: {node.Name}")" @onclick="() => ReviewAsync(index)" @onclick:stopPropagation><i class="bi bi-file-earmark" aria-hidden="true"></i></button>
-                    }
-                    <span class="git-changes-tree__label" title="@(node.Kind == BranchActivityNodeKind.Folder ? node.Path : node.Name)">
-                        @if (node.Kind == BranchActivityNodeKind.Repository)
-                        {
-                            <bdi class="git-changes-tree__repo-name">@node.Name</bdi>
-                        }
-                        else
-                        {
-                            <bdi>@node.Name</bdi>
-                        }
-                    </span>
-                    @if (node.Kind == BranchActivityNodeKind.Repository)
-                    {
-                        <span class="branch-activity-outline__detail">@Detail(node)</span>
-                    }
-                    else if (node.Kind == BranchActivityNodeKind.File && (node.Change is not null || node.Net > 0))
-                    {
-                        <BranchActivityLetter Net="node.Net" Origin="node.Sign" Kind="node.Change" />
-                    }
-                </div>
-            }
-            @Spacer(Total - _offset - RowCount)
-        </div>
-    }
+    <div @ref="_list" class="branch-activity-outline__rows gm-thin-scrollbar" data-scroll-to="@_jump" data-scroll-size role="listbox" tabindex="0" aria-label="Commits, the newest first" aria-activedescendant="@ActiveId" data-activity-keys data-activity-outline="commits" @onkeydown="OnKeyAsync">
+        @Spacer(_offset)
+        @for (var i = 0; i < _commits.Rows.Count; i++)
+        {
+            var index = _offset + i;
+            var commit = _commits.Rows[i];
+            <div @key="(commit.RepositoryId, commit.Sha)" id="@RowId(index)" role="option" aria-selected="@(commit.IsCurrent ? "true" : "false")" aria-posinset="@(index + 1)" aria-setsize="@_commits.Total"
+                 class="git-changes-tree__row branch-activity-outline__commit @(commit.IsCurrent ? "git-changes-tree__row--selected" : "") @(index == _active ? "branch-activity-outline__active" : "") @(commit.IsAhead ? "branch-activity-outline__commit--ahead" : "")" @onclick="() => ActAsync(index)">
+                @if (commit.IsAhead)
+                {
+                    <span class="visually-hidden">Later,</span>
+                }
+                <span class="git-changes-tree__label"><bdi>@commit.Subject</bdi></span>
+                @if (commit.IsNew)
+                {
+                    <span class="badge branch-activity-outline__new">New</span>
+                }
+                <span class="branch-activity-outline__detail"><bdi>@commit.Repository</bdi></span>
+                <code class="branch-activity-panel__sha">@BranchActivityText.Sha(commit.Sha)</code>
+            </div>
+        }
+        @Spacer(Total - _offset - RowCount)
+    </div>
     @if (Total == 0 && Search is null)
     {
-        <p class="branch-activity-panel__quiet">@(_showsCommits ? "No commits on these branches yet." : IsOfCommit ? "This commit changed no files." : "Nothing to list yet.")</p>
+        <p class="branch-activity-panel__quiet">No commits on these branches yet.</p>
     }
 </div>
 

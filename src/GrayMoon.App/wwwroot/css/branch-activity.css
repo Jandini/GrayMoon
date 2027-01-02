@@ -1,41 +1,38 @@
 /*
-   Branch Activity: the view of the map with its states and tools, and the panel with details, search and outline. The splitter between the two and the
+   Branch Activity: the map with its states and tools, and the parts of the panel with details, search and outline. The splitter between the two and the
    letters of the kinds of change are those of Changes (git-changes.css); the thin scrollbar is .gm-thin-scrollbar (ai-generation.css).
    One file, because the components in Components/BranchActivity share these rules. The playback has its own file next to it.
    Only variables of the theme: the map takes the same ones (theme() of its renderer), so both follow a new theme together.
 */
 
+/* The rows are those of .changes-stage (git-changes.css): the messages are above the map, and above a file that covers it. */
 .branch-activity {
-    container: branch-activity / inline-size;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    flex: 1 1 auto;
-    min-height: 0;
-    height: 100%;
+    display: grid;
+    grid-row: 1 / 3;
+    grid-template: subgrid / minmax(0, 1fr);
 }
 
-/* All of the map view without the page messages: the body and the playback, with the measures that they had in the section itself. Its layers are its own, so what
-   is behind it here is still before the page. */
+.branch-activity > .gm-strips {
+    grid-row: 1;
+}
+
+/* The map without the page messages. It comes after the canvas of the full page, and is over it. */
 .branch-activity__view {
     position: relative;
     isolation: isolate;
-    display: grid;
-    grid-template: minmax(0, 1fr) / minmax(0, 1fr); /* the body; the playback below it makes a row of its own, as high as it is */
-    gap: 0.5rem;
-    flex: 1 1 auto;
+    display: flex;
+    grid-row: 2;
     min-height: 0;
 }
 
-/* The two places that hold the canvas in theatre mode (activity-host.js moves it): behind the body and not behind the playback, and on the full page behind all of the
-   page below the top bar. The script gives the second one its box. It has no layer, so the view comes after it and is over it. */
+/* The two places that hold the canvas in theatre mode (activity-host.js moves it): behind the panel and the map in their splitter, and on the full page behind all of the
+   page below the top bar. The script gives the second one its box, so nothing around it can be a container or have a transform. */
 .branch-activity__space {
     position: absolute;
-    grid-area: 1 / 1 / 2 / 2; /* the row of the body: without the ends it would go down to the edge of the view, behind the playback */
     inset: 0;
     z-index: -1;
     overflow: hidden;
-    border-radius: 0.375rem; /* as the frame of the map; the full page has square corners */
+    border-radius: 0.375rem; /* as the splitter; the full page has square corners */
     pointer-events: none;
 }
 
@@ -76,7 +73,7 @@
 }
 
 /* Over the border of .git-changes-splitter (git-changes.css): this selector is stronger, in any order. */
-.branch-activity__body:has(> .branch-activity__stage:focus-visible) {
+.git-changes-splitter:has(.branch-activity__stage:focus-visible) {
     border-color: var(--focus-ring-area);
 }
 
@@ -137,11 +134,11 @@
 /* Above the place of the minimap. What does not fit there goes on in another column to the left, however many buttons there are. */
 .branch-activity__tools {
     position: absolute;
-    top: 0.5rem;
+    top: 2.25rem; /* below the buttons of the view (.changes-view-buttons) */
     right: 0.5rem;
     display: flex;
     flex-flow: column wrap-reverse;
-    max-height: calc(100% - 8.5rem); /* the minimap, and a gap above and below both */
+    max-height: calc(100% - 10.25rem); /* the minimap, and a gap above and below both */
     gap: 0.25rem;
     cursor: default;
     transition: opacity 0.2s linear;
@@ -206,13 +203,13 @@
 
 /* The panel: details, search results and outline. */
 
-/* Its width is that of the left side of Changes and of the review: .git-changes-splitter__left (git-changes.css). */
+/* Its width is that of the left side of every splitter: .git-changes-splitter__left (git-changes.css). */
 .branch-activity-panel {
     font-size: 0.85rem;
 }
 
-/* The first line of the panel and of the review, with all of its measures here: "Review" and "Back" stand at the same place. The commit box of Changes
-   (.git-changes-workspace-commit) is as high. With both switches and "Changes" it needs 314.5px, and the least width of the side is 320px. */
+/* The line of the panel with its switches and "Details", with all of its measures here. The commit box (.git-changes-workspace-commit) is as high. Both switches and
+   "Details" have room in the least width of the side, 320px. */
 .branch-activity-panel__switches {
     display: flex;
     flex-shrink: 0;
@@ -252,7 +249,8 @@
     color: var(--text-primary);
 }
 
-.branch-activity-switch__option[aria-pressed="true"] {
+.branch-activity-switch__option[aria-pressed="true"],
+.branch-activity-panel__switches > .branch-activity-switch__action[aria-pressed="true"]:not(:disabled) {
     background: var(--accent-blue-light);
     color: var(--text-primary);
 }
@@ -263,7 +261,7 @@
     opacity: 0.5;
 }
 
-/* "Review" beside the switches of the panel, and "Back" beside the one of the read-only Changes: as high as they are, at the
+/* "Details" beside the switches: as high as they are, at the
    right end. Must win over .btn (Bootstrap), which comes before this stylesheet. */
 .branch-activity-switch__action {
     flex: 0 0 auto;
@@ -275,17 +273,17 @@
 
 /* A button keeps the focus after a click, and Bootstrap and app.css (.btn:focus, .btn:active:focus, .btn-secondary:focus) frame and color it for that.
    Here nothing stays after a click, and a line below says where the keyboard is, as in the search box (.git-changes-header__segment). For every button
-   of the map, and of the line that the read-only Changes have too. As strong as those rules, so this stylesheet has to come after them. */
-:is(.branch-activity, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button):focus {
+   of the map and of the view, and of the line that a commit has in the panel. As strong as those rules, so this stylesheet has to come after them. */
+:is(.branch-activity, .changes-playback, .changes-view-buttons, .branch-activity-panel__switches) :is(.btn, .btn-close, .branch-activity-switch__option, .branch-activity-menu__button):focus {
     outline: none;
     box-shadow: none;
 }
 
-:is(.branch-activity, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn) {
+:is(.branch-activity, .changes-playback, .changes-view-buttons, .branch-activity-panel__switches) :is(:is(.btn, .btn-close, .branch-activity-switch__option):focus-visible, .branch-activity-menu__button:focus-visible > .btn) {
     box-shadow: inset 0 -2px 0 var(--focus-ring-outer);
 }
 
-:is(.branch-activity, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active) {
+:is(.branch-activity, .changes-playback, .changes-view-buttons, .branch-activity-panel__switches) .btn-secondary:focus:not(:hover, .active) {
     background-color: var(--bg-tertiary);
     border-color: var(--border-color);
 }
@@ -332,6 +330,16 @@
 
 details[open] > .branch-activity-details__summary > .branch-activity-details__chevron {
     transform: rotate(90deg);
+}
+
+/* What is known of the uncommitted files at Now: above the part that scrolls, so that it is seen first and moves no row. */
+.branch-activity-panel__now {
+    flex-shrink: 0;
+    padding: 0.25rem 0.5rem 0.75rem;
+}
+
+.branch-activity-panel__now .branch-activity-panel__title {
+    font-size: 1rem;
 }
 
 .branch-activity-panel__content {
@@ -421,11 +429,18 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 }
 
 .branch-activity-panel__item {
+    min-width: 0; /* beside the icon of a file, a long name would else make the panel wider than it is */
     border: 0;
     border-radius: 0.25rem;
     background: transparent;
     color: var(--text-primary);
     text-align: left;
+}
+
+/* The icon of a file is a button of its own beside the name, as in the file trees. */
+.branch-activity-panel__file {
+    display: flex;
+    align-items: baseline;
 }
 
 .branch-activity-panel__item:hover:not(:disabled) {
@@ -584,31 +599,6 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     color: var(--text-secondary);
 }
 
-/* The panel goes below the map when there is no room beside it. Measured in the view and in rem, as the panel is: a window with large text has less room. */
-@container branch-activity (max-width: 43rem) {
-    .branch-activity__body:not(.git-changes-splitter--review-expanded) {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: minmax(12rem, 3fr) minmax(6rem, 2fr); /* the least height of the map, so that it never lies over the panel */
-        overflow-y: auto;
-    }
-
-    .branch-activity__body > .git-changes-splitter__handle {
-        display: none;
-    }
-
-    .branch-activity__body > .branch-activity__stage {
-        grid-row: 1;
-    }
-
-    .branch-activity__body > .branch-activity-panel {
-        grid-row: 2;
-        min-width: 100%; /* over the width that the splitter wrote for the two beside each other */
-        border-top: 1px solid var(--border-color);
-        border-right: 0;
-    }
-}
-
 @container branch-activity-stage (max-height: 25rem) {
     .branch-activity__minimap {
         width: 6rem;
@@ -616,21 +606,21 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     }
 
     .branch-activity__tools {
-        max-height: calc(100% - 5.5rem);
+        max-height: calc(100% - 7.25rem);
     }
 }
 
 /*
-   Theatre mode. The host writes the mark, after the first frame that has this look. The canvas is then behind the body, or behind all of the full page, so everything over it only
-   loses its solid background. Only paint changes: a border keeps its width, and nothing moves.
+   Theatre mode. The host writes the mark on the map and on the panel, after the first frame that has this look. The canvas is then behind the splitter, or behind all of the
+   full page, so everything over it only loses its solid background. Only paint changes: a border keeps its width, and nothing moves. A file that is open covers the map as usual.
 */
 
-.branch-activity[data-activity-theatre] .branch-activity__body {
+.git-changes-splitter:has(.branch-activity[data-activity-theatre]) {
     background: transparent;
 }
 
-/* Not with the keyboard in the map: then the frame has its bright color (above), and a rule for the body itself would win over that. */
-.branch-activity[data-activity-theatre] .branch-activity__body:not(:has(> .branch-activity__stage:focus-visible)) {
+/* Not with the keyboard in the map: then the frame has its bright color (above), and a rule for the splitter itself would win over that. */
+.git-changes-splitter:has(.branch-activity[data-activity-theatre]):not(:has(.branch-activity__stage:focus-visible)) {
     border-color: transparent;
 }
 
@@ -639,7 +629,7 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 }
 
 /* The tint ends softly in the last 8px before the border, where no text is. It does not repeat, or it would start again below the border. */
-.branch-activity[data-activity-theatre] .branch-activity-panel {
+.branch-activity-panel[data-activity-theatre] {
     background: linear-gradient(to right, var(--activity-theatre-tint) calc(100% - 8px), transparent) no-repeat;
     border-top-color: transparent; /* the line below the map in the narrow layout, which is no splitter */
     transition: border-right-color 0.2s linear;
@@ -647,55 +637,63 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 
 /* The line of the splitter and the scrollbar of the panel are there only while the panel is used: the cursor is on it or on the handle, or the host has written the mark
    (a drag, a scroll, a touch). For the scrollbar also the focus of the keyboard counts. In use no rule is left here, so both look as usual. */
-.branch-activity[data-activity-theatre]:not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover)) .branch-activity-panel {
+.branch-activity-panel[data-activity-theatre]:not([data-activity-panel-used], :hover, :has(+ .git-changes-splitter__handle:hover)) {
     border-right-color: transparent;
 }
 
-/* A thumb has no transition of its own, but it follows a color of its container. These have no border, so the color is only for the thumb. Without the mode too: else
-   the thumb would start from the color of the text when the mode begins. */
-.branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
-    border-color: var(--border-light); /* the gray of .gm-thin-scrollbar (ai-generation.css) */
+/* The thumb of .gm-thin-scrollbar (ai-generation.css) takes its color from its container, and only the container has a transition. */
+.branch-activity-panel[data-activity-theatre] :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
+    transition: --gm-thin-scrollbar-thumb 0.2s linear;
 }
 
-.branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
-    transition: border-color 0.2s linear;
+.branch-activity-panel[data-activity-theatre]:not([data-activity-panel-used], :hover, :has(+ .git-changes-splitter__handle:hover), :has(:focus-visible)) :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
+    --gm-thin-scrollbar-thumb: transparent;
 }
 
-.branch-activity[data-activity-theatre]:not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover, .branch-activity-panel :focus-visible)) .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
-    border-color: transparent;
-}
-
-/* Two borders of 3px fill the 6px of the scrollbar. */
-.branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)::-webkit-scrollbar-thumb {
-    background: transparent;
-    border: 3px solid;
-    border-color: inherit;
-}
-
-/* As .gm-thin-scrollbar has it under the cursor. */
-.branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)::-webkit-scrollbar-thumb:hover {
-    border-color: var(--text-muted);
-}
-
-/* Firefox. Not for Chromium, which leaves out the rules of the thumb when this has a value. */
-@supports not selector(::-webkit-scrollbar) {
-    .branch-activity[data-activity-theatre]:not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover, .branch-activity-panel :focus-visible)) .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
-        scrollbar-color: transparent transparent;
-    }
-}
-
-/* Below the map the panel meets it at its top. */
-@container branch-activity (max-width: 43rem) {
-    .branch-activity[data-activity-theatre] .branch-activity-panel {
+/* Below the map the panel meets it at its top. The width is that of .git-changes-splitter. */
+@media (max-width: 56rem) {
+    .branch-activity-panel[data-activity-theatre] {
         background: linear-gradient(to top, var(--activity-theatre-tint) calc(100% - 8px), transparent) no-repeat;
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .branch-activity[data-activity-theatre] .branch-activity-panel,
-    .branch-activity[data-activity-theatre] .branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
+    .branch-activity-panel[data-activity-theatre],
+    .branch-activity-panel[data-activity-theatre] :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree) {
         transition: none;
     }
+}
+
+/* The moon of a clean context (messages.css) is among the stars here: a full crescent with light from one side, in place of its outline. Nothing of it moves. */
+.branch-activity-panel[data-activity-theatre] .gm-moon__bg {
+    background: linear-gradient(75deg, var(--activity-theatre-moon), var(--activity-theatre-moon-dark) 75%);
+    background-clip: text;
+    color: transparent;
+}
+
+.branch-activity-panel[data-activity-theatre] .gm-moon__bg::before {
+    content: "\f494"; /* bi-moon-fill, as large as bi-moon */
+}
+
+/* The buttons of the view fade with the tools of the map, and are not pressed then. Without this mode they stay, and in the bar of the viewer, where they cover nothing. */
+.changes-view-buttons:not(.changes-view-buttons--in-viewer)[data-activity-theatre][data-activity-tools-faded] {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* An open file lies on the same space as the panel. What covers the map is see-through, and dark enough to read on it. The map below it is one still picture, so this costs nothing while the
+   person reads. What else lies over the map would only disturb the text. */
+.git-changes-splitter:has(.branch-activity[data-activity-theatre]) .changes-stage__file {
+    background: var(--activity-theatre-file);
+}
+
+.branch-activity__stage[inert] > :is(.branch-activity__tools, .branch-activity__minimap, .branch-activity__author) {
+    visibility: hidden;
+}
+
+.git-changes-splitter:has(.branch-activity[data-activity-theatre]) .changes-stage__file :is(.changes-viewer__bar, .git-diff-pane-headers, .git-diff-markdown-container, .markdown-diff-viewer-header,
+    .monaco-editor, .monaco-diff-editor, .monaco-editor-background, .monaco-editor .margin) {
+    background-color: transparent;
 }
 
 /* On the full page the canvas is behind the margins too, and over every message above the map view that has no layer: four places of the page can have one. */

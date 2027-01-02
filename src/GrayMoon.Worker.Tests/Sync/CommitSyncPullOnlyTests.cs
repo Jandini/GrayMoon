@@ -255,6 +255,33 @@ public sealed class CommitSyncPullOnlyTests : IDisposable
         Assert.False(response.State!.ProjectsProbed);
     }
 
+    /// <summary>The merge stays when the push after it fails, and its project files with it. Without a merge nothing changed.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_rejected_push_reports_the_projects_only_when_a_merge_was_made(bool isBehind)
+    {
+        var repo = isBehind ? GitScenarios.CloneBehindRemote(_root) : GitScenarios.ClonedRepository(_root, push: true);
+        File.WriteAllText(Path.Combine(repo, "local.txt"), "mine\n");
+        GitConfigTestSupport.Git(repo, "add -A");
+        GitConfigTestSupport.Git(repo, "commit -q -m local");
+        // The fetch still works; only the push goes to a place that does not exist.
+        GitConfigTestSupport.Git(repo, $"remote set-url --push origin \"{Path.Combine(_root, "missing.git")}\"");
+        var headBefore = Head(repo);
+        var scanner = new CountingCsProjFileService();
+
+        var response = await PullAsync(
+            pullOnly: false,
+            RepositoryOperationCapabilities.For(calculateVersion: false, discoverProjects: true),
+            scanner);
+
+        Assert.False(response.Success);
+        Assert.False(response.MergeConflict);
+        Assert.Equal(isBehind, Head(repo) != headBefore);
+        Assert.Equal(isBehind ? 1 : 0, scanner.FindCalls);
+        Assert.Equal(isBehind, response.State!.ProjectsProbed);
+    }
+
     [Fact]
     public async Task A_pull_without_push_merges_a_diverged_branch_and_pushes_nothing()
     {

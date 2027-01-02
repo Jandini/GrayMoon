@@ -299,6 +299,7 @@ public sealed class WorkspacePageJobDisciplineTests
         ["WorkspaceSettingsHost.SaveAsync: OnSaved"] = SaysItIsDone,
         ["FilterSearchInput.CommandKeyFromClient: OnCommandKeyDown"] = "One press of a key: the text it was pressed in, then the key.",
         ["FilterSearchInput.ClearFromClient: OnClear"] = "A box on the page, not a dialog: one click empties it and says so.",
+        ["ChangesViewer.StepChangeAsync: OnPastLastChange"] = "A viewer on the page, not a dialog. Asks first whether another file came while its editor answered.",
         ["CreateFeatureModal.CreateAsync: OnCreated"] = SaysItIsDone,
         ["RemoveFeatureModal.RemoveAsync: OnRemoved"] = SaysItIsDone,
         ["WorkspaceContextBar.SelectContextAsync: SelectedContextIdChanged"] = "Asks first whether a newer choice was made.",
@@ -429,7 +430,9 @@ public sealed class WorkspacePageJobDisciplineTests
         ["WorkspaceGitChanges.RunDebouncedSearchAsync: _searchInFlight"] = EndedSearch,
         ["WorkspaceGitChanges.RunDebouncedSearchAsync: _search"] = EndedSearch,
         ["WorkspaceGitChanges.RunDebouncedSearchAsync: _searchCollapsedKeys"] = EndedSearch,
-        ["WorkspaceGitChanges.BackFromEscapeAsync: _isMapExpanded"] = "The key of the person, and no result of a job. The map has the whole page in every context.",
+        ["WorkspaceGitChanges.RunDebouncedSearchAsync: _arrivals"] = EndedSearch,
+        ["WorkspaceGitChanges.BackFromEscapeAsync: _page"] = "The key of the person, and no result of a job.",
+        ["WorkspaceGitChanges.HearAsync: _revision"] = "Only a count: the open file is looked at again. Asks first whether the page shows the context that was stored.",
         ["WorkspaceRepositories.WrapPageJob: _pendingRefreshAfterJob"] = "The refresh after it is about what the page shows then.",
         ["WorkspaceVersions.ReloadDefinitionFromDiskAsync: _definitionState"] = OfTheWorkspace,
         ["WorkspaceVersions.UpdateVersionsAsync: _updateCts"] = EndsWhatItBegan,
@@ -589,7 +592,7 @@ public sealed class WorkspacePageJobDisciplineTests
         var changing = methods.Where(m => Regex.IsMatch(m.Body, @"\b\w+\.(Stage|Unstage|Discard|Commit|Push)Async\(")).ToList();
         Assert.NotEmpty(changing);
         Assert.All(changing, m => Assert.True(
-            ofAMutation.Contains(m) || Regex.IsMatch(m.Body, @"^\{\s*if \(StartMutation\(\) is not \{ \} mutation\)"), m.Name + " does not know the context of the click."));
+            ofAMutation.Contains(m) || Regex.IsMatch(m.Body, @"^\{\s*if \(StartMutation\((workspaceRepositoryId|RepositoriesOf\(files\))?\) is not \{ \} mutation( \|\| !IsWorkingRow\(workspaceRepositoryId, rowKey\))?\)"), m.Name + " does not know the context of the click."));
     }
 
     /// <summary>It gets the context of the page also through a method that looks for it by itself.</summary>
@@ -799,7 +802,7 @@ public sealed class WorkspacePageJobDisciplineTests
     public void Git_Changes_page_jobs_lock_the_queued_context_with_a_named_intent()
     {
         var helper = ReadPage("WorkspaceGitChanges.JobHelper.cs");
-        Assert.Contains("StartPageJobFor(mutation, PageJobKey, label, descriptor, work, options);", helper);
+        Assert.Contains("StartPageJobFor(mutation, PageJobKey, label, descriptor, async (job, ct) =>", helper);
         Assert.Contains("JobService.StartWorkspaceJob(jobKey, label, descriptor, scope,", helper);
         // Commit and Push locks the whole Workspace; the context of the click says which Feature it is for.
         Assert.Contains("workingContextId: mutation.ContextId);", helper);

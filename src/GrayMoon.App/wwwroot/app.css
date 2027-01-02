@@ -77,6 +77,11 @@
     --activity-star-warm: #ffdebd;
     /* The panel over that map in theatre mode: between its text and the stars. The map under the panel has less light from the renderer, not from this. */
     --activity-theatre-tint: rgba(5, 7, 12, 0.08);
+    /* An open file over that map: a text needs more rest than the rows of the panel. */
+    --activity-theatre-file: rgba(5, 7, 12, 0.84);
+    /* The moon of a clean context among those stars: its side in the light, and the one that goes over into the night. */
+    --activity-theatre-moon: rgba(214, 226, 255, 0.26);
+    --activity-theatre-moon-dark: rgba(214, 226, 255, 0.04);
 
     /* Layout dimensions (desktop sidebar at all widths; icon-only below 641px) */
     --sidebar-width: 180px;

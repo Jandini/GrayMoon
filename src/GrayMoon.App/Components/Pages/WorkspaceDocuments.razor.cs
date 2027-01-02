@@ -999,8 +999,8 @@ public sealed partial class WorkspaceDocuments : IAsyncDisposable
             return;
 
         _hubConnection = WorkspaceSyncHubConnectionHelper.Create(NavigationManager);
-        // (workspaceId, contextId, repositoryId, contentDigest): the stored projection of one repository changed.
-        _hubConnection.On<int, int, int, string?>("ContextGitChangesUpdated", (workspaceId, contextId, repositoryId, _) =>
+        // (workspaceId, contextId, repositoryId): the stored projection of one repository changed.
+        _hubConnection.On<int, int, int>("ContextGitChangesUpdated", (workspaceId, contextId, repositoryId) =>
         {
             if (workspaceId != WorkspaceId || _disposed)
                 return Task.CompletedTask;

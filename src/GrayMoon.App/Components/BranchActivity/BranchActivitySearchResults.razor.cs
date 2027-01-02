@@ -11,6 +11,9 @@ public sealed partial class BranchActivitySearchResults(ICodeSymbolWorkerClient 
     private const string ShowResult = "showResult";
 
     [Parameter, EditorRequired] public BranchActivitySearch Search { get; set; } = null!;
+
+    /// <summary>Said after the number of results, where it is not clear what they are of.</summary>
+    [Parameter] public string? Where { get; set; }
     [Parameter, EditorRequired] public BranchActivityScript Script { get; set; } = null!;
     [Parameter, EditorRequired] public WorkspaceFeatureContextId ContextId { get; set; }
 

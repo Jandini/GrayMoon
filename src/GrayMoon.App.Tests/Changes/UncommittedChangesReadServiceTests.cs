@@ -1,9 +1,12 @@
 using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
+using GrayMoon.App.Data;
+using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.Application.Features;
 using GrayMoon.Application.GitChanges;
 using GrayMoon.Common.Git;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using static GrayMoon.App.Tests.Activity.Rig;
 
@@ -158,6 +161,9 @@ public sealed class UncommittedChangesReadServiceTests : IAsyncLifetime
         Answer("GetGitFileDiff", _ => new { success = true, diff = new GitDiffDocument { Path = "a.cs", Comparison = GitDiffComparison.WorkingTree, State = GitDiffContentState.Error, ErrorMessage = "in use" } });
         Assert.Equal((HistoricalOutcome.Failed, "in use", null), (await Service.GetFileDiffAsync(moment, file)) is var held ? (held.Outcome, held.Error, held.Value) : default);
 
+        Answer("GetGitFileDiff", _ => new { success = false, errorMessage = "Neither.", diff = new GitDiffDocument { Path = "a.cs", Comparison = GitDiffComparison.WorkingTree, State = GitDiffContentState.Error, ErrorMessage = "Neither.", ErrorCode = "FileMissing" } });
+        Assert.Equal((HistoricalOutcome.FileMissing, "Neither."), (await Service.GetFileDiffAsync(moment, file)) is var missing ? (missing.Outcome, missing.Error) : default);
+
         _rig.Ctx.WorkerBridge.IsWorkerConnected = false;
         Assert.Equal(HistoricalOutcome.WorkerUnavailable, (await Service.GetFileDiffAsync(moment, file)).Outcome);
     }
@@ -182,7 +188,7 @@ public sealed class UncommittedChangesReadServiceTests : IAsyncLifetime
         Assert.Equal(Sha(commits[0]), (await _rig.RowAsync(_rig.Workspace)).TipSha);
 
         Assert.Equal(Sha("two"), read);
-        Assert.Null(await Service.FindEndAsync(moment, "src/two.cs", read, Sha(commits[0])));
+        Assert.Equal(new UncommittedEndAnswer(null), await Service.FindEndAsync(moment, "src/two.cs", read, Sha(commits[0])));
     }
 
     [Fact]
@@ -196,18 +202,33 @@ public sealed class UncommittedChangesReadServiceTests : IAsyncLifetime
         ];
         await _rig.OpenAsync(_rig.Workspace);
         var moment = await OpenAsync();
-        Task<UncommittedEnd?> EndAsync(string path, string? from, string? to = "four") => Service.FindEndAsync(moment, path, from is null ? null : Sha(from), to is null ? null : Sha(to));
+        Task<UncommittedEndAnswer> AskAsync(string path, string? from, string? to = "four") => Service.FindEndAsync(moment, path, from is null ? null : Sha(from), to is null ? null : Sha(to));
+        async Task<UncommittedEnd?> EndAsync(string path, string? from)
+        {
+            var answer = await AskAsync(path, from);
+            Assert.True(answer.IsKnown);
+            return answer.End;
+        }
 
         Assert.Equal(new UncommittedEnd(Sha("two"), "a.cs"), await EndAsync("a.cs", "base"));
         Assert.Equal(new UncommittedEnd(Sha("two"), "a.cs"), await EndAsync("a.cs", "one"));
         Assert.Null(await EndAsync("a.cs", "two"));
         Assert.Equal(new UncommittedEnd(Sha("three"), "new.cs"), await EndAsync("old.cs", "one"));
         Assert.Null(await EndAsync("a.cs", "four"));
-        // Not read yet, rewritten, or never there.
-        Assert.Null(await EndAsync("a.cs", "four", "five"));
         Assert.Null(await EndAsync("a.cs", "rewritten"));
-        Assert.Null(await EndAsync("a.cs", "one", null));
-        Assert.Null(await Service.FindEndAsync(moment with { ContextId = new(9999) }, "a.cs", Sha("one"), Sha("four")));
+        // The stored history is of another commit, or there is none: the read is still to come.
+        var notKnown = new UncommittedEndAnswer(null, IsKnown: false);
+        Assert.Equal(notKnown, await AskAsync("a.cs", "one", "five"));
+        Assert.Equal(notKnown, await AskAsync("a.cs", "one", null));
+        Assert.Equal(notKnown, await Service.FindEndAsync(moment with { ContextId = new(9999) }, "a.cs", Sha("one"), Sha("four")));
+        // Also when it was tried: nothing says what the newest commit took.
+        foreach (var state in new[] { BranchHistoryState.Failed, BranchHistoryState.Deferred })
+        {
+            await using (var db = await _scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
+                await db.WorkspaceGitContextBranchHistories.ExecuteUpdateAsync(s => s.SetProperty(h => h.State, state));
+            Assert.Equal(notKnown, await AskAsync("a.cs", "one", "five"));
+            Assert.Equal(Sha("two"), (await EndAsync("a.cs", "one"))!.Sha);
+        }
 
         // The way to it.
         var commits = _scope.ServiceProvider.GetRequiredService<IHistoricalChangesReadService>();

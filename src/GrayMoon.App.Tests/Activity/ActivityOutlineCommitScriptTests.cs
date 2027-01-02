@@ -87,7 +87,7 @@ public sealed class ActivityOutlineCommitScriptTests
         host.Run("host.goLive();").Go(3000);
         Assert.True(host.Is("last().playback.state === 'Live' && last().showsCommit && last().outlineCommit === ''"));
         Assert.Contains("0 api", host.Text("gmRows()"));
-        host.Run("host.pause();").Go(1000);
+        host.Run("host.previous();").Go(1000);
         Assert.Equal("0 web 2-, 1 pages 2-, 2 reader.ts 1, 2 view.ts 1", host.Text("rows()"));
     }
 

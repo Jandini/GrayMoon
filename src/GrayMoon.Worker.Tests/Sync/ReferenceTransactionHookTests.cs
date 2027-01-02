@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Net;
 using System.Text.Json;
 using GrayMoon.Common;
 using GrayMoon.Common.Git;
@@ -19,21 +18,17 @@ namespace GrayMoon.Worker.Tests.Sync;
 public sealed class ReferenceTransactionHookTests : IDisposable
 {
     private readonly TempGitRepositoryFixture _repo = new();
-    private readonly ReservedPort _port = ReservedPort.Take();
-    private readonly HttpListener _listener = new();
     private readonly ConcurrentQueue<(string Path, string Body)> _posts = new();
-    private readonly Task _listen;
+    private readonly BlockingHttpListener _listener;
 
     public ReferenceTransactionHookTests()
     {
-        _listener.Prefixes.Add($"http://127.0.0.1:{_port.Port}/");
-        _listener.Start();
-        _listen = Task.Run(ListenAsync);
+        _listener = new BlockingHttpListener((path, body) => _posts.Enqueue((path, body)));
 
         var inner = new CommandLineService(NullLogger<CommandLineService>.Instance, Options.Create(new ProcessExecutionOptions()));
         var runner = new GitProcessRunner(inner, Options.Create(new GitProcessOptions()), NullLogger<GitProcessRunner>.Instance);
         var reader = new GitCliRepositoryReader(runner, NullLogger<GitCliRepositoryReader>.Instance);
-        var git = new GitService(Options.Create(new WorkerOptions { ListenPort = _port.Port }), NullLogger<GitService>.Instance, runner, reader, new LibGit2SharpGitIgnoreService());
+        var git = new GitService(Options.Create(new WorkerOptions { ListenPort = _listener.Port }), NullLogger<GitService>.Instance, runner, reader, new LibGit2SharpGitIgnoreService());
 
         // The first commit creates the unborn branch, which is itself a reported create, so hooks go in afterwards.
         _repo.CommitInitial();
@@ -42,34 +37,12 @@ public sealed class ReferenceTransactionHookTests : IDisposable
 
     public void Dispose()
     {
-        _listener.Close();
-        try { _listen.GetAwaiter().GetResult(); } catch { /* listener closed */ }
-        _port.Dispose();
-        _repo.Dispose();
+        // The repository goes in each case: the listener throws what went wrong on its thread.
+        using (_repo)
+            _listener.Dispose();
     }
 
-    private async Task ListenAsync()
-    {
-        while (_listener.IsListening)
-        {
-            HttpListenerContext context;
-            try
-            {
-                context = await _listener.GetContextAsync();
-            }
-            catch (Exception)
-            {
-                return;
-            }
-
-            using var reader = new StreamReader(context.Request.InputStream, context.Request.ContentEncoding);
-            _posts.Enqueue((context.Request.Url!.AbsolutePath, await reader.ReadToEndAsync()));
-            context.Response.StatusCode = 202;
-            context.Response.Close();
-        }
-    }
-
-    /// <summary>Runs <paramref name="git"/> and returns the refs reports it produced. Hooks post synchronously, so none are in flight afterwards.</summary>
+    /// <summary>Runs <paramref name="git"/> and returns the refs reports it produced. Hooks post synchronously, so none are in flight afterwards: git ends after the answer of the listener.</summary>
     private List<string> RefsReportsFrom(params string[] git)
     {
         _posts.Clear();

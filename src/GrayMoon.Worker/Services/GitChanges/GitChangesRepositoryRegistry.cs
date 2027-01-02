@@ -31,7 +31,7 @@ public sealed class GitChangesRepositoryRegistry
 
     /// <summary>
     /// Drops the registry entry for a repository that is no longer being watched (its
-    /// <see cref="GitRepositoryWatcherManager"/> lease has expired), so this dictionary does not grow
+    /// <see cref="GitRepositoryWatcherManager"/> lease has expired, or it never had one and was read), so this dictionary does not grow
     /// unbounded for the lifetime of the process as repositories/workspaces are added and removed.
     /// </summary>
     public void Remove(string repoPath) =>

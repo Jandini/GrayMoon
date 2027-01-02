@@ -75,9 +75,14 @@ internal sealed class ComponentTestRenderer : StaticHtmlRenderer
     /// The press on the button as the browser shows it now, for later. As in a circuit, it is taken after another render only until the browser has shown
     /// that one: see <see cref="BrowserShows"/>.
     /// </summary>
-    public Func<Task> KeptClickLabelled(string label)
+    public Func<Task> KeptClickLabelled(string label) => KeptClick((attributes, _) => attributes.GetValueOrDefault("aria-label") as string == label);
+
+    /// <summary>The same for the button with this text.</summary>
+    public Func<Task> KeptClick(string buttonText) => KeptClick((_, text) => text == buttonText);
+
+    private Func<Task> KeptClick(Func<IReadOnlyDictionary<string, object?>, string, bool> select)
     {
-        var handler = FindHandler("onclick", (name, attributes, _) => name == "button" && attributes.GetValueOrDefault("aria-label") as string == label);
+        var handler = FindHandler("onclick", (name, attributes, text) => name == "button" && select(attributes, text));
         return () => Dispatcher.InvokeAsync(() => DispatchEventAsync(handler, null, new MouseEventArgs()));
     }
 

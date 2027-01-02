@@ -9,7 +9,7 @@
  * resized (the "keep responsive until the user picks their own position" requirement) while a
  * user-set width always wins over the CSS default once one has been saved.
  *
- * Splitters with the same "data-width-of" have one width (the map, the review of a commit, Changes and Documents): it is kept under that
+ * Splitters with the same "data-width-of" have one width (Changes and Documents): it is kept under that
  * name in place of the id, and a drag of one reaches the others that are in the page.
  *
  * "data-min-width-percent" on the container replaces the least width, for a left panel that is narrow by nature.
@@ -192,40 +192,10 @@
 })();
 
 /*
- * Esc on the Changes page, one listener at a time: it restores the file tree of the working changes when review-expand has hidden it, and it goes back from
- * the review of a commit and gives the page header back while the map has the whole page.
+ * Esc on the Changes page, one listener at a time: it goes back from a file to the map, and gives the page header back in full page.
  */
 (function () {
     let handler = null;
-
-    window.graymoonGitChangesBindDiffReviewEscape = function (dotNetRef) {
-        window.graymoonGitChangesUnbindDiffReviewEscape();
-        handler = function (e) {
-            if (e.key !== 'Escape' || e.repeat) {
-                return;
-            }
-            // Mermaid lightbox, markdown Find, and Bootstrap dialogs own Escape first.
-            if (document.getElementById('gm-mermaid-lightbox')) {
-                return;
-            }
-            const findWidget = document.querySelector('.markdown-find-widget:not([hidden])');
-            if (findWidget && findWidget.getClientRects().length > 0) {
-                return;
-            }
-            if (document.querySelector('.modal.show')) {
-                return;
-            }
-            const target = e.target;
-            if (target && typeof target.closest === 'function'
-                && target.closest('textarea, input:not([type="checkbox"]):not([type="radio"]), select, [contenteditable="true"]')) {
-                return;
-            }
-            e.preventDefault();
-            e.stopPropagation();
-            dotNetRef.invokeMethodAsync('CollapseDiffReviewFromEscapeAsync');
-        };
-        document.addEventListener('keydown', handler, true);
-    };
 
     // What the App lays over the page: dialogs, menus, the overlay of a job. A closed one can stay in the page, hidden by its style.
     const OVER_THE_PAGE = '.modal.show, [aria-modal="true"], dialog[open], .loading-overlay.show, .dropdown-menu.show, [role="menu"], .markdown-find-widget:not([hidden])';
@@ -248,13 +218,13 @@
     }
 
     /**
-     * Heard last, from anywhere in the page: a widget of the editor, the find box of a document, a diagram in full size and an open menu take the key for
+     * Heard last, from anywhere in the page, and at the window, because the map hears its keys at the document and came there before or after this: a widget of the editor, the find box of a document, a diagram in full size, an open menu and a drag in the map take the key for
      * themselves and stop it or mark it as used. The dialogs do not, so the page is asked for them. The text area of the editor marks
      * every Escape, used or not; what a command of the editor used is stopped, so one that comes from there was not used. The other parts of the editor mark
      * only what they used. A field in which a text is being composed uses the key, and the search box while it has a text to clear.
      */
     window.graymoonGitChangesBindReviewEscape = function (dotNetRef) {
-        window.graymoonGitChangesUnbindDiffReviewEscape();
+        window.graymoonGitChangesUnbindReviewEscape();
         handler = function (e) {
             if (e.key !== 'Escape' || e.repeat || (e.defaultPrevented && !within(e, '.git-diff-viewer textarea')) || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) {
                 return;
@@ -270,15 +240,14 @@
                 editor.trigger('graymoon', 'closeFindWidget', null);
                 return;
             }
-            dotNetRef.invokeMethodAsync('BackFromEscapeAsync');
+            dotNetRef.invokeMethodAsync('BackFromEscapeAsync').catch(function () { /* the page is gone */ });
         };
-        document.addEventListener('keydown', handler);
+        window.addEventListener('keydown', handler);
     };
 
-    window.graymoonGitChangesUnbindDiffReviewEscape = function () {
+    window.graymoonGitChangesUnbindReviewEscape = function () {
         if (handler) {
-            document.removeEventListener('keydown', handler, true);
-            document.removeEventListener('keydown', handler);
+            window.removeEventListener('keydown', handler);
             handler = null;
         }
     };

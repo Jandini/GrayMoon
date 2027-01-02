@@ -90,6 +90,8 @@ public sealed class GitChangesWorkspaceScanner(
     IOptions<GitChangesOptions> gitChangesOptions,
     ILogger<GitChangesWorkspaceScanner> logger) : IGitChangesWorkspaceScanner
 {
+    private const string NoAnswerText = "GrayMoon got no answer from the Worker when it read the Git status.";
+
     public Task<GitChangesScanOutcome> ScanWorkspaceAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
@@ -177,15 +179,50 @@ public sealed class GitChangesWorkspaceScanner(
         var notAsked = 0;
         using var semaphore = new SemaphoreSlim(Math.Max(1, Math.Min(gitChangesOptions.Value.MaxParallelRepositoryOperations, total)));
 
+        // False when the Worker went away or was replaced, or the context was paused, since the read was asked for. The state is not known then
+        // for that reason, and the scan after the break reads it again.
+        bool IsStillListening(ListeningPoint askedAt) =>
+            listening.Now(contextId.Value) == askedAt && !monitoringPause.IsPaused(contextId.Value) && workerBridge.GetUnavailableReason() is null;
+
+        async Task StoreNoAnswerAsync(MonitorTarget target, long before)
+        {
+            var failure = new GitChangesScanFailedNotification
+            {
+                WorkspaceId = target.WorkspaceId,
+                RepositoryId = target.RepositoryId,
+                RepositoryPath = target.RepositoryPath,
+                // Above what was stored or waited for it when the read was asked for, and below everything that was read since: a good read that ended meanwhile
+                // stays, and the late answer of this one removes the error.
+                Version = before + 1,
+                ErrorCode = GitChangesScanErrorCodes.NoAnswer,
+                // The log has what happened. Another text at each read would be another failure each time.
+                ErrorMessage = NoAnswerText,
+            };
+            try
+            {
+                if (includeLineStats || persistImmediately)
+                    await writeQueue.EnqueueAndWaitAsync(failure, cancellationToken);
+                else
+                    writeQueue.Enqueue(failure);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "The failed Git Changes scan of {WorkspaceName}/{RepositoryName} could not be stored", target.WorkspaceName, target.RepositoryName);
+            }
+        }
+
         var tasks = targets.Select(async target =>
         {
             await semaphore.WaitAsync(cancellationToken);
             var success = false;
             string? errorCode = null;
+            var isAnswered = false;
+            var askedAt = default(ListeningPoint);
+            long? storedVersion = null;
             try
             {
                 // Before the question: a break while the scan is on its way makes it one from before the break.
-                var askedAt = listening.Now(contextId.Value);
+                askedAt = listening.Now(contextId.Value);
                 // Asked again for each repository: it waited for a free slot, and a pause can have begun meanwhile.
                 if (monitoringPause.IsPaused(contextId.Value))
                 {
@@ -193,10 +230,15 @@ public sealed class GitChangesWorkspaceScanner(
                     return;
                 }
 
+                // Also of a good read that waits to be stored: it was before this one.
+                storedVersion = Math.Max(
+                    writeQueue.UnstoredSnapshotVersion(target.WorkspaceId, target.RepositoryId, target.RepositoryPath),
+                    await ReadStoredVersionAsync(contextId, target, cancellationToken));
                 var result = await workerClient.GetStatusAsync(
                     target.Root, target.WorkspaceName, target.RepositoryName, target.WorkspaceRepositoryName,
                     target.WorkspaceId, target.RepositoryId, cancellationToken,
                     includeLineStats);
+                isAnswered = !result.IsWithoutAnswer;
 
                 if (result.Success && result.Snapshot != null)
                 {
@@ -240,6 +282,10 @@ public sealed class GitChangesWorkspaceScanner(
                 semaphore.Release();
             }
 
+            // A failure that the Worker answered is for the Worker to report, with its version. Of a read without an answer only this scan knows.
+            if (!isAnswered && storedVersion is { } before && IsStillListening(askedAt))
+                await StoreNoAnswerAsync(target, before);
+
             if (!success)
             {
                 Interlocked.Increment(ref failed);
@@ -266,5 +312,18 @@ public sealed class GitChangesWorkspaceScanner(
             "[GCDiag] scan done: workspace={WorkspaceId} context={ContextId} repos={Total} failedOrEmpty={Failed} elapsedMs={ElapsedMs} lineStats={LineStats} immediate={Immediate}",
             workspaceId, contextId.Value, total, failed, (long)System.Diagnostics.Stopwatch.GetElapsedTime(scanStarted).TotalMilliseconds, includeLineStats, persistImmediately);
         return GitChangesScanOutcome.Scanned;
+    }
+
+    /// <summary>The highest version that is stored of a checkout, of a good read or a failed one; 0 when there is none.</summary>
+    private async Task<long> ReadStoredVersionAsync(WorkspaceFeatureContextId contextId, MonitorTarget target, CancellationToken cancellationToken)
+    {
+        // Its own scope: the repositories are scanned in parallel, and a database context does one thing at a time.
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var stored = await scope.ServiceProvider.GetRequiredService<AppDbContext>().WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+            .Where(s => s.WorkspaceFeatureContextId == contextId.Value
+                && s.WorkspaceRepository!.WorkspaceId == target.WorkspaceId && s.WorkspaceRepository.RepositoryId == target.RepositoryId)
+            .Select(s => new { s.SnapshotVersion, s.LastErrorVersion })
+            .FirstOrDefaultAsync(cancellationToken);
+        return stored is null ? 0 : Math.Max(stored.SnapshotVersion, stored.LastErrorVersion ?? 0);
     }
 }

@@ -1,0 +1,5 @@
+.changes-corner {
+    display: flex;
+    align-items: center;
+    gap: 1.1rem; /* as in the header */
+}

@@ -506,9 +506,11 @@ Services/WorkerJsonContext.cs                      [JsonSerializable] for the re
 Jobs/CommandContracts.cs                           implement ICommandOutcome on a response with Success; the request interfaces for WorkspaceId, RepositoryName, WorkspaceName
 GrayMoon.Abstractions/Worker/WorkerHubMethods.cs   name constant (preferred; older commands use literals)
 Services/WorkerCommandPoolRouter.cs               pool selection, called from Hosted/SignalRConnectionHostedService.cs, see below
-App call site                                      IWorkerBridge.SendCommandAsync(name, args, ct), deserialize WorkerCommandResponse.Data
+App call site                                      IWorkerBridge.SendCommandAsync(name, args, ct), deserialize WorkerCommandResponse.Data, see below
 GrayMoon.Worker.Tests                              handler test
 ```
+
+A command that fails sends its payload too. The Worker sets `WorkerCommandResponse.Success` to false and `Error` to the text of the payload when an `ICommandOutcome` reports a failure (`JobBackgroundService.GetCommandSuccessAndError`), and it leaves the payload in `Data`. The App reads `Data` first whenever the payload of a failure holds more than its text (a failure kind, the state that is left, one result per repository). Only a response without a readable payload means that there was no answer. In App tests the scripted bridges send every answer in this form (`Support/WorkerAnswers.cs`).
 
 Pool selection is by command name in `Services/WorkerCommandPoolRouter.cs` (called from `Hosted/SignalRConnectionHostedService.cs`):
 

@@ -158,6 +158,69 @@ public sealed class PullDependencyRefreshTests
         Assert.Equal(1, (await ReadLinkAsync(ctx, consumerId)).UnmatchedDeps);
     }
 
+    public enum PullWay
+    {
+        One,
+        Level,
+        WithoutPush,
+    }
+
+    private static async Task PullAsync(SyncStateTestContext ctx, PullWay way, int repositoryId)
+    {
+        await using var scope = ctx.CreateScope();
+        var handler = scope.ServiceProvider.GetRequiredService<WorkspaceCommitSyncHandler>();
+        var special = await ctx.GetSpecialContextIdAsync();
+        await (way switch
+        {
+            PullWay.One => handler.CommitSyncAsync(ctx.WorkspaceId, special, repositoryId, CancellationToken.None, new Progress<OperationProgress>(_ => { }), (_, _) => { }, _ => { }),
+            PullWay.Level => handler.CommitSyncLevelAsync(ctx.WorkspaceId, special, [repositoryId], CancellationToken.None, (_, _) => Task.CompletedTask, (_, _) => { }, _ => { }),
+            _ => (Task)handler.PullOneByOneWithoutPushAsync(ctx.WorkspaceId, special, [repositoryId], _ => { }, CancellationToken.None),
+        });
+    }
+
+    [Theory]
+    [InlineData(PullWay.One)]
+    [InlineData(PullWay.Level)]
+    [InlineData(PullWay.WithoutPush)]
+    public async Task A_failed_pull_that_read_no_state_recomputes_nothing(PullWay way)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await SeedGraphAsync(ctx, producerVersion: "1.0.0", consumerReferences: "1.0.0");
+        ctx.WorkerBridge.Respond("CommitSyncRepository", new { success = false, fetchFailed = true, version = "1.0.0", errorMessage = "no route" });
+        var before = ctx.Broadcasts.Count(b => b.Method == "ContextSynced");
+
+        await PullAsync(ctx, way, ctx.RepositoryId);
+
+        Assert.Equal(RepoSyncStatus.Error, (await ctx.ReadLinkAsync()).SyncStatus);
+        Assert.Equal(before, ctx.Broadcasts.Count(b => b.Method == "ContextSynced"));
+    }
+
+    /// <summary>The merge was made and only the push after it failed: the checkout has the new version and the new projects.</summary>
+    [Theory]
+    [InlineData(PullWay.One)]
+    [InlineData(PullWay.Level)]
+    [InlineData(PullWay.WithoutPush)]
+    public async Task A_failed_pull_that_read_a_state_stores_its_projects_and_recomputes_once(PullWay way)
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        var consumerId = await SeedGraphAsync(ctx, producerVersion: "2.0.0", consumerReferences: "1.0.0");
+        Assert.Equal(1, (await ReadLinkAsync(ctx, consumerId)).UnmatchedDeps);
+        ctx.WorkerBridge.Respond("CommitSyncRepository", new
+        {
+            success = false,
+            branch = "main",
+            errorMessage = "The push was rejected.",
+            state = new { branchName = "main", gitVersion = "1.0.1", projects = ConsumerProjects("2.0.0"), identityProbed = true, gitVersionProbed = true, projectsProbed = true },
+        });
+        var before = ctx.Broadcasts.Count(b => b.Method == "ContextSynced");
+
+        await PullAsync(ctx, way, consumerId);
+
+        Assert.Equal("2.0.0", Assert.Single(await ctx.ReadDependenciesAsync()).Version);
+        Assert.Equal(0, (await ReadLinkAsync(ctx, consumerId)).UnmatchedDeps);
+        Assert.Equal(1, ctx.Broadcasts.Count(b => b.Method == "ContextSynced") - before);
+    }
+
     [Fact]
     public async Task A_Basic_workspace_stores_no_projects_and_gains_no_dependency_state_from_a_pull()
     {

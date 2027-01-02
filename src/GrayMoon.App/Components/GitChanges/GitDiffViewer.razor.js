@@ -152,11 +152,20 @@ function ensureMonacoLoaded() {
     return monacoReadyPromise;
 }
 
-function disposeModels(entry) {
-    entry.originalModel?.dispose();
-    entry.modifiedModel?.dispose();
-    entry.originalModel = null;
-    entry.modifiedModel = null;
+// Only when the editor shows something else. The comparison ends first: one that Monaco makes by itself is never ended, and fails when its
+// texts go while it still runs.
+function disposeShown({ viewModel, originalModel, modifiedModel }) {
+    viewModel?.dispose();
+    originalModel?.dispose();
+    modifiedModel?.dispose();
+}
+
+// Soon after each move Monaco looks where else the word at the cursor is, and when the editor gets another text before, that ends with
+// an error that nobody takes. For a move that the person did not make it marks nothing, so it does not look then.
+function moveCursor(pane, position) {
+    pane.updateOptions({ occurrencesHighlight: 'off' });
+    pane.setPosition(position);
+    pane.updateOptions({ occurrencesHighlight: 'singleFile' });
 }
 
 // Monaco removed editor.createDiffNavigator() from the standalone API; this reimplements just enough
@@ -228,7 +237,7 @@ class SimpleDiffNavigator {
         const modifiedEditor = this._diffEditor.getModifiedEditor();
         const lineNumber = Math.max(change.modifiedStartLineNumber || change.originalStartLineNumber || 1, 1);
         modifiedEditor.revealLineInCenter(lineNumber);
-        modifiedEditor.setPosition({ lineNumber, column: 1 });
+        moveCursor(modifiedEditor, { lineNumber, column: 1 });
     }
 
     // Both return false, without moving, when already on the last (next) / first (previous) change and
@@ -307,7 +316,8 @@ function keepEscapeOfHover(container) {
     });
 }
 
-export async function init(elementId, options) {
+/** @param dotNetRef Hears with ResumeUpdateAsync that nothing holds up a newer text any more. */
+export async function init(elementId, options, dotNetRef) {
     // Put back whatever enhanced navigation stripped from <head> before Monaco (new or already-loaded)
     // gets used again on this mount - see trackHeadInjections()/restoreHeadInjectionsIfMissing() above.
     restoreHeadInjectionsIfMissing();
@@ -384,11 +394,14 @@ export async function init(elementId, options) {
     editors.set(elementId, {
         editor,
         navigator,
+        viewModel: null,
         originalModel: null,
         modifiedModel: null,
         layoutSub,
         resizeObserver,
         headersRowEl,
+        dotNetRef: dotNetRef ?? null,
+        selectionSubs: [],
     });
     return true;
 }
@@ -426,7 +439,7 @@ function readPlace(entry) {
     return (areGapsThere) => {
         const newest = pane().getModel().getValue();
         if (cursor) {
-            pane().setPosition({ lineNumber: lineAfter(text, newest, cursor.lineNumber), column: cursor.column });
+            moveCursor(pane(), { lineNumber: lineAfter(text, newest, cursor.lineNumber), column: cursor.column });
         }
         pane().setScrollLeft(left);
         pane().setScrollTop(pane().getTopForLineNumber(lineAfter(text, newest, top)) + offset);
@@ -436,6 +449,51 @@ function readPlace(entry) {
         }
         return cursor ? lineAfter(text, newest, cursor.lineNumber) : 0;
     };
+}
+
+function isTextSelected(entry) {
+    return [entry.editor.getOriginalEditor(), entry.editor.getModifiedEditor()]
+        .some((pane) => (pane.getSelections() ?? []).some((selection) => !selection.isEmpty()));
+}
+
+function stopWaitingForSelection(entry) {
+    entry.selectionSubs.forEach((sub) => sub.dispose());
+    entry.selectionSubs = [];
+}
+
+// Asks the page for the newer text again once nothing is selected. The page has the newest one then.
+function waitForSelection(entry) {
+    stopWaitingForSelection(entry);
+    const look = () => {
+        if (!isTextSelected(entry)) {
+            stopWaitingForSelection(entry);
+            entry.dotNetRef?.invokeMethodAsync('ResumeUpdateAsync').catch(() => {});
+        }
+    };
+    entry.selectionSubs = [entry.editor.getOriginalEditor(), entry.editor.getModifiedEditor()].map((pane) => pane.onDidChangeCursorSelection(look));
+}
+
+/**
+ * Shows a newer text of the file on screen, at the lines that are read.
+ * @returns False when the editor does not show it: it has no document, or text is selected that would be lost. In the last case the page
+ * is asked for the text again.
+ */
+export async function updateDiff(elementId, originalContent, modifiedContent, languageId) {
+    const entry = editors.get(elementId);
+    if (!entry?.modifiedModel) {
+        return false;
+    }
+
+    if (entry.originalModel.getValue() === (originalContent ?? '') && entry.modifiedModel.getValue() === (modifiedContent ?? '')) {
+        stopWaitingForSelection(entry);
+        return true;
+    }
+    if (isTextSelected(entry)) {
+        waitForSelection(entry);
+        return false;
+    }
+    await setDiff(elementId, originalContent, modifiedContent, languageId, false, true);
+    return editors.get(elementId) === entry;
 }
 
 export async function setDiff(elementId, originalContent, modifiedContent, languageId, revealLast, keepPlace) {
@@ -450,17 +508,18 @@ export async function setDiff(elementId, originalContent, modifiedContent, langu
         return;
     }
 
+    stopWaitingForSelection(entry);
     const resolvedLanguage = languageId || 'plaintext';
     const newOriginalModel = monaco.editor.createModel(originalContent ?? '', resolvedLanguage);
     const newModifiedModel = monaco.editor.createModel(modifiedContent ?? '', resolvedLanguage);
-    const oldOriginalModel = entry.originalModel;
-    const oldModifiedModel = entry.modifiedModel;
-    const goBack = keepPlace && oldModifiedModel ? readPlace(entry) : null;
+    const old = { ...entry };
+    const goBack = keepPlace && old.modifiedModel ? readPlace(entry) : null;
 
     // The diff editor must be pointed at the new models before the old ones are disposed - disposing a
     // model while it's still assigned to the widget throws "TextModel got disposed before
     // DiffEditorWidget model got reset", which (being uncaught) aborts whatever cleanup runs after it.
-    entry.editor.setModel({ original: newOriginalModel, modified: newModifiedModel });
+    entry.viewModel = entry.editor.createViewModel({ original: newOriginalModel, modified: newModifiedModel });
+    entry.editor.setModel(entry.viewModel);
     entry.originalModel = newOriginalModel;
     entry.modifiedModel = newModifiedModel;
     if (goBack) {
@@ -471,8 +530,13 @@ export async function setDiff(elementId, originalContent, modifiedContent, langu
         entry.navigator.revealOnNextUpdate(revealLast ? 'last' : 'first');
     }
 
-    oldOriginalModel?.dispose();
-    oldModifiedModel?.dispose();
+    disposeShown(old);
+}
+
+function showNothing(entry) {
+    entry.editor.setModel(null);
+    disposeShown(entry);
+    entry.viewModel = entry.originalModel = entry.modifiedModel = null;
 }
 
 export function setViewMode(elementId, mode) {
@@ -521,9 +585,9 @@ export function clear(elementId) {
         return;
     }
 
+    stopWaitingForSelection(entry);
     entry.navigator.forget();
-    entry.editor.setModel(null);
-    disposeModels(entry);
+    showNothing(entry);
 }
 
 export function dispose(elementId) {
@@ -533,11 +597,12 @@ export function dispose(elementId) {
         return;
     }
 
+    stopWaitingForSelection(entry);
+    entry.dotNetRef = null;
     entry.layoutSub?.dispose();
     entry.resizeObserver?.disconnect();
     entry.navigator.dispose();
-    entry.editor.setModel(null);
+    showNothing(entry);
     entry.editor.dispose();
-    disposeModels(entry);
     editors.delete(elementId);
 }

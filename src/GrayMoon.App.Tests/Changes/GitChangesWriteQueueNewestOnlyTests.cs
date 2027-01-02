@@ -102,6 +102,42 @@ public sealed class GitChangesWriteQueueNewestOnlyTests
         Assert.Equal(1, rig.LineStatsRequests);
     }
 
+    /// <summary>A newer failure does not drop the files of the snapshot, and a newer snapshot does not drop the failure of another one.</summary>
+    [Theory]
+    [InlineData(3, 4, 4L)]
+    [InlineData(5, 4, null)]
+    public async Task A_snapshot_and_a_failed_read_that_wait_do_not_replace_each_other(long snapshot, long failure, long? storedError)
+    {
+        await using var rig = await Rig.StartBlockedAsync();
+        var callers = new[] { rig.WaitForFailureAsync("a", failure - 2), rig.WaitForAsync("a", snapshot), rig.WaitForFailureAsync("a", failure), rig.WaitForFailureAsync("a", failure - 1) };
+
+        rig.Release();
+        await Task.WhenAll(callers).WaitAsync(Soon);
+
+        Assert.Equal(["blocker", "a", "a"], rig.Stored);
+        Assert.Equal((snapshot, storedError), (await rig.StoredVersionAsync(), await rig.StoredErrorVersionAsync()));
+    }
+
+    /// <summary>The Worker and the App each build the path of a checkout, and either of them can be the one that is asked with.</summary>
+    [Theory]
+    [InlineData(@"C:\Work\ws\api", @"c:\work\WS\Api")]
+    [InlineData(@"C:\Work\ws\api", "C:/Work/ws/api/")]
+    [InlineData("/home/a/ws/api", "/home/a/ws/api/")]
+    public async Task A_checkout_is_found_by_each_spelling_of_its_path(string stored, string asked)
+    {
+        await using var rig = await Rig.StartBlockedAsync(stored);
+        Assert.Equal(1, rig.UnstoredVersion(asked));
+
+        var waiting = new[] { rig.WaitForAsync(stored, 7), rig.WaitForAsync(asked, 8) };
+        Assert.Equal((8, 8), (rig.UnstoredVersion(stored), rig.UnstoredVersion(asked)));
+        Assert.Equal(0, rig.UnstoredVersion(asked + "-2"));
+
+        rig.Release();
+        await Task.WhenAll(waiting).WaitAsync(Soon);
+        Assert.Equal(2, rig.Stored.Count);
+        Assert.Equal(0, rig.UnstoredVersion(asked));
+    }
+
     [Fact]
     public async Task No_caller_waits_forever_when_the_queue_stops()
     {
@@ -156,6 +192,8 @@ public sealed class GitChangesWriteQueueNewestOnlyTests
 
         public void Release() => _release.TrySetResult();
 
+        public long UnstoredVersion(string path) => Queue.UnstoredSnapshotVersion(_ctx.WorkspaceId, _ctx.RepositoryId, path);
+
         public Task WaitForAsync(string path, long version, CancellationToken cancellationToken = default, int? insertions = null) =>
             Queue.EnqueueAndWaitAsync(Notification(path, version, insertions), cancellationToken);
 
@@ -175,6 +213,14 @@ public sealed class GitChangesWriteQueueNewestOnlyTests
             },
         };
 
+        public Task WaitForFailureAsync(string path, long version) => Queue.EnqueueAndWaitAsync(new GitChangesScanFailedNotification
+        {
+            WorkspaceId = _ctx.WorkspaceId, RepositoryId = _ctx.RepositoryId, RepositoryPath = path, Version = version, ErrorCode = "GitError",
+        });
+
+        public Task<long?> StoredErrorVersionAsync() =>
+            _ctx.DbContext.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Select(s => s.LastErrorVersion).SingleAsync();
+
         public Task<long> StoredVersionAsync() =>
             _ctx.DbContext.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Select(s => s.SnapshotVersion).SingleAsync();
 
@@ -188,6 +234,14 @@ public sealed class GitChangesWriteQueueNewestOnlyTests
         }
 
         public IDisposable Subscribe(int workspaceId) => new NoopGitChangesLineStatsRefresh().Subscribe(workspaceId);
+
+        public bool IsCounting(int workspaceId, int repositoryId, WorkspaceFeatureContextId contextId) => false;
+
+        public event Action<GitChangesCountingChange>? CountingChanged
+        {
+            add { }
+            remove { }
+        }
 
         public void RequestWorkspace(int workspaceId)
         {

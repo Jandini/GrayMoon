@@ -6,7 +6,7 @@ using Microsoft.JSInterop;
 namespace GrayMoon.App.Components.GitChanges;
 
 /// <summary>
-/// The rows of the read-only tree. The files of the repositories come one after the other, also above what the person looks at. The rows in view stay where they are
+/// The rows of the one tree of files. The files of the repositories come one after the other, also above what the person looks at. The rows in view stay where they are
 /// then: the rows, the empty place for those above, and the place of the list change in one render, which <c>virtual-scroll.js</c> does before the browser draws.
 /// <c>Virtualize</c> cannot do that, it asks the browser first and shows an empty list meanwhile.
 /// </summary>
@@ -49,6 +49,7 @@ public sealed partial class HistoricalChangesRows : IDisposable
     private int _shows;
     private bool _isShowing; // the browser did not say yet where the shown row is
     private bool _isMovedByHand;
+    private bool _isHeldAtStart; // see GitChangesTreeReveal.IsStart
     private bool _hasFocus; // it had it, for example on "Try again"
     private bool _isDisposed;
 
@@ -79,13 +80,24 @@ public sealed partial class HistoricalChangesRows : IDisposable
         if (Reveal.Number == _reveal)
             return;
         _reveal = Reveal.Number;
-        if (Reveal.IsAsked || !_isMovedByHand)
+        if (Reveal.IsStart)
+        {
+            (_isHeldAtStart, _isMovedByHand) = (true, false);
+            Show(0);
+            return;
+        }
+
+        _isHeldAtStart &= !Reveal.IsAsked;
+        if (Reveal.IsAsked || !_isMovedByHand && !_isHeldAtStart)
             Show(IndexOf(Rows, SelectedKey));
     }
 
     private void KeepPlace(IReadOnlyList<GitChangesTreeRow> before)
     {
-        if (StaysAtStart && _top == 0 && !_isMovedByHand && !_hasFocus)
+        // Empty below the last row. A list that gets shorter gets no more of it: it would be behind its own end, where there are no rows.
+        var empty = Math.Max(0, _top + Height - before.Count * RowHeight);
+        _room = 0;
+        if (_top == 0 && !_isMovedByHand && (_isHeldAtStart || StaysAtStart && !_hasFocus))
             return;
         var (first, last) = (FirstInView, Math.Min(before.Count, (int)Math.Ceiling((_top + Height) / RowHeight)) - 1);
         if (first > last)
@@ -101,21 +113,42 @@ public sealed partial class HistoricalChangesRows : IDisposable
         if (kept < first || kept > last)
             kept = first;
         var now = IndexOf(Rows, before[kept].Key);
-        if (now >= 0)
-        {
-            var moved = Math.Max((now - kept) * RowHeight, -_top);
-            _top += moved;
-            _shift += moved;
-            _first = Math.Max(0, _first + now - kept);
-        }
+        if (now < 0 && NeighbourOf(kept, before, first, last) is { } neighbour)
+            (kept, now) = neighbour;
+        if (now < 0)
+            return;
+        var moved = Math.Max((now - kept) * RowHeight, -_top);
+        _top += moved;
+        _shift += moved;
+        _first = Math.Max(0, _first + now - kept);
+        if (_top > 0 && kept >= first && kept <= last)
+            _room = Math.Clamp(_top + Height - Rows.Count * RowHeight, 0, empty);
+    }
 
-        _room = _top > 0 ? Math.Max(0, _top + Height - Rows.Count * RowHeight) : 0;
+    /// <summary>The row to keep is gone. Another one that is in view stays; when all of them are gone, the one before them, and then the one after them.</summary>
+    private (int Before, int Now)? NeighbourOf(int gone, IReadOnlyList<GitChangesTreeRow> before, int first, int last)
+    {
+        var places = new Dictionary<string, int>(Rows.Count);
+        for (var i = 0; i < Rows.Count; i++)
+            places.TryAdd(Rows[i].Key, i);
+        return Find(gone + 1, last, 1) ?? Find(gone - 1, first, -1) ?? Find(first - 1, 0, -1) ?? Find(last + 1, before.Count - 1, 1);
+
+        (int, int)? Find(int from, int to, int step)
+        {
+            for (var i = from; step > 0 ? i <= to : i >= to; i += step)
+            {
+                if (places.TryGetValue(before[i].Key, out var now))
+                    return (i, now);
+            }
+
+            return null;
+        }
     }
 
     private void Show(int row)
     {
         var top = row * RowHeight;
-        if (row < 0 || (_height > 0 && top >= _top && top + RowHeight <= _top + _height))
+        if (row < 0 || row >= Rows.Count || (_height > 0 && top >= _top && top + RowHeight <= _top + _height))
             return;
         _shows++;
         _shownKey = Rows[row].Key;
@@ -160,6 +193,8 @@ public sealed partial class HistoricalChangesRows : IDisposable
         // A browser with a zoom has no whole pixels.
         // A list that gets higher ends earlier, and the browser goes back to that place.
         var most = Math.Max(0, Rows.Count * RowHeight + _room - height);
+        // It can be said before the browser had a shorter list.
+        top = Math.Min(top, most);
         _isMovedByHand |= !_isShowing && Math.Abs(top - Math.Min(_top, most)) > 1.5;
         (_top, _height, _isShowing) = (top, height, false);
         var room = Math.Min(_room, Math.Max(0, _top + _height - Rows.Count * RowHeight));

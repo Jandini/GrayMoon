@@ -153,7 +153,8 @@ public sealed class GitChangesPausedContextScanTests
             Scanner,
             _ctx.Resolve<IServiceScopeFactory>(),
             Options.Create(new GitChangesOptions { WatcherDebounceMilliseconds = 0 }),
-            NullLogger<GitChangesLineStatsRefresh>.Instance);
+            NullLogger<GitChangesLineStatsRefresh>.Instance,
+            TimeProvider.System);
 
         /// <summary>The context folder of every status command the Worker got, in order.</summary>
         public IReadOnlyList<string> ScannedContexts() =>

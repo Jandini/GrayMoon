@@ -1,6 +1,4 @@
 using System.Security.Cryptography;
-using AngleSharp.Dom;
-using AngleSharp.Html.Parser;
 using GrayMoon.Application.GitChanges;
 using GrayMoon.Common.Git;
 
@@ -25,29 +23,17 @@ public sealed class HistoricalMarkdownRenderer
     /// <summary>One of its own that takes the images from there, and only from there. The links it marks are its own too.</summary>
     public HistoricalMarkdownRenderer ReadingFrom(IReviewSource source) => new(prose, source);
 
-    /// <summary>
-    /// Part of what this renderer writes into a document, so that a document can neither choose the side of a link nor name an
-    /// image as the renderer does. Two, because the mark of a link is in the page for all to see.
-    /// </summary>
-    private readonly string _linkSecret = NewSecret();
-    private readonly string _imageSecret = NewSecret();
-
-    private static string NewSecret() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+    private readonly MarkdownBeforeLinks _beforeLinks = new();
 
     /// <summary>
-    /// Marks a link of the side before in a document that shows both. The browser reports only the text of a link, and
-    /// <see cref="MarkdownLinkResolver"/> ignores a query, so the mark cannot change what the link points at.
+    /// Part of what this renderer writes into a document, so that a document cannot name an image as the renderer does. Not the one of the
+    /// links, because the mark of a link is in the page for all to see.
     /// </summary>
-    private string BeforeMark => "gm-before=" + _linkSecret;
+    private readonly string _imageSecret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
     private string TokenPrefix => $"gm-image-{_imageSecret}-";
 
     /// <param name="href">Of a document this renderer made.</param>
-    public bool IsBeforeLink(string href)
-    {
-        var path = href.Split('#', 2)[0];
-        var query = path.IndexOf('?');
-        return query >= 0 && path[(query + 1)..].Split('&').Contains(BeforeMark);
-    }
+    public bool IsBeforeLink(string href) => _beforeLinks.IsBefore(href);
 
     /// <summary>One mode of the Preview of a changed file.</summary>
     public async Task<MarkdownProseDiffResult> RenderAsync(
@@ -65,7 +51,7 @@ public sealed class HistoricalMarkdownRenderer
         {
             MarkdownProsePreviewMode.Before => before.Html!,
             MarkdownProsePreviewMode.After => after.Html!,
-            _ => MarkBeforeLinks(prose.DiffRendered(before.Html!, after.Html!)),
+            _ => _beforeLinks.Mark(prose.DiffRendered(before.Html!, after.Html!)),
         }, images);
     }
 
@@ -111,29 +97,5 @@ public sealed class HistoricalMarkdownRenderer
                 url.SanitizedUrl = url.Tag?.LocalName == "img" ? images.GetValueOrDefault(url.OriginalUrl) : null;
         };
         return new() { Success = true, Html = sanitizer.Sanitize(html) };
-    }
-
-    /// <summary>A deleted link, and a link whose whole text is deleted because only its address changed, is one of the side before.</summary>
-    private string MarkBeforeLinks(string html)
-    {
-        if (!html.Contains("<a ", StringComparison.Ordinal))
-            return html;
-
-        const string Deleted = "del.diffdel, del.diffmod";
-        var body = new HtmlParser().ParseDocument("<body>" + html).Body!;
-        foreach (var link in body.QuerySelectorAll("a[href]"))
-        {
-            var isBefore = link.Closest(Deleted + ", .markdown-diff-all-del") is not null
-                || (link.QuerySelector(Deleted) is not null
-                    && link.ChildNodes.All(n => (n is IElement e && e.Matches(Deleted)) || (n is IText && string.IsNullOrWhiteSpace(n.TextContent))));
-            var href = link.GetAttribute("href")!.Trim();
-            if (!isBefore || MarkdownLinkResolver.Resolve(string.Empty, href).Kind is MarkdownLinkKind.External or MarkdownLinkKind.Heading)
-                continue;
-
-            var parts = href.Split('#', 2);
-            link.SetAttribute("href", $"{parts[0]}{(parts[0].Contains('?') ? '&' : '?')}{BeforeMark}{(parts.Length > 1 ? "#" + parts[1] : "")}");
-        }
-
-        return body.InnerHtml;
     }
 }

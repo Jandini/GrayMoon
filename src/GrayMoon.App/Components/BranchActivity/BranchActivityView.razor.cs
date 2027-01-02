@@ -1,3 +1,4 @@
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.Ui;
 using GrayMoon.Application.Features;
@@ -20,16 +21,46 @@ public sealed partial class BranchActivityView(
     [Parameter, EditorRequired] public WorkspaceFeatureContextId ContextId { get; set; }
 
     /// <summary>
-    /// False while the page shows something else in place of the map and keeps it, for example the review of a moment. Nothing is loaded or drawn then, and
+    /// False while the page shows something else in place of the map and keeps it. Nothing is loaded or drawn then, and
     /// everything is as it was afterwards. The page hides the element around this component.
     /// </summary>
     [Parameter] public bool IsShown { get; set; } = true;
 
+    /// <summary>
+    /// The element of the timeline for the map with this number, which the page renders outside of this component. Null while it is not in the page; no map
+    /// starts then. It is a question and not a value: the element is known only after the render that gives this parameter.
+    /// </summary>
+    [Parameter, EditorRequired] public Func<int, ElementReference?> TimelineElement { get; set; } = null!;
+
+    /// <summary>
+    /// The element of the panel, which the page renders outside of this component and beside it. It stays there for every map. The element around both can have
+    /// the splitter (<c>data-activity="handle"</c>) and the space behind both (<c>data-activity="space"</c>). No map starts while the answer is null.
+    /// </summary>
+    [Parameter, EditorRequired] public Func<ElementReference?> PanelElement { get; set; } = null!;
+
+    /// <summary>The element of the buttons of the view, which the page renders over the map and over the viewer. In theatre mode they fade with the tools of the map. Null without them.</summary>
+    [Parameter] public Func<ElementReference?>? ViewButtonsElement { get; set; }
+
+    /// <summary>What the panel of the page shows. Raised in the same turn as the change.</summary>
+    [Parameter] public EventCallback<BranchActivityPanelState> OnPanelChanged { get; set; }
+
+    /// <summary>
+    /// The page shows a file over the map, and the timeline and the panel beside it are still in use. The map is not drawn and takes no input; everything else
+    /// goes on. Unlike <see cref="IsShown"/>, which stops all of it.
+    /// </summary>
+    [Parameter] public bool IsCovered { get; set; }
+
+    /// <summary>The timeline is at another stop, or its playback begins or ends. Without a timeline the stop is Now. Raised in the same turn as the change.</summary>
+    [Parameter] public EventCallback<ChangesStop> OnStopChanged { get; set; }
+
+    /// <summary>Enter or a double click on a file of the map. The path is that of the file at the stop, where the playback waits now.</summary>
+    [Parameter] public EventCallback<BranchActivityWorkingFile> OnOpenFile { get; set; }
+
+    /// <summary>What the timeline shows. Raised in the same turn as the change, so both are in one render.</summary>
+    [Parameter] public EventCallback<BranchActivityTimelineState> OnTimelineChanged { get; set; }
+
     /// <summary>The map has the whole page, without the page header.</summary>
     [Parameter] public bool IsExpanded { get; set; }
-
-    /// <summary>The button for <see cref="IsExpanded"/> was pressed. The page also ends it with Escape.</summary>
-    [Parameter] public EventCallback OnToggleExpanded { get; set; }
 
     /// <summary>The text of the search box of the page. Empty ends the search, and the map goes back to where it was before it.</summary>
     [Parameter] public string SearchText { get; set; } = "";
@@ -43,29 +74,28 @@ public sealed partial class BranchActivityView(
     /// <summary>The person pressed the key of the search: the page gives the focus to its box.</summary>
     [Parameter] public EventCallback OnSearchRequested { get; set; }
 
-    /// <summary>"Review": the page opens the read-only Changes and sets <see cref="IsShown"/> to false. The playback is paused already.</summary>
-    [Parameter] public EventCallback<BranchActivityReview> OnReviewRequested { get; set; }
-
-    /// <summary>"Changes", in place of "Review" while <see cref="BranchActivityReport.OpensChanges"/>: the page shows the working changes, with this file.</summary>
-    [Parameter] public EventCallback<BranchActivityWorkingFile> OnChangesRequested { get; set; }
-
     /// <summary>What the page shows on the map as soon as that is open. Each object is taken once.</summary>
     [Parameter] public BranchActivityFileToShow? FileToShow { get; set; }
 
     /// <summary>The file was looked for. False when it has no place on the map.</summary>
     [Parameter] public EventCallback<(BranchActivityFileToShow File, bool IsOnMap)> OnFileShown { get; set; }
 
-    /// <summary>
-    /// The tree of the working changes, which the page has. It is the list of files of the outline while the map shows what is not committed. It gets what is
-    /// selected on the map, and selects there with <see cref="SelectFileAsync"/>.
-    /// </summary>
-    [Parameter] public RenderFragment<BranchActivitySelection?>? WorkingChanges { get; set; }
+    /// <summary>What the browser remembers of this context. It says what the panel shows until the map is open.</summary>
+    [Parameter] public BranchActivityRemembered? Remembered { get; set; }
+
+    /// <summary>The histories of the context could not be opened. No map starts then, and the panel has the uncommitted files.</summary>
+    [Parameter] public bool IsHistoryFailed { get; set; }
+
+    /// <summary>"Try again" after <see cref="IsHistoryFailed"/>.</summary>
+    [Parameter] public EventCallback OnRetryHistory { get; set; }
 
     private readonly string _helpId = "branch-activity-help-" + Guid.NewGuid().ToString("N");
     private readonly string _visit = Guid.NewGuid().ToString("N"); // the maps of one visit share what they know about the speed of the machine
     private ElementReference _root;
     private ElementReference _pageSpace; // one for all maps: it is outside the element that a new map replaces
-    private BranchActivityTimeline? _timeline;
+    private BranchActivityTimelineState? _timelineThere; // what the page has, as the two below
+    private BranchActivityPanelState? _panelThere;
+    private ChangesStop? _stopThere;
     private BranchActivityReport _report = new();
     private BranchActivityStatus? _status;
     private BranchActivityStatus? _latest; // of whatever context the bridge spoke last
@@ -76,31 +106,74 @@ public sealed partial class BranchActivityView(
     private (int, WorkspaceFeatureContextId)? _context;
     private int _mapNumber;
     private int _startedNumber = -1;
-    private (int Number, WorkspaceFeatureContextId ContextId)? _ending; // a map that is ending has a last word
     private string? _startError;
     private string? _refreshError;
-    private bool _showsOutline;
-    private bool _listsCommits;
-    private int _panelNumber = -1; // the map whose tabs were taken
     private bool _hasNews;
     private bool _isShownThere = true;
+    private bool _isCoveredThere;
     private string _searchThere = "";
     private BranchActivityFileToShow? _fileTaken;
+    private bool _staysAtFiles; // there was no map, and it is not open since
     private bool _isDisposed;
+
+    /// <summary>The button that tries the histories again.</summary>
+    public const string RetryHistoryId = "git-changes-retry-activity";
+
+    /// <summary>The map is open and takes a selection. Until then the page keeps one in <see cref="FileToShow"/>.</summary>
+    public bool IsMapReady => !_isDisposed && IsOpen && _script is not null;
 
     private bool IsOpen => _report.Phase is BranchActivityPhase.Open;
 
     /// <summary>The map is on its way. One that could not start is not, whatever the last report says.</summary>
-    private bool IsWaiting => _startError is null && _report.Phase is (BranchActivityPhase.Loading or BranchActivityPhase.Waiting);
+    private bool IsWaiting => !HasNoMap && _report.Phase is (BranchActivityPhase.Loading or BranchActivityPhase.Waiting);
 
-    /// <summary>The panel is there, or comes as soon as the data is loaded: its place is kept then, so that the map does not change its size at once.</summary>
-    private bool HasPanel => _report.IsInspectorOpen && _report.Phase is BranchActivityPhase.Open or BranchActivityPhase.Loading or BranchActivityPhase.Waiting;
+    /// <summary>No map was started, or could be.</summary>
+    private bool HasNoMap => IsHistoryFailed || _startError is not null;
 
-    /// <summary>One failed repository is said where it is; when it is all of them the page has nothing else to show.</summary>
-    private bool HasFailedCompletely => IsOpen && _report.RepositoryCount > 0 && _status is { Repositories.Count: > 0 } status && status.Repositories.All(r => r.State == "Failed");
+    /// <summary>There is no timeline, and none is on its way.</summary>
+    private bool HasFailed => HasNoMap || _report.Phase is BranchActivityPhase.Failed;
+
+    private BranchActivityRemembered Stored => Remembered ?? BranchActivityRemembered.Nothing;
+
+    /// <summary>Nothing has to be waited for: there is no timeline in this context.</summary>
+    private bool HasNoTimeline => HasFailed || _report.Phase is (BranchActivityPhase.Empty or BranchActivityPhase.Gone);
+
+    /// <summary>At Now or on the way there. Without a timeline the uncommitted files are all that there is, wherever the person was.</summary>
+    private bool IsNow => IsOpen ? _report.IsNow : HasNoTimeline || _staysAtFiles || Stored.IsNow;
+
+    /// <summary>What the tree of the page marks. Until the map is open it is what was selected on it last, if that is still a row there.</summary>
+    private BranchActivitySelection? Selection => IsOpen ? _report.Selection
+        : Stored.Selected is { Path.Length: > 0 } file ? new() { Kind = BranchActivityNodeKind.File, RepositoryId = file.RepositoryId, Path = file.Path, Title = file.Path } : null;
+
+    /// <summary>Why a tab that needs the map is empty.</summary>
+    private string NoMapText => HasFailed ? "There is no map, so this cannot be shown." : _report.Phase is BranchActivityPhase.Waiting && NotReadTitle is not null ? "The map waits for the histories of the repositories." : "The map is loading.";
+
+    private ChangesStop Stop => IsOpen
+        ? new(_report.Stop.IsNow, _report.Stop.Arrived, _report.Stop.IsPlaying, _report.Stop.Moment, IsStart: _report.Stop is { IsNow: false, IsPlaying: false, Moment: null })
+        : new(IsNow, HasNoTimeline, IsPlaying: false, Moment: null);
+
+    private string? NoTimelineReason => IsHistoryFailed ? "The histories could not be opened." : _startError is not null ? "The map could not be started." : _report.Phase switch
+    {
+        BranchActivityPhase.Failed => "The history could not be loaded.",
+        BranchActivityPhase.Empty => "There are no repositories.",
+        BranchActivityPhase.Gone => "This Feature is not here any more.",
+        _ => null,
+    };
+
+    private bool HasCommits => IsOpen ? _report.StepCount > 0 : _status is { HasCommits: true };
+
+    /// <summary>A failed repository is said in the details of a commit. Without a commit there are no details, so it is said here.</summary>
+    private IReadOnlyList<BranchActivityRepositoryStatus> FailedWithoutCommits =>
+        IsOpen && _report.RepositoryCount > 0 && _status is { } status && (_report.StepCount == 0 || status.Repositories.All(r => r.State == "Failed")) ? [.. status.Repositories.Where(r => r.State == "Failed")] : [];
+
+    private const int MostReasons = 3;
+
+    private static string ReasonsOf(IReadOnlyList<BranchActivityRepositoryStatus> failed) =>
+        string.Join(" ", failed.Take(MostReasons).Select(r => $"{r.Name}: {(r.Error ?? "The log has the reason").TrimEnd('.')}."))
+        + (failed.Count > MostReasons ? $" The log has the reasons of {failed.Count - MostReasons} more." : "");
 
     private bool HasStrips => _startError is not null || _report.RendererError is not null || _report.LoadError is not null || _refreshError is not null
-        || _status is { IsReadFailed: true } || HasFailedCompletely || _report.Notice is not null;
+        || _status is { IsReadFailed: true } || FailedWithoutCommits.Count > 0 || _report.Notice is not null;
 
     private string? NoticeText => _report.Notice switch
     {
@@ -135,26 +208,35 @@ public sealed partial class BranchActivityView(
         {
             var before = _context;
             _context = context;
-            var ending = before is { } old ? EndMapAsync(old.Item2) : Task.CompletedTask;
+            _staysAtFiles = false;
             // The bridge can have been told of the context before this component was.
-            _status = _latest is not null && IsOfThisContext(_latest) ? _latest : null;
-            await ending;
+            var status = _latest is not null && IsOfThisContext(_latest) ? _latest : null;
+            if (before is not null)
+                await EndMapAsync(status);
+            else
+                _status = status;
         }
 
+        StayAtFiles();
+        await TellPageAsync();
+
+        if (IsHistoryFailed && _startedNumber == _mapNumber)
+            await EndMapAsync();
         await TellAsync();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_startedNumber == _mapNumber || _isDisposed)
+        if (_startedNumber == _mapNumber || _isDisposed || IsHistoryFailed || TimelineElement(_mapNumber) is not { } timeline || PanelElement() is not { } panel)
             return;
         _startedNumber = _mapNumber;
-        await StartMapAsync(_mapNumber);
+        await StartMapAsync(_mapNumber, timeline, panel);
     }
 
-    private async Task StartMapAsync(int number)
+    private async Task StartMapAsync(int number, ElementReference timeline, ElementReference panel)
     {
         BranchActivityScript? script = null;
+        var isCovered = IsCovered; // it can change while the script starts
         try
         {
             _timelineModule ??= await js.InvokeAsync<IJSObjectReference>("import", "./Components/BranchActivity/BranchActivityTimeline.razor.js");
@@ -176,7 +258,10 @@ public sealed partial class BranchActivityView(
                     calls = _self,
                     number,
                     timeline = _timelineModule,
-                    timelineElement = _timeline!.Element,
+                    timelineElement = timeline,
+                    panelElement = panel,
+                    viewButtonsElement = ViewButtonsElement?.Invoke(),
+                    isCovered,
                     pageSpace = _pageSpace,
                 }),
                 logger);
@@ -192,7 +277,9 @@ public sealed partial class BranchActivityView(
             if (number != _mapNumber || _isDisposed)
                 return;
             _startError = "A script of this page is missing or failed. Reload the page if it happens again.";
+            StayAtFiles();
             StateHasChanged();
+            await TellPageAsync();
             return;
         }
 
@@ -203,51 +290,63 @@ public sealed partial class BranchActivityView(
         }
 
         _script = script;
-        (_isShownThere, _searchThere) = (true, "");
+        (_isShownThere, _isCoveredThere, _searchThere) = (true, isCovered, "");
         if (_status is { } status)
             await TellPendingAsync(status);
         if (_hasNews)
             await RunAsync("load");
         await TellAsync();
         StateHasChanged();
+        await TellPageAsync();
     }
 
-    /// <summary>Ends this map. The next render has new elements, and another map starts in them.</summary>
-    private async Task EndMapAsync(WorkspaceFeatureContextId contextId)
+    /// <summary>Ends this map. The next render has new elements, and another map starts in them. That can be before this returns, so all that it starts with is set before the page is told.</summary>
+    private async Task EndMapAsync(BranchActivityStatus? status = null)
     {
-        var (script, number, last) = (_script, _mapNumber, _report);
+        var (script, last) = (_script, _report);
         _script = null;
         _mapNumber++;
         _report = new BranchActivityReport();
-        _status = null;
+        _status = status;
         _startError = _refreshError = null;
         _hasNews = false;
-        await EndScriptAsync(script, number, contextId, last);
+        await Task.WhenAll(EndScriptAsync(script, last), TellPageAsync());
     }
 
-    /// <summary>What was found belongs to the map that ends, and so does the last word about what was seen.</summary>
-    private async Task EndScriptAsync(BranchActivityScript? script, int number, WorkspaceFeatureContextId contextId, BranchActivityReport last)
+    /// <summary>
+    /// The page shows the timeline, the panel and the stop of this map, as they are now. It can start the next map while it hears one of them: that one tells
+    /// it the newer ones, and the rest of these is not said any more.
+    /// </summary>
+    private Task TellPageAsync()
+    {
+        var (timeline, panel, stop) = (
+            new BranchActivityTimelineState(_mapNumber, _report.Playback, IsWaiting, IsUnavailable: !IsOpen && !IsWaiting, NoTimelineReason),
+            new BranchActivityPanelState(_mapNumber, _report, _status, IsMapReady ? _script : null, NoMapText, HasCommits, Selection),
+            Stop);
+        var (isTimeline, isPanel, isStop) = (_timelineThere != timeline, _panelThere != panel, _stopThere != stop);
+        // An equal one stays the same object: a page that renders while it hears of the first must not take the place of the others.
+        (_timelineThere, _panelThere, _stopThere) = (timeline, isPanel ? panel : _panelThere, isStop ? stop : _stopThere);
+        return Task.WhenAll(
+            isTimeline ? OnTimelineChanged.InvokeAsync(timeline) : Task.CompletedTask,
+            isPanel && ReferenceEquals(_panelThere, panel) ? OnPanelChanged.InvokeAsync(panel) : Task.CompletedTask,
+            isStop && ReferenceEquals(_stopThere, stop) ? OnStopChanged.InvokeAsync(stop) : Task.CompletedTask);
+    }
+
+    /// <summary>What was found belongs to the map that ends.</summary>
+    private async Task EndScriptAsync(BranchActivityScript? script, BranchActivityReport last)
     {
         // Said before the wait: when the script has ended, the next map can have a search of its own.
         var telling = Task.WhenAll(last.Search is not null ? OnSearchChanged.InvokeAsync(null) : Task.CompletedTask, StepsOf(last) != default ? OnFileStepsChanged.InvokeAsync(default) : Task.CompletedTask);
         if (script is not null)
-        {
-            _ending = (number, contextId);
             await script.DisposeAsync();
-            if (_ending?.Number == number)
-                _ending = null;
-        }
 
         await telling;
     }
 
     private async Task RestartAsync()
     {
-        var status = _status;
-        var ending = EndMapAsync(ContextId);
-        _status = status;
         _fileTaken = null; // one that the page still waits for is shown on the new map
-        await ending;
+        await EndMapAsync(_status);
     }
 
     private bool IsOfThisContext(BranchActivityStatus status) => status.WorkspaceId == WorkspaceId && status.ContextId == ContextId.Value;
@@ -261,6 +360,12 @@ public sealed partial class BranchActivityView(
         {
             _isShownThere = IsShown;
             await RunAsync("setShown", IsShown);
+        }
+
+        if (_isCoveredThere != IsCovered)
+        {
+            _isCoveredThere = IsCovered;
+            await RunAsync("setCovered", IsCovered);
         }
 
         var text = SearchText.Trim();
@@ -287,11 +392,7 @@ public sealed partial class BranchActivityView(
         try
         {
             var (script, file) = wanted;
-            if (file.Folders is { Count: > 0 } folders)
-                await script.RunAsync("setOutlineFolders", folders);
-            if (!Shows(wanted))
-                return;
-            var isOnMap = file.Path is null ? true : await script.ShowFileAsync(file);
+            var isOnMap = await script.ShowFileAsync(file);
             if (!Shows(wanted))
                 return;
             if (isOnMap is { } answer) // without one there is nothing to say about the file
@@ -307,20 +408,19 @@ public sealed partial class BranchActivityView(
     private bool Shows((BranchActivityScript Script, BranchActivityFileToShow File) wanted) =>
         !_isDisposed && ReferenceEquals(wanted.Script, _script) && ReferenceEquals(wanted.File, FileToShow);
 
-    private Task RunAsync(string command, params object?[] arguments) => _script?.RunAsync(command, arguments) ?? Task.CompletedTask;
+    /// <summary>Runs a command of the map, by its name in <c>activity-host.js</c>. Nothing without a map.</summary>
+    public Task RunAsync(string command, params object?[] arguments) => _script?.RunAsync(command, arguments) ?? Task.CompletedTask;
+
+    /// <inheritdoc cref="BranchActivityScript.GoToAsync"/>
+    public Task<bool?> GoToAsync(int repositoryId, string sha) => _script?.GoToAsync(repositoryId, sha) ?? Task.FromResult<bool?>(null);
+
+    /// <inheritdoc cref="BranchActivityScript.ReadNewestAsync"/>
+    public Task ReadNewestAsync() => _script?.ReadNewestAsync() ?? Task.CompletedTask;
 
     private Task TryAgainAsync() => RunAsync("tryAgain");
 
-    private async Task ShowOutlineAsync()
-    {
-        _showsOutline = true;
-        await KeepPanelAsync();
-        if (!_report.IsInspectorOpen)
-            await RunAsync("setInspectorOpen", true);
-    }
-
-    /// <summary>The browser keeps the tabs of the panel for this context.</summary>
-    private Task KeepPanelAsync() => RunAsync("keepPanel", _showsOutline, _listsCommits);
+    /// <summary>Without a map the page is at Now, and it stays there until a map is open.</summary>
+    private void StayAtFiles() => _staysAtFiles = !IsOpen && (HasFailed || _staysAtFiles);
 
     /// <summary>The next result of the search, or the one before.</summary>
     public Task ShowNextResultAsync() => RunAsync("stepResult", 1);
@@ -364,16 +464,19 @@ public sealed partial class BranchActivityView(
         {
             // The map loads what is there when it starts; this can have come after that.
             _hasNews |= update.HistoryChanged && _startedNumber == _mapNumber;
+            await TellPageAsync();
             return;
         }
 
+        // The page first: the browser can take long to answer.
+        await TellPageAsync();
         await TellPendingAsync(update.Status);
         if (update.HistoryChanged)
             await RunAsync("load");
     }
 
     private Task TellPendingAsync(BranchActivityStatus status) =>
-        RunAsync("setPending", status.Repositories.Select(r => new { repositoryId = r.Id, count = r.PendingCount, state = r.PendingState.ToString(), version = r.PendingVersion, gap = r.Gap }).ToList());
+        RunAsync("setPending", status.Repositories.Select(r => new { repositoryId = r.Id, count = r.PendingCount, state = r.PendingState.ToString(), version = r.PendingVersion, gap = r.Gap }).ToList(), status.IsClean);
 
     // Calls of the script. A map that ended can still have one on its way: it has another number.
 
@@ -385,18 +488,14 @@ public sealed partial class BranchActivityView(
         var before = _report.Search;
         var steps = StepsOf(_report);
         _report = report;
-        if (report.Panel is { } panel && _panelNumber != number)
-        {
-            _panelNumber = number;
-            (_showsOutline, _listsCommits) = (panel.ShowsOutline, panel.ListsCommits);
-        }
-
+        StayAtFiles();
         StateHasChanged();
         var isSame = before is null || report.Search is null
             ? before == report.Search
             : (before.Text, before.Total, before.Index) == (report.Search.Text, report.Search.Total, report.Search.Index);
         // Both before a wait: after it another map or a newer report can be here.
         await Task.WhenAll(
+            TellPageAsync(),
             StepsOf(report) == steps ? Task.CompletedTask : OnFileStepsChanged.InvokeAsync(StepsOf(report)),
             isSame ? Task.CompletedTask : OnSearchChanged.InvokeAsync(report.Search));
         ShowWantedFile();
@@ -408,30 +507,14 @@ public sealed partial class BranchActivityView(
     public Task StepFileAsync(int way) => RunAsync("stepFile", way);
 
     [JSInvokable]
-    public Task OnReview(int number, BranchActivityReview review) =>
-        _isDisposed || number != _mapNumber ? Task.CompletedTask : OnReviewRequested.InvokeAsync(review);
+    public Task OnOpen(int number, BranchActivityWorkingFile file) =>
+        _isDisposed || number != _mapNumber ? Task.CompletedTask : OnOpenFile.InvokeAsync(file);
 
-    [JSInvokable]
-    public Task OnChanges(int number, BranchActivityWorkingFile file) =>
-        _isDisposed || number != _mapNumber ? Task.CompletedTask : OnChangesRequested.InvokeAsync(file);
-
-    /// <summary>Selects a file on the map. False when it has no place there, or there is no map.</summary>
+    /// <summary>Selects a file on the map. One without a place leads to its folder or its repository. False when that is not there either, or there is no map.</summary>
     public Task<bool> SelectFileAsync(int repositoryId, string path) => _script?.VisitAsync(repositoryId, path) ?? Task.FromResult(false);
-
-    /// <summary>Goes to Changes with what is selected here, through <see cref="OnChangesRequested"/>. False when there is no map yet.</summary>
-    public Task<bool> LeaveToChangesAsync() => _script?.LeaveToChangesAsync() ?? Task.FromResult(false);
 
     [JSInvokable]
     public Task OnFocusSearch(int number) => _isDisposed || number != _mapNumber ? Task.CompletedTask : OnSearchRequested.InvokeAsync();
-
-    [JSInvokable]
-    public void OnLastSeen(int number, IReadOnlyList<BranchActivityLastSeen> lastSeen)
-    {
-        if (_ending is { } ending && number == ending.Number)
-            bridge.SetLastSeen(ending.ContextId, lastSeen);
-        else if (!_isDisposed && number == _mapNumber)
-            bridge.SetLastSeen(ContextId, lastSeen);
-    }
 
     public async ValueTask DisposeAsync()
     {
@@ -439,7 +522,7 @@ public sealed partial class BranchActivityView(
             return;
         _isDisposed = true;
         _subscription?.Dispose();
-        await EndScriptAsync(_script, _mapNumber, ContextId, _report);
+        await EndScriptAsync(_script, _report);
         await ReleaseModuleAsync();
         _self?.Dispose();
     }

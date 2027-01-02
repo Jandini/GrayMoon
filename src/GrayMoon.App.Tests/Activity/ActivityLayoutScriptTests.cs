@@ -274,6 +274,8 @@ public sealed class ActivityLayoutScriptTests
 
         Assert.Equal([5, 5], scripts.Get<int[]>("[one, two].map(function (l) { return l.repositories[1].commits; })"));
         Assert.InRange(scripts.Number("Math.max(gmMoved(before, gmPlaces(one), others).inside, gmMoved(before, gmPlaces(two), others).inside, gmMoved(gmPlaces(one), gmPlaces(two)).inside)"), 0, 1e-6);
+        // While the page is open the circle has the room of before for a moment.
+        scripts.Run("L.tighten(two, Infinity);");
         Assert.Equal(scripts.Text("gmShape(two)"), scripts.Text("gmShape(L.create(later, gmCopy(L.snapshot(one))))"));
     }
 

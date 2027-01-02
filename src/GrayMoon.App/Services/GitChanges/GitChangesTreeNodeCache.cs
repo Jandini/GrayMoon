@@ -64,8 +64,11 @@ public sealed class GitChangesTreeNodeCache
         /// <summary>True once at least one page was applied for this cache (even an empty one).</summary>
         public bool HasLoaded { get; private set; }
 
-        /// <summary>The last fetch for this prefix failed; the UI stops spinning and the next expand retries.</summary>
+        /// <summary>The last fetch for this prefix failed. Its row says so and offers to read it again.</summary>
         public bool LoadFailed { get; set; }
+
+        /// <summary>What failed is being fetched again. Its row stays as it is until the answer, so that the focus stays on the button.</summary>
+        public bool IsRetrying { get; set; }
 
         /// <summary>True after a page apply with no further keyset cursor.</summary>
         public bool IsComplete => HasLoaded && string.IsNullOrEmpty(NextAfterChildKey);

@@ -38,11 +38,6 @@ public sealed partial class WorkspaceGitChanges
             await action();
     }
 
-    /// <summary>Asked before the dialog closes: what waited for its end can change the view then.</summary>
-    private bool MayConfirm(PageMutation? mutation) => mutation is not null && _mode.MayConfirm(mutation.Start);
-
-    private bool IsQuestionOpen => _confirmModal.IsVisible || _defaultBranchWarningModal.IsVisible;
-
     private sealed record DefaultBranchWarningModalState
     {
         public bool IsVisible { get; init; }

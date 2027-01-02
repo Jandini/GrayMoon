@@ -559,6 +559,141 @@ public sealed class BranchActivityBridgeTests
         }
     }
 
+    private static BranchActivityUnknownRepository Unknown(
+        BranchActivityStatus status, BranchActivityUnknownReason reason, string? error = null) =>
+        new(status.Repositories[0].Id, "graymoon-api", reason, error);
+
+    /// <summary>The defect: the stored 0 stayed, and it looked as if it were of now.</summary>
+    [Fact]
+    public async Task A_stored_zero_is_not_clean_after_a_failed_read_until_the_next_good_one()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var rig = fixture.Rig;
+        await rig.StoreAsync(rig.Workspace, 10, Rig.Sha("one"));
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, rig.Workspace);
+        var clean = (await page.NextAsync()).Status;
+        await rig.FailAsync(rig.Workspace, 11, "GitError", "git failed");
+        var failed = (await page.NextAsync()).Status;
+        await rig.StoreAsync(rig.Workspace, 12, Rig.Sha("one"));
+        var again = (await page.NextAsync()).Status;
+        await rig.StoreAsync(rig.Workspace, 13, Rig.Sha("one"), "a.cs");
+        var edited = (await page.NextAsync()).Status;
+
+        Assert.Equal([(true, 0), (false, null), (true, 0), (false, 1)], new[] { clean, failed, again, edited }.Select(s => (s.IsClean, s.UncommittedFiles)));
+        Assert.Equal([Unknown(failed, BranchActivityUnknownReason.ReadFailed, "git failed")], failed.UnknownRepositories);
+        Assert.Equal((BranchActivityPendingState.Unknown, "10"), (failed.Repositories[0].PendingState, failed.Repositories[0].PendingVersion));
+        Assert.All([clean, again, edited], s => Assert.Empty(s.UnknownRepositories));
+    }
+
+    [Fact]
+    public async Task A_first_read_that_failed_gives_no_number_and_says_that_the_read_failed()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        var before = (await page.NextAsync()).Status;
+        await fixture.Rig.FailAsync(fixture.Rig.Workspace, 1, "NoAnswer");
+        var failed = (await page.NextAsync()).Status;
+
+        Assert.Equal([Unknown(before, BranchActivityUnknownReason.NotRead)], before.UnknownRepositories);
+        Assert.Equal([Unknown(failed, BranchActivityUnknownReason.ReadFailed, "NoAnswer")], failed.UnknownRepositories);
+        Assert.Equal((true, false, null, null), (failed.HasCheckout, failed.IsClean, failed.UncommittedFiles, failed.Repositories[0].PendingCount));
+    }
+
+    /// <summary>As after a start of the App: the row is from before it.</summary>
+    [Fact]
+    public async Task A_stored_zero_that_was_not_read_since_the_App_listens_is_not_clean()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await using (var db = await fixture.Rig.OpenDbAsync())
+        {
+            db.WorkspaceGitContextRepositoryStatuses.Add(new WorkspaceGitContextRepositoryStatus
+            {
+                WorkspaceFeatureContextId = fixture.Rig.Workspace.Value, WorkspaceRepositoryId = fixture.Rig.Ctx.WorkspaceRepositoryId, SnapshotVersion = 10, ContentVersion = 10, PathCount = 0,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
+        var status = (await page.NextAsync()).Status;
+
+        Assert.Equal((0, false), (status.UncommittedFiles, status.IsClean));
+        Assert.Equal([Unknown(status, BranchActivityUnknownReason.NotRead)], status.UnknownRepositories);
+    }
+
+    [Fact]
+    public async Task Nothing_is_clean_while_nobody_can_read()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var rig = fixture.Rig;
+        await rig.StoreAsync(rig.Workspace, 10, Rig.Sha("one"));
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, rig.Workspace);
+        Assert.True((await page.NextAsync()).Status.IsClean);
+
+        BranchActivityStatus paused;
+        using (rig.Ctx.Resolve<IWorkspaceGitChangesMonitoringPause>().Pause(fixture.WorkspaceId, rig.Workspace.Value))
+            paused = (await page.NextAsync()).Status;
+        await page.NextAsync();
+        rig.Ctx.WorkerBridge.IsWorkerConnected = false;
+        fixture.Worker.OnWorkerConnected("c");
+        var away = (await page.NextAsync()).Status;
+
+        Assert.Equal((false, false), (paused.IsClean, away.IsClean));
+        Assert.Equal([Unknown(paused, BranchActivityUnknownReason.MonitoringPaused)], paused.UnknownRepositories);
+        Assert.Equal([Unknown(away, BranchActivityUnknownReason.WorkerAway)], away.UnknownRepositories);
+    }
+
+    /// <summary>One missing folder means two things: never cloned, or cloned and gone.</summary>
+    [Theory]
+    [InlineData(true, null, false)]
+    [InlineData(true, GitChangesScanErrorCodes.RepositoryNotFound, false)]
+    [InlineData(true, GitChangesScanErrorCodes.NoAnswer, true)]
+    [InlineData(false, GitChangesScanErrorCodes.RepositoryNotFound, true)]
+    public async Task A_repository_has_no_checkout_only_when_the_last_sync_and_the_last_read_agree(bool isNotCloned, string? error, bool hasCheckout)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var rig = fixture.Rig;
+        await rig.StoreAsync(rig.Workspace, 10, Rig.Sha("one"));
+        var second = await rig.AddRepositoryAsync("second");
+        await using (var db = await rig.OpenDbAsync())
+        {
+            db.WorkspaceRepositoryContextStates.Add(new WorkspaceRepositoryContextState
+            {
+                WorkspaceFeatureContextId = rig.Workspace.Value, WorkspaceRepositoryId = second.WorkspaceRepositoryId, SyncStatus = isNotCloned ? RepoSyncStatus.NotCloned : RepoSyncStatus.InSync,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        if (error is not null)
+            await rig.FailAsync(rig.Workspace, 1, error, "why", second.RepositoryId);
+        var page = fixture.Subscribe();
+        fixture.Bridge.Open(fixture.WorkspaceId, rig.Workspace);
+        var status = (await page.NextAsync()).Status;
+
+        // The first repository is clean, so the second one decides.
+        Assert.Equal(!hasCheckout, status.IsClean);
+        Assert.Equal(
+            hasCheckout ? [new BranchActivityUnknownRepository(second.RepositoryId, "second", BranchActivityUnknownReason.ReadFailed, "why")] : [],
+            status.UnknownRepositories);
+        var files = await ActivatorUtilities.CreateInstance<PendingFilesReader>(rig.Ctx.Resolve<IServiceProvider>())
+            .ReadAsync(fixture.WorkspaceId, rig.Workspace.Value, second.RepositoryId, CancellationToken.None);
+        Assert.Equal(hasCheckout ? "Unknown" : null, files?.State);
+    }
+
+    /// <summary>The row of the error has no commit, and the history must not be read again for it.</summary>
+    [Fact]
+    public async Task A_first_read_that_failed_is_no_scan_for_the_stored_histories()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.Rig.FailAsync(fixture.Rig.Workspace, 1, "NoAnswer");
+
+        Assert.Null(await fixture.Rig.Store.FindScanVersionAsync(
+            new BranchHistoryKey(fixture.Rig.Workspace.Value, fixture.Rig.Ctx.WorkspaceRepositoryId), CancellationToken.None));
+    }
+
     [Fact]
     public async Task Without_any_checkout_nothing_is_known()
     {
@@ -579,7 +714,9 @@ public sealed class BranchActivityBridgeTests
         var page = fixture.Subscribe();
         fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
 
-        Assert.Null((await page.NextAsync()).Status.UncommittedFiles);
+        var status = (await page.NextAsync()).Status;
+        Assert.Equal((null, false, false), (status.UncommittedFiles, status.HasCheckout, status.IsClean));
+        Assert.Empty(status.UnknownRepositories);
     }
 
     // Races.
@@ -1241,7 +1378,7 @@ public sealed class BranchActivityBridgeTests
         Assert.Equal([(fixture.Rig.Workspace, "3,4"), (fixture.Rig.Workspace, "all")], fixture.Cache.Refreshes);
     }
 
-    /// <summary>The same question in the browser and in the database, for the same history.</summary>
+    /// <summary>What the map marks as new, for a history as the App stores and sends it.</summary>
     [Theory]
     [InlineData("two", 200L, 2)] // still there
     [InlineData("four", 400L, 0)] // the tip
@@ -1251,25 +1388,16 @@ public sealed class BranchActivityBridgeTests
     [InlineData("gone", 900L, 0)]
     [InlineData("gone", null, 0)] // rewritten, and nothing says when it was
     [InlineData("gone", long.MaxValue, 0)]
-    [InlineData("gone", -5L, 0)]
     [InlineData("", null, 4)] // there were no commits then
     [InlineData(null, 100L, 0)] // never seen
-    public async Task Unseen_commits_are_counted_as_the_map_counts_them(string? name, long? time, int expected)
+    public async Task The_map_counts_the_commits_after_the_last_seen_one(string? name, long? time, int expected)
     {
         await using var fixture = await Fixture.CreateAsync();
         fixture.Rig.WorkspaceCheckout.Commits = [At("four", 400, "three"), At("three", 300, "two"), At("two", 200, "one"), At("one", 100)];
         await fixture.Rig.OpenAsync(fixture.Rig.Workspace);
         var sha = name is null or "" ? name : Rig.Sha(name);
-        var page = fixture.Subscribe();
-        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
-        Assert.Equal(0, (await page.NextAsync()).Status.UnseenCommits);
 
-        fixture.Bridge.SetLastSeen(fixture.Rig.Workspace, sha is null ? [] : [new BranchActivityLastSeen(fixture.Rig.Ctx.RepositoryId, sha, time)]);
-        await fixture.SettleAsync();
-
-        Assert.Equal(expected, page.TakeAll().LastOrDefault()?.Status.UnseenCommits ?? 0);
-        if (time is null or >= 0) // the browser stores nothing it did not read from the model
-            Assert.Equal(expected, await CountInTheBrowserAsync(fixture, sha, time));
+        Assert.Equal(expected, await CountInTheBrowserAsync(fixture, sha, time));
     }
 
     /// <summary>Commits without a date and clocks that were wrong. Oldest first; a commit counts as made no earlier than the one before it.</summary>
@@ -1283,48 +1411,18 @@ public sealed class BranchActivityBridgeTests
     [InlineData(new long[] { 100, 900, 200, 300 }, 900L, 0)]
     [InlineData(new long[] { 500, 100, 200, 600 }, 450L, 4)]
     [InlineData(new long[] { 500, 100, 200, 600 }, 550L, 1)]
-    public async Task Missing_and_wrong_times_count_the_same_in_both_places(long[] times, long lastSeen, int expected)
+    public async Task The_map_counts_commits_with_missing_and_wrong_times(long[] times, long lastSeen, int expected)
     {
         await using var fixture = await Fixture.CreateAsync();
         fixture.Rig.WorkspaceCheckout.Commits = times.Select((time, i) => At("c" + i, time, i == 0 ? [] : ["c" + (i - 1)])).Reverse().ToArray();
         await fixture.Rig.OpenAsync(fixture.Rig.Workspace);
-        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
-        fixture.Bridge.SetLastSeen(fixture.Rig.Workspace, [new BranchActivityLastSeen(fixture.Rig.Ctx.RepositoryId, Rig.Sha("gone"), lastSeen)]);
-        var page = fixture.Subscribe();
-        await page.NextAsync();
-        await fixture.SettleAsync();
 
         Assert.Equal(expected, await CountInTheBrowserAsync(fixture, Rig.Sha("gone"), lastSeen));
-        Assert.Equal(expected, (await fixture.Subscribe().NextAsync()).Status.UnseenCommits);
-    }
-
-    [Fact]
-    public async Task Repositories_that_all_went_on_are_counted_with_one_query()
-    {
-        var queries = new CommitQueries();
-        await using var fixture = await Fixture.CreateAsync(options => options.AddInterceptors(queries));
-        var seen = new List<BranchActivityLastSeen> { new(fixture.Rig.Ctx.RepositoryId, Rig.Sha("one"), 100) };
-        fixture.Rig.WorkspaceCheckout.Commits = [At("two", 200, "one"), At("one", 100)];
-        for (var i = 0; i < 4; i++)
-        {
-            var name = "more" + i;
-            seen.Add(new((await fixture.Rig.AddRepositoryAsync(name)).RepositoryId, Rig.Sha("one"), 100));
-            fixture.Rig.Checkout("test-ws", name).Commits = [At("three", 300, "two"), At("two", 200, "one"), At("one", 100)];
-        }
-
-        await fixture.Rig.OpenAsync(fixture.Rig.Workspace);
-        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
-        fixture.Bridge.SetLastSeen(fixture.Rig.Workspace, seen);
-        queries.Clear();
-        var update = await fixture.Subscribe().NextAsync();
-
-        Assert.Equal(1 + 4 * 2, update.Status.UnseenCommits);
-        Assert.Equal(1, queries.Count);
     }
 
     /// <summary>Not a number of its own: whether there is anything to show is in the rows that are read anyway.</summary>
     [Fact]
-    public async Task Whether_there_are_commits_is_told_without_a_query_and_also_when_all_were_seen()
+    public async Task Whether_there_are_commits_is_told_without_a_query()
     {
         var queries = new CommitQueries();
         await using var fixture = await Fixture.CreateAsync(options => options.AddInterceptors(queries));
@@ -1332,7 +1430,6 @@ public sealed class BranchActivityBridgeTests
         Assert.False((await fixture.Subscribe().NextAsync()).Status.HasCommits); // never read
         fixture.Rig.WorkspaceCheckout.Commits = [At("two", 200, "one"), At("one", 100)];
         await fixture.Rig.OpenAsync(fixture.Rig.Workspace);
-        fixture.Bridge.SetLastSeen(fixture.Rig.Workspace, [new BranchActivityLastSeen(fixture.Rig.Ctx.RepositoryId, Rig.Sha("two"), 200)]);
         await fixture.SettleAsync();
         queries.Clear();
         fixture.Bridge.Close();
@@ -1341,50 +1438,7 @@ public sealed class BranchActivityBridgeTests
         var status = (await fixture.Subscribe().NextAsync()).Status;
 
         Assert.True(status.HasCommits);
-        Assert.Equal((0, 0), (status.UnseenCommits, queries.Count));
-    }
-
-    /// <summary>A page without the map asks. The reads are those of Activity, and nothing of Activity stays on for the page.</summary>
-    [Fact]
-    public async Task Histories_that_were_never_read_are_read_once_for_a_page_without_the_map()
-    {
-        await using var fixture = await Fixture.CreateAsync();
-        fixture.Rig.WorkspaceCheckout.Commits = [At("two", 200, "one"), At("one", 100)];
-        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
-        var page = fixture.Subscribe();
-        await page.NextAsync();
-        await fixture.SettleAsync();
-        fixture.Bridge.ReadMissingHistories(fixture.Rig.Workspace);
-        Assert.Empty(fixture.Cache.Refreshes); // no scan found the checkout yet
-
-        await fixture.ScanAsync(0);
-        await fixture.SettleAsync();
-        fixture.Bridge.ReadMissingHistories(new WorkspaceFeatureContextId(fixture.Rig.Workspace.Value + 1));
-        Assert.Empty(fixture.Cache.Refreshes);
-        fixture.Bridge.ReadMissingHistories(fixture.Rig.Workspace);
-        fixture.Bridge.ReadMissingHistories(fixture.Rig.Workspace);
-        await fixture.AdvanceUntilAsync(() => page.TakeAll().Any(u => u.Status.HasCommits));
-
-        fixture.Bridge.ReadMissingHistories(fixture.Rig.Workspace);
-        Assert.Equal([(fixture.Rig.Workspace, fixture.Rig.Ctx.RepositoryId.ToString())], fixture.Cache.Refreshes);
-        Assert.Empty(fixture.Cache.Calls);
-    }
-
-    [Fact]
-    public async Task Last_seen_commits_of_another_context_are_ignored()
-    {
-        await using var fixture = await Fixture.CreateAsync();
-        fixture.Rig.WorkspaceCheckout.Commits = [At("one", 100)];
-        await fixture.Rig.OpenAsync(fixture.Rig.Workspace);
-        var page = fixture.Subscribe();
-        fixture.Bridge.Open(fixture.WorkspaceId, fixture.Rig.Workspace);
-        await page.NextAsync();
-        await fixture.SettleAsync();
-
-        fixture.Bridge.SetLastSeen(new WorkspaceFeatureContextId(fixture.Rig.Workspace.Value + 1), [new BranchActivityLastSeen(fixture.Rig.Ctx.RepositoryId, "", null)]);
-
-        Assert.False(fixture.Bridge.IsReading);
-        page.AssertNothingMore();
+        Assert.Equal(0, queries.Count);
     }
 
     private static GitHistoryCommit At(string name, long time, params string[] parents)

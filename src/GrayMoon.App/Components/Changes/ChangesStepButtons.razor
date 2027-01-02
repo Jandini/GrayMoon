@@ -1,0 +1,28 @@
+@* Next and previous: in the header of the page, and in full page among the buttons of the view. A button at the end of the way is not disabled, only marked so: disabled, it would lose the focus. *@
+<button type="button"
+        class="@ButtonClass @(IsNextDisabled ? "disabled" : "")"
+        title="@(StepsInFile ? "Next change" : "Next file (Alt+Down)")"
+        aria-label="@(StepsInFile ? "Next change" : "Next file")"
+        aria-disabled="@(IsNextDisabled ? "true" : null)"
+        @onclick="() => IsNextDisabled ? Task.CompletedTask : OnNext.InvokeAsync()">
+    <i class="bi bi-chevron-down" aria-hidden="true"></i>
+</button>
+<button type="button"
+        class="@ButtonClass @(IsPreviousDisabled ? "disabled" : "")"
+        title="@(StepsInFile ? "Previous change" : "Previous file (Alt+Up)")"
+        aria-label="@(StepsInFile ? "Previous change" : "Previous file")"
+        aria-disabled="@(IsPreviousDisabled ? "true" : null)"
+        @onclick="() => IsPreviousDisabled ? Task.CompletedTask : OnPrevious.InvokeAsync()">
+    <i class="bi bi-chevron-up" aria-hidden="true"></i>
+</button>
+
+@code {
+    [Parameter] public string ButtonClass { get; set; } = "btn btn-outline-secondary";
+
+    /// <summary>A file is open: the two buttons go from change to change. Else they go from file to file.</summary>
+    [Parameter] public bool StepsInFile { get; set; }
+    [Parameter] public EventCallback OnPrevious { get; set; }
+    [Parameter] public EventCallback OnNext { get; set; }
+    [Parameter] public bool IsNextDisabled { get; set; }
+    [Parameter] public bool IsPreviousDisabled { get; set; }
+}

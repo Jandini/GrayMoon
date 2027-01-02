@@ -11,10 +11,11 @@ internal readonly record struct GitChangesRow(
     GitChangeKind WorktreeChange,
     bool IsTracked,
     bool IsConflicted,
-    bool IsSubmodule)
+    bool IsSubmodule,
+    string? IndexId)
 {
     public static GitChangesRow Of(GitChangeEntry entry) =>
-        new(entry.Path, entry.OriginalPath, entry.IndexChange, entry.WorktreeChange, entry.IsTracked, entry.IsConflicted, entry.IsSubmodule);
+        new(entry.Path, entry.OriginalPath, entry.IndexChange, entry.WorktreeChange, entry.IsTracked, entry.IsConflicted, entry.IsSubmodule, entry.IndexId);
 
     public WorkspaceGitContextChangeEntry ToContextEntry(int contextId, int workspaceRepositoryId, GitFileStamp? stamp) => new()
     {
@@ -27,6 +28,7 @@ internal readonly record struct GitChangesRow(
         IsTracked = IsTracked,
         IsConflicted = IsConflicted,
         IsSubmodule = IsSubmodule,
+        IndexId = IndexId,
         FileWriteTicks = stamp?.WriteTicks,
         FileLength = stamp?.Length,
     };

@@ -46,6 +46,12 @@ public sealed record WorkspaceGitChangesRepositorySummary
     public int? StagedInsertions { get; init; }
     public int? StagedDeletions { get; init; }
 
+    /// <inheritdoc cref="WorkspaceGitChangesRepositoryView.LineStatsReason"/>
+    public string? LineStatsReason { get; init; }
+
+    /// <inheritdoc cref="WorkspaceGitChangesRepositoryView.StagedLineStatsReason"/>
+    public string? StagedLineStatsReason { get; init; }
+
     public DateTimeOffset? WorkerScannedAt { get; init; }
     public DateTimeOffset? PersistedAt { get; init; }
 

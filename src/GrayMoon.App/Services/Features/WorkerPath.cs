@@ -50,7 +50,7 @@ internal static class WorkerPath
             var segment = nonEmpty[i].Replace('/', sep).Replace('\\', sep).Trim(sep);
             if (segment.Length == 0)
                 continue;
-            result = result.Length == 0 ? segment : $"{result}{sep}{segment}";
+            result = result.Length == 0 ? segment : result.EndsWith(sep) ? result + segment : $"{result}{sep}{segment}"; // "/" ends with its separator
         }
 
         return result;
@@ -68,7 +68,7 @@ internal static class WorkerPath
         return last >= 0 ? normalized[(last + 1)..] : normalized;
     }
 
-    /// <summary>Parent directory, in whichever separator style the path already uses; null if there is none.</summary>
+    /// <summary>Parent directory, in whichever separator style the path already uses; null if there is none. The root of a drive keeps its separator: "C:" is the current folder of that drive.</summary>
     internal static string? GetDirectoryName(string path)
     {
         if (string.IsNullOrEmpty(path))
@@ -77,7 +77,10 @@ internal static class WorkerPath
         var sep = IsPosix(path) ? '/' : '\\';
         var normalized = path.Replace('/', sep).Replace('\\', sep).TrimEnd(sep);
         var last = normalized.LastIndexOf(sep);
-        return last >= 0 ? normalized[..last] : null;
+        if (last < 0)
+            return null;
+        var isRoot = last == 0 || (last == 2 && normalized[1] == ':');
+        return normalized[..(isRoot ? last + 1 : last)];
     }
 
     /// <summary>

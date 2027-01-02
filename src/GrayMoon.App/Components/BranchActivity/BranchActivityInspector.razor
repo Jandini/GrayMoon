@@ -17,11 +17,14 @@
                 <BranchActivityRows TRow="BranchActivityFile" Subject="@(commit.RepositoryId + commit.Sha)" Label="Files of the commit" EmptyText="@(commit.IsMerge ? "The merge itself changed nothing." : "This commit changed no files.")"
                                     Load="(offset, count) => Script.FilesAsync(commit.RepositoryId, commit.Sha, offset, count)">
                     <RowTemplate Context="file">
-                        <button type="button" class="branch-activity-panel__item" @onclick="@(() => Script.RunAsync("select", commit.RepositoryId, file.Path))">
-                            <i class="bi bi-file-earmark" aria-hidden="true"></i>
-                            <span class="branch-activity-panel__text"><FilePath Path="@file.Title" />@From(file.From)</span>
-                            <BranchActivityLetter Kind="file.Kind" />
-                        </button>
+                        @{ var icon = OpenFile == (commit.RepositoryId, file.Path) ? "Show on the map" : "Open"; }
+                        <div class="branch-activity-panel__file">
+                            <button type="button" class="git-changes-tree__icon git-changes-tree__icon--action" title="@icon" aria-label="@($"{icon}: {file.Title}")" @onclick="() => OnFile.InvokeAsync(new(commit.RepositoryId, file.Path, IsIcon: true))"><i class="bi bi-file-earmark" aria-hidden="true"></i></button>
+                            <button type="button" class="branch-activity-panel__item" @onclick="() => OnFile.InvokeAsync(new(commit.RepositoryId, file.Path, IsIcon: false))">
+                                <span class="branch-activity-panel__text"><FilePath Path="@file.Title" />@From(file.From)</span>
+                                <BranchActivityLetter Kind="file.Kind" />
+                            </button>
+                        </div>
                     </RowTemplate>
                 </BranchActivityRows>
             </BranchActivityDetails>
@@ -37,8 +40,8 @@
                             @foreach (var side in _side.Rows ?? [])
                             {
                                 <li>
-                                    <button type="button" class="branch-activity-panel__item" title="@(side.IsCut ? "This clone does not have what it changed" : "Review this commit")" disabled="@side.IsCut"
-                                            @onclick="() => ReviewAsync(commit.RepositoryId, side.Sha)">
+                                    <button type="button" class="branch-activity-panel__item @(IsShown(side) ? "branch-activity-panel__item--current" : "")" title="@(side.IsCut ? "This clone does not have what it changed" : IsShown(side) ? "Back to the files of the merge" : "List the files of this commit")" aria-pressed="@(IsShown(side) ? "true" : "false")" disabled="@side.IsCut"
+                                            @onclick="@(() => Script.RunAsync("showSideCommit", commit.RepositoryId, side.Sha))">
                                         <span class="branch-activity-panel__name"><bdi>@side.Subject</bdi></span>
                                         <span class="branch-activity-panel__detail"><bdi>@side.Author</bdi>@(side.IsCut ? "" : ", " + BranchActivityText.Count(side.FileCount, "file", "files"))</span>
                                         <code class="branch-activity-panel__sha">@BranchActivityText.Sha(side.Sha)</code>
@@ -60,8 +63,8 @@
         }
         else
         {
-            <h3 class="branch-activity-panel__title">@(Report.StepCount > 0 ? "Start of the branch" : "No commits yet")</h3>
-            <p class="branch-activity-panel__quiet">@(Report.StepCount > 0 ? "This is the Workspace before the first commit." : "New commits appear here as they are made. The repositories can be explored already.")</p>
+            <h3 class="branch-activity-panel__title">Start of the branch</h3>
+            <p class="branch-activity-panel__quiet">This is the Workspace before the first commit.</p>
         }
     </section>
 
@@ -72,9 +75,13 @@
                 <h3 class="branch-activity-panel__title branch-activity-panel__path" title="@selection.Title"><bdi>@selection.Title</bdi></h3>
                 <button type="button" class="btn-close btn-close-white branch-activity-panel__close" aria-label="Clear the selection" title="Clear the selection" @onclick="@(() => Script.RunAsync("clearSelection"))"></button>
             </div>
+            @if (selection.Missing is { } missing)
+            {
+                <p class="branch-activity-panel__quiet" role="status"><bdi>@missing.Title</bdi> @WhyMissing(missing)</p>
+            }
             @if (!selection.IsThere)
             {
-                <p class="branch-activity-panel__quiet">@(selection.IsShownInLive ? "Uncommitted. Shown in Live." : $"This {(selection.Kind == BranchActivityNodeKind.File ? "file" : "folder")} was not there at this moment.")</p>
+                <p class="branch-activity-panel__quiet">@(selection.IsShownAtNow ? "Uncommitted. Shown at Now." : $"This {(selection.Kind == BranchActivityNodeKind.File ? "file" : "folder")} was not there at this moment.")</p>
             }
             else
             {
@@ -162,6 +169,11 @@
         </section>
     }
 
+    @if (Report.ForgottenPlaces > 0)
+    {
+        <p class="branch-activity-panel__quiet">This map is too large to remember all of it. After a reload, the files of @BranchActivityText.Count(Report.ForgottenPlaces, "repository", "repositories") can be at other places.</p>
+    }
+
     <BranchActivityDetails Summary="Legend" CssClass="branch-activity-panel__section">
         <ul class="branch-activity-panel__list" aria-label="Letters of files">
             @for (var kind = 1; kind <= 6; kind++)
@@ -186,6 +198,13 @@
 </div>
 
 @code {
+    private static string WhyMissing(BranchActivityMissingFile missing) => missing.Reason switch
+    {
+        "TooMany" => "is in here. There are too many uncommitted files to show each of them.",
+        "NoHistory" => "is in here. It gets a place when the history of the repository is read.",
+        _ => "is not on the map at this moment. This is where it belongs."
+    };
+
     /// <summary>How many files are in each state; nothing about states no file is in.</summary>
     private static RenderFragment Totals(IReadOnlyList<int> totals) =>
         @<text>

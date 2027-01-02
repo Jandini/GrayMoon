@@ -1,7 +1,7 @@
 using System.Text.RegularExpressions;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services.GitChanges;
-using GrayMoon.App.Tests.Conventions;
 using GrayMoon.Application.GitChanges;
 using GrayMoon.Common.Git;
 using Microsoft.AspNetCore.Components;
@@ -10,7 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace GrayMoon.App.Tests.Changes;
 
-/// <summary>The tree with and without IsReadOnly, and the marker above the historical view.</summary>
+/// <summary>The tree with the actions of Now and without them, as at a commit.</summary>
 public sealed class HistoricalMarkupTests
 {
     private static async Task<string> RenderAsync<T>(Dictionary<string, object?> parameters, Func<ComponentTestRenderer, Task>? act = null) where T : IComponent
@@ -30,7 +30,7 @@ public sealed class HistoricalMarkupTests
 
     private static Dictionary<string, object?> Tree(bool isReadOnly) => new()
     {
-        ["IsReadOnly"] = isReadOnly,
+        ["Actions"] = isReadOnly ? ChangeListActions.None : ChangeListActions.All,
         ["IsMultiSelected"] = (Func<GitChangesTreeRow, bool>)(_ => true),
         ["MultiSelectionCount"] = 2,
         ["Rows"] = GitChangesTreeBuilder.Build(
@@ -72,14 +72,15 @@ public sealed class HistoricalMarkupTests
         Assert.Equal(8, html.Split("class=\"git-changes-tree__label\"").Length - 1);
         Assert.DoesNotContain("<button", html);
         Assert.DoesNotContain("git-changes-tree__actions", html);
-        Assert.DoesNotContain("multi-selected", html);
+        // What is selected stays marked.
+        Assert.Equal(2, html.Split("git-changes-tree__row--multi-selected").Length - 1);
     }
 
     private static EventCallback<GitChangesTreeRow> Into(List<GitChangesTreeRow> rows) => EventCallback.Factory.Create<GitChangesTreeRow>(new object(), rows.Add);
 
     /// <summary>The titles of the buttons at the end of the rows, one entry for each row that has some.</summary>
     private static List<string> ButtonsOf(string html) =>
-        Regex.Matches(html, "<span class=\"git-changes-tree__actions\">(.*?)</span>", RegexOptions.Singleline)
+        Regex.Matches(html, "<span class=\"git-changes-tree__actions\"[^>]*>(.*?)</span>", RegexOptions.Singleline)
             .Select(m => string.Join(", ", Regex.Matches(m.Groups[1].Value, "<button[^>]*\\stitle=\"([^\"]*)\"").Select(b => b.Groups[1].Value))).ToList();
 
     /// <summary>The rows have buttons, and each of them only copies.</summary>
@@ -134,7 +135,7 @@ public sealed class HistoricalMarkupTests
         var copied = new List<GitChangesTreeRow>();
         var html = await RenderAsync<GitChangesTree>(new()
         {
-            ["IsReadOnly"] = true,
+            ["Actions"] = ChangeListActions.None,
             ["OnCopyPath"] = Into(copied),
             ["Rows"] = new List<GitChangesTreeRow>
             {
@@ -149,16 +150,34 @@ public sealed class HistoricalMarkupTests
     }
 
     [Fact]
-    public async Task Only_files_and_sections_have_an_icon_and_a_folder_that_loads_turns_its_arrow()
+    public async Task Only_files_and_sections_have_an_icon_and_a_folder_that_loads_has_a_still_sign()
     {
         var html = await RenderAsync<GitChangesTree>(Tree(isReadOnly: false));
-        Assert.Equal(["bi-pencil-square", "bi-file-earmark", "bi-pencil", "bi-file-earmark"], Regex.Matches(html, "<span class=\"git-changes-tree__icon\"><i class=\"bi ([a-z-]+)\"").Select(m => m.Groups[1].Value));
+        Assert.Equal(["bi-pencil-square", "bi-file-earmark", "bi-pencil", "bi-file-earmark"], Regex.Matches(html, "<span class=\"git-changes-tree__icon\"[^>]*><i class=\"bi ([a-z-]+)\"").Select(m => m.Groups[1].Value));
         Assert.Equal(4, html.Split("git-changes-tree__icon").Length - 1);
 
-        // The spinner has the place of the arrow, so that the name does not move.
-        var loading = await RenderAsync<GitChangesTree>(new() { ["Rows"] = new List<GitChangesTreeRow> { Row(GitChangesTreeRowKind.Folder, "src") with { HasChildren = true, IsLoadingChildren = true } } });
-        Assert.Matches("<span class=\"git-changes-tree__toggle\">\\s*<span class=\"git-changes-tree__action-spinner\"", loading);
-        Assert.DoesNotMatch("git-changes-tree__icon|bi-chevron", loading);
+        // A still sign that the style lays over the arrow, so that the name does not move.
+        var loading = await RenderAsync<GitChangesTree>(new() { ["Rows"] = new List<GitChangesTreeRow> { Row(GitChangesTreeRowKind.Folder, "src") with { HasChildren = true, IsExpanded = false, IsLoadingChildren = true } } });
+        Assert.Matches("<span class=\"git-changes-tree__toggle\"[^>]*>\\s*<i class=\"bi bi-chevron-right\"[^>]*></i>\\s*<i class=\"bi bi-hourglass git-changes-tree__wait\"", loading);
+        Assert.DoesNotMatch("git-changes-tree__icon|spinner", loading);
+    }
+
+    [Fact]
+    public async Task What_could_not_be_read_has_try_again_in_its_row_also_the_next_page()
+    {
+        var retried = new List<GitChangesTreeRow>();
+        var html = await RenderAsync<GitChangesTree>(new()
+        {
+            ["OnRetry"] = Into(retried),
+            ["Rows"] = new List<GitChangesTreeRow>
+            {
+                Row(GitChangesTreeRowKind.Folder, "src") with { HasChildren = true, StateText = "Could not be read", CanRetry = true },
+                Row(GitChangesTreeRowKind.More, "More files") with { StateText = "Could not be read", CanRetry = true },
+            },
+        }, renderer => renderer.ClickLabelledAsync("Try again: More files"));
+
+        Assert.Equal("More files", Assert.Single(retried).Label);
+        Assert.Contains("aria-label=\"Try again: src\"", html);
     }
 
     [Theory]
@@ -176,44 +195,5 @@ public sealed class HistoricalMarkupTests
         Assert.Equal(2, Regex.Matches(html, "<button type=\"button\" class=\"git-changes-tree__icon git-changes-tree__icon--action\" title=\"Show on the map\"").Count);
         Assert.Equal(2, html.Split("git-changes-tree__icon--action").Length - 1);
         Assert.DoesNotContain("tabindex", html);
-    }
-
-    [Fact]
-    public async Task In_the_outline_of_uncommitted_files_the_icon_opens_Changes()
-    {
-        var (opened, selected) = (new List<GitChangesTreeRow>(), new List<GitChangesTreeRow>());
-        var html = await RenderAsync<WorkingChangesOutline>(
-            new() { ["Rows"] = Tree(isReadOnly: true)["Rows"], ["OnOpenFile"] = Into(opened), ["OnSelectFile"] = Into(selected), ["OnCopyPath"] = Into([]) },
-            renderer => renderer.ClickLabelledAsync("Show in Changes: a.cs"));
-
-        Assert.Equal("src/a.cs", Assert.Single(opened).FilePath);
-        Assert.Empty(selected);
-        AssertOnlyCopies(html);
-    }
-
-    [Fact]
-    public async Task The_marker_names_the_commit_as_text_and_says_aloud_that_it_is_read_only()
-    {
-        var html = await RenderAsync<HistoricalMarker>(new() { ["Moment"] = FakeHistory.Moment() });
-
-        // Decoded by HtmlAsync.
-        Assert.Matches($"<span class=\"visually-hidden\"[^>]*>Read only, commit</span>\\s*<code[^>]*>{FakeHistory.Commit[..7]}</code>\\s*<span class=\"text-truncate historical-marker__subject\"[^>]*>Add <b>things</b></span>", html);
-        Assert.DoesNotContain("\u00B7", html);
-        Assert.DoesNotContain("<button", html);
-        Assert.DoesNotContain("style=", html);
-        Assert.DoesNotContain("not a workspace moment", html);
-        // Only the subject gives way, and the hash is as large as the text beside it.
-        var css = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "GitChanges", "HistoricalMarker.razor.css"));
-        Assert.Matches("\\.historical-marker > \\* \\{\\s*flex: 0 0 auto;\\s*\\}\\s*\\.historical-marker > \\.historical-marker__subject \\{\\s*flex: 0 1 auto;", css);
-        Assert.Matches("\\.historical-marker \\{[^}]*align-items: baseline;", css);
-        Assert.Matches("\\.historical-marker > code \\{[^}]*font-size: inherit;", css);
-    }
-
-    [Fact]
-    public async Task A_side_commit_says_that_it_is_not_a_workspace_moment()
-    {
-        var html = await RenderAsync<HistoricalMarker>(new() { ["Moment"] = FakeHistory.Moment(isSide: true) });
-
-        Assert.Contains($">merged by {Rig.Sha("merge")[..7]}, not a workspace moment</span>", html);
     }
 }

@@ -8,6 +8,7 @@ using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Features;
 using GrayMoon.Common.Git;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
@@ -149,6 +150,85 @@ internal sealed class KeepingActivator(IServiceProvider services) : IComponentAc
     }
 }
 
+/// <summary>The page around the view: it has the timeline, below the map and outside of it, and the panel beside it with the details.</summary>
+internal sealed class MapPage : ComponentBase
+{
+    private BranchActivityTimeline? _timeline;
+    private BranchActivityTimelineState _state = BranchActivityTimelineState.Initial;
+    private BranchActivityView? _view;
+    private BranchActivityPanelState? _panel;
+    private ElementReference _panelElement;
+
+    /// <summary>The parameters of the view.</summary>
+    [Parameter] public Dictionary<string, object?> Map { get; set; } = [];
+
+    private Task ShowPanelAsync(BranchActivityPanelState state)
+    {
+        _panel = state;
+        return Map.GetValueOrDefault(nameof(BranchActivityView.OnPanelChanged)) is EventCallback<BranchActivityPanelState> test ? test.InvokeAsync(state) : Task.CompletedTask;
+    }
+
+    private void BuildPanel(RenderTreeBuilder builder)
+    {
+        builder.OpenElement(0, "aside");
+        builder.AddAttribute(1, "data-activity", "panel");
+        builder.AddElementReferenceCapture(2, element => _panelElement = element);
+        if (_panel is { Script: { } script } panel)
+        {
+            if (panel.Report.Search is { } search)
+            {
+                builder.OpenComponent<BranchActivitySearchResults>(3);
+                builder.AddComponentParameter(4, nameof(BranchActivitySearchResults.Search), search);
+                builder.AddComponentParameter(5, nameof(BranchActivitySearchResults.Script), script);
+                builder.AddComponentParameter(6, nameof(BranchActivitySearchResults.ContextId), Map[nameof(BranchActivityView.ContextId)]);
+                builder.CloseComponent();
+            }
+
+            builder.OpenComponent<BranchActivityInspector>(7);
+            builder.AddComponentParameter(8, nameof(BranchActivityInspector.Report), panel.Report);
+            builder.AddComponentParameter(9, nameof(BranchActivityInspector.Script), script);
+            builder.AddComponentParameter(10, nameof(BranchActivityInspector.Monitoring), panel.Status?.Monitoring);
+            builder.CloseComponent();
+            builder.AddContent(11, panel.Report.StorageProblem is null ? null : "This browser does not keep the position and the layout for the next visit.");
+        }
+        else
+        {
+            builder.AddContent(12, _panel?.NoMapText);
+        }
+
+        builder.CloseElement();
+    }
+
+    protected override void BuildRenderTree(RenderTreeBuilder builder)
+    {
+        builder.AddContent(13, BuildPanel);
+        builder.OpenComponent<BranchActivityView>(0);
+        if (!Map.ContainsKey(nameof(BranchActivityView.PanelElement)))
+            builder.AddComponentParameter(1, nameof(BranchActivityView.PanelElement), (Func<ElementReference?>)(() => _panelElement));
+        builder.AddMultipleAttributes(1, Map!);
+        builder.AddComponentParameter(2, nameof(BranchActivityView.OnPanelChanged), EventCallback.Factory.Create<BranchActivityPanelState>(this, ShowPanelAsync));
+        builder.AddComponentParameter(2, nameof(BranchActivityView.TimelineElement), (Func<int, ElementReference?>)(number => _state.MapNumber == number ? _timeline?.Element : null));
+        builder.AddComponentParameter(3, nameof(BranchActivityView.OnTimelineChanged), EventCallback.Factory.Create<BranchActivityTimelineState>(this, state => _state = state));
+        builder.AddComponentReferenceCapture(4, view => _view = (BranchActivityView)view);
+        builder.CloseComponent();
+        builder.OpenComponent<BranchActivityTimeline>(5);
+        builder.SetKey(_state.MapNumber);
+        builder.AddComponentParameter(6, nameof(BranchActivityTimeline.Status), _state.Status);
+        builder.AddComponentParameter(7, nameof(BranchActivityTimeline.IsWaiting), _state.IsWaiting);
+        builder.AddComponentParameter(8, nameof(BranchActivityTimeline.IsUnavailable), _state.IsUnavailable);
+        var commands = new[]
+        {
+            (nameof(BranchActivityTimeline.OnPlay), "play"), (nameof(BranchActivityTimeline.OnPause), "pause"), (nameof(BranchActivityTimeline.OnFirst), "first"), (nameof(BranchActivityTimeline.OnLast), "last"),
+            (nameof(BranchActivityTimeline.OnPrevious), "previous"), (nameof(BranchActivityTimeline.OnNext), "next"), (nameof(BranchActivityTimeline.OnReplay), "replay"), (nameof(BranchActivityTimeline.OnGoLive), "goLive"),
+        };
+        foreach (var (name, command) in commands)
+            builder.AddComponentParameter(9, name, EventCallback.Factory.Create(this, () => _view!.RunAsync(command)));
+        builder.AddComponentParameter(10, nameof(BranchActivityTimeline.OnSpeedChanged), EventCallback.Factory.Create<double>(this, speed => _view!.RunAsync("setSpeed", speed)));
+        builder.AddComponentReferenceCapture(11, timeline => _timeline = (BranchActivityTimeline)timeline);
+        builder.CloseComponent();
+    }
+}
+
 /// <summary>A component of the view over the real bridge and database, with a browser and a CodeGraph that answer what the test says.</summary>
 internal sealed class MapFixture : IAsyncDisposable
 {
@@ -184,6 +264,24 @@ internal sealed class MapFixture : IAsyncDisposable
     }
 
     public BranchActivityView View => Components.Created.OfType<BranchActivityView>().Single();
+
+    private readonly Dictionary<string, object?> _map = [];
+
+    /// <summary>Renders the view with these parameters, in the page.</summary>
+    public Task ShowAsync(Dictionary<string, object?> parameters)
+    {
+        foreach (var (name, value) in parameters)
+            _map[name] = value;
+        return Page.RenderAsync<MapPage>(new() { [nameof(MapPage.Map)] = _map });
+    }
+
+    /// <summary>Other parameters of the view, as from the page. Those that are not named stay.</summary>
+    public Task SetAsync(Dictionary<string, object?> parameters) => OnPageAsync(() =>
+    {
+        foreach (var (name, value) in parameters)
+            _map[name] = value;
+        return View.SetParametersAsync(ParameterView.FromDictionary(parameters));
+    });
 
     public Task OnPageAsync(Func<Task> act) => Page.Dispatcher.InvokeAsync(act);
 

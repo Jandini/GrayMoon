@@ -182,7 +182,7 @@ internal static class McpChangesMutation
 /// repository the page would commit (<see cref="WorkspaceCommitModeHelper.IsRepositoryTarget(WorkspaceCommitMode, int, int)"/>;
 /// read-only and tag-pinned ones are left out by <see cref="RepositoryOperationPolicy"/>), in the mode the page offers:
 /// every change when nothing is staged, else only what is staged (<see cref="WorkspaceCommitModeHelper.ResolveOfferedMode(bool)"/>).
-/// <c>stageAll</c> overrides the mode. As the page warns, a commit onto a default branch is refused with ask_user until the
+/// <c>stageAll</c> overrides the mode. A repository in conflict does not count for the mode; its commit is refused and named, and the others go on. As the page warns, a commit onto a default branch is refused with ask_user until the
 /// caller passes <c>allowDefaultBranch</c>. With <c>push</c> it is the page's "Push committed": in the same operation it pushes
 /// exactly the repositories that committed, at once and without a package wait, so one repository needs one call.
 /// Which repositories have changes is read from Git in the same call, never taken from what was stored before, and a
@@ -456,7 +456,8 @@ public sealed class ChangesCommitTool(
     {
         true => WorkspaceCommitMode.All,
         false => WorkspaceCommitMode.Staged,
-        null => WorkspaceCommitModeHelper.ResolveOfferedMode(committable.Any(r => r.Changes?.StagedCount > 0)),
+        null => WorkspaceCommitModeHelper.ResolveOfferedMode(committable.Any(
+            r => r.Changes is { } changes && WorkspaceCommitModeHelper.CountsAsStaged(changes.StagedCount, changes.ConflictCount))),
     };
 
     internal static bool IsTarget(WorkspaceCommitMode mode, McpRepositoryRow row) =>

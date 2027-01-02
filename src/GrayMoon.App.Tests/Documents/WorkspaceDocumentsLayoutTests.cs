@@ -72,16 +72,16 @@ public sealed class WorkspaceDocumentsLayoutTests
     public void A_document_starts_at_the_top_and_only_back_and_forward_return_to_where_it_was_left()
     {
         Assert.Contains(
-            "html, heading, loaded.Location.RelativePath, restorePosition: step == DocumentTrailStep.Jump);", Reading);
+            "html, heading, loaded.Location.RelativePath, restorePosition: step == DocumentTrailStep.Jump, isolateDiagrams: false);", Reading);
 
-        var setHtml = Viewer[Viewer.IndexOf("export async function setHtml(elementId, html, headingId, positionKey, restorePosition)", StringComparison.Ordinal)..];
+        var setHtml = Viewer[Viewer.IndexOf("export async function setHtml(elementId, html, headingId, positionKey, restorePosition, isolateDiagrams)", StringComparison.Ordinal)..];
         setHtml = setHtml[..setHtml.IndexOf("\nexport ", 1, StringComparison.Ordinal)];
         var another = setHtml.IndexOf("if (typeof positionKey === 'string' && positionKey !== entry.positionKey)", StringComparison.Ordinal);
         var remember = setHtml.IndexOf("rememberPosition(entry);", StringComparison.Ordinal);
         var start = setHtml.IndexOf("startTop = restorePosition ? (entry.positions.get(positionKey) ?? 0) : 0;", StringComparison.Ordinal);
         var swap = setHtml.IndexOf("entry.el.innerHTML = html || '';", StringComparison.Ordinal);
         var top = setHtml.IndexOf("setScrollTop(entry, 0);", StringComparison.Ordinal);
-        var diagrams = setHtml.IndexOf("renderMermaidIn(entry)", StringComparison.Ordinal);
+        var diagrams = setHtml.IndexOf("renderMermaidIn(entry, isIsolated)", StringComparison.Ordinal);
         var restore = setHtml.IndexOf("setScrollTop(entry, startTop);", StringComparison.Ordinal);
 
         Assert.True(another >= 0 && remember > another && start > remember, "Another document: the place of the one on screen is stored first.");

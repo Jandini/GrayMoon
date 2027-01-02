@@ -163,17 +163,6 @@ public sealed class ActivityUncommittedScriptTests
     }
 
     [Fact]
-    public void A_folder_says_how_many_new_files_have_no_place()
-    {
-        var scripts = Scripts().Run(New).Run("""
-            show({ edits: place([[1, 'src/core/new.cs', 'A']]), more: new Map([[at(1, 'src/core'), 12], [at(1, 'docs'), 1]]) });
-            var texts = scene.list.labels.text.filter(function (t) { return /more/.test(t); }).sort();
-            """);
-        Assert.Equal(["docs, 1 more new file", "src/core, 12 more new files"], scripts.Get<string[]>("texts"));
-        Assert.Equal("src/core/new.cs A", scripts.Text("dots()"));
-    }
-
-    [Fact]
     public void A_file_that_was_never_committed_is_shown_only_while_it_is_there()
     {
         var scripts = Scripts().Run(New).Run("""
@@ -251,15 +240,15 @@ public sealed class ActivityUncommittedScriptTests
     [Fact]
     public void The_dots_come_with_the_list_and_only_where_the_newest_commit_is_shown()
     {
-        var host = Host().Run("host.setPending([list(1, 3, ['M src/api.cs', 'A new.txt'])]);").Go(1000);
+        var host = Host().Run("host.setPending([list(1, 3, ['M src/api.cs', 'A new.txt'])]);").Go(2000);
         Assert.Equal("1 src/api.cs M | ? A", host.Text("dots()")); // the second one is the new file, which the history does not have
-        Assert.True(host.Is("last().hasUncommitted && last().opensChanges"));
+        Assert.True(host.Is("last().hasUncommitted && last().stop.arrived"));
         Assert.Equal(0, host.Number("world.frames.size"));
 
         // An earlier commit is shown as itself, without anything that is not committed.
         host.Run("host.setShowsCommit(true); host.goTo(1, 'api2');").Go(3000);
         Assert.Equal("1 src/api.cs M | ? A", host.Text("dots()")); // docs/api2.md
-        Assert.True(host.Is("!last().hasUncommitted && !last().opensChanges && last().outlineCommit !== ''"));
+        Assert.True(host.Is("!last().hasUncommitted && !last().stop.arrived && last().outlineCommit !== ''"));
         host.Run("host.setPending([list(1, 4, ['D src/api.cs', 'A new.txt'])]);").Go(1000);
         Assert.Equal("1 src/api.cs M | ? A", host.Text("dots()"));
         host.Run("host.goLive(); host.goLive();").Go(3000);
@@ -270,7 +259,7 @@ public sealed class ActivityUncommittedScriptTests
         // Thrown away a moment ago, as before: with the letter of the commits again.
         host.Run("host.setPending([list(1, 6, [])]);").Go(1000);
         Assert.Equal("1 src/api.cs A", host.Text("dots()"));
-        Assert.True(host.Is("!last().hasUncommitted && !last().opensChanges"));
+        Assert.True(host.Is("!last().hasUncommitted && last().stop.arrived")); // it is still Now
     }
 
     /// <summary>What was committed a moment ago is bright only when nothing else is uncommitted.</summary>
@@ -349,7 +338,7 @@ public sealed class ActivityUncommittedScriptTests
     [InlineData("key('Home');", false)]
     public void New_files_do_not_move_the_view_of_an_earlier_moment(string earlier, bool isFollowing)
     {
-        var host = Host().Run($"host.setFollowing(true); host.pause(); {earlier}").Go(6000).Run($"host.setFollowing({(isFollowing ? "true" : "false")});").Go(3000).Run("var before = drawing.at, asked = 0, L3 = window.grayMoonActivity.layout, keep3 = L3.keep; L3.keep = function () { var r = keep3.apply(this, arguments); if (r.changed) asked++; return r; };");
+        var host = Host().Run($"host.setFollowing(true); host.pause(); {earlier}").Go(6000).Run($"host.setFollowing({(isFollowing ? "true" : "false")});").Go(3000).Run("var before = drawing.at, asked = 0, L3 = window.grayMoonActivity.layout, keep3 = L3.keep; L3.keep = function () { var r = keep3.apply(this, arguments); if (r) asked++; return r; };");
         host.Run("host.setPending([list(1, 3, Array.from({ length: 120 }, function (_, i) { return 'A brand' + (i % 12) + '/x' + i + '.cs'; }))]);").Go(5000);
         Assert.True(host.Is("asked === 0 && ['k', 'x', 'y'].every(function (f) { return drawing.at[f] === before[f]; })"), host.Text("JSON.stringify([asked, before, drawing.at])"));
         host.Run("host.goLive();").Go(8000);
@@ -451,36 +440,34 @@ public sealed class ActivityUncommittedScriptTests
     // Where the person goes on.
 
     [Fact]
-    public void Changes_opens_with_the_selected_file_and_a_commit_is_reviewed_again()
+    public void Enter_opens_the_selected_file_whether_it_is_uncommitted_or_not()
     {
-        const string asked = "(function () { var c = calls.filter(function (c) { return c[0] === 'OnChanges' || c[0] === 'OnReview'; }), l = c[c.length - 1]; return l ? c.length + ' ' + l[0] + ' ' + l[1].repositoryId + ' ' + l[1].path : 'none'; })()";
+        const string asked = "(function () { var c = named('OnOpen'), l = c[c.length - 1]; return l ? c.length + ' ' + l.repositoryId + ' ' + l.path : 'none'; })()";
         var host = Host().Run("host.setPending([list(1, 3, ['M src/api.cs'])]); host.select(1, 'src/api.cs');").Go(1000).Run("key('Enter');").Go(100);
-        Assert.Equal("1 OnChanges 1 src/api.cs", host.Text(asked));
-        // A file that is committed is none of the changes. The button does the same as the key.
-        host.Run("host.select(2, 'src/web.cs');").Go(1000).Run("host.review(null, null);").Go(100);
-        Assert.Equal("2 OnChanges null null", host.Text(asked));
-        // A commit of the lists is still reviewed.
-        host.Run("host.review(2, 'web3');").Go(100);
-        Assert.Equal("3 OnReview 2 src/web.cs", host.Text(asked));
+        Assert.Equal("1 1 src/api.cs", host.Text(asked));
+        host.Run("host.select(2, 'src/web.cs');").Go(1000).Run("key('Enter');").Go(100);
+        Assert.Equal("2 2 src/web.cs", host.Text(asked));
         host.Run("host.goTo(1, 'api2'); host.clearSelection();").Go(3000).Run("key('Enter');").Go(100);
-        Assert.Equal("4 OnReview 1 null", host.Text(asked));
+        Assert.Equal("2 2 src/web.cs", host.Text(asked)); // nothing is selected
     }
 
     [Fact]
-    public void A_branch_without_commits_opens_the_changes_also_without_any()
+    public void A_branch_without_commits_is_at_now_and_opens_nothing_without_a_file()
     {
         var host = new HostScripts("gmData('g', [{ id: 1, name: 'api', commits: [] }])").Open();
-        Assert.True(host.Is("last().stepCount === 0 && last().opensChanges && !last().hasUncommitted"), host.Text("JSON.stringify(last())"));
+        Assert.True(host.Is("last().stepCount === 0 && last().stop.isNow && last().stop.arrived && !last().hasUncommitted"), host.Text("JSON.stringify(last())"));
         host.Run("key('Enter');").Go(100);
-        Assert.True(host.Is("calls.some(function (c) { return c[0] === 'OnChanges' && c[1].path === null; })"));
+        Assert.Equal(0, host.Number("named('OnOpen').length"));
     }
 
     [Fact]
-    public void A_pressed_file_is_selected_on_the_map_or_said_to_have_no_place()
+    public void A_pressed_file_is_selected_on_the_map_or_leads_to_its_repository()
     {
         var host = Host().Run("host.setPending([list(1, 3, Array.from({ length: 230 }, function (_, i) { return 'A brand/n' + (1000 + i) + '.cs'; }))]);").Go(2000).Run("var there = host.visit(1, 'brand/n1000.cs');").Go(1000);
         Assert.True(host.Is("there === true && last().selection.path === 'brand/n1000.cs'"));
-        host.Run("var gone = host.visit(1, 'brand/n1229.cs');").Go(1000);
-        Assert.True(host.Is("gone === false && last().selection === null"));
+        // The history of this repository cannot be read, so nobody knows where the folder is.
+        host.Run("server.data = gmThree('g2', 6, { lib: { state: 'Missing', commits: [] } }); host.load();").Go(3000);
+        host.Run("host.setPending([list(3, 3, ['A brand/x.cs'])]);").Go(2000).Run("var gone = host.visit(3, 'brand/x.cs');").Go(1000);
+        Assert.True(host.Is("gone === true && last().selection.kind === 'Repository' && last().selection.repositoryId === 3 && last().selection.missing.path === 'brand/x.cs' && last().selection.missing.reason === 'NoHistory'"), host.Text("JSON.stringify([String(gone), last().selection])"));
     }
 }

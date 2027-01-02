@@ -1,0 +1,172 @@
+@using GrayMoon.App.Components.Ai
+@using GrayMoon.Application.Ai
+@using GrayMoon.Common.Ai
+@* The commit message with Commit and the AI controls. What is written and what a press does belongs to the page; this shows it and raises one event for each. *@
+<div class="git-changes-workspace-commit">
+    @*
+      Only a class changes between the attached and stacked layouts, never the element order, so
+      the textarea keeps focus and caret when the first typed character moves the Commit control
+      below it.
+    *@
+    <div class="git-changes-workspace-commit__composer">
+    <form autocomplete="off" @onsubmit:preventDefault="true">
+    <textarea id="git-changes-commit-message"
+              @key="MessageBoxKey"
+              class="form-control git-changes-workspace-commit__message gm-thin-scrollbar"
+              rows="1"
+              maxlength="10000"
+              placeholder="@Placeholder"
+              title="Ctrl+Enter commits with the visible Commit button"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              value="@Message"
+              @oninput="OnMessageInput"></textarea>
+    </form>
+    <div class="git-changes-workspace-commit__actions">
+        @{
+            var generatesMessage = GeneratesMessage;
+            // Two colors: files staged outside GrayMoon (git rm, an IDE, an agent) also turn Commit All into Commit Staged,
+            // and in the same color the change was easy to miss. Both are as strong as each other (git-changes.css).
+            var isReady = !string.IsNullOrWhiteSpace(Message) || generatesMessage;
+            string ClassOf(string mode) => $"btn btn-sm text-nowrap {(isReady ? $"changes-commit-button changes-commit-button--{mode}" : "btn-outline-primary")}";
+        }
+        <div class="git-changes-workspace-commit__buttons gm-split-control" role="group" aria-label="Commit">
+            @*
+              One visible primary Commit button, two mutually exclusive keyed alternatives, each
+              binding its own constant mode. Blazor reuses event-handler IDs across re-renders: if one
+              button morphed from Commit All to Commit Staged when a watcher refresh lands mid-click,
+              the in-flight click would run the other mode. A different @key makes the swap a new
+              element, so a click dispatched to the old one can never run the new mode.
+              data-primary-commit marks the only target of Ctrl/Cmd+Enter (never the AI segments).
+            *@
+            @if (OfferedMode == WorkspaceCommitMode.Staged)
+            {
+                <button type="button"
+                        @key="@("commit-primary-staged")"
+                        data-primary-commit
+                        class="@ClassOf("staged")"
+                        disabled="@IsCommitDisabled"
+                        title="@TitleOf(WorkspaceCommitMode.Staged)"
+                        aria-keyshortcuts="Control+Enter"
+                        @onclick="() => OnCommit.InvokeAsync(WorkspaceCommitMode.Staged)">
+                    @if (generatesMessage)
+                    {
+                        <i class="bi bi-stars" aria-hidden="true"></i>
+                    }
+                    Commit Staged
+                </button>
+            }
+            else
+            {
+                <button type="button"
+                        @key="@("commit-primary-all")"
+                        data-primary-commit
+                        class="@ClassOf("all")"
+                        disabled="@IsCommitDisabled"
+                        title="@TitleOf(WorkspaceCommitMode.All)"
+                        aria-keyshortcuts="Control+Enter"
+                        @onclick="() => OnCommit.InvokeAsync(WorkspaceCommitMode.All)">
+                    @if (generatesMessage)
+                    {
+                        <i class="bi bi-stars" aria-hidden="true"></i>
+                    }
+                    Commit All
+                </button>
+            }
+            <AiProviderControl Menu="AiMenu"
+                               IsGenerating="IsGenerating"
+                               IsDisabled="@IsAiDisabled"
+                               Subject="the commit message"
+                               ButtonClass="btn-outline-primary"
+                               OnGenerate="OnGenerate"
+                               OnCancel="OnCancelGeneration"
+                               OnPin="OnPin">
+                <Options>
+                    <div class="gm-ai-menu__header">On Commit</div>
+                    <AiMenuCheckItem Label="Generate commit message"
+                                     Hint="@GenerateMessageOnCommitHint"
+                                     Checked="@GenerateMessageOnCommit"
+                                     IsDisabled="@(AiMenu?.Pinned is not { IsAvailable: true })"
+                                     CheckedChanged="GenerateMessageOnCommitChanged" />
+                    <AiMenuCheckItem Label="Push committed"
+                                     Hint="Successful commits only"
+                                     Checked="@PushAfterCommit"
+                                     CheckedChanged="PushAfterCommitChanged" />
+                </Options>
+            </AiProviderControl>
+        </div>
+    </div>
+    </div>
+    @* A line of its own, so that the button stays where it is at every width. *@
+    @if (HiddenFiles > 0)
+    {
+        <div class="small text-muted text-end" role="status">@(HiddenFiles == 1 ? "1 file is" : $"{HiddenFiles} files are") hidden by the search</div>
+    }
+    @if (AiError is not null)
+    {
+        <div class="gm-ai-error" role="alert">
+            <span class="gm-ai-error__text">@AiError</span>
+            <button type="button" class="btn-close gm-ai-error__close" aria-label="Dismiss" @onclick="OnDismissError"></button>
+        </div>
+    }
+    else if (AiWarning is { } warning)
+    {
+        <div class="gm-ai-warning" role="status">
+            <span class="gm-ai-warning__text">@warning.Message</span>
+            <button type="button" class="btn-close gm-ai-warning__close" aria-label="Dismiss" @onclick="OnDismissWarning"></button>
+        </div>
+    }
+    @if (AiSuggestion is { } suggestion)
+    {
+        <AiSuggestionPanel ProviderLabel="@suggestion.ProviderLabel"
+                           Reason="@suggestion.Reason"
+                           CopyText="@suggestion.Text"
+                           OnReplace="OnReplaceWithSuggestion"
+                           OnDismiss="OnDismissSuggestion">
+            <pre class="gm-ai-suggestion__text">@suggestion.Text</pre>
+        </AiSuggestionPanel>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Message { get; set; } = "";
+
+    /// <summary>Another key makes a new box: the text of the browser is replaced then.</summary>
+    [Parameter] public int MessageBoxKey { get; set; }
+    [Parameter] public string Placeholder { get; set; } = "";
+    [Parameter] public EventCallback<ChangeEventArgs> OnMessageInput { get; set; }
+
+    /// <summary>An empty message is written by AI when the person commits.</summary>
+    [Parameter] public bool GeneratesMessage { get; set; }
+    [Parameter, EditorRequired] public WorkspaceCommitMode OfferedMode { get; set; }
+    [Parameter] public bool IsCommitDisabled { get; set; }
+
+    /// <summary>How many files the offered commit takes that the list does not show because of the search.</summary>
+    [Parameter] public int HiddenFiles { get; set; }
+
+    /// <summary>The tooltip of the Commit button of a mode.</summary>
+    [Parameter, EditorRequired] public Func<WorkspaceCommitMode, string> TitleOf { get; set; } = null!;
+    [Parameter] public EventCallback<WorkspaceCommitMode> OnCommit { get; set; }
+
+    [Parameter] public AiProviderMenu? AiMenu { get; set; }
+    [Parameter] public bool IsGenerating { get; set; }
+    [Parameter] public bool IsAiDisabled { get; set; }
+    [Parameter] public EventCallback OnGenerate { get; set; }
+    [Parameter] public EventCallback OnCancelGeneration { get; set; }
+    [Parameter] public EventCallback<string?> OnPin { get; set; }
+    [Parameter] public string? GenerateMessageOnCommitHint { get; set; }
+    [Parameter] public bool GenerateMessageOnCommit { get; set; }
+    [Parameter] public EventCallback<bool> GenerateMessageOnCommitChanged { get; set; }
+    [Parameter] public bool PushAfterCommit { get; set; }
+    [Parameter] public EventCallback<bool> PushAfterCommitChanged { get; set; }
+
+    [Parameter] public string? AiError { get; set; }
+    [Parameter] public EventCallback OnDismissError { get; set; }
+    [Parameter] public AiGenerationWarning? AiWarning { get; set; }
+    [Parameter] public EventCallback OnDismissWarning { get; set; }
+    [Parameter] public WorkspaceGitChangesCommitGeneration.Offer? AiSuggestion { get; set; }
+    [Parameter] public EventCallback OnReplaceWithSuggestion { get; set; }
+    [Parameter] public EventCallback OnDismissSuggestion { get; set; }
+}

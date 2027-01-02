@@ -34,7 +34,15 @@ public sealed record GitChangesTreeRow
     /// <summary>True for the Staged section and everything under it; false for Changed.</summary>
     public bool IsStagedSection { get; init; }
 
+    /// <summary>The number of the repository in this Workspace, by which its files are changed. Zero in a row of a commit, so that no action finds one.</summary>
     public int WorkspaceRepositoryId { get; init; }
+
+    /// <summary>The repository itself. Zero on Section rows.</summary>
+    public int RepositoryId { get; init; }
+
+    /// <summary>The row is about a commit, and nothing can be changed there.</summary>
+    public bool IsOfCommit => RepositoryId != 0 && WorkspaceRepositoryId == 0;
+
     public string? RepositoryName { get; init; }
 
     /// <summary>True on the Repository row of a read-only repository.</summary>
@@ -68,14 +76,14 @@ public sealed record GitChangesTreeRow
     /// <summary>Large-mode: children for this folder/repo are being fetched from Layer B.</summary>
     public bool IsLoadingChildren { get; init; }
 
-    /// <summary>What a Repository row of the review says at its right end when it has no files to show: that they are being read, or why there are none.</summary>
+    /// <summary>What a row says at its right end when its files are not there: that they are being read, or why there are none.</summary>
     public string? StateText { get; init; }
     public string? StateTitle { get; init; }
 
-    /// <summary>The files of the repository could not be read, and the row offers to read them again.</summary>
+    /// <summary>What belongs below this row could not be read, or for a <see cref="GitChangesTreeRowKind.More"/> row the next page. The row offers to read it again.</summary>
     public bool CanRetry { get; init; }
 
-    /// <summary>Read only: the files are read again because the person asked for it.</summary>
+    /// <summary>It is read again because the person asked for it.</summary>
     public bool IsRetrying { get; init; }
 
     /// <summary>Repo-relative folder prefix ("" = repository root) a <see cref="GitChangesTreeRowKind.More"/> row pages.</summary>
@@ -100,8 +108,18 @@ public static class GitChangesTreeBuilder
     public static IEnumerable<string> AncestorKeysOf(string filePath, int workspaceRepositoryId, bool isStagedSection)
     {
         var section = isStagedSection ? "staged" : "changed";
-        yield return section;
-        var current = $"{section}/{workspaceRepositoryId}";
+        return KeysDownTo(filePath, $"{section}/{workspaceRepositoryId}").Prepend(section);
+    }
+
+    /// <summary>The same for a file of a commit, which has no section.</summary>
+    public static IEnumerable<string> AncestorKeysOfCommit(string filePath, int repositoryId) => KeysDownTo(filePath, CommitKeyOf(repositoryId));
+
+    /// <summary>The key of a repository at a commit. It is never that of a repository of the working changes: the two numbers are of two kinds.</summary>
+    public static string CommitKeyOf(int repositoryId) => $"commit/{repositoryId}";
+
+    private static IEnumerable<string> KeysDownTo(string filePath, string repositoryKey)
+    {
+        var current = repositoryKey;
         yield return current;
         foreach (var folder in filePath.Split('/', StringSplitOptions.RemoveEmptyEntries).SkipLast(1))
             yield return current = $"{current}/{folder}";
@@ -138,9 +156,21 @@ public static class GitChangesTreeBuilder
         return rows;
     }
 
+    /// <summary>The files of one repository at a commit: the rows that the working changes would have, without the heading "Changed".</summary>
+    public static List<GitChangesTreeRow> BuildOfCommit(
+        int repositoryId, string repositoryName, IReadOnlyList<WorkspaceGitChangeEntryView> files, string? filterQuery, IReadOnlySet<string> collapsedKeys)
+    {
+        var rows = new List<GitChangesTreeRow>();
+        var found = files.Where(f => WorkspaceGitChangeSearchMatcher.Matches(repositoryName, f, filterQuery)).ToList();
+        if (found.Count > 0)
+            AppendRepository(rows, CommitKeyOf(repositoryId), 0, isStagedSection: false, new() { WorkspaceRepositoryId = 0, RepositoryId = repositoryId, RepositoryName = repositoryName, Changes = found }, found, collapsedKeys);
+        return rows;
+    }
+
     /// <summary>
     /// Large-mode flatten: section/repo chrome from summary counts; file/folder rows from
-    /// <paramref name="nodeCache"/> for expanded prefixes. Missing cache entries render a loading placeholder.
+    /// <paramref name="nodeCache"/> for expanded prefixes. What the person opened is drawn open when its first page is there. Until then it is
+    /// closed with a sign, so that no folder is open and empty while its files are read.
     /// </summary>
     public static List<GitChangesTreeRow> BuildFromCache(
         WorkspaceGitChangesView view,
@@ -180,6 +210,8 @@ public static class GitChangesTreeBuilder
                 Deletions = s.Deletions,
                 StagedInsertions = s.StagedInsertions,
                 StagedDeletions = s.StagedDeletions,
+                LineStatsReason = s.LineStatsReason,
+                StagedLineStatsReason = s.StagedLineStatsReason,
                 WorkerScannedAt = s.WorkerScannedAt,
                 PersistedAt = s.PersistedAt,
                 ContentDigest = s.ContentDigest,
@@ -239,9 +271,10 @@ public static class GitChangesTreeBuilder
         foreach (var repo in repos)
         {
             var repoKey = $"{sectionKey}/{repo.WorkspaceRepositoryId}";
-            var repoExpanded = !collapsedKeys.Contains(repoKey);
+            var isOpened = !collapsedKeys.Contains(repoKey);
             var rootCache = nodeCache.TryGet(repo.WorkspaceRepositoryId, isStagedSection, string.Empty);
-            var repoLoading = repoExpanded && IsPrefixLoading(rootCache);
+            var repoExpanded = isOpened && rootCache is { HasLoaded: true };
+            var failure = FailureOf(rootCache);
 
             rows.Add(new GitChangesTreeRow
             {
@@ -253,13 +286,17 @@ public static class GitChangesTreeBuilder
                 Count = repoExpanded ? null : (isStagedSection ? repo.StagedCount : repo.ChangedCount),
                 IsStagedSection = isStagedSection,
                 WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
+                RepositoryId = repo.RepositoryId,
                 RepositoryName = repo.RepositoryName,
                 IsReference = repo.IsReference,
                 IsOnTag = repo.IsOnTag,
                 BranchName = repo.BranchName,
                 HasChildren = true,
                 IsExpanded = repoExpanded,
-                IsLoadingChildren = repoLoading,
+                IsLoadingChildren = isOpened && IsPrefixLoading(rootCache),
+                StateText = failure,
+                CanRetry = failure is not null && rootCache!.LoadFailed,
+                IsRetrying = failure is not null && rootCache!.IsRetrying,
             });
 
             if (!repoExpanded || rootCache is null || rootCache.Children.Count == 0)
@@ -269,7 +306,13 @@ public static class GitChangesTreeBuilder
         }
     }
 
-    /// <summary>Spinner on the parent icon only until the first children page is in the cache.</summary>
+    /// <summary>What the row of a folder says whose first page could not be read, also while it is read again.</summary>
+    private static string? FailureOf(GitChangesTreeNodeCache.PrefixPageCache? cache) =>
+        cache is { HasLoaded: false } && (cache.LoadFailed || cache.IsRetrying) ? NotRead : null;
+
+    internal const string NotRead = "Could not be read";
+
+    /// <summary>The sign on the parent only until the first children page is in the cache.</summary>
     private static bool IsPrefixLoading(GitChangesTreeNodeCache.PrefixPageCache? cache) =>
         cache is null
         || (cache.Children.Count == 0 && !cache.HasLoaded && !cache.LoadFailed);
@@ -300,6 +343,7 @@ public static class GitChangesTreeBuilder
                     Label = child.Name,
                     IsStagedSection = isStagedSection,
                     WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
+                    RepositoryId = repo.RepositoryId,
                     RepositoryName = repo.RepositoryName,
                     FilePath = child.Entry.Path,
                     IndexChange = child.Entry.IndexChange,
@@ -314,8 +358,10 @@ public static class GitChangesTreeBuilder
             if (child.IsFolder)
             {
                 var folderKey = $"{parentKey}/{child.Name}";
-                var expanded = !collapsedKeys.Contains(folderKey);
+                var isOpened = !collapsedKeys.Contains(folderKey);
                 var childCache = nodeCache.TryGet(repo.WorkspaceRepositoryId, isStagedSection, child.Path);
+                var expanded = isOpened && childCache is { HasLoaded: true };
+                var failure = FailureOf(childCache);
                 rows.Add(new GitChangesTreeRow
                 {
                     Key = folderKey,
@@ -324,10 +370,14 @@ public static class GitChangesTreeBuilder
                     Label = child.Name,
                     IsStagedSection = isStagedSection,
                     WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
+                    RepositoryId = repo.RepositoryId,
                     RepositoryName = repo.RepositoryName,
                     HasChildren = true,
                     IsExpanded = expanded,
-                    IsLoadingChildren = expanded && IsPrefixLoading(childCache),
+                    IsLoadingChildren = isOpened && IsPrefixLoading(childCache),
+                    StateText = failure,
+                    CanRetry = failure is not null && childCache!.LoadFailed,
+                    IsRetrying = failure is not null && childCache!.IsRetrying,
                 });
 
                 if (expanded && childCache is { Children.Count: > 0 })
@@ -339,18 +389,23 @@ public static class GitChangesTreeBuilder
                 rows.Add(MakeFileRow(parentKey, depth, isStagedSection, repo, child.Entry));
         }
 
-        // No sentinel after a failed fetch: it would remount and retry in a loop. Collapse/expand retries instead.
-        if (cache.HasMore && !cache.LoadFailed)
+        if (cache.HasMore)
         {
+            var hasFailed = cache.LoadFailed || cache.IsRetrying;
             rows.Add(new GitChangesTreeRow
             {
                 // Count in the key so each loaded page mounts a fresh sentinel.
                 Key = $"{parentKey}/:more:{cache.Children.Count}",
                 Kind = GitChangesTreeRowKind.More,
                 Depth = depth,
-                Label = "Loading more...",
+                Label = hasFailed ? "More files" : "Loading more...",
+                // After a failed fetch only the person reads it again: a row that does it by itself would do it in a loop.
+                StateText = hasFailed ? NotRead : null,
+                CanRetry = cache.LoadFailed,
+                IsRetrying = cache.IsRetrying,
                 IsStagedSection = isStagedSection,
                 WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
+                RepositoryId = repo.RepositoryId,
                 RepositoryName = repo.RepositoryName,
                 PathPrefix = pathPrefix,
             });
@@ -400,36 +455,63 @@ public static class GitChangesTreeBuilder
 
         foreach (var (repo, entries) in filteredRepos.OrderBy(x => x.Repo.RepositoryName, StringComparer.OrdinalIgnoreCase))
         {
-            var repoKey = $"{sectionKey}/{repo.WorkspaceRepositoryId}";
-            var repoExpanded = !collapsedKeys.Contains(repoKey);
-
-            rows.Add(new GitChangesTreeRow
-            {
-                Key = repoKey,
-                Kind = GitChangesTreeRowKind.Repository,
-                Depth = 1,
-                Label = repo.RepositoryName,
-                IsStagedSection = isStagedSection,
-                WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
-                RepositoryName = repo.RepositoryName,
-                IsReference = repo.IsReference,
-                IsOnTag = repo.IsOnTag,
-                BranchName = repo.BranchName,
-                HasChildren = true,
-                IsExpanded = repoExpanded,
-            });
-
-            if (!repoExpanded)
-            {
-                continue;
-            }
-
-            var items = entries
-                .Select(e => (Entry: e, Remaining: e.Path.Split('/', StringSplitOptions.RemoveEmptyEntries)))
-                .ToList();
-
-            AppendLevel(rows, repoKey, 2, isStagedSection, repo, items, collapsedKeys);
+            AppendRepository(rows, $"{sectionKey}/{repo.WorkspaceRepositoryId}", 1, isStagedSection, repo, entries, collapsedKeys);
         }
+    }
+
+    private static void AppendRepository(
+        List<GitChangesTreeRow> rows,
+        string key,
+        int depth,
+        bool isStagedSection,
+        WorkspaceGitChangesRepositoryView repo,
+        List<WorkspaceGitChangeEntryView> entries,
+        IReadOnlySet<string> collapsedKeys)
+    {
+        var expanded = !collapsedKeys.Contains(key);
+        rows.Add(new GitChangesTreeRow
+        {
+            Key = key,
+            Kind = GitChangesTreeRowKind.Repository,
+            Depth = depth,
+            Label = repo.RepositoryName,
+            IsStagedSection = isStagedSection,
+            WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
+            RepositoryId = repo.RepositoryId,
+            RepositoryName = repo.RepositoryName,
+            IsReference = repo.IsReference,
+            IsOnTag = repo.IsOnTag,
+            BranchName = repo.BranchName,
+            HasChildren = true,
+            IsExpanded = expanded,
+        });
+
+        if (!expanded)
+        {
+            return;
+        }
+
+        var items = entries
+            .Select(e => (Entry: e, Remaining: e.Path.Split('/', StringSplitOptions.RemoveEmptyEntries)))
+            .ToList();
+
+        AppendLevel(rows, key, depth + 1, isStagedSection, repo, items, collapsedKeys);
+    }
+
+    /// <summary>The order of two files of a repository in the tree, as <see cref="AppendLevel"/> makes it: on each level the folders first, and then the files.</summary>
+    public static int CompareFiles(string path, string other)
+    {
+        var (left, right) = (path.Split('/', StringSplitOptions.RemoveEmptyEntries), other.Split('/', StringSplitOptions.RemoveEmptyEntries));
+        for (var i = 0; i < left.Length && i < right.Length; i++)
+        {
+            var (isLeftFile, isRightFile) = (i == left.Length - 1, i == right.Length - 1);
+            if (isLeftFile != isRightFile)
+                return isLeftFile ? 1 : -1;
+            if (StringComparer.OrdinalIgnoreCase.Compare(left[i], right[i]) is not 0 and var order)
+                return order;
+        }
+
+        return 0;
     }
 
     private static void AppendLevel(
@@ -477,6 +559,7 @@ public static class GitChangesTreeBuilder
                     Label = name,
                     IsStagedSection = isStagedSection,
                     WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
+                    RepositoryId = repo.RepositoryId,
                     RepositoryName = repo.RepositoryName,
                     FilePath = directoryEntry.Path,
                     IndexChange = directoryEntry.IndexChange,
@@ -499,6 +582,7 @@ public static class GitChangesTreeBuilder
                 Label = name,
                 IsStagedSection = isStagedSection,
                 WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
+                RepositoryId = repo.RepositoryId,
                 RepositoryName = repo.RepositoryName,
                 HasChildren = true,
                 IsExpanded = expanded,
@@ -538,6 +622,7 @@ public static class GitChangesTreeBuilder
             Label = fileName,
             IsStagedSection = isStagedSection,
             WorkspaceRepositoryId = repo.WorkspaceRepositoryId,
+            RepositoryId = repo.RepositoryId,
             RepositoryName = repo.RepositoryName,
             FilePath = entry.Path,
             OriginalPath = entry.OriginalPath,

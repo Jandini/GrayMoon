@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Worker;
 using GrayMoon.Application.Features;
+using GrayMoon.Common.Git;
 
 namespace GrayMoon.App.Services.Mcp;
 
@@ -16,7 +17,17 @@ public sealed class McpLocalScan(IGitChangesWorkspaceScanner scanner, IWorkerBri
     // Must stay below DatabaseWriteGate.WaitLimit: a scan whose write waits in line ends here as "not read", not as a failed write.
     public static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
 
-    /// <summary>What a result suggests for a repository that is still unknown: start the Worker, or simply ask again.</summary>
+    /// <summary>
+    /// What a result suggests for repositories that are still unknown: start the Worker, ask again, or ask the user when Git or the Worker answered
+    /// with a failure for each of them, because that answer stays the same.
+    /// </summary>
+    public string HintFor(IEnumerable<McpRepositoryRow> unknown) =>
+        worker.GetUnavailableReason() is null
+        && unknown.All(r => r.Changes?.LastErrorCode is { } code && !GitChangesScanErrorCodes.IsWithoutAnswer(code))
+            ? McpResult.Name(McpNextAction.AskUser)
+            : UnavailableHint;
+
+    /// <summary>The same when nothing is known about the repositories: start the Worker, or simply ask again.</summary>
     public string UnavailableHint => worker.GetUnavailableReason() is null ? "retry" : "start_worker";
 
     /// <summary>

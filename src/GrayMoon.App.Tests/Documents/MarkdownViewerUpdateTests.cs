@@ -21,24 +21,44 @@ public sealed class MarkdownViewerUpdateTests
     {
         private readonly Engine _engine = new();
 
-        public Browser(string html)
+        /// <param name="isIsolated">The first document is of a commit: its diagrams are drawn in the frame.</param>
+        public Browser(string html, bool isIsolated = false)
         {
             _engine.Execute(MiniDom);
             // A module's functions become globals; nothing else about the script is changed.
             _engine.Execute(ViewerScript.Replace("\nexport ", "\n", StringComparison.Ordinal));
             _engine.Execute("ensureMermaidLoaded = async () => gmMermaid;");
+            _engine.Execute("""
+                var gmFrame = { drawn: 0, wait: null };
+                openFrameFor = async () => ({
+                    async draw(source) {
+                        await gmFrame.wait;
+                        if (source === 'broken') throw new Error('Parse error');
+                        gmFrame.drawn++;
+                        const image = document.createElement('img');
+                        image.textContent = 'image of ' + source;
+                        return { image };
+                    },
+                    close() {},
+                });
+                """);
             _engine.SetValue("firstHtml", html);
-            Run("init('viewer', gmPage, false)");
-            Run("setHtml('viewer', firstHtml, null, 'docs/a.md', false)");
+            Run("init('viewer', gmPage)");
+            Run($"setHtml('viewer', firstHtml, null, 'docs/a.md', false, {(isIsolated ? "true" : "false")})");
         }
+
+        /// <summary>How many diagrams were drawn in the page and in the frame.</summary>
+        public string Drawn => Run("gmMermaid.drawn + ' ' + gmFrame.drawn").AsString();
 
         public JsValue Run(string script) => _engine.Evaluate(script).UnwrapIfPromise();
 
-        public bool Update(string html, string key = "docs/a.md")
+        public bool Update(string html, string key = "docs/a.md", bool isIsolated = false, bool isOtherVersion = false)
         {
             _engine.SetValue("nextHtml", html);
             _engine.SetValue("nextKey", key);
-            return Run("updateHtml('viewer', nextHtml, nextKey)").AsBoolean();
+            _engine.SetValue("isIsolated", isIsolated);
+            _engine.SetValue("isOtherVersion", isOtherVersion);
+            return Run("updateHtml('viewer', nextHtml, nextKey, isIsolated, isOtherVersion)").AsBoolean();
         }
 
         public string Text => Run("gmText()").AsString();
@@ -127,7 +147,7 @@ public sealed class MarkdownViewerUpdateTests
         var browser = new Browser(P("one"));
         browser.Run("""
             var release; gmMermaid.wait = new Promise((resolve) => { release = resolve; });
-            var update = updateHtml('viewer', '<p>one</p><pre class="mermaid">graph</pre>', 'docs/a.md');
+            var update = updateHtml('viewer', '<p>one</p><pre class="mermaid">graph</pre>', 'docs/a.md', false);
             0;
             """);
         browser.Run("setHtml('viewer', '<p>second</p>', null, 'docs/b.md', false)");
@@ -175,16 +195,88 @@ public sealed class MarkdownViewerUpdateTests
         Assert.True(browser.Run("gmBlocks().length === 2 && gmBlocks()[1] !== frame && gmBlocks()[1].classList.contains('mermaid-panzoom--ready')").AsBoolean());
     }
 
+    private const string Diagram = "<pre class=\"mermaid\">graph</pre>\n";
+
+    /// <summary>A diagram of a commit can come from anybody and load what it names. Who says nothing about a document gets the frame too.</summary>
+    [Theory]
+    [InlineData("true", "0 1")]
+    [InlineData("undefined", "0 1")]
+    [InlineData("false", "1 0")]
+    public void Each_document_says_for_itself_where_its_diagrams_are_drawn(string isolateDiagrams, string drawn)
+    {
+        var browser = new Browser(P("one"));
+        browser.Run($"setHtml('viewer', '<pre class=\"mermaid\">graph</pre>', null, 'docs/b.md', false, {isolateDiagrams})");
+        Assert.Equal(drawn, browser.Drawn);
+    }
+
+    /// <summary>The same text in the folder and in a commit: what was drawn for the one is never taken over for the other.</summary>
+    [Theory]
+    [InlineData(true, "1 1", "graph")]
+    [InlineData(false, "1 1", "image of graph")]
+    public void The_same_diagram_of_the_other_kind_of_document_is_drawn_again(bool isFirstIsolated, string drawn, string text)
+    {
+        var browser = new Browser(P("one") + Diagram, isFirstIsolated);
+        browser.Run("var paragraph = gmBlocks()[0];");
+
+        Assert.True(browser.Update(P("one") + Diagram, isIsolated: !isFirstIsolated, isOtherVersion: true));
+        Assert.Equal(drawn, browser.Drawn);
+        Assert.Equal("one|" + text, browser.Text);
+        Assert.True(browser.Run("gmBlocks()[0] === paragraph").AsBoolean());
+
+        // And it is known from then on as what it is.
+        Assert.True(browser.Update(P("two") + Diagram, isIsolated: !isFirstIsolated));
+        Assert.Equal(drawn, browser.Drawn);
+    }
+
+    /// <summary>The diagrams are drawn one after the other, and another document can come between two of them.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_document_that_is_still_drawn_goes_on_in_its_own_way_when_the_other_kind_comes(bool isFirstIsolated)
+    {
+        var browser = new Browser(P("one"));
+        var (first, second) = isFirstIsolated ? ("gmFrame", "gmMermaid") : ("gmMermaid", "gmFrame");
+        browser.Run($$"""
+            var release; {{first}}.wait = new Promise((resolve) => { release = resolve; });
+            var two = '<pre class="mermaid">a</pre><pre class="mermaid">b</pre>';
+            var drawing = setHtml('viewer', two, null, 'docs/a.md', false, {{(isFirstIsolated ? "true" : "false")}}); 0;
+            """);
+        browser.Run($"setHtml('viewer', two, null, 'docs/a.md', false, {(isFirstIsolated ? "false" : "true")})");
+        Assert.Equal(2, browser.Run(second + ".drawn").AsNumber());
+        var shown = browser.Text;
+
+        browser.Run("release(); drawing");
+        Assert.Equal(2, browser.Run(first + ".drawn").AsNumber());
+        Assert.Equal(2, browser.Run(second + ".drawn").AsNumber());
+        Assert.Equal(shown, browser.Text);
+    }
+
+    /// <summary>A step to another commit is no newer text: it does not wait for a selection, it does not blink, and no diagram of the commit before stays.</summary>
     [Fact]
-    public void The_large_view_of_a_diagram_stays_open_and_the_changes_preview_is_not_updated()
+    public void Another_version_of_the_file_is_shown_at_once_and_as_it_is()
+    {
+        var browser = new Browser(P("one", "two") + Diagram, isIsolated: true);
+        browser.Run("gmSelect(gmBlocks()[1]);");
+
+        Assert.True(browser.Update(P("one", "changed") + "<pre class=\"mermaid\">broken</pre>\n", isIsolated: true, isOtherVersion: true));
+        Assert.Equal("one|changed|Mermaid: Parse error|broken", browser.Text);
+        Assert.Equal(0, browser.Run("gmViewer.querySelectorAll('.markdown-update-fade').length").AsNumber());
+        Assert.Equal("", browser.Run("gmSelect(null), gmPage.calls.join(',')").AsString());
+    }
+
+    [Fact]
+    public void The_large_view_of_a_diagram_stays_open_and_both_viewers_follow_a_text_that_had_to_wait()
     {
         var start = ViewerScript.IndexOf("// ---- Update in place", StringComparison.Ordinal);
         var update = ViewerScript[start..ViewerScript.IndexOf("/** Scrolls the document shown to one of its headings", start, StringComparison.Ordinal)];
-        Assert.DoesNotContain("closeMermaidLightbox", update);
+        // Only another version of the file closes it.
+        Assert.Equal(1, update.Split("closeMermaidLightbox").Length - 1);
+        Assert.Contains("if (isOtherVersion) {\n            closeMermaidLightbox();", update.ReplaceLineEndings("\n"));
         Assert.DoesNotContain("scrollIntoView", update);
 
-        var changesPage = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor"));
-        Assert.DoesNotContain("OnUpdateWanted", changesPage);
+        var viewer = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Changes", "ChangesViewer.razor"));
+        Assert.Matches("(?s)<GitDiffViewer ((?!/>).)*OnUpdateWanted=\"ShowAsync\"", viewer);
+        Assert.Matches("(?s)<MarkdownDiffViewer ((?!/>).)*OnUpdateWanted=\"ShowAsync\"", viewer);
     }
 
     [Fact]

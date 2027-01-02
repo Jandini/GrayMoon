@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using GrayMoon.Worker.Abstractions;
 using GrayMoon.Worker.Services.GitChanges;
 using GrayMoon.Common.Git;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -139,9 +141,9 @@ public class GitStatusRefreshCoordinatorTests
         var observedVersions = fake.ObservedVersions.ToArray();
         Assert.Equal(2, observedVersions.Length);
 
-        // Both callers must be satisfied by the follow-up (second) scan - never by the stale first scan
-        // that was already in flight when the coalesced caller arrived.
-        Assert.Equal(observedVersions[1], firstResult.Snapshot!.Version);
+        // The first caller has the answer of its own scan. The one that came during it must be satisfied by the follow-up
+        // (second) scan - never by the stale first one.
+        Assert.Equal(observedVersions[0], firstResult.Snapshot!.Version);
         Assert.Equal(observedVersions[1], coalescedResult.Snapshot!.Version);
         Assert.NotEqual(observedVersions[0], coalescedResult.Snapshot!.Version);
     }
@@ -175,7 +177,7 @@ public class GitStatusRefreshCoordinatorTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => owner);
 
-        // Without AbortRefresh the tracker stayed Refreshing forever and this hung until process death.
+        // Without the end of the refresh the tracker stayed Refreshing forever and this hung until process death.
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var result = await coordinator.RefreshNowAsync(repoPath, timeout.Token);
 
@@ -184,7 +186,7 @@ public class GitStatusRefreshCoordinatorTests
     }
 
     [Fact]
-    public async Task Cancel_while_dirty_unblocks_coalesced_waiters_and_allows_later_refresh()
+    public async Task Cancel_while_dirty_leaves_coalesced_waiters_their_scan_and_allows_later_refresh()
     {
         var fake = new FakeRepositoryGitChangesService { Delay = TimeSpan.FromMilliseconds(400) };
         var options = new GitChangesOptions { WatcherDebounceMilliseconds = 20 };
@@ -202,14 +204,67 @@ public class GitStatusRefreshCoordinatorTests
         ownerCts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => owner);
 
-        // Coalesced waiter must be completed (canceled) by AbortRefresh, not hang.
-        using var coalesceWait = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => coalesced.WaitAsync(coalesceWait.Token));
+        // The cancel of one caller is none of the other, whose scan is the next one.
+        Assert.True((await coalesced.WaitAsync(TimeSpan.FromSeconds(60))).Success);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var result = await coordinator.RefreshNowAsync(repoPath, timeout.Token);
         Assert.True(result.Success);
+    }
+
+    /// <summary>A count can take half a minute. Who did not ask for it has the answer of a scan without one.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_caller_without_line_counts_does_not_wait_for_the_count_of_another(bool hasWaitedToo)
+    {
+        var counting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new FakeRepositoryGitChangesService { HoldLineStats = counting.Task };
+        using var coordinator = CreateCoordinator(fake);
+        const string repoPath = @"C:\repo-count";
+        var hold = fake.Hold();
+        var first = coordinator.RefreshNowAsync(repoPath, CancellationToken.None);
+        var counted = coordinator.RefreshNowAsync(repoPath, CancellationToken.None, includeLineStats: true);
+        var second = hasWaitedToo ? coordinator.RefreshNowAsync(repoPath, CancellationToken.None) : null;
+        hold.Dispose();
+
+        Assert.True((await first.WaitAsync(TimeSpan.FromSeconds(30))).Success);
+        if (second is not null)
+            Assert.True((await second.WaitAsync(TimeSpan.FromSeconds(30))).Success);
+        Assert.False(counted.IsCompleted);
+
+        counting.SetResult();
+        Assert.True((await counted.WaitAsync(TimeSpan.FromSeconds(30))).Success);
+        Assert.Equal(hasWaitedToo ? [false, false, true] : [false, true], fake.CountedLines);
+        Assert.Equal(1, fake.MaxConcurrentCallsForRepo(repoPath));
+    }
+
+    /// <summary>With callers that come during each scan, the one that waits for a count got none as long as they came.</summary>
+    [Fact]
+    public async Task A_caller_with_line_counts_waits_for_one_scan_of_the_others_and_not_for_each()
+    {
+        var fake = new FakeRepositoryGitChangesService();
+        using var coordinator = CreateCoordinator(fake);
+        const string repoPath = @"C:\repo-count-due";
+        Task<GitChangeStatusResult> Ask(bool includeLineStats = false) => coordinator.RefreshNowAsync(repoPath, CancellationToken.None, includeLineStats);
+
+        var asked = new ConcurrentQueue<Task<GitChangeStatusResult>>();
+        var scans = 0;
+        // Before the end of each scan, so these wait for the next one.
+        coordinator.SnapshotReady += (_, _) =>
+        {
+            if (++scans > 4)
+                return;
+            asked.Enqueue(Ask());
+            if (scans is 1 or 3)
+                asked.Enqueue(Ask(includeLineStats: true));
+        };
+
+        asked.Enqueue(Ask());
+        Assert.True(await WaitForAsync(() => fake.CallCount >= 6, TimeSpan.FromSeconds(60)));
+        Assert.All(await Task.WhenAll(asked).WaitAsync(TimeSpan.FromSeconds(60)), result => Assert.True(result.Success));
+
+        Assert.Equal([false, false, true, false, true, false], fake.CountedLines);
     }
 
     [Fact]

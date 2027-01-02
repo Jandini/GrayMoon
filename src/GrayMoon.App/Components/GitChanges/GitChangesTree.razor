@@ -3,29 +3,13 @@
 @using GrayMoon.App.Services.GitChanges
 @using GrayMoon.Common.Git
 @using GrayMoon.App.Components.BranchActivity
-
-@if (IsReadOnly)
+@using GrayMoon.App.Components.Changes
+@* The one list of files: of the working changes and of a commit, with the same rows. Only its actions differ. *@
+@if (!string.IsNullOrEmpty(SearchSummary))
 {
-    <HistoricalChangesRows Rows="(IReadOnlyList<GitChangesTreeRow>)Rows" RowContent="RowContent" EmptyMessage="@EmptyMessage" SelectedKey="@SelectedRow?.Key" Arrivals="Arrivals" StaysAtStart="StaysAtStart" Reveal="Reveal" />
+    <div class="git-changes-tree__search-summary text-muted small py-1" role="status">@SearchSummary</div>
 }
-else
-{
-    <div class="git-changes-tree gm-thin-scrollbar">
-        @if (!string.IsNullOrEmpty(SearchSummary))
-        {
-            <div class="git-changes-tree__search-summary text-muted small py-1">@SearchSummary</div>
-        }
-
-        @if (Rows.Count == 0)
-        {
-            <div class="git-changes-tree__empty text-muted">@EmptyMessage</div>
-        }
-        else
-        {
-            <Virtualize Items="Rows" ItemSize="FileTree.RowHeightPx" OverscanCount="12" ChildContent="RowContent" />
-        }
-    </div>
-}
+<HistoricalChangesRows Rows="Rows" RowContent="RowContent" EmptyMessage="@EmptyMessage" SelectedKey="@SelectedRow?.Key" Arrivals="Arrivals" StaysAtStart="StaysAtStart" Reveal="Reveal" />
 
 @code {
     private RenderFragment<GitChangesTreeRow> RowContent => row =>
@@ -35,31 +19,41 @@ else
           <div class="git-changes-tree__row git-changes-tree__row--more text-muted"
                style="@FileTree.Indent(row.Depth)"
                @key="row.Key">
-              <GitChangesLoadMoreSentinel Label="@row.Label" OnVisible="() => OnLoadMore.InvokeAsync(row)" />
+              @if (row.CanRetry || row.IsRetrying)
+              {
+                  <span class="git-changes-tree__label">@row.Label</span>
+                  @State(row)
+              }
+              else
+              {
+                  <GitChangesLoadMoreSentinel Label="@row.Label" OnVisible="() => OnLoadMore.InvokeAsync(row)" />
+              }
           </div>
         }
         else
         {
-          <div class="git-changes-tree__row git-changes-tree__row--@(row.Kind.ToString().ToLowerInvariant()) @(IsSelected(row) ? "git-changes-tree__row--selected" : "") @(!IsReadOnly && row.Kind == GitChangesTreeRowKind.File && IsMultiSelected(row) ? "git-changes-tree__row--multi-selected" : "")"
+          <div class="git-changes-tree__row git-changes-tree__row--@(row.Kind.ToString().ToLowerInvariant()) @(IsSelected(row) ? "git-changes-tree__row--selected" : "") @(row.Kind == GitChangesTreeRowKind.File && IsMultiSelected(row) ? "git-changes-tree__row--multi-selected" : "")"
                style="@FileTree.Indent(row.Depth)"
-               @key="@(row.IsLoadingChildren && !row.IsRetrying ? row.Key + ":loading" : row.Key)">
+               @key="row.Key">
 
               <span class="git-changes-tree__toggle" @onclick="() => OnToggleExpand.InvokeAsync(row)">
-                  @if (row.IsLoadingChildren)
-                  {
-                      @* In place of the arrow: the name stays where it is. *@
-                      <span class="git-changes-tree__action-spinner" title="Loading..." aria-hidden="true"></span>
-                  }
-                  else if (row.HasChildren)
+                  @if (row.HasChildren)
                   {
                       <i class="bi @(row.IsExpanded ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i>
+                  }
+                  @if (row.IsLoadingChildren)
+                  {
+                      @* It takes the place of the arrow when the files do not come at once, and does not move. *@
+                      <i class="bi bi-hourglass git-changes-tree__wait" title="Loading..." aria-hidden="true"></i>
                   }
               </span>
 
               @* A folder and a repository have none: the arrow says what they are. *@
-              @if (row.Kind == GitChangesTreeRowKind.File && OnShowOnMap.HasDelegate)
+              @if (row.Kind == GitChangesTreeRowKind.File && (OnOpenFile.HasDelegate || OnShowOnMap.HasDelegate))
               {
-                  <button type="button" class="git-changes-tree__icon git-changes-tree__icon--action" title="@IconTitle" aria-label="@($"{IconTitle}: {row.Label}")" @onclick="() => OnShowOnMap.InvokeAsync(row)" @onclick:stopPropagation><i class="bi bi-file-earmark" aria-hidden="true"></i></button>
+                  var opens = OnOpenFile.HasDelegate && row.Key != OpenFileKey;
+                  var title = opens ? "Open" : IconTitle;
+                  <button type="button" class="git-changes-tree__icon git-changes-tree__icon--action" title="@title" aria-label="@($"{title}: {row.Label}")" @onclick="() => (opens ? OnOpenFile : OnShowOnMap).InvokeAsync(row)" @onclick:stopPropagation><i class="bi bi-file-earmark" aria-hidden="true"></i></button>
               }
               else if (row.Kind is GitChangesTreeRowKind.File or GitChangesTreeRowKind.Section)
               {
@@ -90,21 +84,18 @@ else
                           <span class="git-changes-tree__rename-from text-muted">&larr; @row.OriginalPath</span>
                       }
                   }
+                  @if (CanCopy(row) || HasActions(row))
+                  {
+                      @* The right part of the row, where the pointer brings the buttons at once. It is in the label, so that a click there is one on the label. *@
+                      <span class="git-changes-tree__near" aria-hidden="true"></span>
+                  }
               </span>
 
               @if (row.Kind is GitChangesTreeRowKind.Section or GitChangesTreeRowKind.Repository && row.Count is { } count)
               {
                   <span class="git-changes-tree__detail">@BranchActivityText.Count(count, "file", "files")</span>
               }
-              @if (row.StateText is { } state)
-              {
-                  <span class="git-changes-tree__state" title="@row.StateTitle">@state</span>
-              }
-              @if (row.CanRetry || row.IsRetrying)
-              {
-                  @* It stays while the repository is read, so that the focus stays with it. *@
-                  <button type="button" class="btn btn-link p-0 text-nowrap git-changes-tree__retry" aria-label="@($"Try again: {row.Label}")" aria-disabled="@(row.IsRetrying ? "true" : null)" @onclick="() => row.IsRetrying ? Task.CompletedTask : OnRetry.InvokeAsync(row)">Try again</button>
-              }
+              @State(row)
 
               @if (row.Kind == GitChangesTreeRowKind.File)
               {
@@ -113,14 +104,16 @@ else
                   </span>
               }
 
-              @if (CanCopy(row) || !IsReadOnly)
+              @if (CanCopy(row) || HasActions(row))
               {
                   <span class="git-changes-tree__actions">
                       @if (CanCopy(row))
                       {
-                          <button type="button" class="git-changes-tree__action-btn" title="@CopyTitle(row)" aria-label="@($"{CopyTitle(row)}: {row.Label}")" @onclick="() => OnCopyPath.InvokeAsync(row)"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+                          GitChangesFoundAction? found = row.Kind == GitChangesTreeRowKind.File || row.IsDirectoryEntry ? null : FoundActionOf(row, GitChangesRowAction.CopyPaths);
+                          var title = found?.TitleOf("Copy", "path") ?? CopyTitle(row);
+                          <button type="button" class="git-changes-tree__action-btn" disabled="@(found is { Count: null })" title="@title" aria-label="@($"{title}: {row.Label}")" @onclick="() => OnCopyPath.InvokeAsync(row)"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
                       }
-                      @if (!IsReadOnly)
+                      @if (HasActions(row))
                       {
                           @RenderActions(row)
                       }
@@ -129,6 +122,21 @@ else
           </div>
         }
         </text>;
+
+    private RenderFragment State(GitChangesTreeRow row) =>
+        @<text>
+        @if (row.StateText is { } state)
+        {
+            <span class="git-changes-tree__state" title="@row.StateTitle">@state</span>
+        }
+        @if ((row.CanRetry || row.IsRetrying) && OnRetry.HasDelegate)
+        {
+            @* It stays while the files are read, so that the focus stays with it. *@
+            <button type="button" class="btn btn-link p-0 text-nowrap git-changes-tree__retry" aria-label="@($"Try again: {row.Label}")" aria-disabled="@(row.IsRetrying ? "true" : null)" @onclick="() => row.IsRetrying ? Task.CompletedTask : OnRetry.InvokeAsync(row)" @onclick:stopPropagation>Try again</button>
+        }
+        </text>;
+
+    private bool HasActions(GitChangesTreeRow row) => Actions == ChangeListActions.All && !row.IsOfCommit;
 
     /// <summary>A search shorter than this shows no "Searching..." text, so quick searches do not flash it.</summary>
     private const int SearchingDelayMs = 1000;
@@ -188,23 +196,21 @@ else
         _searchingDelayCts?.Dispose();
     }
 
-    [Parameter, EditorRequired] public ICollection<GitChangesTreeRow> Rows { get; set; } = [];
-    /// <summary>
-    /// The rows are the files of commits: nothing that stages, unstages or discards is rendered, whatever callbacks are
-    /// given, and there is no multi-selection. To copy a path changes nothing and is offered here too.
-    /// </summary>
-    [Parameter] public bool IsReadOnly { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<GitChangesTreeRow> Rows { get; set; } = [];
 
-    /// <summary>Read only: another number says that the rows are others because files were read, and not because of the person. Then what is in view stays where it is.</summary>
+    /// <summary>None: nothing that stages, unstages or discards is rendered. What is selected stays selected.</summary>
+    [Parameter] public ChangeListActions Actions { get; set; } = ChangeListActions.All;
+
+    /// <summary>Another number says that the rows are others because files were read, and not because of the person. Then what is in view stays where it is.</summary>
     [Parameter] public int Arrivals { get; set; }
 
-    /// <summary>Read only: no file is chosen, and the list begins at its beginning whatever comes, until the person scrolls it or the focus is in it.</summary>
+    /// <summary>No file is chosen, and the list begins at its beginning whatever comes, until the person scrolls it or the focus is in it.</summary>
     [Parameter] public bool StaysAtStart { get; set; }
 
-    /// <summary>Read only: another number brings the selected row into view.</summary>
+    /// <summary>Another number brings the selected row into view.</summary>
     [Parameter] public GitChangesTreeReveal Reveal { get; set; }
 
-    /// <summary>Read only: the files of this repository have to be read again, see <see cref="GitChangesTreeRow.CanRetry"/>.</summary>
+    /// <summary>What belongs to this row has to be read again, see <see cref="GitChangesTreeRow.CanRetry"/>.</summary>
     [Parameter] public EventCallback<GitChangesTreeRow> OnRetry { get; set; }
     [Parameter] public bool IsFilterActive { get; set; }
     [Parameter] public bool HasChanges { get; set; }
@@ -219,11 +225,15 @@ else
     [Parameter] public EventCallback<GitChangesFileSelectEventArgs> OnSelectFile { get; set; }
     /// <summary>What a click on the icon of a file does, see <see cref="OnShowOnMap"/>.</summary>
     [Parameter] public string IconTitle { get; set; } = "Show on the map";
-    /// <summary>Raised when the icon of a file is clicked: the other view shows that file. Without it the icon is only a picture.</summary>
+    /// <summary>Raised when the icon of a file is clicked: the other view shows that file. With <see cref="OnOpenFile"/> only the icon of the open file does it.</summary>
     [Parameter] public EventCallback<GitChangesTreeRow> OnShowOnMap { get; set; }
+    /// <summary>The icon of a file opens it in the viewer. Without this and <see cref="OnShowOnMap"/> the icon is only a picture.</summary>
+    [Parameter] public EventCallback<GitChangesTreeRow> OnOpenFile { get; set; }
+    /// <summary>The row of the file that the viewer shows; null while the map is shown.</summary>
+    [Parameter] public string? OpenFileKey { get; set; }
     /// <summary>Raised by the copy button of a row. For File rows, copies that file's full path; for
-    /// Folder/Repository/Section rows, copies every contained file's full path as multiline text, also of the files that
-    /// a filter hides or that are in closed folders. Without it there is no copy button.</summary>
+    /// Folder/Repository/Section rows, copies every contained file's full path as multiline text, also of the files
+    /// that are in closed folders; with a text in the search only of the found ones (<see cref="FoundActionOf"/>). Without it there is no copy button.</summary>
     [Parameter] public EventCallback<GitChangesTreeRow> OnCopyPath { get; set; }
     [Parameter] public EventCallback<GitChangesStageEventArgs> OnStage { get; set; }
     [Parameter] public EventCallback<GitChangesStageEventArgs> OnUnstage { get; set; }
@@ -242,9 +252,11 @@ else
     [Parameter, EditorRequired] public Func<int, bool> IsMutating { get; set; } = _ => false;
     /// <summary>True only when this exact row has a File/Folder-scope mutation of the given kind
     /// (isDiscard: true for the Undo button, false for the Stage/Unstage button) in flight - used to swap
-    /// that single button's icon for a spinner without affecting the row's other action button or any
+    /// that single button's icon for a still sign without affecting the row's other action button or any
     /// other row (descendant, sibling, or otherwise) in the same repository.</summary>
     [Parameter, EditorRequired] public Func<GitChangesTreeRow, bool, bool> IsRowMutating { get; set; } = (_, _) => false;
+    /// <summary>What a button of a section, a repository or a folder takes while there is a text in the search; null without one.</summary>
+    [Parameter] public Func<GitChangesTreeRow, GitChangesRowAction, GitChangesFoundAction?> FoundActionOf { get; set; } = (_, _) => null;
     /// <summary>True when the given File row is part of the page's active multi-selection set.</summary>
     [Parameter, EditorRequired] public Func<GitChangesTreeRow, bool> IsMultiSelected { get; set; } = _ => false;
     /// <summary>Count of currently multi-selected File rows. Stage/Unstage on a multi-selected row only
@@ -304,6 +316,19 @@ else
         }
     };
 
+    /// <summary>
+    /// The name of a button that takes more than one row, and whether it is off. With a search it says how many found files it takes. Zero of a section stays on:
+    /// a click says which repositories are left out.
+    /// </summary>
+    private void AddFoundOr(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder, ref int seq, GitChangesTreeRow row, string verb, string title, bool isDisabled)
+    {
+        var found = FoundActionOf(row, verb == "Undo" ? GitChangesRowAction.Undo : GitChangesRowAction.Stage);
+        var name = found?.TitleOf(verb) ?? title;
+        builder.AddAttribute(seq++, "disabled", isDisabled || found is { Count: null } || (found is { Count: 0 } && row.Kind != GitChangesTreeRowKind.Section));
+        builder.AddAttribute(seq++, "title", name);
+        builder.AddAttribute(seq++, "aria-label", name);
+    }
+
     private void RenderSectionAction(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder, GitChangesTreeRow row)
     {
         var seq = 0;
@@ -315,7 +340,7 @@ else
             builder.OpenElement(seq++, "button");
             builder.AddAttribute(seq++, "type", "button");
             builder.AddAttribute(seq++, "class", "git-changes-tree__action-btn");
-            builder.AddAttribute(seq++, "title", "Undo all changes in Changed");
+            AddFoundOr(builder, ref seq, row, "Undo", "Undo all changes in Changed", isDisabled: false);
             builder.AddAttribute(seq++, "onclick", EventCallback.Factory.Create(this, () => OnDiscardAllChanged.InvokeAsync()));
             builder.OpenElement(seq++, "i");
             builder.AddAttribute(seq++, "class", "bi bi-arrow-counterclockwise");
@@ -326,7 +351,7 @@ else
         builder.OpenElement(seq++, "button");
         builder.AddAttribute(seq++, "type", "button");
         builder.AddAttribute(seq++, "class", "git-changes-tree__action-btn");
-        builder.AddAttribute(seq++, "title", row.IsStagedSection ? "Unstage all items in Staged" : "Stage all items in Changed");
+        AddFoundOr(builder, ref seq, row, row.IsStagedSection ? "Unstage" : "Stage", row.IsStagedSection ? "Unstage all items in Staged" : "Stage all items in Changed", isDisabled: false);
         builder.AddAttribute(seq++, "onclick", EventCallback.Factory.Create(this, () => row.IsStagedSection
             ? OnUnstageAllStaged.InvokeAsync()
             : OnStageAllChanged.InvokeAsync()));
@@ -388,11 +413,10 @@ else
             builder.OpenElement(seq++, "button");
             builder.AddAttribute(seq++, "type", "button");
             builder.AddAttribute(seq++, "class", "git-changes-tree__action-btn");
-            builder.AddAttribute(seq++, "disabled", disabled);
-            builder.AddAttribute(seq++, "title", row.Kind == GitChangesTreeRowKind.Repository ? "Undo all changes in repository" : "Undo all changes in folder");
+            AddFoundOr(builder, ref seq, row, "Undo", row.Kind == GitChangesTreeRowKind.Repository ? "Undo all changes in repository" : "Undo all changes in folder", disabled);
             builder.AddAttribute(seq++, "onclick", EventCallback.Factory.Create(this, () => OnDiscard.InvokeAsync(new GitChangesStageEventArgs(row.WorkspaceRepositoryId, scope, paths, row.Key))));
             // Repository scope runs as a full background job (LoadingOverlay), not the lightweight inline
-            // indicator, so it never has a row-scoped spinner - only the Folder discard button does.
+            // indicator, so it never has a row-scoped sign - only the Folder discard button does.
             RenderActionIcon(builder, ref seq, "bi-arrow-counterclockwise", row.Kind != GitChangesTreeRowKind.Repository && IsRowMutating(row, true));
             builder.CloseElement();
         }
@@ -400,37 +424,36 @@ else
         builder.OpenElement(seq++, "button");
         builder.AddAttribute(seq++, "type", "button");
         builder.AddAttribute(seq++, "class", "git-changes-tree__action-btn");
-        builder.AddAttribute(seq++, "disabled", disabled);
-        builder.AddAttribute(seq++, "title", row.IsStagedSection
+        AddFoundOr(builder, ref seq, row, row.IsStagedSection ? "Unstage" : "Stage", row.IsStagedSection
             ? (row.Kind == GitChangesTreeRowKind.Repository ? "Unstage repository" : "Unstage folder")
-            : (row.Kind == GitChangesTreeRowKind.Repository ? "Stage repository" : "Stage folder"));
+            : (row.Kind == GitChangesTreeRowKind.Repository ? "Stage repository" : "Stage folder"), disabled);
         builder.AddAttribute(seq++, "onclick", EventCallback.Factory.Create(this, () => row.IsStagedSection
             ? OnUnstage.InvokeAsync(new GitChangesStageEventArgs(row.WorkspaceRepositoryId, scope, paths, row.Key))
             : OnStage.InvokeAsync(new GitChangesStageEventArgs(row.WorkspaceRepositoryId, scope, paths, row.Key))));
         // Repository scope runs as a full background job (LoadingOverlay), not the lightweight inline
-        // indicator, so it never has a row-scoped spinner - only File/Folder actions do.
+        // indicator, so it never has a row-scoped sign - only File/Folder actions do.
         RenderActionIcon(builder, ref seq, row, row.Kind != GitChangesTreeRowKind.Repository && IsRowMutating(row, false));
         builder.CloseElement();
     }
 
     /// <summary>Renders the stage/unstage glyph inside an already-open action button. Swaps the +/- icon for
-    /// a small inline spinner when <paramref name="showSpinner"/> is true - used for File/Folder rows (below
+    /// a small still sign when <paramref name="isAtWork"/> is true - used for File/Folder rows (below
     /// repo level) while their repository's mutation is in flight, so the affected sub-items visibly show
     /// work happening instead of just going gray like the repository-level button does.</summary>
-    private static void RenderActionIcon(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder, ref int seq, GitChangesTreeRow row, bool showSpinner) =>
-        RenderActionIcon(builder, ref seq, row.IsStagedSection ? "bi-dash-lg" : "bi-plus-lg", showSpinner);
+    private static void RenderActionIcon(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder, ref int seq, GitChangesTreeRow row, bool isAtWork) =>
+        RenderActionIcon(builder, ref seq, row.IsStagedSection ? "bi-dash-lg" : "bi-plus-lg", isAtWork);
 
     /// <summary>Renders a glyph (identified by its bootstrap-icons class) inside an already-open action
-    /// button, or a small inline spinner in its place when <paramref name="showSpinner"/> is true - used for
+    /// button, or a small still sign in its place when <paramref name="isAtWork"/> is true - used for
     /// File/Folder rows (below repo level) while their repository's mutation is in flight, so the affected
     /// sub-items visibly show work happening instead of just going gray like the repository-level button
     /// does.</summary>
-    private static void RenderActionIcon(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder, ref int seq, string iconClass, bool showSpinner)
+    private static void RenderActionIcon(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder, ref int seq, string iconClass, bool isAtWork)
     {
-        if (showSpinner)
+        if (isAtWork)
         {
-            builder.OpenElement(seq++, "span");
-            builder.AddAttribute(seq++, "class", "git-changes-tree__action-spinner");
+            builder.OpenElement(seq++, "i");
+            builder.AddAttribute(seq++, "class", "bi bi-hourglass git-changes-tree__at-work");
             builder.CloseElement();
             return;
         }

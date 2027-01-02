@@ -27,22 +27,8 @@ public sealed partial class MarkdownDiffViewer
 
     [Parameter] public EventCallback OnGoBack { get; set; }
 
-    /// <summary>
-    /// Raised when an update that <see cref="UpdateHtmlAsync"/> refused because of selected text can be shown now.
-    /// </summary>
-    [Parameter] public EventCallback OnUpdateWanted { get; set; }
-
-    /// <summary>
-    /// The diagrams are drawn in a frame that can load nothing and are shown as images. Only a view of the working tree sets
-    /// it to false; there a diagram may load what it names, and its links work. Fixed when the viewer is created.
-    /// </summary>
-    [Parameter] public bool IsolateDiagrams { get; set; } = true;
-
     private readonly string _elementId = $"markdown-diff-viewer-{Guid.NewGuid():N}";
     private DotNetObjectReference<MarkdownDiffViewer>? _dotNetRef;
-
-    /// <summary>A new version of the document was refused, because its viewer was still loading.</summary>
-    private bool _isUpdateOwed;
 
     protected override string ElementId => _elementId;
     protected override string ScriptPath => "./Components/GitChanges/MarkdownDiffViewer.razor.js";
@@ -50,16 +36,7 @@ public sealed partial class MarkdownDiffViewer
     protected override ValueTask<bool> InitAsync(IJSObjectReference module)
     {
         _dotNetRef = DotNetObjectReference.Create(this);
-        return module.InvokeAsync<bool>("init", CancellationToken.None, _elementId, _dotNetRef, IsolateDiagrams);
-    }
-
-    protected override Task OnStartedAsync()
-    {
-        if (!_isUpdateOwed)
-            return Task.CompletedTask;
-
-        _isUpdateOwed = false;
-        return OnUpdateWanted.InvokeAsync();
+        return module.InvokeAsync<bool>("init", CancellationToken.None, _elementId, _dotNetRef);
     }
 
     protected override void OnDisposed()
@@ -73,11 +50,6 @@ public sealed partial class MarkdownDiffViewer
     public Task OpenLinkAsync(string href) =>
         IsDisposed ? Task.CompletedTask : InvokeAsync(() => OnOpenLink.InvokeAsync(href));
 
-    /// <summary>Invoked by the script when the selection that held up an update is gone.</summary>
-    [JSInvokable]
-    public Task ResumeUpdateAsync() =>
-        IsDisposed ? Task.CompletedTask : InvokeAsync(() => OnUpdateWanted.InvokeAsync());
-
     /// <summary>
     /// Shows a document. While the script loads this only notes it, and the last one that was asked for is shown when the
     /// script is there. When the script cannot be loaded the viewer says so itself.
@@ -90,25 +62,25 @@ public sealed partial class MarkdownDiffViewer
     /// preview): the scroll position is left as it is.
     /// </param>
     /// <param name="restorePosition">True for Back and Forward: a document shown before starts where it was left.</param>
-    public Task SetHtmlAsync(string html, string? headingId = null, string? positionKey = null, bool restorePosition = false) =>
-        AskForDocumentAsync("setHtml", _elementId, html ?? string.Empty, headingId, positionKey, restorePosition);
+    /// <param name="isolateDiagrams">
+    /// The diagrams are drawn in a frame that can load nothing and are shown as images. False only for a document of the working tree:
+    /// there a diagram may load what it names, and its links work.
+    /// </param>
+    public Task SetHtmlAsync(string html, string? headingId = null, string? positionKey = null, bool restorePosition = false, bool isolateDiagrams = true) =>
+        AskForDocumentAsync("setHtml", _elementId, html ?? string.Empty, headingId, positionKey, restorePosition, isolateDiagrams);
 
     /// <summary>
     /// Shows a new version of the document on screen: only the blocks that changed are replaced, and the text the
     /// user reads does not move. <see cref="SetHtmlAsync"/> must have shown the document under the same name.
     /// </summary>
+    /// <param name="isolateDiagrams">As for <see cref="SetHtmlAsync"/>.</param>
+    /// <param name="isOtherVersion">The same file at another commit, and not a newer text of it: a selection does not hold it up.</param>
     /// <returns>
     /// False when the document does not show this version: another one was set meanwhile, the viewer is still loading, or the
-    /// user has text selected that would be lost (<see cref="OnUpdateWanted"/> follows after the last two).
+    /// user has text selected that would be lost (<see cref="ScriptViewer.OnUpdateWanted"/> follows after the last two).
     /// </returns>
-    public Task<bool> UpdateHtmlAsync(string html, string positionKey)
-    {
-        if (!IsDisposed && State == ViewerState.Ready)
-            return QueryAsync(withoutCircuit: false, "updateHtml", _elementId, html, positionKey);
-
-        _isUpdateOwed = true;
-        return Task.FromResult(false);
-    }
+    public Task<bool> UpdateHtmlAsync(string html, string positionKey, bool isolateDiagrams = true, bool isOtherVersion = false) =>
+        AskForUpdateAsync("updateHtml", _elementId, html, positionKey, isolateDiagrams, isOtherVersion);
 
     /// <summary>Scrolls the document that is shown to one of its headings.</summary>
     public Task ScrollToHeadingAsync(string headingId) => AskAboutDocumentAsync("scrollToHeading", _elementId, headingId);

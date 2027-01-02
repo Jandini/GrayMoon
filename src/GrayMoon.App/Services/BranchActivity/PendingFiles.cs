@@ -87,15 +87,16 @@ public sealed class PendingFilesReader(
                 IsNotCloned = db.WorkspaceRepositoryContextStates.Any(s => s.WorkspaceFeatureContextId == contextId
                     && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId
                     && s.SyncStatus == RepoSyncStatus.NotCloned),
-                IsScanned = scan != null && scan.LastErrorCode == null,
+                HasStatusRow = scan != null,
+                LastErrorCode = scan == null ? null : scan.LastErrorCode,
                 PathCount = scan == null || scan.LastErrorCode != null ? null : scan.PathCount,
                 ContentVersion = scan == null ? null : scan.ContentVersion,
                 HeadCommit = scan == null ? null : scan.HeadCommit,
                 SnapshotVersion = scan == null ? (long?)null : scan.SnapshotVersion,
             })
             .ToListAsync(cancellationToken);
-        // A good scan counts also when the last sync found no checkout: a person can have cloned it since.
-        if (scans.Find(s => s.RepositoryId == repositoryId) is not { } asked || (asked.IsNotCloned && !asked.IsScanned))
+        if (scans.Find(s => s.RepositoryId == repositoryId) is not { } asked
+            || RepositoryCheckout.IsMissing(asked.IsNotCloned, asked.HasStatusRow, asked.LastErrorCode))
             return null;
 
         var isCurrent = PendingFiles.MonitoringOf(contextId, pause, worker) == BranchActivityMonitoring.Active;

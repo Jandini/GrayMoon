@@ -20,11 +20,19 @@ public abstract class ScriptViewer : ComponentBase, IAsyncDisposable
     [Inject] private IJSRuntime JSRuntime { get; set; } = default!;
     [Inject] private ILogger<ScriptViewer> Logger { get; set; } = default!;
 
+    /// <summary>
+    /// Raised when a newer text that was refused, because text was selected or because the viewer was still loading, can be shown now.
+    /// </summary>
+    [Parameter] public EventCallback OnUpdateWanted { get; set; }
+
     private const string DocumentKind = "document";
 
     private readonly List<(string Kind, Func<Task> Send)> _asked = [];
     private IJSObjectReference? _module;
     private int _documentVersion;
+
+    /// <summary>A newer text was refused, because the viewer was still loading.</summary>
+    private bool _isUpdateOwed;
 
     protected ViewerState State { get; private set; }
 
@@ -44,9 +52,6 @@ public abstract class ScriptViewer : ComponentBase, IAsyncDisposable
     /// </summary>
     /// <returns>False when the element is not in the page.</returns>
     protected abstract ValueTask<bool> InitAsync(IJSObjectReference module);
-
-    /// <summary>What was asked for has been sent.</summary>
-    protected virtual Task OnStartedAsync() => Task.CompletedTask;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -100,8 +105,11 @@ public abstract class ScriptViewer : ComponentBase, IAsyncDisposable
         State = ViewerState.Ready;
         StateHasChanged();
         await Task.WhenAll(asked.Select(a => SendAsync(a.Kind, a.Send)));
-        if (!IsDisposed)
-            await OnStartedAsync();
+        if (!IsDisposed && _isUpdateOwed)
+        {
+            _isUpdateOwed = false;
+            await OnUpdateWanted.InvokeAsync();
+        }
 
         async Task SendAsync(string kind, Func<Task> send)
         {
@@ -186,6 +194,21 @@ public abstract class ScriptViewer : ComponentBase, IAsyncDisposable
 
         return withoutCircuit;
     }
+
+    /// <summary>A newer text of the document on screen. False when the viewer does not show it; the page is asked again when it can.</summary>
+    protected Task<bool> AskForUpdateAsync(string jsFunction, params object?[] args)
+    {
+        if (!IsDisposed && State == ViewerState.Ready)
+            return QueryAsync(withoutCircuit: false, jsFunction, args);
+
+        _isUpdateOwed = true;
+        return Task.FromResult(false);
+    }
+
+    /// <summary>Invoked by the script when the selection that held up a newer text is gone.</summary>
+    [JSInvokable]
+    public Task ResumeUpdateAsync() =>
+        IsDisposed ? Task.CompletedTask : InvokeAsync(() => OnUpdateWanted.InvokeAsync());
 
     public Task ClearAsync() => AskForDocumentAsync("clear", ElementId);
 

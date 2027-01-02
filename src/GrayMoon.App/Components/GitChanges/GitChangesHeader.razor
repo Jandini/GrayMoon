@@ -1,5 +1,6 @@
 @namespace GrayMoon.App.Components.GitChanges
 @using GrayMoon.App.Components.BranchActivity
+@using GrayMoon.App.Components.Changes
 @using GrayMoon.App.Components.Features
 @using GrayMoon.App.Components.Shared
 @using GrayMoon.App.Models
@@ -8,6 +9,7 @@
 @using GrayMoon.Application.Features
 @using GrayMoon.Application.GitChanges
 @using Microsoft.AspNetCore.Components.Web
+@implements IDisposable
 
 <div class="workspace-repos-header git-changes-header">
     <div class="workspace-repos-title-row">
@@ -22,57 +24,34 @@
                     </span>
                 }
             </span>
-            @if (Moment is null && RepoCount > 0)
-            {
-                <span class="git-changes-header__summary-item @(StagedCount > 0 ? "git-changes-header__summary-item--active" : null)">
-                    <i class="bi bi-pencil-square git-changes-header__summary-icon" aria-hidden="true"></i>
-                    @StagedCount staged
-                </span>
-                <span class="git-changes-header__summary-item @(ChangedCount > 0 ? "git-changes-header__summary-item--active" : null)">
-                    <i class="bi bi-pencil-fill git-changes-header__summary-icon" aria-hidden="true"></i>
-                    @ChangedCount changed
-                </span>
-                <span class="git-changes-header__summary-item git-changes-header__branch" title="@BranchTooltip">
-                    <i class="bi bi-git git-changes-header__summary-icon" aria-hidden="true"></i>
-                    @BranchLabel
-                </span>
-            }
-            @if (Stats is { } stats)
-            {
-                @foreach (var kind in stats.Kinds)
+            <ChangesStatus Now="@(IsAtCommit ? _notKnown : Now)" Stats="Stats">
+                @if (!IsAtCommit && RepoCount > 0)
                 {
-                    <span class="git-changes-header__summary-item git-changes-header__summary-item--active" title="@kind.Label">
-                        <span class="git-changes-tree__status git-changes-tree__status--@kind.StatusClass">@kind.Letter</span>
-                        @kind.Count
+                    @if (StagedCount > 0 || IsZeroKnown)
+                    {
+                        <span class="git-changes-header__summary-item @(StagedCount > 0 ? "git-changes-header__summary-item--active" : null)">
+                            <i class="bi bi-pencil-square git-changes-header__summary-icon" aria-hidden="true"></i>
+                            @StagedCount staged
+                        </span>
+                    }
+                    @if (ChangedCount > 0 || IsZeroKnown)
+                    {
+                        <span class="git-changes-header__summary-item @(ChangedCount > 0 ? "git-changes-header__summary-item--active" : null)">
+                            <i class="bi bi-pencil-fill git-changes-header__summary-icon" aria-hidden="true"></i>
+                            @ChangedCount changed
+                        </span>
+                    }
+                    <span class="git-changes-header__summary-item git-changes-header__branch" title="@BranchTooltip">
+                        <i class="bi bi-git git-changes-header__summary-icon" aria-hidden="true"></i>
+                        @BranchLabel
                     </span>
                 }
-                @if (stats.HasLineStats)
-                {
-                    <span class="git-changes-header__summary-item git-changes-header__summary-item--active" title="Lines added and deleted">
-                        <span class="git-changes-tree__status git-changes-tree__status--added">+@stats.Insertions</span>
-                        <span class="git-changes-tree__status git-changes-tree__status--deleted">-@stats.Deletions</span>
-                    </span>
-                }
-            }
-            @if (Moment is { } moment)
-            {
-                <HistoricalMarker Moment="moment" />
-            }
+            </ChangesStatus>
         </div>
         <span class="workspace-repos-title-spacer"></span>
         @if (IsScanStatusShown)
         {
-            <div class="git-changes-header__scan-indicator">
-                <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-                <span>@(ScanStatusText ?? "Refreshing repositories...")</span>
-                <button type="button"
-                        class="btn btn-link btn-sm git-changes-header__scan-abort"
-                        title="Abort refresh"
-                        aria-label="Abort refresh"
-                        @onclick="() => OnAbortScan.InvokeAsync()">
-                    <i class="bi bi-x-circle" aria-hidden="true"></i>
-                </button>
-            </div>
+            <ChangesScanStatus Text="@ScanStatusText" OnAbort="OnAbortScan" />
         }
     </div>
     <div class="d-flex gap-2 align-items-center workspace-repos-header-actions">
@@ -81,82 +60,45 @@
                              SelectedContextId="SelectedContextId"
                              SelectedContextIdChanged="SelectedContextIdChanged"
                              Disabled="@IsContextSwitchDisabled">
-            @* Each view has a box of its own: a text that is still on its way when the view changes never arrives in the other one. *@
-            <FilterSearchInput @key="ShownView"
-                               Value="@FilterQuery"
+            <FilterSearchInput Value="@FilterQuery"
                                ValueChanged="OnFilterValueChangedAsync"
                                OnCommandKeyDown="OnFilterKeyDown"
                                InputId="git-changes-filter"
                                InputAdditionalClass="workspace-grid-search"
-                               Placeholder="@FilterPlaceholder"
+                               Placeholder="Search repositories, files, commits, authors..."
                                Disabled="@IsFilterDisabled"
-                               AutoFocus="FocusFilter" />
-            @if (IsActivityShown && ActivityMatches is { } matches)
+                               AutoFocus="true" />
+            @if (ActivityMatches is { } matches)
             {
                 <span class="git-changes-header__matches" role="status" title="Enter goes to the next one, Shift+Enter to the one before">@(matches.Total == 0 ? "No matches" : $"{matches.Index + 1} of {matches.Total}")</span>
             }
-            @* A review belongs to Activity: there too the button leads to the working changes. *@
-            <GitChangesModeToggle IsActivityShown="@(ShownView != ChangesPageView.Working)"
-                                  UnseenCommits="UnseenCommits"
-                                  UncommittedFiles="UncommittedFiles"
-                                  IsDisabled="@(SelectedContextId is null)"
-                                  OnToggle="@(ShownView == ChangesPageView.Historical ? OnWorkingChanges : OnToggleActivity)" />
             <button type="button"
                     class="btn text-nowrap git-changes-header__segment"
                     title="Refresh - rescans every repository in this workspace"
                     aria-label="Refresh"
-                    disabled="@((IsScanRunning && !IsActivityShown) || SelectedContextId is null)"
+                    disabled="@(SelectedContextId is null)"
                     @onclick="() => OnRefresh.InvokeAsync()">
                 <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
             </button>
         </WorkspaceContextBar>
-        @if (ShownView != ChangesPageView.Working || HasChanges)
-        {
-            @* On the map a button at the end of the way is not disabled, only marked so: disabled, it would lose the focus. *@
-            <button type="button"
-                    class="btn btn-outline-secondary @(IsActivityShown && IsNextDisabled ? "disabled" : "")"
-                    title="@(IsActivityShown ? "Next file (Alt+Down)" : "Next change")"
-                    aria-label="@(IsActivityShown ? "Next file" : "Next change")"
-                    disabled="@(IsNextDisabled && !IsActivityShown)"
-                    aria-disabled="@(IsNextDisabled && IsActivityShown ? "true" : null)"
-                    @onclick="() => IsActivityShown && IsNextDisabled ? Task.CompletedTask : OnNextChange.InvokeAsync()">
-                <i class="bi bi-chevron-down" aria-hidden="true"></i>
-            </button>
-            <button type="button"
-                    class="btn btn-outline-secondary @(IsActivityShown && IsPreviousDisabled ? "disabled" : "")"
-                    title="@(IsActivityShown ? "Previous file (Alt+Up)" : "Previous change")"
-                    aria-label="@(IsActivityShown ? "Previous file" : "Previous change")"
-                    disabled="@(IsPreviousDisabled && !IsActivityShown)"
-                    aria-disabled="@(IsPreviousDisabled && IsActivityShown ? "true" : null)"
-                    @onclick="() => IsActivityShown && IsPreviousDisabled ? Task.CompletedTask : OnPreviousChange.InvokeAsync()">
-                <i class="bi bi-chevron-up" aria-hidden="true"></i>
-            </button>
-        }
+        <ChangesStepButtons StepsInFile="StepsInFile" OnPrevious="OnPreviousChange" OnNext="OnNextChange" IsPreviousDisabled="IsPreviousDisabled" IsNextDisabled="IsNextDisabled" />
     </div>
 </div>
 
 @code {
     [Parameter] public WorkspaceGitChangesView? View { get; set; }
 
-    /// <summary>Gates the change-nav controls of Working Changes - hidden while there are no changes anywhere in
-    /// the workspace, so the empty state is a clean "No changes" message instead. The Feature context
-    /// selector, the filter box, the Activity toggle and Refresh remain visible regardless.</summary>
-    [Parameter] public bool HasChanges { get; set; }
+    /// <summary>What is known of the uncommitted files. A zero is only shown when it is a fact.</summary>
+    [Parameter] public BranchActivityNowText? Now { get; set; }
 
-    [Parameter] public ChangesPageView ShownView { get; set; } = ChangesPageView.Working;
-    [Parameter] public int UnseenCommits { get; set; }
-    /// <summary>How many files are changed and not committed; null when that is not known of every repository.</summary>
-    [Parameter] public int? UncommittedFiles { get; set; }
-    [Parameter] public EventCallback OnToggleActivity { get; set; }
+    /// <summary>Whether the lines that are missing are being counted, or cannot be.</summary>
+    [Parameter] public GitChangesLineCountStatus LineCount { get; set; } = GitChangesLineCountStatus.Idle;
 
-    /// <summary>The commit that is reviewed. The summary then counts what <see cref="MomentSummary"/> says, and names the commit.</summary>
-    [Parameter] public HistoricalMoment? Moment { get; set; }
+    /// <summary>The timeline is not at Now: the numbers are those of <see cref="Commit"/>, and there are none until all of it is read.</summary>
+    [Parameter] public bool IsAtCommit { get; set; }
 
-    /// <summary>What the review compares; null while that is not known.</summary>
-    [Parameter] public HistoricalSummary? MomentSummary { get; set; }
-
-    /// <summary>The Activity button while a commit is reviewed.</summary>
-    [Parameter] public EventCallback OnWorkingChanges { get; set; }
+    /// <summary>What changed at the commit. Null while that is not known, and before the first commit.</summary>
+    [Parameter] public CommitChangesReader? Commit { get; set; }
 
     [Parameter] public int WorkspaceId { get; set; }
     [Parameter] public string? WorkspaceName { get; set; }
@@ -176,30 +118,55 @@
     [Parameter] public EventCallback<KeyboardEventArgs> OnFilterKeyDown { get; set; }
     [Parameter] public bool IsFilterDisabled { get; set; }
 
-    /// <summary>Puts the cursor in the box when it appears. Not after a click that changed the view: the focus stays where the person has it.</summary>
-    [Parameter] public bool FocusFilter { get; set; } = true;
-
-    /// <summary>What the search of Activity found; null when there is none.</summary>
+    /// <summary>What the search found on the map; null when there is none.</summary>
     [Parameter] public BranchActivitySearch? ActivityMatches { get; set; }
 
     [Parameter] public EventCallback OnRefresh { get; set; }
+
+    /// <summary>A file is open: the two buttons go from change to change. Else they go from file to file.</summary>
+    [Parameter] public bool StepsInFile { get; set; }
     [Parameter] public EventCallback OnPreviousChange { get; set; }
     [Parameter] public EventCallback OnNextChange { get; set; }
     [Parameter] public bool IsNextDisabled { get; set; }
     [Parameter] public bool IsPreviousDisabled { get; set; }
 
-    /// <summary>True while a background Git Changes rescan (warm-up or manual Refresh) is running: disables the
-    /// Refresh button so it doesn't just relaunch an in-flight scan. Not in Activity, where Refresh checks the histories too.</summary>
-    [Parameter] public bool IsScanRunning { get; set; }
-
-    /// <summary>Shows the spinner, text and abort of that scan in the title row. Off while the empty body shows its own.</summary>
+    /// <summary>Shows the spinner, text and abort of a scan in the title row.</summary>
     [Parameter] public bool IsScanStatusShown { get; set; }
     [Parameter] public string? ScanStatusText { get; set; }
     [Parameter] public EventCallback OnAbortScan { get; set; }
 
-    private bool IsActivityShown => ShownView == ChangesPageView.Activity;
+    private CommitChangesReader? _heard;
+    private GitChangesCommitNumbers? _ofCommit;
+    private BranchActivityNowText? _notKnown;
 
-    private string FilterPlaceholder => IsActivityShown ? "Search repositories, files, commits, authors..." : "Filter by repo, path, status...";
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(Commit, _heard))
+            return;
+        Hear(Commit);
+        Count();
+    }
+
+    private void Count() => (_ofCommit, _notKnown) = (GitChangesCommitNumbers.Of(_heard), GitChangesCommitNumbers.NotKnownOf(_heard));
+
+    private void Hear(CommitChangesReader? commit)
+    {
+        if (_heard is not null)
+            _heard.Changed -= OnCommitRead;
+        _heard = commit;
+        if (_heard is not null)
+            _heard.Changed += OnCommitRead;
+    }
+
+    private void OnCommitRead()
+    {
+        var before = (_ofCommit, _notKnown);
+        Count();
+        if (before != (null, null) || (_ofCommit, _notKnown) != (null, null))
+            StateHasChanged();
+    }
+
+    public void Dispose() => Hear(null);
 
     private Task OnFilterValueChangedAsync(string value) => FilterQueryChanged.InvokeAsync(value);
 
@@ -209,15 +176,17 @@
 
     private int ChangedRepoCount => View?.Repositories.Count(r => r.StagedCount > 0 || r.ChangedCount > 0) ?? 0;
 
-    private string? RepositoriesText => Moment is null
-        ? RepoCount == 0 ? "No changed repositories." : $"{ChangedRepoCount} of {RepoCount} {RepoCountWord}"
-        : RepoCount == 0 || MomentSummary is null ? null : $"{MomentSummary.ChangedRepositoryCount} of {RepoCount} {RepoCountWord}";
+    private bool IsZeroKnown => Now is { IsZeroKnown: true };
+
+    private string? RepositoriesText =>
+        IsAtCommit ? RepoCount == 0 || _ofCommit is null ? null : $"{_ofCommit.ChangedRepositories} of {RepoCount} {RepoCountWord}" :
+        ChangedRepoCount == 0 && !IsZeroKnown ? null : RepoCount == 0 ? "No changed repositories." : $"{ChangedRepoCount} of {RepoCount} {RepoCountWord}";
 
     private int StagedCount => View?.Repositories.Sum(r => r.StagedCount) ?? 0;
 
     private int ChangedCount => View?.Repositories.Sum(r => r.ChangedCount) ?? 0;
 
-    private GitChangesSummaryStats? Stats => Moment is null ? GitChangesSummaryStats.From(View) : MomentSummary?.Stats;
+    private GitChangesSummaryStats? Stats => IsAtCommit ? _ofCommit?.Stats : ChangesStatus.StatsAtNow(View, LineCount, Now);
 
     private string BranchLabel
     {

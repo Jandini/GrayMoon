@@ -153,16 +153,18 @@ public sealed class ActivitySaveScriptTests
     }
 
     /// <summary>The person goes from file to file: the camera stays, and goes to what was saved afterwards.</summary>
-    [Fact]
-    public void While_a_person_looks_at_files_the_camera_waits()
+    [Theory]
+    [InlineData("host.stepFile(1);", 1)] // a file that is not committed
+    [InlineData("host.stepFile(-1);", 0)] // one of the newest commit: what is saved now has no ring there
+    public void While_a_person_looks_at_files_the_camera_waits(string step, int rings)
     {
-        var host = Host().Run("host.stepFile(-1);").Go(4000).Run("var one = goalNow(); save(1, ['M src/api.cs']);").Go(5000);
-        Assert.True(host.Is("goalNow() === one && touched.length === 1"), host.Text("JSON.stringify([one, goalNow(), touched])"));
+        var host = Host().Run(step).Go(4000).Run("var one = goalNow(); save(1, ['M src/api.cs']);").Go(5000);
+        Assert.True(host.Is($"goalNow() === one && touched.length === {rings}"), host.Text("JSON.stringify([one, goalNow(), touched])"));
         host.Run("host.goLive();").Go(6000);
         Assert.True(host.Is("holds([[1, 'src/api.cs']])"));
     }
 
-    /// <summary>A person who chooses something keeps the camera: what was saved before it, and waits for its time, is not gone to any more. The next save is.</summary>
+    /// <summary>A person who chooses a file keeps the camera there: what was saved before it, and waits for its time, is not gone to any more. The next save is, when the file is let go.</summary>
     [Theory]
     [InlineData("host.visit(3, 'docs/lib1.md');", 1, "src/api.cs", "[3, 'src/lib.cs']")]
     [InlineData("var at = L.placeOf(layoutNow, M.nodeAt(layoutNow.model, 2, 'src/web.cs')), v = drawing.at, p = { x: at.x * v.k + v.x, y: at.y * v.k + v.y }; press(p); release(p);", 3, "src/lib.cs", "[1, 'src/api.cs']")]
@@ -172,6 +174,8 @@ public sealed class ActivitySaveScriptTests
         host.Run("var one = goalNow();").Go(8000);
         Assert.True(host.Is("goalNow() === one && camera.following"), host.Text("JSON.stringify([one, goalNow()])"));
         host.Run($"save({repositoryId}, ['M {next}']);").Go(6000);
+        Assert.True(host.Is("goalNow() === one"));
+        host.Run("host.clearSelection();").Go(6000);
         Assert.True(host.Is($"goalNow() !== one && holds([[{repositoryId}, '{next}']]) && !holds([{other}])"), host.Text("JSON.stringify([one, goalNow()])"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
@@ -231,7 +235,7 @@ public sealed class ActivitySaveScriptTests
     public void A_scrubber_that_comes_back_to_the_end_loses_no_save()
     {
         var host = Host().Run("save(2, ['M src/web.cs']);").Go(1000).Run("save(1, ['M src/api.cs']);").Go(200);
-        host.Run("timelineCalls.begin(); timelineCalls.preview(1);").Go(1500).Run("timelineCalls.preview(18);").Go(500);
+        host.Run("timelineCalls.begin(); timelineCalls.preview(1);").Go(1500).Run("timelineCalls.preview(19);").Go(500);
         host.Run("var held = goalNow(); timelineCalls.commit();").Go(9000);
         Assert.True(host.Is("holds([[1, 'src/api.cs']]) && aimsAt(1, 'src/api.cs')"), host.Text("JSON.stringify([goalNow(), camera.wanted])"));
         Assert.Equal(0, host.Number("world.frames.size"));
@@ -241,7 +245,7 @@ public sealed class ActivitySaveScriptTests
     [Theory]
     [InlineData("host.stepFile(1);", "save(1, ['M src/api.cs']);", "BACK")] // saved during the walk, before it went back
     [InlineData("host.stepFile(1);", "BACK", "save(1, ['M src/api.cs']);")] // saved while an earlier commit is shown
-    [InlineData("save(2, ['M src/web.cs']);", "save(1, ['M src/api.cs']);", "host.previous();")] // it waited for its time, without a walk
+    [InlineData("save(2, ['M src/web.cs']);", "save(1, ['M src/api.cs']);", "host.previous(); host.previous();")] // it waited for its time, without a walk
     public void What_is_saved_while_an_earlier_moment_is_shown_is_not_lost(string first, string second, string third)
     {
         var host = Host();

@@ -18,7 +18,10 @@ public sealed class SplitterScriptTests
         }
         var shared = gmSplitter('other-splitter', {}), own = gmSplitter('activity-splitter', { minWidthPercent: '10', widthOf: 'activity' }), review = gmSplitter('review-splitter', { minWidthPercent: '10', widthOf: 'activity' });
         var document = { body: { style: {} }, addEventListener: function (t, h) { (onPage[t] = onPage[t] || []).push(h); }, removeEventListener: function (t, h) { onPage[t] = (onPage[t] || []).filter(function (x) { return x !== h; }); }, querySelectorAll: function (s) { return s === '.graymoon-splitter' ? [shared, own, review] : []; } };
-        function gmPage(type, event) { (onPage[type] || []).slice().forEach(function (h) { h(event); }); }
+        var atWindow = {};
+        window.addEventListener = function (t, h) { (atWindow[t] = atWindow[t] || []).push(h); };
+        window.removeEventListener = function (t, h) { atWindow[t] = (atWindow[t] || []).filter(function (x) { return x !== h; }); };
+        function gmPage(type, event) { [onPage, atWindow].forEach(function (at) { (at[type] || []).slice().forEach(function (h) { h(event); }); }); }
         function gmHeard() { return ['mousemove', 'mouseup'].reduce(function (n, t) { return n + (onPage[t] || []).length; }, 0); }
         function gmDrag(splitter, x) { splitter.handle.mousedown({ preventDefault: function () {} }); gmPage('mousemove', { clientX: x }); gmPage('mouseup'); return splitter.left.style.width; }
         """;
@@ -56,7 +59,6 @@ public sealed class SplitterScriptTests
         Assert.True(engine.Evaluate("Math.abs(stored['graymoon-splitter-width-activity-workspace-7'] - parseFloat(own.left.style.width)) < 1e-9 && review.left.style.width === own.left.style.width").AsBoolean());
     }
 
-    /// <summary>The map stays in the page while a commit is reviewed, so a new width reaches both at once.</summary>
     [Fact]
     public void Two_splitters_with_one_width_have_it_both_ways_and_no_other_one_gets_it()
     {
@@ -103,14 +105,14 @@ public sealed class SplitterScriptTests
         Assert.False(engine.Evaluate("box.isConnected = false, observers[0].tell(), observers[0].on").AsBoolean());
     }
 
-    // ---- One width for the map, the review and Changes
+    // ---- One width for Changes and Documents
 
-    private static readonly string[] Views = ["BranchActivity/BranchActivityView.razor", "GitChanges/HistoricalChangesView.razor", "Pages/WorkspaceGitChanges.razor"];
+    private static readonly string[] Views = ["Pages/WorkspaceGitChanges.razor", "Pages/WorkspaceDocuments.razor"];
 
-    /// <summary>The splitters as the three views write them, in <c>views</c>, on a window of 2000 pixels where no side is ever narrower than 320.</summary>
+    /// <summary>The splitters as the two pages write them, in <c>views</c>, on a window of 2000 pixels where no side is ever narrower than 320.</summary>
     private static Engine RunViews()
     {
-        var elements = Views.Select(view => Regex.Match(FileTreeLookTests.Read(["Components", .. view.Split('/')]), "<div class=\"graymoon-splitter [^>]*?id=\"(?<id>[^\"]+)\" data-workspace-id=\"@(Moment\\.)?WorkspaceId\"(?<data>[^>]*)>")).ToList();
+        var elements = Views.Select(view => Regex.Match(FileTreeLookTests.Read(["Components", .. view.Split('/')]), "<div class=\"graymoon-splitter [^>]*?id=\"(?<id>[^\"]+)\" data-workspace-id=\"@WorkspaceId\"(?<data>[^>]*)>")).ToList();
         Assert.All(elements, e => Assert.True(e.Success));
         var made = elements.Select(e => $"gmSide('{e.Groups["id"].Value}', {{ {string.Join(", ", Regex.Matches(e.Groups["data"].Value, "data-([a-z-]+)=\"([^\"]*)\"").Select(d => $"{Regex.Replace(d.Groups[1].Value, "-([a-z])", m => m.Groups[1].Value.ToUpperInvariant())}: '{d.Groups[2].Value}'"))} }})");
         return Run($$"""
@@ -141,21 +143,21 @@ public sealed class SplitterScriptTests
         return data;
     }
 
-    /// <summary>The map stays in the page while Changes or the review is shown, and those two are new each time. All of them have the width of the last drag, whichever view it was in.</summary>
+    /// <summary>Both have the width of the last drag, whichever page it was in.</summary>
     [Theory]
     [MemberData(nameof(DragsOfEachView))]
-    public void The_map_the_review_and_Changes_have_one_width_whichever_is_dragged(int dragged, int x, string width)
+    public void Changes_and_Documents_have_one_width_whichever_is_dragged(int dragged, int x, string width)
     {
         var engine = RunViews();
         engine.Execute($"gmDrag(views[{dragged}], {x});");
-        Assert.Equal($"{width} {width} {width}", engine.Evaluate("gmWidths(views)").AsString());
+        Assert.Equal($"{width} {width}", engine.Evaluate("gmWidths(views)").AsString());
 
         // One that comes later, or after a reload.
-        Assert.Equal($"{width} {width} {width}", engine.Evaluate("(inPage = gmViews(), gmMutated(), gmWidths(inPage))").AsString());
+        Assert.Equal($"{width} {width}", engine.Evaluate("(inPage = gmViews(), gmMutated(), gmWidths(inPage))").AsString());
         Assert.Equal(1, engine.Evaluate("Object.keys(stored).length").AsNumber());
     }
 
-    /// <summary>Each visit to Changes or to the map brings a new splitter, and the page is the same for hours.</summary>
+    /// <summary>Each visit to a page brings a new splitter, and the page is the same for hours.</summary>
     [Fact]
     public void The_page_is_listened_to_only_during_a_drag()
     {
@@ -179,7 +181,7 @@ public sealed class SplitterScriptTests
 
     /// <summary>A page with what lies over it, and a key as the browser gives it after everything under the document had its turn.</summary>
     private static Engine Review() => Run("""
-        var over = [], asked = [], triggered = [], used = 0, phases = {};
+        var over = [], asked = [], triggered = [], used = 0, caught = 0, phases = {};
         window.getComputedStyle = function (e) { return { visibility: e.visibility || 'visible' }; };
         var all = document.querySelectorAll, add = document.addEventListener;
         document.querySelectorAll = function (s) { return s === '.graymoon-splitter' ? all(s) : over.filter(function (o) { return s.split(',').some(function (p) { return p.trim() === o.is; }); }); };
@@ -193,7 +195,7 @@ public sealed class SplitterScriptTests
     private static Engine Bound()
     {
         var engine = Review();
-        engine.Execute("graymoonGitChangesBindReviewEscape({ invokeMethodAsync: function (name) { asked.push(name); } });");
+        engine.Execute("graymoonGitChangesBindReviewEscape({ invokeMethodAsync: function (name) { asked.push(name); return { catch: function (heard) { heard(); caught++; } }; } });");
         return engine;
     }
 
@@ -202,7 +204,26 @@ public sealed class SplitterScriptTests
     public void Escape_goes_back_from_a_review_wherever_the_focus_is()
     {
         var engine = Bound();
-        Assert.Equal("1 BackFromEscapeAsync 1 false", engine.Evaluate("gmKey() + ' ' + asked[0] + ' ' + used + ' ' + phases.keydown").AsString());
+        Assert.Equal("1 BackFromEscapeAsync 1 1", engine.Evaluate("gmKey() + ' ' + asked[0] + ' ' + used + ' ' + caught").AsString()); // a lost connection is no error of the script
+    }
+
+    /// <summary>The map ends a drag with the key and marks it. It is heard at the document, and can be there after the page bound the key.</summary>
+    [Fact]
+    public void A_drag_in_the_map_has_the_key_first_also_when_the_map_came_later()
+    {
+        var engine = Bound();
+        engine.Execute("var isDragged = true; document.addEventListener('keydown', function (e) { if (isDragged) e.defaultPrevented = true; isDragged = false; });");
+        Assert.Equal("0 1", engine.Evaluate("gmKey() + ' ' + gmKey()").AsString());
+    }
+
+    /// <summary>The log of a job covers the list only, and the file beside it can be left meanwhile.</summary>
+    [Fact]
+    public void The_log_strip_of_a_job_does_not_keep_the_key()
+    {
+        var script = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "js", "git-changes-splitter.js"));
+        var strip = FileTreeLookTests.Read(["Components", "Shared", "JobLogStrip.razor"]);
+        Assert.DoesNotContain("job-log-strip", script);
+        Assert.DoesNotMatch("aria-modal|role=\"(menu|dialog)\"|class=\"[^\"]*\\bloading-overlay ", strip);
     }
 
     /// <summary>The keyboard of the editor is a text field that marks every Escape as used. What one of its commands or widgets really used is stopped and never comes here.</summary>
@@ -299,19 +320,18 @@ public sealed class SplitterScriptTests
         Assert.Matches(@"return\{create:\w+,getEditors:\w+,", monaco);
     }
 
-    /// <summary>The list and the review use one listener: the second takes the place of the first, and nothing stays behind.</summary>
+    /// <summary>A second one takes the place of the first, and nothing stays behind.</summary>
     [Fact]
     public void There_is_one_listener_at_a_time_and_none_after_the_page()
     {
         var engine = Bound();
-        const string Listeners = "(onPage.keydown || []).length";
+        const string Listeners = "((onPage.keydown || []).length + (atWindow.keydown || []).length)";
         Assert.Equal(1, engine.Evaluate("graymoonGitChangesBindReviewEscape({ invokeMethodAsync: function (name) { asked.push(name); } }), " + Listeners).AsNumber());
-        Assert.Equal("1 true", engine.Evaluate("graymoonGitChangesBindDiffReviewEscape({ invokeMethodAsync: function () {} }), " + Listeners + " + ' ' + phases.keydown").AsString());
-        Assert.Equal(0, engine.Evaluate("graymoonGitChangesUnbindDiffReviewEscape(), " + Listeners).AsNumber());
+        Assert.Equal(0, engine.Evaluate("graymoonGitChangesUnbindReviewEscape(), " + Listeners).AsNumber());
         Assert.Equal(0, engine.Evaluate("gmKey()").AsNumber());
     }
 
     [Fact]
     public void The_view_says_a_least_width_that_the_script_reads() =>
-        Assert.Matches("data-min-width-percent=\"1\\d\"", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityView.razor")));
+        Assert.Matches("data-min-width-percent=\"1\\d\"", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor")));
 }

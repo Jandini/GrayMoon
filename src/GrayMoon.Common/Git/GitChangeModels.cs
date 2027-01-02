@@ -39,6 +39,12 @@ public sealed record GitChangeEntry
     /// </summary>
     public GitFileStamp? Stamp { get; init; }
 
+    /// <summary>
+    /// For an entry with a change on both sides, the id of its content in the index; in a conflict the ids of its stages. Another part of a file can be staged
+    /// without a save: then only this is another one. Null for the other entries, whose kinds and stamp say it, and from a Worker that does not send it.
+    /// </summary>
+    public string? IndexId { get; init; }
+
     public bool IsStaged => IndexChange != GitChangeKind.None;
     public bool IsChanged => WorktreeChange != GitChangeKind.None;
 }
@@ -73,6 +79,28 @@ public sealed record GitChangeSnapshot
 
     /// <summary>Staged line deletions from <c>git diff --cached --numstat</c>. Null when not computed.</summary>
     public int? StagedDeletions { get; init; }
+
+    /// <summary>
+    /// Why this scan could not count the lines that are not staged, one of <see cref="GitLineStatsReasons"/>; the two numbers are null then. Null with
+    /// numbers, and for a scan that did not count. Nothing counts again by itself.
+    /// </summary>
+    public string? LineStatsReason { get; init; }
+
+    /// <summary>The same for the staged lines. Each pair of numbers fails alone.</summary>
+    public string? StagedLineStatsReason { get; init; }
+}
+
+/// <summary>Why the lines of a repository could not be counted. Its files are known all the same.</summary>
+public static class GitLineStatsReasons
+{
+    /// <summary><c>git diff --numstat</c> failed.</summary>
+    public const string NumstatFailed = "NumstatFailed";
+
+    /// <summary>A new file is gone again or cannot be read, for example because another program has locked it.</summary>
+    public const string NewFileNotRead = "NewFileNotRead";
+
+    /// <summary>The count of the new files took longer than its limit.</summary>
+    public const string LineCountTimedOut = "LineCountTimedOut";
 }
 
 /// <summary>Explicit scope for a stage/unstage mutation - never inferred from currently rendered UI state.</summary>
@@ -116,6 +144,9 @@ public enum GitDiffContentState
 /// <summary>Original/modified content pair for one file's diff, plus enough metadata to render special states safely.</summary>
 public sealed record GitDiffDocument
 {
+    /// <summary>The <see cref="Note"/> of a file whose text did not change.</summary>
+    public const string SameTextNote = "The text is the same as in the last commit. Line endings, the encoding or the byte order mark can differ.";
+
     public required string Path { get; init; }
     public string? OriginalPath { get; init; }
     public required GitDiffComparison Comparison { get; init; }
@@ -128,6 +159,9 @@ public sealed record GitDiffDocument
 
     public string? LanguageId { get; init; }
     public string? ErrorMessage { get; init; }
+
+    /// <summary>Only with <see cref="GitDiffContentState.Error"/>: one of <see cref="GitRevisionErrorCodes"/>, or null.</summary>
+    public string? ErrorCode { get; init; }
 
     /// <summary>Only for <see cref="GitDiffComparison.WorkingTree"/>: what a person should know about the content shown, as in <see cref="GitRevisionFileDiff.Note"/>.</summary>
     public string? Note { get; init; }

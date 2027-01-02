@@ -459,11 +459,25 @@ public sealed class ActivityPendingScriptTests
     public void Uncommitted_files_change_neither_the_timeline_nor_the_unseen_commits_nor_the_camera()
     {
         var host = Host().Run("""
-            function where() { return JSON.stringify([last().playback, drawing.at]); }
+            var scene = null, update = S.update, picture = null, most = 0;
+            // What the person sees: the repository in the middle stays where it is on the screen, also while its neighbours make room.
+            function middle() {
+                var n = scene.list.nodes, v = drawing.at, best = null;
+                for (var i = 0; i < n.under; i++) if (n.node[i] < scene.model.repoCount) {
+                    var x = n.x[i] * v.k + v.x, y = n.y[i] * v.k + v.y;
+                    if (picture ? n.node[i] === picture.node : !best || Math.hypot(x - 500, y - 350) < Math.hypot(best.x - 500, best.y - 350)) best = { node: n.node[i], x: x, y: y };
+                }
+                return best;
+            }
+            S.update = function (s) { scene = s; return update.apply(this, arguments); };
+            function where() { return JSON.stringify([last().playback, drawing.at.k]); }
+            function look() { var m = middle(); most = Math.max(most, Math.hypot(m.x - picture.x, m.y - picture.y)); }
             host.zoom(1);
-            """).Go(3000).Run("var before = where(); shown.length = 0; lists[1] = gmPending(1, 3, 'api5', ['M src/api.cs', 'A new.txt']); host.setPending([known(1, 3, 2)]);").Go(5000);
+            """).Go(3000).Run("var before = where(); picture = middle(); shown.length = 0; lists[1] = gmPending(1, 3, 'api5', ['M src/api.cs', 'A new.txt']); host.setPending([known(1, 3, 2)]);");
+        for (var i = 0; i < 100; i++) host.Go(50).Run("look();");
         Assert.Equal("Known 2: A new.txt, M src/api.cs", host.Text("files(1)"));
         Assert.True(host.Is("where() === before && shown.length === 0"));
+        Assert.True(host.Is("most < 0.01"), host.Text("String(most)"));
         Assert.Equal(0, host.Number("world.frames.size"));
     }
 

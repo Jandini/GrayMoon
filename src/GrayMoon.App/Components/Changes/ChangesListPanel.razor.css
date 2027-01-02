@@ -1,0 +1,11 @@
+.changes-list-panel,
+.changes-list-panel__list {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.changes-list-panel[hidden] {
+    display: none;
+}

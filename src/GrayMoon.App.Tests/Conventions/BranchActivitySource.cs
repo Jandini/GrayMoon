@@ -12,16 +12,17 @@ internal static class BranchActivitySource
 
     private static readonly Regex Own = new(
         "BranchActivity|BranchHistory|Historical|UncommittedChange|GitHistory|GitRevision|CodeSymbol|CodeGraphSymbol|RevisionComparison|RevisionImage|RevisionAsset"
-        + "|BranchRangeResolver|WorkingTreeDiff|WorkingTreeFingerprint|GitFileStamps|GitCommonFolderWatchers|WorkspaceGitChangesListening|PendingFiles|ChangesPageMode|GitChangesModeToggle"
-        + @"|WorkspaceGitContextCommit|WorkspaceGitChanges\.(?:Mode|Activity)\.|wwwroot/js/activity/|wwwroot/css/branch-activity",
+        + "|BranchRangeResolver|WorkingTreeDiff|WorkingTreeFingerprint|GitFileStamps|GitCommonFolderWatchers|WorkspaceGitChangesListening|PendingFiles"
+        + @"|WorkspaceGitContextCommit|WorkspaceGitChanges\.(?:Activity|Context|Stop|Viewer)\.|Components/Changes/|wwwroot/js/activity/|wwwroot/css/branch-activity",
         RegexOptions.Compiled);
 
     /// <summary>One file of each part. When one is not found, the scan looks at the wrong place.</summary>
     private static readonly string[] Parts =
     [
         "GrayMoon.App/Components/BranchActivity/BranchActivityView.razor",
-        "GrayMoon.App/Components/GitChanges/HistoricalChangesView.razor.cs",
-        "GrayMoon.App/Components/Pages/WorkspaceGitChanges.Mode.cs",
+        "GrayMoon.App/Components/Changes/ChangesViewer.razor",
+        "GrayMoon.App/Components/Pages/WorkspaceGitChanges.Stop.cs",
+        "GrayMoon.App/Components/Pages/WorkspaceGitChanges.Viewer.cs",
         "GrayMoon.App/Services/BranchActivity/BranchActivityBridge.cs",
         "GrayMoon.App/Services/BranchHistory/BranchHistoryStore.cs",
         "GrayMoon.App/Services/GitChanges/UncommittedChangesReadService.cs",

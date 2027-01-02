@@ -11,6 +11,10 @@ public sealed class GitChangesStatusResult
     public string? ErrorCode { get; set; }
     public string? ErrorMessage { get; set; }
     public GitChangeSnapshot? Snapshot { get; set; }
+
+    /// <summary>The Worker did not answer the read: a time limit, a lost connection or an error on the way. Made by the App, never sent.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsWithoutAnswer { get; init; }
 }
 
 public sealed class GitChangesDiffResult
@@ -86,9 +90,10 @@ public interface IGitChangesWorkerClient
 
     /// <summary>Discards unstaged changes only: restores tracked working-tree edits from the index and
     /// deletes untracked files - never touches staged/index content.</summary>
+    /// <param name="confirmedPaths">The only files that may be discarded, for every scope.</param>
     Task<GitChangesMutationResult> DiscardAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
-        GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken);
+        GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> confirmedPaths, CancellationToken cancellationToken);
 
     Task<GitChangesCommitResult> CommitAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
@@ -108,7 +113,7 @@ public sealed class GitChangesWorkerClient(
         var args = new { workspaceRoot, workspaceRepositoryName, workspaceName, repositoryName, workspaceId, repositoryId, includeLineStats, capabilities };
         var response = await workerBridge.SendCommandAsync("GetGitChangeStatus", args, cancellationToken);
         return WorkerResponseJson.DeserializeWorkerResponse<GitChangesStatusResult>(response.Data)
-            ?? new GitChangesStatusResult { Success = false, ErrorMessage = response.Error ?? "No response from worker." };
+            ?? new GitChangesStatusResult { Success = false, IsWithoutAnswer = true, ErrorMessage = response.Error ?? "No response from worker." };
     }
 
     public async Task<GitChangesEnsureResult> EnsureWatchersAsync(
@@ -186,9 +191,9 @@ public sealed class GitChangesWorkerClient(
 
     public async Task<GitChangesMutationResult> DiscardAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
-        GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+        GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> confirmedPaths, CancellationToken cancellationToken)
     {
-        var args = new { workspaceRoot, workspaceRepositoryName, workspaceName, repositoryName, scope = (int)scope, paths };
+        var args = new { workspaceRoot, workspaceRepositoryName, workspaceName, repositoryName, scope = (int)scope, paths, confirmedPaths };
         var response = await workerBridge.SendCommandAsync("DiscardGitChanges", args, cancellationToken);
         return WorkerResponseJson.DeserializeWorkerResponse<GitChangesMutationResult>(response.Data)
             ?? new GitChangesMutationResult { Success = false, ErrorMessage = response.Error ?? "No response from worker." };

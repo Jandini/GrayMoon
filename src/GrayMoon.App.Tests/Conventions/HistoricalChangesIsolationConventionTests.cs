@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.GitChanges;
@@ -8,24 +9,29 @@ using Microsoft.AspNetCore.Components;
 namespace GrayMoon.App.Tests.Conventions;
 
 /// <summary>
-/// The historical Changes view can only read commits (branch-activity, BA-10). It is kept so by what it can reach, not by
-/// the buttons it leaves out: these tests fail when someone gives it a service, a Worker command or a callback that can
-/// change a repository or read the working tree. The review of uncommitted files (BA-26) is the same view over one more service,
-/// which reads the working tree and can do nothing else.
+/// At a commit the Changes page can only read commits (branch-activity, BA-10). The list and the viewer of a commit are kept so by what they can reach, not
+/// by the buttons that are left out: these tests fail when someone gives them a service, a Worker command or a callback that can change a repository or read
+/// the working tree.
 /// </summary>
 public sealed class HistoricalChangesIsolationConventionTests
 {
-    /// <summary>All of the code of the historical view. A new file of it belongs here.</summary>
+    /// <summary>All of the code that shows a commit. A new file of it belongs here.</summary>
     private static readonly string[] Sources =
     [
+        "Components/Changes/ChangesCommitHead.razor",
+        "Components/Changes/ChangesCommitStop.cs",
+        "Components/Changes/ChangesViewer.razor",
+        "Components/Changes/ChangesViewer.razor.cs",
+        "Components/Changes/CommitChangesReader.cs",
+        "Components/Changes/CommitListSource.cs",
+        "Components/Changes/CommitViewerSource.cs",
+        "Components/Changes/StartViewerSource.cs",
         "Components/GitChanges/HistoricalChangesRows.razor",
         "Components/GitChanges/HistoricalChangesRows.razor.cs",
-        "Components/GitChanges/HistoricalChangesView.razor",
-        "Components/GitChanges/HistoricalChangesView.razor.cs",
-        "Components/GitChanges/HistoricalMarker.razor",
         "Services/GitChanges/GitRevisionWorkerClient.cs",
         "Services/GitChanges/HistoricalChangesReadService.cs",
         "Services/GitChanges/HistoricalMarkdownRenderer.cs",
+        "Services/GitChanges/MarkdownBeforeLinks.cs",
         "Services/GitChanges/MarkdownHtmlDiff.cs",
         "Services/GitChanges/MarkdownImageData.cs",
         "Services/GitChanges/MarkdownProseDiffService.cs",
@@ -34,9 +40,9 @@ public sealed class HistoricalChangesIsolationConventionTests
         "Services/GitChanges/RevisionImageEmbedder.cs",
     ];
 
-    /// <summary>What may be injected into the view: the reads, the preview, and services that only show something.</summary>
+    /// <summary>What may be injected into the viewer: services that only show something. What it reads from comes with the stop.</summary>
     private static readonly string[] AllowedServices =
-        ["HistoricalMarkdownRenderer", "IHistoricalChangesReadService", "IJSRuntime", "ILogger`1", "IToastService", "IUncommittedChangesReadService", "WorkerNoticeService"];
+        ["IJSRuntime", "ILogger`1", "IToastService", "WorkerNoticeService"];
 
     private static readonly string[] AllowedCommands = ["CompareGitRevisions", "GetGitRevisionFile", "GetGitRevisionFileDiff"];
 
@@ -50,9 +56,9 @@ public sealed class HistoricalChangesIsolationConventionTests
     private static string Read(string source) =>
         ConventionSource.WithoutLineComments(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, source)));
 
-    /// <summary>A record of the contract is named CommitGone or Commit; only a call or a bound attribute counts.</summary>
+    /// <summary>A record of the contract is named CommitGone or Commit, and a class or the key of a row can begin so; only a call or a bound attribute that commits counts.</summary>
     private static List<string> Violations(string text) =>
-        Forbidden.Matches(Regex.Replace(text, @"@\*.*?\*@", "", RegexOptions.Singleline)).Select(m => m.Value).Where(v => v is not "CommitGone(").ToList();
+        Forbidden.Matches(Regex.Replace(text, @"@\*.*?\*@|\b(?:class|new) Commit\w+", "", RegexOptions.Singleline)).Select(m => m.Value).Where(v => v is not ("CommitGone(" or "CommitListSource(" or "CommitKeyOf(")).ToList();
 
     [Fact]
     public void No_source_of_the_historical_view_names_a_mutation_or_the_working_tree()
@@ -82,10 +88,9 @@ public sealed class HistoricalChangesIsolationConventionTests
     }
 
     [Fact]
-    public void The_view_and_the_marker_inject_only_what_cannot_change_anything()
+    public void The_viewer_injects_only_what_cannot_change_anything()
     {
-        Assert.Equal(AllowedServices, Injected(typeof(HistoricalChangesView)));
-        Assert.Empty(Injected(typeof(HistoricalMarker)));
+        Assert.Equal(AllowedServices, Injected(typeof(ChangesViewer)));
 
         static string[] Injected(Type component) => component
             .GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
@@ -104,8 +109,26 @@ public sealed class HistoricalChangesIsolationConventionTests
         Assert.Equal(["BranchActivityProjectionStore", "IDbContextFactory`1", "GitRevisionWorkerClient", "RevisionComparisonCache"], Dependencies<HistoricalChangesReadService>());
         // A new member of the contract is a new thing a person can do from history: decide here that it only reads.
         Assert.Equal(
-            ["GetChangeTreeAsync", "GetFileAsync", "GetFileDiffAsync", "IsOnBranchAsync", "OpenCommitAsync", "OpenSideCommitAsync", "OpenStepAsync"],
+            ["GetChangeTreeAsync", "GetFileAsync", "GetFileDiffAsync", "IsOnBranchAsync", "OpenCommitAsync", "OpenSideCommitAsync", "OpenStartAsync", "OpenStepAsync"],
             Members<IHistoricalChangesReadService>());
+    }
+
+    /// <summary>The viewer shows files of a commit and of Now. What it can reach itself only shows something, and each of its sources only reads.</summary>
+    [Fact]
+    public void The_viewer_of_the_single_view_and_its_sources_only_read()
+    {
+        Assert.All(InjectedWithBase(typeof(ChangesViewer)), p => Assert.Contains(p.PropertyType.Name, AllowedServices));
+        Assert.Empty(new[] { "ChangesViewer.razor", "ChangesViewer.razor.cs", "ViewerContracts.cs", "WorkingViewerSource.cs" }.SelectMany(f => Violations(Read("Components/Changes/" + f))));
+        Assert.Equal(["FindNewsAsync", "OpenAsync", "add_Renewed", "get_Comparison", "get_IsFixed", "get_Name", "remove_Renewed"], Members<IFileViewerSource>().Order(StringComparer.Ordinal));
+        Assert.Equal(["CommitChangesReader", "IHistoricalChangesReadService", "HistoricalMarkdownRenderer"], Dependencies<CommitViewerSource>());
+        Assert.Equal(["Int32", "WorkspaceFeatureContextId", "IHistoricalChangesReadService", "HistoricalMarkdownRenderer"], Dependencies<StartViewerSource>());
+        Assert.Equal(["IReviewSource", "HistoricalMoment", "HistoricalComparison", "ILogger"], Dependencies<CommitChangesReader>());
+        Assert.Equal(["Int32", "WorkspaceFeatureContextId", "WorkingFileReader"], Dependencies<WorkingViewerSource>());
+
+        // The files of Now come from a client that can do more: this is the only question it asks.
+        var reader = Read("Services/GitChanges/WorkingFileReader.cs");
+        Assert.Equal(["GetDiffAsync"], Regex.Matches(reader, @"\bchanges\.(\w+)").Select(m => m.Groups[1].Value).Distinct());
+        Assert.DoesNotMatch("SendCommandAsync|SaveChangesAsync|ExecuteUpdate|ExecuteDelete", reader);
     }
 
     private static string[] Dependencies<T>() => Assert.Single(typeof(T).GetConstructors()).GetParameters().Select(p => p.ParameterType.Name).ToArray();
@@ -177,19 +200,26 @@ public sealed class HistoricalChangesIsolationConventionTests
     [Fact]
     public void A_diagram_from_history_is_drawn_where_nothing_can_be_loaded_and_comes_back_as_an_image()
     {
-        Assert.Matches(@"<MarkdownDiffViewer\b[^>]*\bIsolateDiagrams=""true""", Read("Components/GitChanges/HistoricalChangesView.razor"));
-        Assert.Contains("\"init\", CancellationToken.None, _elementId, _dotNetRef, IsolateDiagrams)", Read("Components/GitChanges/MarkdownDiffViewer.razor.cs"));
+        var component = Read("Components/GitChanges/MarkdownDiffViewer.razor.cs");
+        Assert.Equal(2, Regex.Matches(component, "bool isolateDiagrams = true").Count);
+        Assert.Contains("positionKey, restorePosition, isolateDiagrams)", component);
+        Assert.Contains("positionKey, isolateDiagrams, isOtherVersion)", component);
 
         var viewer = Script("Components", "GitChanges", "MarkdownDiffViewer.razor.js");
-        // Who says nothing gets the frame. Only the two views of the working tree opt out.
-        Assert.True(new MarkdownDiffViewer().IsolateDiagrams);
-        Assert.Contains("isolateDiagrams: isolateDiagrams !== false,", viewer);
+        // Who says nothing gets the frame, for each document. Only the views of the working tree opt out.
+        Assert.Equal(2, Regex.Matches(viewer, "const isIsolated = isolateDiagrams !== false;").Count);
+        // A document is drawn as what it is, whatever the viewer shows by then.
+        Assert.Equal(["isIsolated", "isIsolated, root = entry.el", "isIsolated, staging"],
+            Regex.Matches(viewer, @"renderMermaidIn\(entry, ([^)]*)\)").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal));
         Assert.Equal(
-            ["Components/Pages/WorkspaceDocuments.razor", "Components/Pages/WorkspaceGitChanges.razor"],
-            ConventionSource.Files(ConventionSource.AppDirectory, ".razor", ".cs").Where(f => Regex.IsMatch(File.ReadAllText(f), @"\bIsolateDiagrams\s*=\s*(?!""?true)"))
+            ["Components/Pages/WorkspaceDocuments.Reading.cs"],
+            ConventionSource.Files(ConventionSource.AppDirectory, ".razor", ".cs").Where(f => Regex.IsMatch(File.ReadAllText(f), @"\bisolateDiagrams\s*:\s*(?!true\b)"))
                 .Select(ConventionSource.Relative).Order(StringComparer.Ordinal));
+        // The viewer of the Changes page takes it from the document, and only one of the working files says so.
+        Assert.Equal(["Components/Changes/WorkingViewerSource.cs"], ConventionSource.Files(ConventionSource.AppDirectory, ".razor", ".cs").Where(f => Regex.IsMatch(File.ReadAllText(f), @"\bIsIsolated\s*=>\s*(?!\s|true\b)"))
+            .Select(ConventionSource.Relative));
         // Mermaid is loaded into the page in the other branch only, and drawInPage needs it.
-        Assert.Contains("if (entry.isolateDiagrams) {\n            frame = await openFrameFor(entry);\n            if (!frame) {\n                return;\n            }\n        } else {\n            mermaid = await ensureMermaidLoaded();\n        }", viewer);
+        Assert.Contains("if (isIsolated) {\n            frame = await openFrameFor(entry);\n            if (!frame) {\n                return;\n            }\n        } else {\n            mermaid = await ensureMermaidLoaded();\n        }", viewer);
         Assert.Contains("mermaid = image ? null : await ensureMermaidLoaded();", viewer);
         Assert.Equal(2, Regex.Matches(viewer, @"= (?:image \? null : )?await ensureMermaidLoaded\(\)").Count);
         Assert.Contains("securityLevel: 'strict'", Regex.Match(viewer, @"const MERMAID_CONFIG = \{.*?\n\};", RegexOptions.Singleline).Value);
@@ -230,7 +260,7 @@ public sealed class HistoricalChangesIsolationConventionTests
         Assert.Single(Regex.Matches(script, "Editable"));
         Assert.DoesNotMatch(@"monaco\.editor\.create\(", script);
         // Later only these: the options of a caller are taken over one by one, never as they are.
-        Assert.Equal(["{ renderSideBySide: sideBySide }", "update"], Regex.Matches(script, @"updateOptions\((?<what>[^)]*)\)").Select(m => m.Groups["what"].Value));
+        Assert.Equal(["{ occurrencesHighlight: 'off' }", "{ occurrencesHighlight: 'singleFile' }", "{ renderSideBySide: sideBySide }", "update"], Regex.Matches(script, @"updateOptions\((?<what>[^)]*)\)").Select(m => m.Groups["what"].Value));
         Assert.Equal(["ignoreTrimWhitespace", "renderSideBySide", "wordWrap"], Regex.Matches(script, @"\bupdate\.(\w+) =").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal));
     }
 
@@ -255,18 +285,21 @@ public sealed class HistoricalChangesIsolationConventionTests
     [Fact]
     public void The_shared_components_are_used_read_only()
     {
-        var view = Read("Components/GitChanges/HistoricalChangesView.razor");
-        var tree = Regex.Match(view, @"<GitChangesTree\b.*?/>", RegexOptions.Singleline).Value;
-        Assert.Contains("IsReadOnly=\"true\"", tree);
-        Assert.Equal(
-            ["OnCopyPath", "OnRetry", "OnSelectFile", "OnShowOnMap", "OnToggleExpand"],
-            Regex.Matches(tree, @"\b(On\w+)=").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal));
+        // The list is the one of Now too. It has actions only for a source that says its files can be changed, and in no case for a row of a commit.
+        var panel = Read("Components/Changes/ChangesListPanel.razor") + Read("Components/Changes/ChangesListPanel.razor.cs");
+        Assert.Contains("Actions=\"@(CanChangeFiles ? Actions : ChangeListActions.None)\"", Regex.Match(panel, @"<GitChangesTree\b.*?/>", RegexOptions.Singleline).Value);
+        Assert.Contains("bool CanChangeFiles => Stop.IsNow && !_isKept && _shownFiles is { CanBeChanged: true };", panel);
+        Assert.Contains("bool CanBeChanged => false;", Read("Components/Changes/ChangesContracts.cs"));
+        Assert.Equal(["Components/Changes/WorkingListSource.cs"], ConventionSource.Files(ConventionSource.AppDirectory, ".razor", ".cs")
+            .Where(f => Regex.IsMatch(File.ReadAllText(f), @"\bbool CanBeChanged => true")).Select(ConventionSource.Relative));
+        var tree = Read("Components/GitChanges/GitChangesTree.razor");
+        Assert.Contains("bool HasActions(GitChangesTreeRow row) => Actions == ChangeListActions.All && !row.IsOfCommit;", tree);
+        var view = Read("Components/Changes/ChangesViewer.razor");
         // Another component can bring its own services and shortcuts: look at it before adding it here.
         Assert.Equal(
-            ["Actions", "BranchActivitySwitch", "Callout", "GitChangesTree", "GitDiffViewer", "MarkdownDiffViewer"],
+            ["Actions", "Callout", "GitDiffViewer", "MarkdownDiffViewer"],
             Regex.Matches(view, @"<([A-Z]\w+)").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal));
         Assert.DoesNotMatch(@"@on(?!click\b)\w+", view);
-        Assert.Empty(InjectedWithBase(typeof(GrayMoon.App.Components.BranchActivity.BranchActivitySwitch)));
         foreach (var viewer in new[] { typeof(GitDiffViewer), typeof(MarkdownDiffViewer) })
         {
             Assert.All(

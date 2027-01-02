@@ -62,6 +62,9 @@ public static class WorkerHubMethods
     /// <summary>Worker → App: an unsolicited Git Changes status snapshot for one repository (watcher-driven or post-mutation refresh).</summary>
     public const string GitChangesSnapshotUpdated = "GitChangesSnapshotUpdated";
 
+    /// <summary>Worker to App: the Git status of one repository could not be read, and no retry is left (<c>GitChangesScanFailedNotification</c>).</summary>
+    public const string GitChangesScanFailed = "GitChangesScanFailed";
+
     /// <summary>App → Worker: list linked worktrees for one repository (<c>git worktree list --porcelain</c>).</summary>
     public const string ListGitWorktrees = "ListGitWorktrees";
 

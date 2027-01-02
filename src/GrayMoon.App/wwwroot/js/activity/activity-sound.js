@@ -110,6 +110,11 @@
 
     /** The frequency so many half tones from D4. */
     function halfTones(n) { return 440 * Math.pow(2, (n - 7) / 12); }
+    /** The newest commits are what is awaited: Live, and Idle, where there are none yet. */
+    function isLiveState(state) { return state === 'Live' || state === 'Idle'; }
+    /** The state of the playback for the sound. Without commits it is Idle also with Live off, and then nothing may sound, as where somebody stopped. */
+    function heardAs(status) { return status.state === 'Idle' && !status.live ? 'Paused' : status.state; }
+
     function degreeOf(index) { return (index % 5 + 5) % 5; }
     function pitch(mode, index) { return halfTones(mode.scale[degreeOf(index)] + 12 * Math.floor(index / 5)); }
     function below(mode, index) { const at = index - mode.below[degreeOf(index)]; return at === mode.held ? at + 1 : at; }
@@ -200,7 +205,7 @@
      * `result.saves`: the files whose ring began just now: { key (repository and path), kind (added, modified, deleted or reverted), x }.
      */
     function notesFor(score, result, status, room, places, time) {
-        const t = score.tuning, m = score.memory, before = time.before, isLiveState = activity.playback.isLiveState, answer = { notes: [], bed: null, live: null };
+        const t = score.tuning, m = score.memory, before = time.before, state = heardAs(status), answer = { notes: [], bed: null, live: null };
         if (time.isReplay) {
             const start = score.schedule.start, speed = status.speed, isJump = result.changed && result.steps.length === 0;
             if (m.shift === null || m.speed !== speed || isJump) { m.shift = time.now - time.clock / speed; m.speed = speed; }
@@ -211,8 +216,8 @@
         }
         m.shift = null;
         // A story that goes on by itself is silent, also at its end. What is left is the next commit by hand, and a new one at the end.
-        if (result.isLive || isLiveState(before) && isLiveState(status.state)) { happened(score, result, status, room, places, time.now, answer); return answer; }
-        if (result.steps.length === 0 || (before !== 'Live' && before !== 'Paused') || (status.state !== 'Live' && status.state !== 'Paused')) return answer;
+        if (result.isLive || isLiveState(before) && isLiveState(state)) { happened(score, result, status, room, places, time.now, answer); return answer; }
+        if (result.steps.length === 0 || (before !== 'Live' && before !== 'Paused') || (state !== 'Live' && state !== 'Paused')) return answer;
         if (t.hasBells && roomFor(score, time.now) > 0) add(score, answer.notes, time.now, 0, [voiceOf(score, result.steps[0], { room: room, x: places[0], isSlow: false, at: time.now })]);
         return answer;
     }
@@ -568,7 +573,7 @@
         sound.isOn = !!on;
         sound.isBroken = false;
         sound.problem = '';
-        if (on) { sound.state = activity.playback.status(playback).state; unlock(sound); return; }
+        if (on) { sound.state = heardAs(activity.playback.status(playback)); unlock(sound); return; }
         sound.isReplay = false;
         close(sound, HIDE_MS);
     }
@@ -723,8 +728,9 @@
      */
     function feed(sound, playback, result, status, layout, camera, now) {
         const before = sound.state, canHear = isListening(sound) && !!playback.schedule && !!camera.world; // an empty map has no world, and no place for a sound
-        sound.state = status.state;
-        if (sound.isReplay && (!status.isPlaying || (result.settled && !canHear)) || !result.isLive && !activity.playback.isLiveState(status.state) && sound.graph && (sound.graph.isLive || sound.graph.next && sound.graph.next.isLive)) stop(sound);
+        sound.state = heardAs(status);
+        // With Live off a story that reached its end stands still at once, and has its final chord all the same.
+        if (sound.isReplay && (result.settled ? !canHear : !status.isPlaying) || !result.isLive && !isLiveState(sound.state) && sound.graph && (sound.graph.isLive || sound.graph.next && sound.graph.next.isLive)) stop(sound);
         if (!canHear) return;
         if (!sound.score || sound.score.schedule !== playback.schedule) sound.score = prepare(playback.model, playback.schedule, sound.tuning, sound.score);
         if (!isSounding(sound, now) || !sound.room) look(sound, camera, now);

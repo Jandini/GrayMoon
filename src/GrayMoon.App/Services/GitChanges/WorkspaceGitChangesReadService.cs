@@ -13,6 +13,9 @@ using Microsoft.Extensions.Options;
 
 namespace GrayMoon.App.Services.GitChanges;
 
+/// <summary>The digest is of the files and the state (<see cref="GitChangesContentDigest"/>). The error is not in it.</summary>
+public sealed record GitChangesRepositoryStamp(int RepositoryId, string? ContentDigest, string? LastErrorCode, string? LastErrorMessage);
+
 /// <summary>
 /// Read-only access to the persisted Git Changes projection. Never contacts the Worker - opening or
 /// reloading the Git Changes page must read SQLite only, per the feature's architecture.
@@ -28,6 +31,12 @@ public interface IWorkspaceGitChangesReadService
 
     /// <summary>Layer A: repositories and counts with no entry lists, plus distinct path count.</summary>
     Task<WorkspaceGitChangesSummariesView> GetContextSummariesAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        CancellationToken cancellationToken);
+
+    /// <summary>What says for each repository of <see cref="GetContextSummariesAsync"/> whether a page that has it shows what is stored. One small query.</summary>
+    Task<IReadOnlyList<GitChangesRepositoryStamp>> GetContextStampsAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         CancellationToken cancellationToken);
@@ -91,7 +100,7 @@ public interface IWorkspaceGitChangesReadService
     /// materialised; non-matching rows are streamed past and dropped. An empty filter matches every entry.
     /// Evaluates the same predicate as <see cref="Ui.WorkspaceGitChangeSearchMatcher"/>, so results equal the
     /// in-circuit filter used for small inventories. <paramref name="afterKey"/> is the previous page's
-    /// <see cref="GitChangesSearchPage.NextAfterKey"/> (null for the first page, which also reports the total).
+    /// <see cref="GitChangesSearchPage.NextAfterKey"/> (null for the first page, which also reports the total and the paths of all matches).
     /// </summary>
     Task<GitChangesSearchPage> SearchEntriesAsync(
         int workspaceId,
@@ -169,6 +178,20 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         return await LoadContextAsync(db, workspaceId, contextId.Value, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<GitChangesRepositoryStamp>> GetContextStampsAsync(
+        int workspaceId,
+        WorkspaceFeatureContextId contextId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+        return await (
+            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
+            join wr in FeatureMembership.Members(db, contextId)
+                on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
+            where s.WorkspaceFeatureContextId == contextId.Value && wr.WorkspaceId == workspaceId
+            select new GitChangesRepositoryStamp(wr.RepositoryId, s.ContentDigest, s.LastErrorCode, s.LastErrorMessage)).ToListAsync(cancellationToken);
+    }
+
     public async Task<WorkspaceGitChangesSummariesView> GetContextSummariesAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
@@ -177,7 +200,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         var statuses = await (
-            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             join wr in FeatureMembership.Members(db, contextId)
                 on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
             where s.WorkspaceFeatureContextId == contextId.Value && wr.WorkspaceId == workspaceId
@@ -246,6 +269,8 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
                     Deletions = s.Deletions,
                     StagedInsertions = s.StagedInsertions,
                     StagedDeletions = s.StagedDeletions,
+                    LineStatsReason = s.LineStatsReason,
+                    StagedLineStatsReason = s.StagedLineStatsReason,
                     WorkerScannedAt = s.WorkerScannedAt,
                     PersistedAt = s.PersistedAt,
                     ContentDigest = s.ContentDigest,
@@ -289,6 +314,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
 
         var status = await db.WorkspaceGitContextRepositoryStatuses
             .AsNoTracking()
+            .Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             .FirstOrDefaultAsync(
                 s => s.WorkspaceFeatureContextId == contextId.Value
                      && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId,
@@ -330,6 +356,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
 
         var status = await db.WorkspaceGitContextRepositoryStatuses
             .AsNoTracking()
+            .Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             .FirstOrDefaultAsync(
                 s => s.WorkspaceFeatureContextId == contextId.Value
                      && s.WorkspaceRepositoryId == link.WorkspaceRepositoryId,
@@ -795,6 +822,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         }
 
         var hits = new List<GitChangesSearchHit>(take);
+        var found = new List<(int, bool, string)>();
         var totalMatches = 0;
         var hasMore = false;
         string? nextKey = null;
@@ -817,12 +845,21 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
             }
 
             // Streamed in path order on the (ctx, repo, Path) index: rows that do not match are dropped as soon
-            // as they are read, so memory is bounded by the page, not by the repository's inventory.
+            // as they are read, so memory is bounded by the matches, not by the repository's inventory. Of the matches after
+            // the page only the first page keeps something: their paths.
             await foreach (var entity in query.OrderBy(e => e.Path).AsAsyncEnumerable().WithCancellation(cancellationToken))
             {
                 var view = ToEntryView(entity);
                 if (!matches(repo.RepositoryName, view))
                     continue;
+
+                if (firstPage)
+                {
+                    if (view.IsStaged)
+                        found.Add((repo.WorkspaceRepositoryId, true, view.Path));
+                    if (view.IsChanged)
+                        found.Add((repo.WorkspaceRepositoryId, false, view.Path));
+                }
 
                 if (hits.Count < take)
                 {
@@ -858,6 +895,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         {
             SnapshotVersion = snapshotVersion,
             TotalMatchCount = firstPage ? totalMatches : null,
+            Found = firstPage ? new GitChangesFoundFiles(found) : null,
             Hits = hits,
             NextAfterKey = nextKey,
         };
@@ -889,7 +927,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         CancellationToken cancellationToken)
     {
         var statuses = await (
-            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking()
+            from s in db.WorkspaceGitContextRepositoryStatuses.AsNoTracking().Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             join wr in FeatureMembership.Members(db, new WorkspaceFeatureContextId(contextId))
                 on s.WorkspaceRepositoryId equals wr.WorkspaceRepositoryId
             where s.WorkspaceFeatureContextId == contextId && wr.WorkspaceId == workspaceId
@@ -968,6 +1006,8 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
             Deletions = s.Deletions,
             StagedInsertions = s.StagedInsertions,
             StagedDeletions = s.StagedDeletions,
+            LineStatsReason = s.LineStatsReason,
+            StagedLineStatsReason = s.StagedLineStatsReason,
             WorkerScannedAt = s.WorkerScannedAt,
             PersistedAt = s.PersistedAt,
             ContentDigest = s.ContentDigest,

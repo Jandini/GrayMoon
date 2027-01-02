@@ -1,0 +1,40 @@
+.changes-viewer {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+}
+
+.changes-viewer__bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 0 0 2rem;
+    min-width: 0;
+    padding: 0 var(--view-buttons-room) 0 3px;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    font-size: 0.8125rem;
+}
+
+.changes-viewer__bar > .btn {
+    flex: none;
+    padding-block: 0;
+}
+
+.changes-viewer__bar > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.changes-viewer__path {
+    min-width: 4rem;
+    color: var(--text-secondary);
+}
+
+.changes-viewer__said {
+    flex: 1 1 0;
+}

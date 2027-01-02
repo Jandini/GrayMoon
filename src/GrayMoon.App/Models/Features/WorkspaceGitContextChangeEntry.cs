@@ -36,4 +36,7 @@ public sealed class WorkspaceGitContextChangeEntry
     /// <summary>With <see cref="FileLength"/> the <see cref="GitFileStamp"/> of the file; both null when it is not known.</summary>
     public long? FileWriteTicks { get; set; }
     public long? FileLength { get; set; }
+
+    /// <summary><see cref="GitChangeEntry.IndexId"/>.</summary>
+    public string? IndexId { get; set; }
 }

@@ -177,9 +177,15 @@ public class GitChangesEntryPageReadServiceTests
                 ctx.WorkspaceId, contextId, "match", after, take: 4, CancellationToken.None);
             pages++;
             if (after is null)
+            {
                 total = page.TotalMatchCount;
+                Assert.Equal(paths.Where(p => p.Contains("match")), page.Found!.In(ctx.WorkspaceRepositoryId, isStaged: false));
+            }
             else
+            {
                 Assert.Null(page.TotalMatchCount);
+                Assert.Null(page.Found);
+            }
 
             seen.AddRange(page.Hits.Select(h => h.Entry.Path));
             after = page.NextAfterKey;

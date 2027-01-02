@@ -7,8 +7,9 @@ public sealed record GitChangesKindChip(string Letter, string StatusClass, int C
 /// <summary>
 /// Workspace-level kind and line totals for the Git Changes header. Kind chips are derived from
 /// persisted unstaged (Changed) entries so they move when the user stages or unstages. Line
-/// totals come from persisted unstaged snapshot fields and are hidden when there are no
-/// remaining unstaged files or both totals are zero.
+/// totals come from persisted unstaged snapshot fields. They are a sum only when each repository
+/// with unstaged files has numbers; otherwise <see cref="LinesNote"/> says what is missing.
+/// There are neither when no unstaged file remains or both totals are zero.
 /// </summary>
 public sealed record GitChangesSummaryStats(
     IReadOnlyList<GitChangesKindChip> Kinds,
@@ -16,6 +17,9 @@ public sealed record GitChangesSummaryStats(
     int Deletions,
     bool HasLineStats)
 {
+    /// <summary>What to say in place of the numbers; null when they are known, and when there is nothing to count or nothing more to say.</summary>
+    public GitChangesLinesNote? LinesNote { get; init; }
+
     private static readonly GitChangeKind[] DisplayOrder =
     [
         GitChangeKind.Modified,
@@ -27,7 +31,13 @@ public sealed record GitChangesSummaryStats(
         GitChangeKind.TypeChanged,
     ];
 
-    public static GitChangesSummaryStats From(WorkspaceGitChangesView? view)
+    /// <summary>It has files that are not staged, and nobody knows their lines. After a failed read the numbers are those of the read before it, so they are not known.</summary>
+    public static bool IsWithoutLines(WorkspaceGitChangesRepositoryView repo) =>
+        HasUnstagedFiles(repo) && repo is not { Insertions: not null, Deletions: not null, LastErrorCode: null, LastErrorMessage: null };
+
+    private static bool HasUnstagedFiles(WorkspaceGitChangesRepositoryView repo) => repo.ChangedCount > 0 || repo.Changes.Any(c => c.IsChanged);
+
+    public static GitChangesSummaryStats From(WorkspaceGitChangesView? view, GitChangesLineCountStatus? countStatus = null)
     {
         if (view == null)
         {
@@ -61,21 +71,24 @@ public sealed record GitChangesSummaryStats(
         }
 
         var kinds = ChipsOf(counts);
-        var insertions = 0;
-        var deletions = 0;
-        var hasUnstagedFiles = false;
-        foreach (var repo in view.Repositories)
+        var withoutLines = view.Repositories.Where(IsWithoutLines).ToList();
+        if (withoutLines.Count > 0)
         {
-            insertions += repo.Insertions ?? 0;
-            deletions += repo.Deletions ?? 0;
-            if (repo.ChangedCount > 0 || repo.Changes.Any(c => c.IsChanged))
+            return new GitChangesSummaryStats(kinds, 0, 0, HasLineStats: false)
             {
-                hasUnstagedFiles = true;
-            }
+                LinesNote = GitChangesLinesNote.For(withoutLines, countStatus ?? GitChangesLineCountStatus.Idle),
+            };
         }
 
-        var showLineStats = hasUnstagedFiles && (insertions > 0 || deletions > 0);
-        return new GitChangesSummaryStats(kinds, insertions, deletions, showLineStats);
+        var insertions = 0;
+        var deletions = 0;
+        foreach (var repo in view.Repositories.Where(HasUnstagedFiles))
+        {
+            insertions += repo.Insertions!.Value;
+            deletions += repo.Deletions!.Value;
+        }
+
+        return new GitChangesSummaryStats(kinds, insertions, deletions, HasLineStats: insertions > 0 || deletions > 0);
     }
 
     /// <summary>Counts the kind shown in the Changed tree for this entry.

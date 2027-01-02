@@ -104,7 +104,7 @@ public sealed class CommitSyncRepositoryCommand(
 
         var (pushSuccess, pushError) = await git.PushAsync(repoPath, branch, bearerToken, setTracking: false, ct: cancellationToken);
         if (!pushSuccess)
-            return await BuildStateResponseAsync(repoPath, request, branch, success: false, mergeConflict: false, pushError ?? "Push failed", cancellationToken);
+            return await BuildStateResponseAsync(repoPath, request, branch, success: false, mergeConflict: false, pushError ?? "Push failed", cancellationToken, filesChanged: integrate.Pulled);
 
         return await BuildStateResponseAsync(repoPath, request, branch, success: true, mergeConflict: false, errorMessage: null, cancellationToken);
     }
@@ -115,6 +115,7 @@ public sealed class CommitSyncRepositoryCommand(
     /// incoming left the ahead/behind badge showing pre-pull numbers until something else refreshed it.
     /// A successful pull also changes the project files, and it runs with hooks off, so no merge hook reports
     /// them: the projects are scanned here (when the Workspace discovers projects) for the App's dependency state.
+    /// So they are after a push that failed when the pull before it took commits (<paramref name="filesChanged"/>).
     /// </summary>
     private async Task<CommitSyncRepositoryResponse> BuildStateResponseAsync(
         string repoPath,
@@ -123,12 +124,13 @@ public sealed class CommitSyncRepositoryCommand(
         bool success,
         bool mergeConflict,
         string? errorMessage,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool filesChanged = false)
     {
         var (state, _) = await stateProbe.CaptureAsync(repoPath, new RepositoryStateProbeOptions
         {
             IncludeGitVersion = true,
-            IncludeProjects = success,
+            IncludeProjects = success || filesChanged,
             BranchNameOverride = branch,
             ErrorMessage = errorMessage,
             Capabilities = request.Capabilities

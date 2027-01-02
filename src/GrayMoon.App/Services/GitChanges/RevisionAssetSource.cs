@@ -17,5 +17,7 @@ public sealed class RevisionAssetSource(IReviewSource reader, HistoricalMoment m
             : new MarkdownAsset(new MarkdownLocalImage(file.Bytes, file.ContentType));
     }
 
-    internal static bool IsLfsPointer(byte[] content) => content.AsSpan().StartsWith("version https://git-lfs.github.com/spec/"u8);
+    internal const string LfsPointerStart = "version https://git-lfs.github.com/spec/";
+
+    internal static bool IsLfsPointer(byte[] content) => content.AsSpan().StartsWith(System.Text.Encoding.ASCII.GetBytes(LfsPointerStart));
 }

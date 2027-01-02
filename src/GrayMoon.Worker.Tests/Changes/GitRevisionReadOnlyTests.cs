@@ -121,7 +121,7 @@ public sealed class GitRevisionReadOnlyTests : IDisposable
 
     /// <summary>In JSON with the metadata of the published Worker: a property it does not know is not sent there.</summary>
     [Fact]
-    public async Task A_commit_that_is_not_there_has_a_code_and_other_failures_have_none()
+    public async Task A_commit_or_a_file_that_is_not_there_has_a_code_and_other_failures_have_none()
     {
         var reader = _repo.Reader();
         var gone = new string('a', 40);
@@ -132,7 +132,7 @@ public sealed class GitRevisionReadOnlyTests : IDisposable
         Assert.Equal("CommitMissing", CodeOf(await new GetGitRevisionTreeCommand(reader).ExecuteAsync(Fill(new GetGitRevisionTreeRequest { Sha = gone }))));
         Assert.Equal("CommitMissing", CodeOf(await new GetGitRevisionFileCommand(reader).ExecuteAsync(Fill(new GetGitRevisionFileRequest { Sha = gone, Path = "docs/a.md" }))));
 
-        Assert.Null(CodeOf(await new GetGitRevisionFileCommand(reader).ExecuteAsync(Fill(new GetGitRevisionFileRequest { Sha = _tip, Path = "untracked.txt" }))));
+        Assert.Equal("FileMissing", CodeOf(await new GetGitRevisionFileCommand(reader).ExecuteAsync(Fill(new GetGitRevisionFileRequest { Sha = _tip, Path = "untracked.txt" }))));
         Assert.Null(CodeOf(await new CompareGitRevisionsCommand(reader).ExecuteAsync(Fill(new CompareGitRevisionsRequest { FromSha = _base, ToSha = "main" }))));
 
         static string? CodeOf<T>(T response) where T : ICommandOutcome

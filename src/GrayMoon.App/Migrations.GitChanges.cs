@@ -81,4 +81,68 @@ public static partial class Migrations
 
         logger?.LogDebug("Git Changes file stamp and content version columns are present.");
     }
+
+    /// <summary>The version of the last failed read of a repository. Strict step 45. Idempotent. No failure was stored before it, so each row keeps null.</summary>
+    public static async Task MigrateGitChangesErrorVersionAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        if (!await TableExistsAsync(conn, "WorkspaceGitContextRepositoryStatuses"))
+            return;
+
+        await AddNullableIntegerColumnIfMissingAsync(conn, "WorkspaceGitContextRepositoryStatuses", "LastErrorVersion");
+
+        logger?.LogDebug("Git Changes error version column is present.");
+    }
+
+    /// <summary>
+    /// Why the lines of a repository could not be counted. Strict step 46. The counts from before could be too low, because a failed count was stored
+    /// as 0, large new files were left out and a save kept the older numbers. They go for each repository with files; the page counts again.
+    /// </summary>
+    public static async Task MigrateGitChangesLineStatsReasonAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        await AddGitChangesLineStatsReasonColumnsAsync(dbContext);
+        var conn = dbContext.Database.GetDbConnection();
+        if (!await TableExistsAsync(conn, "WorkspaceGitContextRepositoryStatuses"))
+            return;
+
+        await ExecuteNonQueryAsync(conn, """
+            UPDATE "WorkspaceGitContextRepositoryStatuses"
+            SET "Insertions" = NULL, "Deletions" = NULL, "StagedInsertions" = NULL, "StagedDeletions" = NULL
+            WHERE "ChangedCount" > 0 OR "StagedCount" > 0;
+            """);
+
+        logger?.LogDebug("Git Changes line count reason columns are present, and the older counts are gone.");
+    }
+
+    /// <summary>The columns of <see cref="MigrateGitChangesLineStatsReasonAsync"/> alone. Idempotent, and it changes no row: it runs before each later step too.</summary>
+    internal static async Task AddGitChangesLineStatsReasonColumnsAsync(AppDbContext dbContext)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        if (!await TableExistsAsync(conn, "WorkspaceGitContextRepositoryStatuses"))
+            return;
+
+        await AddNullableTextColumnIfMissingAsync(conn, "WorkspaceGitContextRepositoryStatuses", "LineStatsReason");
+        await AddNullableTextColumnIfMissingAsync(conn, "WorkspaceGitContextRepositoryStatuses", "StagedLineStatsReason");
+    }
+
+    /// <summary>The id of the staged content of a file with a change on both sides. Strict step 47. Idempotent. The ids come with the next scan.</summary>
+    public static async Task MigrateGitChangesIndexIdAsync(AppDbContext dbContext, ILogger? logger = null)
+    {
+        var conn = dbContext.Database.GetDbConnection();
+        if (conn.State != ConnectionState.Open)
+            await conn.OpenAsync();
+
+        if (!await TableExistsAsync(conn, "WorkspaceGitContextChangeEntries"))
+            return;
+
+        await AddNullableTextColumnIfMissingAsync(conn, "WorkspaceGitContextChangeEntries", "IndexId");
+
+        logger?.LogDebug("Git Changes index id column is present.");
+    }
 }

@@ -1546,6 +1546,8 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
             var addPrefix = hooksArgs.Concat(["--literal-pathspecs", "add"]).ToArray();
             var addError = await runner.WithRepoWriteLockAsync(repoPath, async token =>
             {
+                if (await ConflictGuard(repoPath).GetCommitRefusalAsync("StageFailed", token) is { } conflict)
+                    return conflict.Message;
                 if (await LinkGuard(repoPath).GetStageRefusalAsync(selection.Stageable, token) is { } refusal)
                     return refusal;
 
@@ -1589,6 +1591,9 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
 
     private GitLinkGuard LinkGuard(string repoPath) =>
         new(repoPath, (arguments, token) => runner.RunHoldingLockAsync("git", arguments, repoPath, null, token));
+
+    private GitConflictGuard ConflictGuard(string repoPath) =>
+        new((arguments, token) => runner.RunHoldingLockAsync("git", arguments, repoPath, null, token));
 
     public async Task<(bool Success, string? ErrorMessage)> ResetToRemoteAsync(string repoPath, string branchName, bool keepChanges, CancellationToken ct)
     {
@@ -1659,9 +1664,12 @@ public sealed partial class GitService(IOptions<WorkerOptions> options, ILogger<
                 return default;
             }
 
-            // A reset that keeps the changes touches no file.
+            // A reset that keeps the changes touches no file, but it takes every conflict out of the index.
             if (keepChanges)
-                return await runner.RunHoldingLockAsync("git", args, repoPath, null, token);
+            {
+                refusal = (await ConflictGuard(repoPath).GetUndoKeepingChangesRefusalAsync("UndoFailed", token))?.Message;
+                return refusal is null ? await runner.RunHoldingLockAsync("git", args, repoPath, null, token) : default;
+            }
 
             // The check and the reset get the same commit: a Workspace and its Features share the remote branches, but not this lock,
             // so a fetch in another one can move the branch in between.

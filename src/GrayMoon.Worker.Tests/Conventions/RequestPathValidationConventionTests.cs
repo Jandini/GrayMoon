@@ -20,6 +20,7 @@ public sealed class RequestPathValidationConventionTests
     {
         // Validated one call further down, by the service every caller goes through.
         ["DiscardGitChangesRequest.Paths"] = "Validated in GitCliRepositoryGitChangesService before any git or file call.",
+        ["DiscardGitChangesRequest.ConfirmedPaths"] = "Validated in GitCliRepositoryGitChangesService; only compared with the paths that git lists.",
         ["StageGitChangesRequest.Paths"] = "Validated in GitCliRepositoryGitChangesService before any git call.",
         ["UnstageGitChangesRequest.Paths"] = "Validated in GitCliRepositoryGitChangesService before any git call.",
         ["GetGitFileDiffRequest.Path"] = "Validated in GitCliRepositoryGitChangesService before any git or file call.",

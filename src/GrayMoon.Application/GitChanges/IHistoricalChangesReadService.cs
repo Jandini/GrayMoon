@@ -41,6 +41,13 @@ public interface IHistoricalChangesReadService : IReviewSource
     Task<HistoricalAnswer<HistoricalMoment>> OpenSideCommitAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string sha, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Freezes one repository before the first commit of its branch, as the history is stored now. The commit of the moment is the one that had its files then, and
+    /// it belongs to no step. FileMissing when the branch started without files, and NotFound also when it is not known where it starts.
+    /// </summary>
+    Task<HistoricalAnswer<HistoricalMoment>> OpenStartAsync(
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken = default);
+
     /// <summary>Whether the stored history of the branch still has the commit of the moment. False after a rewrite.</summary>
     Task<bool> IsOnBranchAsync(HistoricalMoment moment, CancellationToken cancellationToken = default);
 }
@@ -57,6 +64,9 @@ public enum HistoricalOutcome
 
     /// <summary>Git no longer has the commit: the branch was rewritten and the commit was cleaned up.</summary>
     CommitGone,
+
+    /// <summary>The commit, or the folder, was read and has no such file. Trying again does not help.</summary>
+    FileMissing,
     WorkerUnavailable,
     Failed,
 }
@@ -158,8 +168,11 @@ public sealed record HistoricalRepository
     /// </summary>
     public string? Sha { get; init; }
 
-    /// <summary>Merges up to the moment that brought in the parent branch. What they brought is part of the comparison.</summary>
-    public int IntegrationMergeCount { get; init; }
+    /// <summary>
+    /// Where its playback starts, also while it had no commit yet: the commit that had its files then. Null is the empty tree, or that its
+    /// history is not known, and then <see cref="Notice"/> says so.
+    /// </summary>
+    public string? StartSha { get; init; }
 
     /// <summary>Why its history is not complete, for a person; null when it is.</summary>
     public string? Notice { get; init; }

@@ -36,13 +36,13 @@ public sealed class WorkspaceBranchActivityOperations(
                 w.WorkspaceRoot, w.WorkspaceFolderName, repository, w.WorkspaceRepositoryName, path, GitDiffComparison.WorkingTree, cancellationToken, originalPath);
             // A document that is only the reason why there is none is no document: it must not take the place of one that was read.
             return result is { Success: true, Diff: { State: not GitDiffContentState.Error } diff }
-                ? (new GitRevisionFileDiff { Document = diff, Note = diff.Note }, null)
-                : (null, result.Diff?.ErrorMessage ?? result.ErrorMessage);
+                ? (new GitRevisionFileDiff { Document = diff, Note = diff.Note }, null, null)
+                : (null, result.Diff?.ErrorMessage ?? result.ErrorMessage, result.Diff?.ErrorCode);
         }, cancellationToken);
 
     public Task<HistoricalAnswer<HistoricalFileContent>> GetPendingFileAsync(
         int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, string path, CancellationToken cancellationToken = default) =>
-        ReadAsync(workspaceId, contextId, repositoryId, async (w, repository) =>
+        ReadAsync<HistoricalFileContent>(workspaceId, contextId, repositoryId, async (w, repository) =>
         {
             var response = await workerBridge.SendCommandAsync(
                 "GetFileContents",
@@ -54,12 +54,12 @@ public sealed class WorkspaceBranchActivityOperations(
                 cancellationToken);
             var result = response.Success ? WorkerResponseJson.DeserializeWorkerResponse<WorkerGetFileContentsResponse>(response.Data) : null;
             return (result is { ErrorMessage: null, ContentBase64: { } content } ? new HistoricalFileContent(Convert.FromBase64String(content), result.ContentType) : null,
-                result?.ErrorMessage ?? response.Error);
+                result?.ErrorMessage ?? response.Error, null);
         }, cancellationToken);
 
     /// <summary>The membership is asked at every read: a repository that left the context meanwhile is not read any more.</summary>
     private async Task<HistoricalAnswer<T>> ReadAsync<T>(
-        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, Func<WorkerWorkspaceArgs, string, Task<(T? Value, string? Error)>> read, CancellationToken cancellationToken)
+        int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, Func<WorkerWorkspaceArgs, string, Task<(T? Value, string? Error, string? ErrorCode)>> read, CancellationToken cancellationToken)
         where T : class
     {
         if (await store.FindRepositoryNameAsync(workspaceId, contextId.Value, repositoryId, cancellationToken) is not { } name)
@@ -72,9 +72,11 @@ public sealed class WorkspaceBranchActivityOperations(
             var workspace = await pathResolver.GetWorkerArgsAsync(contextId, cancellationToken);
             // The content of files, not the log of a command: it never goes to the terminal of a job.
             using var quiet = TerminalSinkContext.Suppress();
-            var (value, error) = await read(workspace, name);
+            var (value, error, errorCode) = await read(workspace, name);
             if (value is not null)
                 return new(HistoricalOutcome.Ok, value);
+            if (errorCode == GitRevisionErrorCodes.FileMissing)
+                return new(HistoricalOutcome.FileMissing, Error: error);
             // It left after the check above: the bridge says so in words only.
             return new(MessageText.IsWorkerUnavailable(error) ? HistoricalOutcome.WorkerUnavailable : HistoricalOutcome.Failed, Error: error ?? "The Worker could not read the file.");
         }

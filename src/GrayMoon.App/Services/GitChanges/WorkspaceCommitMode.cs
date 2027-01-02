@@ -26,6 +26,12 @@ public static class WorkspaceCommitModeHelper
     public static WorkspaceCommitMode ResolveOfferedMode(bool anyRepositoryHasStaged) =>
         anyRepositoryHasStaged ? WorkspaceCommitMode.Staged : WorkspaceCommitMode.All;
 
+    /// <summary>
+    /// Whether the staged files of a repository make the offered mode "staged". Git lists a file in conflict as staged and as changed, and a
+    /// repository in conflict is committed in neither mode: it must not decide which files of the other repositories are taken.
+    /// </summary>
+    public static bool CountsAsStaged(int stagedCount, int conflictCount) => stagedCount > 0 && conflictCount == 0;
+
     public static bool StageAllFirst(WorkspaceCommitMode mode) => mode == WorkspaceCommitMode.All;
 
     public static string ButtonTitle(WorkspaceCommitMode mode) => mode switch

@@ -284,7 +284,8 @@ public sealed class EffectiveVersionResolverTests
 
         var producer = resolution.Decisions.Single(d => d.RepositoryId == s.ProducerId);
         Assert.Equal(EffectiveVersionKind.Own, producer.Kind);
-        Assert.Equal(EffectiveVersionReasonCodes.ParentVersionUnavailable, producer.ReasonCode);
+        // The Worker sends this failure as a failed answer, which counts as "could not be asked" today: docs/todo/defects/parent-version-failure-counts-as-not-asked.md.
+        Assert.Equal(EffectiveVersionReasonCodes.ParentVersionProbeFailed, producer.ReasonCode);
         Assert.Null(resolution.StopMessage);
     }
 

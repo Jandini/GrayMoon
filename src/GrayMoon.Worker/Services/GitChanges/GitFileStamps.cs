@@ -32,7 +32,7 @@ internal static class GitFileStamps
 
                 GitFileStamp? stamp = null;
                 // Git for Windows lists the files below a junction. One that leads somewhere else has no stamp.
-                if (HasFile(entry)
+                if (GitChangePaths.HasFile(entry)
                     && GitRepositoryPathValidator.Validate(repoPath, entry.Path) is { IsValid: true, FullPath: { } fullPath }
                     && containment.GetFolderEscapeReason(fullPath) is null)
                 {
@@ -52,16 +52,6 @@ internal static class GitFileStamps
             return (stamped, refused);
         }
     }
-
-    /// <summary>
-    /// A path deleted in the index can still be in the folder; that file has an entry of its own. In a conflict the same letters say
-    /// which side deleted it, so there only the disk knows.
-    /// </summary>
-    private static bool HasFile(GitChangeEntry entry) =>
-        !entry.IsSubmodule
-        && (entry.IsConflicted
-            || (entry.WorktreeChange != GitChangeKind.Deleted
-                && (entry.IndexChange, entry.WorktreeChange) != (GitChangeKind.Deleted, GitChangeKind.None)));
 
     /// <summary>Of the file itself. For a symbolic link that is the link and not what it leads to.</summary>
     internal static GitFileStamp? Of(string fullPath)

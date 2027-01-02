@@ -25,7 +25,7 @@ internal static class WorkingTreeDiffReader
         }
         catch (GitRevisionReadException ex)
         {
-            return new GitDiffDocument { Path = path, Comparison = GitDiffComparison.WorkingTree, State = GitDiffContentState.Error, ErrorMessage = ex.Message };
+            return new GitDiffDocument { Path = path, Comparison = GitDiffComparison.WorkingTree, State = GitDiffContentState.Error, ErrorMessage = ex.Message, ErrorCode = ex.ErrorCode };
         }
     }
 
@@ -35,6 +35,8 @@ internal static class WorkingTreeDiffReader
         var blob = GitRevisionReader.BlobOf(repository, before);
         var after = Look(access, repoPath, path, before, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+        if (before is null && after is null)
+            throw new GitRevisionReadException("The file is neither in the last commit nor in the folder.", errorCode: GitRevisionErrorCodes.FileMissing);
 
         var document = new GitDiffDocument
         {
@@ -45,7 +47,7 @@ internal static class WorkingTreeDiffReader
             OriginalSizeBytes = blob?.Size,
             ModifiedSizeBytes = after?.Size,
             LanguageId = MonacoLanguageMapper.GetLanguageId(path),
-            Note = before is null && after is null ? "The file is neither in the last commit nor in the folder." : NoteFor(before, after),
+            Note = NoteFor(before, after),
         };
         if (blob?.Size > GitRevisionReader.SoftSizeLimitBytes || after?.Size > GitRevisionReader.SoftSizeLimitBytes)
             return document with { State = GitDiffContentState.TooLarge };
@@ -71,7 +73,7 @@ internal static class WorkingTreeDiffReader
             Note = original.Text.StartsWith(GitRevisionReader.LfsPointerPrefix, StringComparison.Ordinal)
                 ? "Stored with Git LFS. The last commit has only a pointer to the content."
                 : document.Note ?? (before is not null && content is not null && Lines(original.Text) == Lines(modified.Text)
-                    ? "The text is the same as in the last commit. Line endings, the encoding or the byte order mark can differ."
+                    ? GitDiffDocument.SameTextNote
                     : null),
         };
     }
@@ -114,8 +116,10 @@ internal static class WorkingTreeDiffReader
         }
         catch (GitRevisionReadException ex) when (ex.IsUnavailable)
         {
-            // Git lists the files of a folder one by one, so there was a repository when it was listed.
-            throw new GitRevisionReadException(before is null ? "This is a folder, and there is no repository in it." : "The submodule is not checked out.");
+            // Git lists the files of a folder one by one, so there was a repository when it was listed, or a file when it was looked at before.
+            throw before is null
+                ? new GitRevisionReadException("This is a folder, and there is no repository in it.", errorCode: GitRevisionErrorCodes.FileMissing)
+                : new GitRevisionReadException("The submodule is not checked out.");
         }
     }
 

@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using GrayMoon.App.Components.BranchActivity;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.Features;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Components.Modals;
@@ -75,7 +76,7 @@ public class Recorder<T> : DispatchProxy where T : class
 }
 
 /// <summary>
-/// The Changes page as a circuit shows it, over the real database, bridge, mode, jobs and read services. The Worker, the
+/// The Changes page as a circuit shows it, over the real database, bridge, stop, jobs and read services. The Worker, the
 /// scanner, the histories and the browser answer what a test says.
 /// </summary>
 internal sealed class ChangesPageFixture : IAsyncDisposable
@@ -99,6 +100,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     public Recorder<IHistoricalChangesReadService> Reviews { get; }
     public Recorder<IWorkspaceGitChangesReadService> Reads { get; }
     public Recorder<IBranchHistoryNotifier> HistoryNews { get; }
+    public Recorder<IGitChangesLineStatsRefresh> LineCounts { get; }
     public ToastService Toasts { get; }
     public WorkspaceFeatureContextId Workspace { get; private set; }
 
@@ -107,7 +109,13 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     public int Maps => _activator.Created.OfType<BranchActivityView>().Count();
     public GitChangesTree Tree => _activator.Created.OfType<GitChangesTree>().Last();
     public GitChangesHeader Header => _activator.Created.OfType<GitChangesHeader>().Last();
-    public HistoricalChangesView Review => _activator.Created.OfType<HistoricalChangesView>().Last();
+    public ChangesListPanel List => _activator.Created.OfType<ChangesListPanel>().Last();
+    public ChangesViewer Viewer => _activator.Created.OfType<ChangesViewer>().Last();
+    /// <summary>The commit box at a commit: still in the page, with its message, and not seen.</summary>
+    public const string HiddenBox = "<div hidden[^>]*>\\s*<[a-z]+ [^>]*git-changes-workspace-commit\\b";
+
+    public ChangesViewButtons Buttons => _activator.Created.OfType<ChangesViewButtons>().Last();
+    public BranchActivityTimeline Timeline => _activator.Created.OfType<BranchActivityTimeline>().Last();
     public BranchActivityBridge Bridge => _scope.ServiceProvider.GetRequiredService<BranchActivityBridge>();
     public T Get<T>() where T : notnull => _scope.ServiceProvider.GetRequiredService<T>();
 
@@ -128,6 +136,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         Reviews = Of<IHistoricalChangesReadService>();
         Reads = Of<IWorkspaceGitChangesReadService>();
         HistoryNews = Of<IBranchHistoryNotifier>();
+        LineCounts = Of<IGitChangesLineStatsRefresh>();
         _activator = (Activator)Get<IComponentActivator>();
         Renderer = new ComponentTestRenderer(_scope.ServiceProvider)
         {
@@ -153,6 +162,9 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
             services.AddScoped<NavigationManager, Navigation>();
             services.AddScoped<IToastService, ToastService>();
             services.AddScoped<WorkerNoticeService>();
+            services.AddSingleton<OverlayCommandTerminalService>();
+            services.AddSingleton<GrayMoon.App.Services.Ui.CommandTerminalOverlayPreferenceService>();
+            services.AddSingleton<GrayMoon.App.Services.Ui.LoadingOverlayUiSettingsService>();
             services.AddScoped<WorkspaceContextNavigationService>();
             services.AddScoped<IBackgroundJobService, BackgroundJobService>();
             services.AddSingleton<HostInfoCache>();
@@ -162,6 +174,8 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
             services.AddSingleton<MarkdownProseDiffService>();
             services.AddHttpClient();
             services.AddScoped<MarkdownImageEmbedder>();
+            services.AddScoped<WorkingFileReader>();
+            services.AddScoped(sp => new HistoricalMarkdownRenderer(sp.GetRequiredService<IHistoricalChangesReadService>(), sp.GetRequiredService<MarkdownProseDiffService>()));
             services.AddScoped<WorkspaceGitChangesSelectionMemory>();
             services.AddSingleton<WorkspaceGitChangesCommitMessageMemory>();
             services.AddSingleton<WorkspaceGitChangesPushAfterCommitMemory>();
@@ -201,7 +215,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         });
         fixture.Browser.Answer("init", _ => true);
         fixture.Reviews.Answers["OpenStepAsync"] = fixture.Reviews.Answers["OpenSideCommitAsync"] =
-            _ => Task.FromResult(new HistoricalAnswer<HistoricalMoment>(HistoricalOutcome.Ok, FakeHistory.Moment()));
+            args => Task.FromResult(new HistoricalAnswer<HistoricalMoment>(HistoricalOutcome.Ok, FakeHistory.Moment() with { WorkspaceId = (int)args[0]!, ContextId = (WorkspaceFeatureContextId)args[1]! }));
         fixture.Ai.Answers["GetProvidersAsync"] = _ => Task.FromResult(AiProviderMenu.Empty);
         fixture.Scanner.Answers["ScanWorkspaceAsync"] = _ => Task.FromResult(GitChangesScanOutcome.Scanned);
         return fixture;
@@ -231,6 +245,21 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
             RepositoryId = repositoryId,
             RepositoryPath = await scope.ServiceProvider.GetRequiredService<IWorkspaceContextPathResolver>().GetRepositoryPathAsync(context, linkId),
             Snapshot = new GitChangeSnapshot { Version = ++_version, BranchName = branch, HeadCommit = Rig.Sha(Head), Changes = files, ScannedAt = DateTimeOffset.UtcNow },
+        }, CancellationToken.None);
+    }
+
+    /// <summary>A status read that failed, stored and reported as in the App. The files of the read before it stay.</summary>
+    public async Task FailAsync(string message, string code = "Failed", WorkspaceFeatureContextId? contextId = null)
+    {
+        await using var scope = Ctx.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<GitChangesSnapshotPushHandler>().HandleFailureAsync(new GitChangesScanFailedNotification
+        {
+            WorkspaceId = Ctx.WorkspaceId,
+            RepositoryId = Ctx.RepositoryId,
+            RepositoryPath = await scope.ServiceProvider.GetRequiredService<IWorkspaceContextPathResolver>().GetRepositoryPathAsync(contextId ?? Workspace, Ctx.WorkspaceRepositoryId),
+            Version = ++_version,
+            ErrorCode = code,
+            ErrorMessage = message,
         }, CancellationToken.None);
     }
 
@@ -344,17 +373,84 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     /// <summary>The folder of the App's source.</summary>
     public static string AppSource([CallerFilePath] string file = "") => Path.Combine(Path.GetDirectoryName(file)!, "..", "..", "GrayMoon.App");
 
-    /// <summary>The person chose the list of the working changes at an earlier visit, in every context.</summary>
-    public async Task OpenListAsync()
+    /// <summary>The page, as soon as it says what there is at Now. Its map is on the way then.</summary>
+    public async Task<string> OpenListAsync(string? query = null)
     {
-        Remember(_ => "ExplicitWorking");
-        await OpenAsync();
-        await WhenAsync(ShowsWorking);
+        await OpenAsync(query);
+        return await WhenAsync(ShowsFiles);
     }
 
-    /// <summary>The browser has this intent for a context. The answer is what the script returns, read into the type the page asks for.</summary>
-    public void Remember(Func<int, string> intent) =>
-        Browser.Answer("grayMoonActivity.host.remembered", args => new { intent = intent((int)args[1]!), lastSeen = Array.Empty<object>() });
+    /// <summary>What the browser remembers of every context. The answer is what the script returns, read into the type the page asks for.</summary>
+    public void Remember(bool isNow = true, string? selected = null, bool listsCommits = false) => Browser.Answer("grayMoonActivity.host.remembered", _ => new
+    {
+        isNow, listsCommits, selected = selected is null ? null : new { repositoryId = Ctx.RepositoryId, path = selected },
+    });
+
+    // ---- the map, which is the browser
+
+    /// <summary>The map is open at Now, and nothing is on the way.</summary>
+    public static BranchActivityReport AtNow { get; } = new()
+    {
+        Phase = BranchActivityPhase.Open, RepositoryCount = 1, StepCount = 3, OutlineVersion = "a", IsNow = true, HasUncommitted = true,
+        Stop = new(true, true, false, null), Playback = new() { IsNow = true, StepCount = 3, AtStart = false },
+    };
+
+    /// <summary>The timeline rests at a commit.</summary>
+    public static BranchActivityReport At(int step = 1, string? sha = null, string comparison = "commit") => AtNow with
+    {
+        IsNow = false, HasUncommitted = false, ShowsCommit = comparison == "commit", Playback = new() { StepCount = 3, AtStart = false, AtEnd = false },
+        Stop = new(false, false, false, new() { Generation = "generation", StepIndex = step, RepositoryId = FakeHistory.ApiId, Sha = sha ?? FakeHistory.Commit, Comparison = comparison }),
+    };
+
+    /// <summary>The timeline rests before the first commit.</summary>
+    public static BranchActivityReport AtStart => At() with { Stop = new(false, false, false, null), Playback = new() { StepCount = 3, AtStart = true, AtEnd = false } };
+
+    /// <summary>Commits are played, which is no stop.</summary>
+    public static BranchActivityReport Playing(int step = 1) => At(step) with
+    {
+        Stop = new(false, false, true, null), Playback = new() { StepCount = 3, State = BranchActivityPlaybackState.Playing, IsPlaying = true, AtStart = false, AtEnd = false },
+    };
+
+    /// <summary>What the script of the map that runs tells. The answer of the page is waited for.</summary>
+    public Task ReportAsync(BranchActivityReport report) => OnPageAsync(() => Map.OnReport(MapNumber, report));
+
+    /// <inheritdoc cref="ReportAsync"/>
+    public Task TellAsync(BranchActivityReport report) => Renderer.Dispatcher.InvokeAsync(() => { _ = Map.OnReport(MapNumber, report); });
+
+    /// <summary>"Try again" in the place of the map.</summary>
+    public Task RetryHistoryAsync() => Renderer.ClickWhereAsync(a => a.GetValueOrDefault("id") as string == BranchActivityView.RetryHistoryId);
+
+    public int MapNumber => (int)typeof(BranchActivityView).GetField("_mapNumber", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Map)!;
+
+    /// <summary>The map of this context is mounted, and opens at Now or at another stop.</summary>
+    public async Task OpenMapAsync(BranchActivityReport? report = null)
+    {
+        await UntilAsync(() => _activator.Created.OfType<BranchActivityView>().Any() && typeof(BranchActivityView).GetField("_script", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Map) is not null, "the map");
+        await ReportAsync(report ?? AtNow);
+    }
+
+    /// <summary>The person goes to a commit, with the map open. The list, if it was the one of Now, is another one after that.</summary>
+    public async Task GoToCommitAsync(BranchActivityReport? at = null)
+    {
+        if (!Map.IsMapReady)
+            await OpenMapAsync();
+        await ReportAsync(at ?? At());
+        Assert.False(Field<ChangesPageState>("_page").Stop.IsNow);
+    }
+
+    public Task GoToNowAsync() => ReportAsync(AtNow);
+
+    /// <summary>The rows of the working files, also while the list has those of a commit: a click on one of them can be on its way.</summary>
+    public IReadOnlyList<GitChangesTreeRow> WorkingRows => ((IChangeListSource)typeof(WorkspaceGitChanges).GetProperty("WorkingList", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Page)!).State.Rows;
+
+    // ---- the rows of the list
+
+    public GitChangesTreeRow RowOf(string path, bool isStaged = false) => Tree.Rows.Single(r => r.Kind == GitChangesTreeRowKind.File && r.FilePath == path && r.IsStagedSection == isStaged);
+    public Task SelectAsync(string path, bool isStaged = false, bool isMore = false) => OnPageAsync(() => Tree.OnSelectFile.InvokeAsync(new(RowOf(path, isStaged), isMore, false)));
+    /// <summary>The texts that reached the viewer of a file, in their order.</summary>
+    public List<string> ShownTexts => [.. Browser.Calls.Where(c => c.Name == "setDiff").Select(c => (string)c.Args[2]!)];
+
+    public Task OpenFileAsync(string path, bool isStaged = false) => OnPageAsync(() => Tree.OnOpenFile.InvokeAsync(RowOf(path, isStaged)));
 
     /// <summary>
     /// The browser keeps what the page gives it, by context, and gives it back, as activity-host.js and the storage of the page do.
@@ -363,14 +459,12 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     {
         var memory = new BrowserMemory();
         Browser.Answer("grayMoonActivity.host.remembered", args => memory.Of((int)args[1]!));
-        Browser.Answer("grayMoonActivity.host.remember", args =>
-        {
-            foreach (var change in JsonSerializer.SerializeToNode(args[2], new JsonSerializerOptions(JsonSerializerDefaults.Web))!.AsObject().Where(c => c.Value is not null))
-                memory.Of((int)args[1]!)[change.Key] = change.Value!.DeepClone();
-            return true;
-        });
         Browser.Answer("graymoonStorageGet", args => memory.Texts.GetValueOrDefault((string)args[0]!));
-        Browser.Answer("graymoonStorageSet", args => memory.Texts[(string)args[0]!] = (string?)args[1]);
+        Browser.Answer("graymoonStorageSet", args =>
+        {
+            memory.Texts[(string)args[0]!] = (string?)args[1];
+            return null;
+        });
         return memory;
     }
 
@@ -378,7 +472,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     {
         private readonly Dictionary<int, JsonObject> _contexts = [];
         public Dictionary<string, string?> Texts { get; } = [];
-        public JsonObject Of(int contextId) => _contexts.TryGetValue(contextId, out var kept) ? kept : _contexts[contextId] = new JsonObject { ["intent"] = "Auto", ["lastSeen"] = new JsonArray() };
+        public JsonObject Of(int contextId) => _contexts.TryGetValue(contextId, out var kept) ? kept : _contexts[contextId] = new JsonObject { ["isNow"] = true };
     }
 
     /// <summary>Days go by, and the map is still open.</summary>
@@ -516,6 +610,9 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     public Task WhenKnownAsync(Func<BranchActivityStatus, bool> isSo, string what) => AfterARenderAsync(
         () => Renderer.Dispatcher.InvokeAsync(() => Field<BranchActivityStatus?>("_activityStatus") is { } status && isSo(status)), () => "The page never knew: " + what);
 
+    /// <summary>The first state of the histories of the shown context is there. It is a reason to read an open file once more, so who counts the reads waits for it first.</summary>
+    public Task WhenHistoriesAreKnownAsync() => WhenKnownAsync(s => s.ContextId == Field<WorkspaceFeatureContextId?>("_selectedContextId")?.Value, "the histories of the shown context");
+
     /// <summary>Looks now and after each render, for what only changes with one.</summary>
     private async Task AfterARenderAsync(Func<Task<bool>> isSo, Func<string> failure)
     {
@@ -536,9 +633,11 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         }
     }
 
-    public static bool ShowsWorking(string html) => html.Contains("git-changes-commit-message") || html.Contains(">No changes<");
-    public static bool ShowsActivity(string html) => html.Contains("git-changes-activity") && !html.Contains("display:none\">") && !html.Contains("historical-marker");
-    public static bool ShowsReview(string html) => html.Contains("historical-marker");
+    /// <summary>The list has files, or what is known is said in their place. Not while it reads.</summary>
+    public static bool ShowsFiles(string html) => html.Contains("git-changes-tree__row--section") || ((html.Contains("branch-activity-panel__now") || html.Contains("gm-moon--panel")) && !html.Contains("Reading the uncommitted files"));
+
+    /// <summary>The viewer lies over the map.</summary>
+    public static bool ShowsFile(string html) => html.Contains("class=\"changes-stage__file\"") && !html.Contains("class=\"changes-stage__file\" hidden");
 
     /// <summary>For what no single event tells: calls that a service got, jobs, fields of the page that change without a render. So this one asks again and again.</summary>
     public async Task UntilAsync(Func<bool> isSo, string what)
@@ -553,13 +652,6 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         Assert.Fail("It did not happen: " + what + _warnings);
     }
 
-    /// <summary>A press of the Activity button.</summary>
-    public Task ToggleAsync() => Renderer.ClickLabelledAsync("Branch Activity");
-
-    /// <summary>"Review" in the panel, or Enter on the map.</summary>
-    public Task ReviewAsync(BranchActivityReview? review = null) => OnPageAsync(() => Map.OnReviewRequested.InvokeAsync(
-        review ?? new BranchActivityReview { Generation = "generation", StepIndex = 0, RepositoryId = FakeHistory.ApiId, Sha = FakeHistory.Commit }));
-
     public Task TypeInSearchAsync(string text) => OnPageAsync(() => Header.FilterQueryChanged.InvokeAsync(text));
 
     /// <summary>Calls a method of the page as a click on an element that is gone by now would.</summary>
@@ -567,17 +659,6 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
         typeof(WorkspaceGitChanges).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Page, args) as Task ?? Task.CompletedTask);
 
     public T Field<T>(string name) => (T)typeof(WorkspaceGitChanges).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Page)!;
-
-    /// <summary>What the open bridge knows as seen last of the repository.</summary>
-    public string? LastSeen
-    {
-        get
-        {
-            var session = typeof(BranchActivityBridge).GetField("_session", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Bridge);
-            var seen = (IReadOnlyDictionary<int, BranchActivityLastSeen>?)session?.GetType().GetProperty("LastSeen")!.GetValue(session);
-            return seen?.GetValueOrDefault(Ctx.RepositoryId)?.Sha;
-        }
-    }
 
     /// <summary>Everything that reached a checkout and can change it.</summary>
     public List<string> Mutations
@@ -611,7 +692,6 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     public BackgroundJobState? JobState => LastJob?.State;
     public BackgroundJobHandle? LastJob { get; private set; }
 
-    /// <summary>In Activity the Refresh button does not show it.</summary>
     public bool IsScanRunning => Get<IBackgroundJobService>().IsRunning(WorkspaceJobKeys.GitChangesScanKey(Ctx.WorkspaceId));
 
     public async ValueTask DisposeAsync()

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.Common.Git;
 using Microsoft.Extensions.Logging;
@@ -11,7 +12,7 @@ namespace GrayMoon.Common;
 /// <summary>
 /// Single place for process execution and DEBUG logging (safe parameters, elapsed ms, exit code).
 /// </summary>
-public sealed class CommandLineService(ILogger<CommandLineService> logger, IOptions<ProcessExecutionOptions> options) : ICommandLineService, ICommandLineLauncher
+public sealed partial class CommandLineService(ILogger<CommandLineService> logger, IOptions<ProcessExecutionOptions> options) : ICommandLineService, ICommandLineLauncher
 {
     private const int MaxLoggedStreamLength = 8_000;
 
@@ -728,7 +729,7 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         if (!suppressStreamLogging)
         {
             var label = kind == WorkerCommandStreamKind.Stderr ? "stderr" : "stdout";
-            logger.LogDebug("Command {Stream} ({Executable}): {Segment}", label, fileName, TruncateForLog(LogSafe.ForLog(segment)));
+            logger.LogDebug("Command {Stream} ({Executable}): {Segment}", label, fileName, TruncateForLog(LogSafe.ForLog(ToReadable(segment))));
         }
 
         if (suppressOverlay)
@@ -739,13 +740,24 @@ public sealed class CommandLineService(ILogger<CommandLineService> logger, IOpti
         ReportAmbient(new CommandLineStreamEvent(kind, GitHubSsoAuthorization.Redact(segment) ?? segment));
     }
 
+    /// <summary>
+    /// For the terminal and the log only, where a NUL is drawn as a small box: the output of <c>-z</c> with each record in a line of its own. It stays one
+    /// text, so that many records do not push the other lines out of the terminal. The two paths of a rename are in one line, as Git writes it without <c>-z</c>.
+    /// </summary>
+    private static string ToReadable(string text) =>
+        text.Contains('\0') ? NumstatRename.Replace(text, "${counts}${old} => ").TrimEnd('\0').Replace('\0', '\n') : text;
+
+    /// <summary>A rename in <c>--numstat -z</c>: the counts, an empty path, the old path, the new path, each with a NUL after it.</summary>
+    [GeneratedRegex(@"(?<=^|\0)(?<counts>(?:\d+|-)\t(?:\d+|-)\t)\0(?<old>[^\0]*)\0")]
+    private static partial Regex NumstatRename { get; }
+
     private static void ReportAmbient(CommandLineStreamEvent e)
     {
         var sink = CommandLineStreamAmbient.Current.Value;
         if (sink == null)
             return;
 
-        var text = GitHubSsoAuthorization.Redact(e.Text);
+        var text = GitHubSsoAuthorization.Redact(ToReadable(e.Text));
         if (!string.Equals(text, e.Text, StringComparison.Ordinal))
             e = new CommandLineStreamEvent(e.Kind, text ?? "");
 

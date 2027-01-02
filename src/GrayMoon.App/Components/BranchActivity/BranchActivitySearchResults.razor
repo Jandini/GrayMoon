@@ -1,7 +1,7 @@
 @using GrayMoon.App.Services.BranchActivity
 @* What the search of the page found: names, paths, commits and authors of the shown data, and symbols of the current code when the person asks. *@
 <section class="branch-activity-panel__section" aria-label="Search results">
-    <h3 class="branch-activity-panel__title">@BranchActivityText.Count(Search.Total, "result", "results")</h3>
+    <h3 class="branch-activity-panel__title">@BranchActivityText.Count(Search.Total, "result", "results")@(Where is null ? "" : " " + Where)</h3>
     @if (Search.Items.Count > 0)
     {
         <ul class="branch-activity-panel__list" aria-label="Results">

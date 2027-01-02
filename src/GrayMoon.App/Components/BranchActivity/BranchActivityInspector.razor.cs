@@ -12,6 +12,12 @@ public sealed partial class BranchActivityInspector
     /// <summary>Whether the histories can change now; null while that is not known.</summary>
     [Parameter] public BranchActivityMonitoring? Monitoring { get; set; }
 
+    /// <summary>The file that the viewer shows, or null while the map is shown.</summary>
+    [Parameter] public (int RepositoryId, string Path)? OpenFile { get; set; }
+
+    /// <summary>A file of the commit was clicked.</summary>
+    [Parameter] public EventCallback<BranchActivityFileClick> OnFile { get; set; }
+
     /// <summary>Reads the history of a repository again.</summary>
     [Parameter] public EventCallback<int> OnRefresh { get; set; }
 
@@ -28,7 +34,8 @@ public sealed partial class BranchActivityInspector
         }
     }
 
-    private Task ReviewAsync(int repositoryId, string sha) => Script.RunAsync("review", repositoryId, sha);
+    /// <summary>The page lists its files, and not those of the merge.</summary>
+    private bool IsShown(BranchActivitySideCommit side) => Report.Stop.Moment?.Sha == side.Sha;
 
     private Task ToggleSideAsync(BranchActivityCommit commit)
     {
@@ -51,7 +58,8 @@ public sealed partial class BranchActivityInspector
     {
         yield return ("History", BranchActivityText.State(about.State));
         // Without an answer yet there is nothing to say about how much of the branch is there.
-        yield return ("Coverage", BranchActivityText.Coverage(about.Coverage));
+        // A row that was stored before its repository could not be read has the coverage of then: the failure and its reason say more.
+        yield return ("Coverage", about is { State: "Failed", Coverage: "Unavailable" } ? null : BranchActivityText.Coverage(about.Coverage));
         yield return ("Range", BranchActivityText.Range(about));
         yield return ("Reason", BranchActivityText.Reason(about, monitoring));
         yield return ("Branch", about.Branch);

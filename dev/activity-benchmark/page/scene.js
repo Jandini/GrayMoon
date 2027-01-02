@@ -37,11 +37,11 @@
         var F = Float32Array, I = Int32Array, B = Uint8Array;
         var list = {
             version: 0, buildScale: 1,
-            nodes: columns({ id: I, x: F, y: F, r: F, style: B, heat: B, alpha: F, sign: B, node: I, isNew: B, level: B, was: F }, 4096),
-            edges: columns({ id: I, from: I, to: I, x1: F, y1: F, x2: F, y2: F, style: B, alpha: F, level: B, was: F }, 4096),
-            curves: columns({ id: I, from: I, to: I, x1: F, y1: F, cx: F, cy: F, x2: F, y2: F, style: B, alpha: F, level: B, was: F }, 1024),
+            nodes: columns({ id: I, x: F, y: F, r: F, style: B, heat: B, alpha: F, sign: B, node: I, isNew: B, level: F, was: F }, 4096),
+            edges: columns({ id: I, from: I, to: I, x1: F, y1: F, x2: F, y2: F, style: B, alpha: F, level: F, was: F }, 4096),
+            curves: columns({ id: I, from: I, to: I, x1: F, y1: F, cx: F, cy: F, x2: F, y2: F, style: B, alpha: F, level: F, was: F }, 1024),
             rings: columns({ id: I, x: F, y: F, r: F, style: B, alpha: F }, 512),
-            labels: columns({ id: I, x: F, y: F, offset: F, style: B, align: Int8Array, level: B, was: F }, MAX_LABELS),
+            labels: columns({ id: I, x: F, y: F, offset: F, style: B, align: Int8Array, level: F, was: F }, MAX_LABELS),
             pulses: columns({ x: F, y: F, r: F, style: B, alpha: F, width: F }, MAX_PULSES)
         };
         list.labels.text = [];
@@ -311,6 +311,6 @@
     activity.scene = {
         create: createScene, update: update, pulse: pulse, touch: touch, SAVED: SAVED, TYPE: TYPE, CHANGES: CHANGES,
         // Read by the renderer of the App; ActivityBenchmarkSceneTests holds them equal to those of activity-scene.js.
-        BESIDE_PX: 5
+        BESIDE_PX: 5, STRENGTHS: [1, 0.7, 0.55, 0.25]
     };
 })();

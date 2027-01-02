@@ -24,7 +24,7 @@ public sealed class DiscardGitChangesCommand(IRepositoryGitChangesService gitCha
         }
 
         var scope = (GitChangeOperationScope)request.Scope;
-        var operationRequest = new GitStageOperationRequest(scope, request.Paths ?? []);
+        var operationRequest = new GitStageOperationRequest(scope, request.Paths ?? [], request.ConfirmedPaths);
         var nextVersion = snapshotCache.NextVersion(repoPath);
 
         var result = await gitChangesService.DiscardAsync(repoPath, operationRequest, nextVersion, cancellationToken);

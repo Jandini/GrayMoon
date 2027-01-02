@@ -38,7 +38,7 @@ public sealed class PausedContextNoteTests
         }
 
         Assert.DoesNotContain("gm-strips", await page.HtmlWhenAsync(h => !h.Contains(Text, StringComparison.Ordinal)));
-        // The page hears of both, so it can say "No changes" only while that is known.
+        // The page hears of both, so it can say "Nothing to commit" only while that is known.
         Assert.Equal(2, changes);
     }
 
@@ -98,18 +98,16 @@ public sealed class PausedContextNoteTests
         Assert.Null(await operations.RefreshGitStatusAsync(1, Shown, CancellationToken.None));
     }
 
-    /// <summary>No component test can render these pages, so their markup is read.</summary>
+    /// <summary>
+    /// That Changes never says "Nothing to commit" during a pause is held on the rendered page, by
+    /// ChangesPageNotKnownTests.While_the_folders_are_created_or_removed_nothing_is_called_clean and A_pause_that_begins_while_the_page_reads_is_never_called_clean.
+    /// </summary>
     [Fact]
-    public void Both_pages_carry_the_note_and_changes_says_no_changes_only_while_it_knows()
+    public void Both_pages_carry_the_note()
     {
         var changes = ReadPage("WorkspaceGitChanges.razor");
         Assert.Contains("<PausedContextNote ContextId=\"_selectedContextId\" IsSpecialWorkspace=\"_isSpecialWorkspace\"", changes);
         Assert.Contains("<PausedContextNote ContextId=\"_selectedContextId\" IsSpecialWorkspace=\"_isSpecialWorkspace\"", ReadPage("WorkspaceDocuments.razor"));
-
-        var label = changes.IndexOf(">No changes<", StringComparison.Ordinal);
-        Assert.Equal(label, changes.LastIndexOf(">No changes<", StringComparison.Ordinal));
-        var guard = changes.LastIndexOf("@if (", label, StringComparison.Ordinal);
-        Assert.StartsWith("@if (!IsShownContextPaused)", changes[guard..], StringComparison.Ordinal);
     }
 
     private static string ReadPage(string fileName, [CallerFilePath] string thisFile = "")

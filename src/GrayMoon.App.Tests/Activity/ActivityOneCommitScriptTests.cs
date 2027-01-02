@@ -143,17 +143,20 @@ public sealed class ActivityOneCommitScriptTests
         var host = Host().Run("host.setShowsCommit(true);").Go(1000);
         Assert.True(host.Is("last().showsCommit === true"));
         Assert.Equal("0 0 0", host.Text("levels()")); // Live has its own rules, and nothing is worked on
-        host.Run("host.pause();").Go(1000);
+        host.Run("host.previous();").Go(1000);
+        Assert.EndsWith(" 3 0", host.Text("levels()")); // the camera went to the commit, and api can be out of the picture
+        host.Run("host.setFollowing(false); host.fit();").Go(3000);
         Assert.Equal("3 3 0", host.Text("levels()"));
-        host.Run("host.setFollowing(false);").Go(1000).Run("host.previous();").Go(1000);
+        host.Run("host.previous();").Go(1000);
         Assert.Equal("3 0 3", host.Text("levels()"));
         host.Run("host.setFollowing(true); host.previous();").Go(3000);
         Assert.StartsWith("0 3 ", host.Text("levels()")); // the camera went nearer, and lib can be out of the picture
         host.Run("host.goLive();").Go(9000);
         Assert.Equal("0 0 0 Live", host.Text("levels() + ' ' + last().playback.state"));
-        host.Run("host.pause();").Go(1000);
+        host.Run("host.previous();").Go(1000);
+        host.Run("host.setFollowing(false); host.fit();").Go(3000);
         Assert.Equal("3 3 0", host.Text("levels()"));
-        host.Run("host.setShowsCommit(false); host.setFollowing(false);").Go(1000);
+        host.Run("host.setShowsCommit(false);").Go(1000);
         Assert.Equal("0 0 0", host.Text("levels()"));
         host.Run("host.setShowsCommit(true); host.first();").Go(3000);
         Assert.True(host.Is("Array.from(drawing.list.nodes.level.subarray(0, drawing.list.nodes.count)).every(function (l) { return l === 0; })"));
@@ -178,7 +181,7 @@ public sealed class ActivityOneCommitScriptTests
             """).Run("""
             function level(path) { var n = drawing.list.nodes, at = gmNode(1, path); for (var i = n.under; i < n.count; i++) if (n.node[i] === at) return n.level[i]; return 'none'; }
             function levels() { return last().moment.sha + ' ' + ['src/old.cs', 'src/one.cs', 'src/two.cs', 'src/side.cs'].map(level).join(' '); }
-            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000).Run("host.pause(); host.setFollowing(false); host.setShowsCommit(true);").Go(1000);
+            """).Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000).Run("host.previous(); host.setFollowing(false); host.setShowsCommit(true);").Go(1000);
         const string Merge = "merge 0 3 3 0";
         Assert.Equal("a3 3 3 0 3", host.Text("levels()"));
         host.Run("host.previous();").Go(1000);
@@ -214,7 +217,7 @@ public sealed class ActivityOneCommitScriptTests
     {
         var host = Host().Run("host.replay(); host.setFollowing(false); host.select(1, 'src/api.cs');").Go(3000)
             .Run("var before = last(), at = drawing.at, spot = [at.x, at.y, at.k].join(); host.setShowsCommit(true);").Go(1500);
-        Assert.True(host.Is("last().playback.state === 'Playing' && !last().isFollowing && last().selection.path === 'src/api.cs' && [drawing.at.x, drawing.at.y, drawing.at.k].join() === spot"));
+        Assert.True(host.Is("last().playback.state === 'Playing' && last().isHolding && last().selection.path === 'src/api.cs' && [drawing.at.x, drawing.at.y, drawing.at.k].join() === spot"));
         Assert.True(host.Is("last().moment.position > before.moment.position"));
     }
 

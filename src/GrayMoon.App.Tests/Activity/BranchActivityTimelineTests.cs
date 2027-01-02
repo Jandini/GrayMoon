@@ -19,7 +19,7 @@ public sealed class BranchActivityTimelineTests
     private static string Component(string extension) =>
         File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityTimeline.razor" + extension));
 
-    private static async Task<(string Html, List<string> Raised)> RenderAsync(BranchActivityTimelineStatus status, Func<ComponentTestRenderer, Task>? act = null, bool isWaiting = false)
+    private static async Task<(string Html, List<string> Raised)> RenderAsync(BranchActivityTimelineStatus status, Func<ComponentTestRenderer, Task>? act = null, bool isWaiting = false, bool isUnavailable = false, Dictionary<string, object?>? more = null)
     {
         await using var services = new ServiceCollection().AddLogging().AddSingleton<IJSRuntime>(new MapBrowser()).BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(services);
@@ -27,7 +27,11 @@ public sealed class BranchActivityTimelineTests
         var parameters = Commands.ToDictionary(name => name, name => (object?)EventCallback.Factory.Create(raised, () => raised.Add(name)));
         parameters["Status"] = status;
         parameters["IsWaiting"] = isWaiting;
+        if (isUnavailable)
+            parameters["IsUnavailable"] = true;
         parameters["OnSpeedChanged"] = EventCallback.Factory.Create<double>(raised, speed => raised.Add(FormattableString.Invariant($"speed {speed}")));
+        foreach (var (name, value) in more ?? [])
+            parameters[name] = value;
         await renderer.RenderAsync<BranchActivityTimeline>(parameters);
         var html = await renderer.HtmlAsync();
         if (act is not null)
@@ -35,7 +39,7 @@ public sealed class BranchActivityTimelineTests
         return (html, raised);
     }
 
-    private static readonly string[] Labels = ["First commit", "Previous commit", "Play", "Replay", "Next commit", "Last commit"];
+    private static readonly string[] Labels = ["First commit", "Previous commit", "Play", "Replay", "Next commit", "Now"];
 
     /// <summary>The group of the step buttons. What stands beside it is not in it.</summary>
     private static string StepsOf(string html) => Regex.Match(html, "<div[^>]*aria-label=\"Steps\"[^>]*>(?<buttons>[\\s\\S]*?)</div>").Groups["buttons"].Value;
@@ -54,6 +58,21 @@ public sealed class BranchActivityTimelineTests
         Assert.Matches("aria-label=\"Replay\"[\\s\\S]*<button[^>]*aria-label=\"Speed 1x\"[\\s\\S]*bi-broadcast", html);
         Assert.DoesNotContain("<select", html);
         Assert.DoesNotContain("Sound", html); // on the map, and the theme in Settings
+    }
+
+    /// <summary>A branch without commits has the choice for Live. A map that failed has nothing that a press could reach.</summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task Without_an_open_map_the_live_button_cannot_be_pressed(bool isUnavailable, int presses)
+    {
+        var (html, raised) = await RenderAsync(new() { IsNow = true }, async renderer =>
+        {
+            if (!isUnavailable)
+                await PressLiveAsync(renderer);
+        }, isUnavailable: isUnavailable);
+        Assert.Equal(isUnavailable, Regex.IsMatch(html, "<button[^>]*\\sdisabled(=\"[^\"]*\")?[^>]*>\\s*<i class=\"bi bi-broadcast\""));
+        Assert.Equal(presses, raised.Count);
     }
 
     /// <summary>One family: a triangle to where it goes, with a bar at the ends, filled for "Play", and two filled bars as high as it for "Pause". Two triangles look like fast forward.</summary>
@@ -107,7 +126,10 @@ public sealed class BranchActivityTimelineTests
         { "paused", "Play", "triangle", "btn btn-sm btn-outline-secondary", false },
         { "live", "Play", "triangle", "btn btn-sm btn-outline-secondary", true },
         { "catching up", "Play", "triangle", "btn btn-sm btn-outline-secondary", true },
-        { "no commits", "Play", "triangle", "btn btn-sm btn-outline-secondary", false },
+        { "now with live off", "Play", "triangle", "btn btn-sm btn-outline-secondary", true },
+        { "the newest commit", "Play", "triangle", "btn btn-sm btn-outline-secondary", false },
+        { "a first story at its last commit", "Pause", "bars", "btn btn-sm btn-secondary active", false },
+        { "no commits", "Play", "triangle", "btn btn-sm btn-outline-secondary", true },
     };
 
     private static BranchActivityTimelineStatus StatusOf(string state) => state switch
@@ -116,7 +138,10 @@ public sealed class BranchActivityTimelineTests
         "paused" => Paused,
         "live" => AtNow,
         "catching up" => AtNow with { AtEnd = false },
-        "no commits" => new(),
+        "now with live off" => AtNowWithLiveOff,
+        "the newest commit" => AtTheNewestCommit,
+        "a first story at its last commit" => Playing with { IsNow = true, AtEnd = true },
+        "no commits" => WithoutCommits,
         _ => throw new ArgumentOutOfRangeException(nameof(state)),
     };
 
@@ -168,11 +193,12 @@ public sealed class BranchActivityTimelineTests
     [Theory]
     [InlineData("live")]
     [InlineData("catching up")]
-    public async Task In_live_a_press_on_play_raises_nothing_and_the_button_says_what_stays_at_the_commit(string state)
+    [InlineData("now with live off")]
+    public async Task At_now_a_press_on_play_raises_nothing_and_the_button_names_live(string state)
     {
         var (html, raised) = await RenderAsync(StatusOf(state), page => page.ClickLabelledAsync("Play"));
         Assert.Empty(raised);
-        Assert.Equal("Live shows new commits. The Live button keeps the map at this commit.", PlayTitle(html));
+        Assert.Equal("There is nothing to play here. The Live button switches Live on and off.", PlayTitle(html));
     }
 
     [Fact]
@@ -180,6 +206,7 @@ public sealed class BranchActivityTimelineTests
     {
         Assert.Equal("Play from here (Space)", PlayTitle((await RenderAsync(Paused)).Html));
         Assert.Equal("Pause at this commit (Space)", PlayTitle((await RenderAsync(Playing)).Html));
+        Assert.Equal("Go to Now (Space)", PlayTitle((await RenderAsync(AtTheNewestCommit)).Html));
     }
 
     private static string PlayTitle(string html) => Regex.Match(html, "<button[^>]*title=\"(?<title>[^\"]*)\" aria-label=\"(Play|Pause)\"").Groups["title"].Value;
@@ -209,11 +236,11 @@ public sealed class BranchActivityTimelineTests
     public async Task The_live_button_says_whether_it_is_on()
     {
         var (paused, _) = await RenderAsync(Paused);
-        Assert.Matches("<button[^>]*title=\"Go to the newest commit and follow new ones\"[^>]*aria-pressed=\"false\"", paused);
+        Assert.Matches("<button[^>]*title=\"Go to Now and follow new commits and saved files \\(L\\)\"[^>]*aria-pressed=\"false\"", paused);
         Assert.Matches("<button[^>]*btn-outline-secondary[^>]*>\\s*<i class=\"bi bi-broadcast\"", paused);
 
-        var (live, _) = await RenderAsync(Paused with { State = BranchActivityPlaybackState.Live, AtEnd = true });
-        Assert.Matches("<button[^>]*title=\"New commits appear as they are made. Press to stay at the commit that is shown.\"[^>]*aria-pressed=\"true\"", live);
+        var (live, _) = await RenderAsync(AtNow);
+        Assert.Matches("<button[^>]*title=\"New commits and saved files move the map. Press to stay at Now without that.\"[^>]*aria-pressed=\"true\"", live);
         // Blue while it is on, as the other buttons of that color.
         Assert.Matches("<button[^>]*btn-primary[^>]*>\\s*<i class=\"bi bi-broadcast\"", live);
         // It is one switch: the state is in aria-pressed, never in the name. The name is not visible, and after it comes the number of new
@@ -303,6 +330,27 @@ public sealed class BranchActivityTimelineTests
         Assert.Matches("__position \\{[^}]*margin-top: 0\\.375rem;[^}]*min-height: 1\\.5em;", Component(".css"));
     }
 
+    /// <summary>The page shows something of its own there, with Live on and off. Then the note is gone, and nothing refers to it.</summary>
+    [Fact]
+    public async Task The_corner_is_in_the_place_of_the_note()
+    {
+        foreach (var status in new[] { AtNow, AtNowWithLiveOff, Paused })
+        {
+            var (html, _) = await RenderAsync(status, more: new() { ["Corner"] = (RenderFragment)(b => b.AddMarkupContent(0, "<b>M 10</b>")) });
+            Assert.Matches("data-activity-timeline=\"subject\"[^>]*></bdi>\\s*<div class=\"[^\"]*ms-auto\"[^>]*><b>M 10</b></div>\\s*</div>", html);
+            Assert.DoesNotContain("New commits appear here", html, StringComparison.Ordinal);
+            Assert.DoesNotContain("aria-describedby", html, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_timeline_without_a_map_says_why()
+    {
+        const string Why = "The histories could not be opened.";
+        Assert.Contains($"aria-label=\"Playback\" title=\"{Why}\"", (await RenderAsync(new(), isUnavailable: true, more: new() { ["UnavailableReason"] = Why })).Html, StringComparison.Ordinal);
+        Assert.DoesNotContain(Why, (await RenderAsync(Paused, more: new() { ["UnavailableReason"] = Why })).Html, StringComparison.Ordinal);
+    }
+
     /// <summary>The subject goes to the right end of its line when nothing comes after it.</summary>
     [Fact]
     public async Task The_subject_is_on_the_right_when_there_is_no_note()
@@ -318,7 +366,14 @@ public sealed class BranchActivityTimelineTests
 
     private static readonly BranchActivityTimelineStatus Playing = Paused with { State = BranchActivityPlaybackState.Playing, IsPlaying = true };
 
-    private static readonly BranchActivityTimelineStatus AtNow = Paused with { State = BranchActivityPlaybackState.Live, IsPlaying = true, AtEnd = true };
+    private static readonly BranchActivityTimelineStatus AtNow = Paused with { State = BranchActivityPlaybackState.Live, IsNow = true, IsPlaying = true, AtEnd = true };
+
+    private static readonly BranchActivityTimelineStatus AtNowWithLiveOff = Paused with { IsNow = true, Live = false, AtEnd = true };
+
+    private static readonly BranchActivityTimelineStatus AtTheNewestCommit = Paused with { AtEnd = true };
+
+    /// <summary>As the playback has it: Now is the one stop, and Live is on or off.</summary>
+    private static readonly BranchActivityTimelineStatus WithoutCommits = new() { IsNow = true };
 
     [Fact]
     public async Task At_the_newest_commit_there_is_nothing_to_play_and_it_says_that_new_ones_appear()
@@ -331,8 +386,8 @@ public sealed class BranchActivityTimelineTests
         Assert.Matches($"id=\"{note}\"[^>]*>{Note}</span>", end);
         Assert.NotEmpty(note);
 
-        // On the way to it, before it, and where somebody stopped at it.
-        foreach (var (status, name, isGrey) in new[] { (AtNow with { AtEnd = false }, "Play", "true"), (Playing, "Pause", "false"), (Paused with { AtEnd = true }, "Play", "false") })
+        // On the way to it, before it, at the newest commit, and at Now with Live off.
+        foreach (var (status, name, isGrey) in new[] { (AtNow with { AtEnd = false }, "Play", "true"), (Playing, "Pause", "false"), (AtTheNewestCommit, "Play", "false"), (AtNowWithLiveOff, "Play", "true") })
         {
             var (html, _) = await RenderAsync(status);
             Assert.Matches($"aria-label=\"{name}\"[^>]*aria-disabled=\"{isGrey}\"", html);
@@ -363,10 +418,14 @@ public sealed class BranchActivityTimelineTests
     private static Task PressLiveAsync(ComponentTestRenderer page) => page.ClickWhereAsync(attributes => attributes.ContainsKey("aria-pressed") && !attributes.ContainsKey("aria-label") && ((string)attributes["class"]!).StartsWith("btn ", StringComparison.Ordinal));
 
     [Fact]
-    public async Task Pressing_live_again_stays_at_the_commit()
+    public async Task Live_is_a_switch_also_without_commits()
     {
         Assert.Equal(["OnPause"], (await RenderAsync(AtNow, PressLiveAsync)).Raised);
-        Assert.Equal(["OnGoLive"], (await RenderAsync(AtNow with { State = BranchActivityPlaybackState.Paused, IsPlaying = false }, PressLiveAsync)).Raised);
+        Assert.Equal(["OnGoLive"], (await RenderAsync(AtNowWithLiveOff, PressLiveAsync)).Raised);
+        Assert.Equal(["OnGoLive"], (await RenderAsync(AtTheNewestCommit, PressLiveAsync)).Raised);
+        // Without commits it is the choice alone.
+        Assert.Equal(["OnPause"], (await RenderAsync(WithoutCommits, PressLiveAsync)).Raised);
+        Assert.Equal(["OnGoLive"], (await RenderAsync(WithoutCommits with { Live = false }, PressLiveAsync)).Raised);
     }
 
     [Fact]
@@ -382,12 +441,20 @@ public sealed class BranchActivityTimelineTests
         var (start, _) = await RenderAsync(Paused with { AtStart = true });
         foreach (var label in new[] { "First commit", "Previous commit" })
             Assert.Matches($"aria-label=\"{label}\"[^>]*aria-disabled=\"true\"", start);
-        foreach (var label in new[] { "Next commit", "Last commit" })
-            Assert.Matches($"aria-label=\"{label}\"[^>]*aria-disabled=\"true\"", (await RenderAsync(AtNow)).Html);
+        // After the newest commit there is one more stop, and a first story is not there while its last commit is shown.
+        foreach (var label in new[] { "Next commit", "Now" })
+        {
+            foreach (var status in new[] { AtNow, AtNowWithLiveOff })
+                Assert.Matches($"aria-label=\"{label}\"[^>]*aria-disabled=\"true\"", (await RenderAsync(status)).Html);
+            foreach (var status in new[] { AtTheNewestCommit, Playing with { IsNow = true, AtEnd = true }, AtNow with { AtEnd = false } })
+                Assert.Matches($"aria-label=\"{label}\"[^>]*aria-disabled=\"false\"", (await RenderAsync(status)).Html);
+        }
         Assert.DoesNotMatch("<(button|input|select)[^>]*\\sdisabled", start);
 
-        var (empty, _) = await RenderAsync(new BranchActivityTimelineStatus());
-        Assert.Equal(Regex.Count(empty, "<(button|input|select)\\b"), Regex.Count(empty, "<(button|input|select)\\b[^>]*\\sdisabled"));
+        // Only Live is left then: Now is the one stop.
+        var (empty, _) = await RenderAsync(WithoutCommits);
+        Assert.Equal(Regex.Count(empty, "<(button|input|select)\\b") - 1, Regex.Count(empty, "<(button|input|select)\\b[^>]*\\sdisabled"));
+        Assert.DoesNotMatch("aria-pressed=\"true\"[^>]*\\sdisabled", empty);
     }
 
     [Fact]
@@ -419,7 +486,7 @@ public sealed class BranchActivityTimelineTests
         Assert.Equal([1, 2, 4, 8], BranchActivityTimeline.Speeds);
         Assert.Equal(BranchActivityTimeline.Speeds, scripts.Get<double[]>("P.SPEEDS"));
         Assert.Equal(
-            new BranchActivityTimelineStatus { State = BranchActivityPlaybackState.Paused, StepCount = 9, AtStart = false, AtEnd = false, Speed = 2 },
+            new BranchActivityTimelineStatus { State = BranchActivityPlaybackState.Paused, IsNow = false, Live = true, StepCount = 9, AtStart = false, AtEnd = false, Speed = 2 },
             scripts.Get<BranchActivityTimelineStatus>("P.status(p)"));
         Assert.Equal(
             typeof(BranchActivityTimelineStatus).GetProperties().Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name)).Where(n => n != "equalityContract").Order(),
@@ -536,7 +603,24 @@ public sealed class BranchActivityTimelineTests
         browser.Execute("timeline.show(info(1, { time: 1e15 }), { playing: false, now: 0 });");
         Assert.Equal("1 of 340, api, Fix 1", Text(browser, "parts.range.attributes['aria-valuetext']"));
         browser.Execute("timeline.show({ position: 0, stepCount: 0, time: null, repository: '', subject: '' }, { playing: false, now: 0 });");
-        Assert.Equal("0 of 0, No commits yet", Text(browser, "parts.range.attributes['aria-valuetext']"));
+        Assert.Equal("Now", Text(browser, "parts.range.attributes['aria-valuetext']"));
+    }
+
+    [Fact]
+    public void Now_is_the_stop_after_the_newest_commit_and_names_no_commit()
+    {
+        var browser = Browser();
+        const string All = "[parts.range.value, parts.range.max, parts.range.attributes['aria-valuetext'], parts.count.text, parts.time.text, parts.repository.text, parts.subject.text, parts.subject.title, parts.announcement.text].join('|')";
+        browser.Execute("timeline.show(info(340, { isNow: true }), { playing: false, now: 0 });");
+        Assert.Equal("341|341|Now|Now|||||Now", Text(browser, All));
+        // The newest commit has its own stop, and all of its text.
+        browser.Execute("timeline.show(info(340, { time: null }), { playing: false, now: 6000 });");
+        Assert.Equal("340|341|340 of 340, api, Fix 340|340 of 340||api|Fix 340|Fix 340|340 of 340, api, Fix 340", Text(browser, All));
+        // Its End key goes to Now, and Escape takes it back.
+        browser.Execute("drag([341]); page.fire('keydown', escape);");
+        Assert.Equal("begin 341 cancel 340", Text(browser, "gmCalls() + ' ' + parts.range.value"));
+        browser.Execute("timeline.show({ position: 0, stepCount: 0, isNow: true, time: null, repository: '', subject: '' }, { playing: false, now: 0 });");
+        Assert.Equal("0|0|Now", Text(browser, "[parts.range.value, parts.range.max, parts.count.text].join('|')"));
     }
 
     [Fact]
@@ -554,10 +638,11 @@ public sealed class BranchActivityTimelineTests
     [Fact]
     public void The_background_is_drawn_and_dispose_takes_every_listener_away()
     {
+        // Now is the fifth stop of four commits, so the commits take four of five parts.
         var browser = Browser();
         browser.Execute("timeline.setTrack({ stepCount: 4, levels: [1000, 0, 500, 1], borders: [2] });");
-        Assert.Equal("M0.0 100V20.0H250.0V100ZM500.0 100V60.0H750.0V100ZM750.0 100V99.9H1000.0V100Z", Text(browser, "parts.density.attributes.d"));
-        Assert.Equal("M500.0 0V100 4", Text(browser, "parts.borders.attributes.d + ' ' + parts.range.max"));
+        Assert.Equal("M0.0 100V20.0H200.0V100ZM400.0 100V60.0H600.0V100ZM600.0 100V99.9H800.0V100Z", Text(browser, "parts.density.attributes.d"));
+        Assert.Equal("M400.0 0V100 5", Text(browser, "parts.borders.attributes.d + ' ' + parts.range.max"));
         browser.Execute("timeline.setTrack({ stepCount: 0, levels: [], borders: [] });");
 
         Assert.True(browser.Evaluate("page.listeners.length + parts.range.listeners.length > 0").AsBoolean());

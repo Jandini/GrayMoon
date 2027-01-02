@@ -729,8 +729,11 @@ function resolveMermaidDiffKind(node) {
     return null;
 }
 
-/** @param root Where the fences are: the document on screen, or blocks that are prepared to replace a part of it. */
-async function renderMermaidIn(entry, root = entry.el) {
+/**
+ * @param isIsolated Of the document that the fences are from. Another one can be on screen before all of them are drawn.
+ * @param root Where the fences are: the document on screen, or blocks that are prepared to replace a part of it.
+ */
+async function renderMermaidIn(entry, isIsolated, root = entry.el) {
     const nodes = Array.from(root.querySelectorAll('pre.mermaid'));
     if (nodes.length === 0) {
         return;
@@ -739,7 +742,7 @@ async function renderMermaidIn(entry, root = entry.el) {
     let mermaid = null;
     let frame = null;
     try {
-        if (entry.isolateDiagrams) {
+        if (isIsolated) {
             frame = await openFrameFor(entry);
             if (!frame) {
                 return;
@@ -1621,7 +1624,7 @@ function isFindTargetInPreview(target, entry) {
         return true;
     }
 
-    return !!(entry && target.closest('.git-diff-chrome') && isPreviewSurfaceVisible(entry));
+    return !!(entry && target.closest('.git-diff-chrome, .changes-viewer__bar') && isPreviewSurfaceVisible(entry));
 }
 
 function onFindDocumentKeydown(e) {
@@ -1714,8 +1717,7 @@ function releaseFindKeyListener() {
     findKeyListener = null;
 }
 
-/** @param isolateDiagrams False only for a document of the working tree. All others have their diagrams drawn where they can load nothing. */
-export async function init(elementId, dotNetRef, isolateDiagrams) {
+export async function init(elementId, dotNetRef) {
     const el = document.getElementById(elementId);
     if (!el) {
         return false;
@@ -1729,7 +1731,7 @@ export async function init(elementId, dotNetRef, isolateDiagrams) {
         el,
         dotNetRef: dotNetRef ?? null,
         contentVersion: 0,
-        isolateDiagrams: isolateDiagrams !== false,
+        isIsolated: true,
         diagramFrames: new Set(),
         onLinkClick: null,
         changeIndex: -1,
@@ -1780,14 +1782,17 @@ export function zoomPreview(action) {
 /**
  * @param positionKey Names the document (the Documents page passes its path). Null: the scroll position is left alone.
  * @param restorePosition True: a document that was shown before starts where it was left, not at the top.
+ * @param isolateDiagrams False only for a document of the working tree. All others have their diagrams drawn where they can load nothing.
  */
-export async function setHtml(elementId, html, headingId, positionKey, restorePosition) {
+export async function setHtml(elementId, html, headingId, positionKey, restorePosition, isolateDiagrams) {
     const entry = viewers.get(elementId);
     if (!entry) {
         return;
     }
 
     const version = ++entry.contentVersion;
+    const isIsolated = isolateDiagrams !== false;
+    entry.isIsolated = isIsolated;
     stopWaitingForSelection(entry);
     closeMermaidLightbox();
     closeDiagramFrames(entry);
@@ -1820,7 +1825,7 @@ export async function setHtml(elementId, html, headingId, positionKey, restorePo
     });
     entry.drawing = drawing;
     try {
-        await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry)]);
+        await Promise.all([highlightCodeIn(entry.el), renderMermaidIn(entry, isIsolated)]);
         refreshFindAfterContent(entry);
         // After the diagrams: they change the height of everything above the heading or the stored place.
         if (version === entry.contentVersion) {
@@ -1838,13 +1843,14 @@ export async function setHtml(elementId, html, headingId, positionKey, restorePo
     }
 }
 
-// ---- Update in place (Documents page) ----
+// ---- Update in place ----
 // The document on screen changed on disk. Only its changed blocks (paragraph, heading, list, table, code, diagram)
 // are replaced: the others keep their elements, and with them diagrams, colors, images, zoom and selection. The
 // changed ones are drawn out of sight first and put in place in one step, so nothing flashes and nothing moves.
 
 const NOTHING_TO_PREVIEW = '<p class="markdown-diff-empty text-muted">Nothing to preview.</p>';
 const BLOCK_MARKER = 'gm-block';
+const MERMAID_FENCE = /<pre\b[^>]*\bmermaid\b/;
 const UPDATE_FADE_CLASS = 'markdown-update-fade';
 const UPDATE_FADE_MS = 1500;
 const UPDATE_IMAGE_WAIT_MS = 2000;
@@ -1882,7 +1888,7 @@ function markBlocks(parent, blocks) {
 
 /** Remembers the blocks of a document that was just set, before diagrams and colors change its HTML. */
 function trackBlocks(entry) {
-    // Only a named document (the Documents page) is ever updated in place.
+    // Only a named document is ever updated in place.
     entry.blocks = entry.positionKey === null ? [] : markBlocks(entry.el, splitBlocks(entry.el));
 }
 
@@ -2145,7 +2151,7 @@ function fadeIn(node) {
 }
 
 /** Replaces the changed blocks. Runs without a pause, so the browser paints the document only before and after it. */
-function swapBlocks(entry, newBlocks, kept, places) {
+function swapBlocks(entry, newBlocks, kept, places, isOtherVersion) {
     const el = entry.el;
     const oldBlocks = entry.blocks;
     const scrollTop = el.scrollTop;
@@ -2162,7 +2168,9 @@ function swapBlocks(entry, newBlocks, kept, places) {
     const inserted = [];
     for (const place of places) {
         const removedNodes = place.removed.flatMap((block) => [block.marker, ...blockNodes(block)]);
-        keepLastGoodDiagrams(removedNodes, place.added.flatMap(blockNodes));
+        if (!isOtherVersion) {
+            keepLastGoodDiagrams(removedNodes, place.added.flatMap(blockNodes));
+        }
         // A diagram that is kept has left the document already.
         for (const node of removedNodes.filter((node) => node.parentNode === el)) {
             node.remove();
@@ -2187,7 +2195,9 @@ function swapBlocks(entry, newBlocks, kept, places) {
     const changes = collectChangeNodes(el);
     entry.changeIndex = change?.isConnected ? changes.indexOf(change) : Math.min(entry.changeIndex, changes.length - 1);
     restoreAnchor(entry, anchor, scrollTop);
-    inserted.forEach(fadeIn);
+    if (!isOtherVersion) {
+        inserted.forEach(fadeIn);
+    }
     requestAnimationFrame(() => requestAnimationFrame(() => {
         el.style.overflowAnchor = '';
     }));
@@ -2195,15 +2205,19 @@ function swapBlocks(entry, newBlocks, kept, places) {
 
 /**
  * Shows a new version of the document on screen by replacing only the blocks that changed.
+ * @param isolateDiagrams As for setHtml. A diagram that was drawn in the other way is drawn again.
+ * @param isOtherVersion True: not a newer text of what is read, but the same file at another commit. It is shown also when a selection is
+ * lost by it, nothing fades in, and a diagram that cannot be drawn does not keep the one of the version before.
  * @returns True when the document shows this HTML. False when it does not: another document or a newer version was
  * set meanwhile, or selected text would be lost. In the last case the page is asked for the update again.
  */
-export async function updateHtml(elementId, html, positionKey) {
+export async function updateHtml(elementId, html, positionKey, isolateDiagrams, isOtherVersion) {
     const entry = viewers.get(elementId);
     if (!entry || entry.positionKey === null || entry.positionKey !== positionKey) {
         return false;
     }
 
+    const isIsolated = isolateDiagrams !== false;
     const update = ++entry.updateVersion;
     const content = entry.contentVersion;
     const isCurrent = () => viewers.get(elementId) === entry
@@ -2219,8 +2233,11 @@ export async function updateHtml(elementId, html, positionKey) {
     const template = document.createElement('template');
     template.innerHTML = html || '';
     const blocks = splitBlocks(template.content);
-    const kept = matchBlocks(entry.blocks.map((block) => block.html), blocks.map((block) => block.html));
+    const isDrawnAgain = isIsolated !== entry.isIsolated;
+    const kept = matchBlocks(
+        entry.blocks.map((block) => (isDrawnAgain && MERMAID_FENCE.test(block.html) ? null : block.html)), blocks.map((block) => block.html));
     if (blocks.length === entry.blocks.length && !kept.includes(-1)) {
+        entry.isIsolated = isIsolated;
         return true;
     }
 
@@ -2236,17 +2253,21 @@ export async function updateHtml(elementId, html, positionKey) {
         openSafeLinks(staging);
         attachBrokenImageFallbacks(staging);
         attachCodeCopy(staging);
-        await Promise.all([highlightCodeIn(staging), renderMermaidIn(entry, staging), decodeImagesIn(staging)]);
+        await Promise.all([highlightCodeIn(staging), renderMermaidIn(entry, isIsolated, staging), decodeImagesIn(staging)]);
         if (!isCurrent()) {
             return false;
         }
 
         const places = changedPlaces(entry.blocks, newBlocks, kept);
-        if (isSelectionInTheWay(entry, places)) {
+        if (!isOtherVersion && isSelectionInTheWay(entry, places)) {
             waitForSelection(entry);
             return false;
         }
-        swapBlocks(entry, newBlocks, kept, places);
+        if (isOtherVersion) {
+            closeMermaidLightbox();
+        }
+        entry.isIsolated = isIsolated;
+        swapBlocks(entry, newBlocks, kept, places, isOtherVersion);
         return true;
     } finally {
         staging.remove();

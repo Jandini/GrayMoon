@@ -18,6 +18,9 @@ public sealed record GitRemoteIntegrateResult(
     /// <summary>HEAD is detached and nothing is unfinished there, so there is no branch to pull.</summary>
     public bool NotOnBranch { get; init; }
 
+    /// <summary>The pull took incoming commits into the branch, so the checked-out files changed.</summary>
+    public bool Pulled { get; init; }
+
     /// <summary>The fetch before the pull failed, so nothing was pulled.</summary>
     public bool FetchFailed { get; init; }
 
@@ -110,7 +113,7 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
         }
 
         (outgoing, incoming, hasUpstream) = await reader.GetCommitCountsAsync(repoPath, branch, null, cancellationToken);
-        return new GitRemoteIntegrateResult(true, branch, null, outgoing, incoming, hasUpstream, false, null);
+        return new GitRemoteIntegrateResult(true, branch, null, outgoing, incoming, hasUpstream, false, null) { Pulled = true };
     }
 
     public async Task<GitRemoteIntegrateResult> IntegrateAsync(
@@ -223,7 +226,10 @@ public sealed class GitRemoteIntegrateService(IGitService git, IGitRepositoryRea
             Incoming: incoming,
             HasUpstream: hasUpstream,
             MergeConflict: false,
-            ErrorMessage: null);
+            ErrorMessage: null)
+        {
+            Pulled = true,
+        };
     }
 
     /// <summary>A rebase detaches HEAD, so it is named before the general advice, which would lose the rebase.</summary>

@@ -202,6 +202,7 @@ public sealed class WorkspaceDocumentsOperations(
         var statusTimes = await db.WorkspaceGitContextRepositoryStatuses
             .AsNoTracking()
             .Where(s => s.WorkspaceFeatureContextId == contextId.Value)
+            .Where(WorkspaceGitContextRepositoryStatus.HasResultExpression)
             .Select(s => new { s.WorkspaceRepositoryId, s.WorkerScannedAt })
             .ToDictionaryAsync(s => s.WorkspaceRepositoryId, s => s.WorkerScannedAt.UtcTicks, cancellationToken);
 

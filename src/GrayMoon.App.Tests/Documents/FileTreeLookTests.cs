@@ -9,10 +9,11 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace GrayMoon.App.Tests.Documents;
 
-/// <summary>The file trees of Changes, the review, Documents and the Outline of Branch Activity are one look, written once.</summary>
+/// <summary>The file trees of Changes, the review and Documents are one look, written once. The list of commits of Branch Activity has their rows.</summary>
 public sealed class FileTreeLookTests
 {
-    private static readonly string[] Trees = ["GitChanges/GitChangesTree.razor", "Documents/DocumentsTree.razor", "BranchActivity/BranchActivityOutline.razor"];
+    private static readonly string[] Trees = ["GitChanges/GitChangesTree.razor", "Documents/DocumentsTree.razor"];
+    private const string Commits = "BranchActivity/BranchActivityOutline.razor";
 
     internal static string Read(params string[] path) => File.ReadAllText(Path.Combine([ConventionSource.AppDirectory, .. path]));
 
@@ -30,7 +31,7 @@ public sealed class FileTreeLookTests
         Assert.Equal(28f, FileTree.RowHeightPx);
         Assert.Matches($"(^|\\s)height: {FileTree.RowHeightPx}px;", row);
         Assert.Contains("box-sizing: border-box;", row, StringComparison.Ordinal);
-        foreach (var tree in Trees)
+        foreach (var tree in Trees.Append(Commits))
         {
             var markup = Read(["Components", .. tree.Split('/')]);
             Assert.DoesNotMatch("RowHeightPx\\s*=|height:", markup);
@@ -48,7 +49,8 @@ public sealed class FileTreeLookTests
                 Assert.Contains(part, markup, StringComparison.Ordinal);
             Assert.NotEmpty(Regex.Matches(markup, "style=\"@FileTree\\.Indent\\("));
             Assert.DoesNotContain("padding-left", markup, StringComparison.Ordinal);
-            Assert.Matches("class=\"[^\"]*gm-thin-scrollbar[^\"]*\"", markup);
+            // The rows of this one scroll in a component of their own.
+            Assert.Matches("class=\"[^\"]*gm-thin-scrollbar[^\"]*\"", tree == "GitChanges/GitChangesTree.razor" ? Read("Components", "GitChanges", "HistoricalChangesRows.razor") : markup);
         }
 
         // Chromium draws the slim scrollbar only where nothing sets the two standard properties.
@@ -122,13 +124,13 @@ public sealed class FileTreeLookTests
     }
 
     /// <summary>
-    /// The letter and the number of files stand where they stand in the views without buttons. The buttons come in their place under the pointer, with the
-    /// keyboard, and while one of them works. :focus-within would keep them after a click, and display: none at rest would keep the keyboard out.
+    /// The letter and the number of files stand where they stand in the views without buttons. The buttons come in their place when the pointer is in the
+    /// right part of the row or rests on the row for a second, with the keyboard, and while one of them works. :focus-within would keep them after a click, and display: none at rest would keep the keyboard out.
     /// </summary>
     [Fact]
     public void The_buttons_of_a_row_have_no_place_of_their_own_and_take_the_one_of_the_letter()
     {
-        const string Shown = ".git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__actions .git-changes-tree__action-spinner)):has(.git-changes-tree__action-btn)";
+        const string Shown = ".git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__at-work)):has(.git-changes-tree__action-btn)";
         var css = Css("git-changes.css");
         var rest = Rule(css, ".git-changes-tree__actions");
         foreach (var declaration in new[] { "position: absolute;", "opacity: 0;", "pointer-events: none;" })
@@ -137,11 +139,25 @@ public sealed class FileTreeLookTests
         Assert.Contains("position: relative;", Rule(css, ".git-changes-tree__row:has(> .git-changes-tree__actions)"), StringComparison.Ordinal);
 
         var shown = Rule(css, Shown + " > .git-changes-tree__actions");
-        foreach (var declaration in new[] { "position: static;", "opacity: 1;", "pointer-events: auto;" })
+        foreach (var declaration in new[] { "position: relative;", "inset: auto;", "opacity: 1;", "pointer-events: auto;" })
             Assert.Contains(declaration, shown, StringComparison.Ordinal);
         Assert.Contains("display: none;", Rule(css, Shown + " > :is(.git-changes-tree__detail, .git-changes-tree__status)"), StringComparison.Ordinal);
         Assert.Equal(3, Regex.Matches(css, "[^{}]*git-changes-tree__actions[^{}]*(?=\\{)").Count(m => !m.Value.Contains("> :is", StringComparison.Ordinal))); // no other rule for them
+
+        // A pointer that goes over the list leaves the letters: only the way in waits, and not in the right part of the row.
+        var waits = Assert.Single(Regex.Matches(css, "(?<selector>[^{}]*)\\{(?<body>[^{}]*transition-behavior: allow-discrete;[^{}]*)\\}"));
+        Assert.Equal(".git-changes-tree__row:hover:not(:has(:is(.git-changes-tree__near, .git-changes-tree__actions):hover, .git-changes-tree__action-btn:focus-visible, .git-changes-tree__at-work)) > :is(.git-changes-tree__actions, .git-changes-tree__detail, .git-changes-tree__status)",
+            waits.Groups["selector"].Value.Trim());
+        // Without this a wait that began goes on also when the pointer comes to the right part.
+        Assert.Contains("transition: none;", Rule(css, ".git-changes-tree__row > :is(.git-changes-tree__actions, .git-changes-tree__detail, .git-changes-tree__status)"), StringComparison.Ordinal);
+        foreach (var property in new[] { "position", "inset", "opacity", "pointer-events", "display" }) // all that the two rules above change
+            Assert.Contains(property + " 0s 1s", waits.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Matches("class=\"git-changes-tree__label\"(?:(?!</span>\\s*@if \\(row\\.Kind is).)*class=\"git-changes-tree__near\"", Regex.Replace(Read("Components", "GitChanges", "GitChangesTree.razor"), "\\s+", " ")); // a click there is one on the name
         Assert.DoesNotMatch("git-changes-tree__[^{}]*focus-within", css);
+        // One home for them, and no rule for the spinner that there was.
+        Assert.DoesNotContain("git-changes-tree__actions", Read("Components", "GitChanges", "GitChangesTree.razor.css"), StringComparison.Ordinal);
+        Assert.DoesNotContain("action-spinner", css, StringComparison.Ordinal);
+        Assert.Contains("git-changes-tree__at-work", Read("Components", "GitChanges", "GitChangesTree.razor"), StringComparison.Ordinal);
     }
 
     /// <summary>A number of files is quiet text at the end of the row, as in the Outline, and not a pill.</summary>
@@ -192,16 +208,8 @@ public sealed class FileTreeLookTests
         return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
     }
 
-    /// <summary>The line of the shown files is drawn inside of the row, so a round corner would bend it.</summary>
     [Fact]
-    public void The_line_of_the_shown_files_is_straight()
-    {
-        var css = Css("git-changes.css");
-        Assert.Contains("box-shadow: inset 2px 0 0 var(--info);", Rule(css, ".git-changes-tree__row--current"), StringComparison.Ordinal);
-        Assert.Contains("border-radius: 0 0.25rem 0.25rem 0;", Rule(css, ".git-changes-tree__row--current"), StringComparison.Ordinal);
-        Assert.DoesNotContain("margin", Rule(css, ".git-changes-tree__row"), StringComparison.Ordinal);
-        Assert.True(css.IndexOf(".git-changes-tree__row {", StringComparison.Ordinal) < css.IndexOf(".git-changes-tree__row--current {", StringComparison.Ordinal)); // as strong, so the later one wins
-    }
+    public void The_rows_have_no_margin() => Assert.DoesNotContain("margin", Rule(Css("git-changes.css"), ".git-changes-tree__row"), StringComparison.Ordinal);
 
     /// <summary>The buttons fit into the row, and each is large enough to hit (WCAG 2.5.8: 24 px).</summary>
     [Fact]
