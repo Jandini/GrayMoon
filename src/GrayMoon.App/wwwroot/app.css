@@ -82,6 +82,8 @@
     /* The moon of a clean context among those stars: its side in the light, and the one that goes over into the night. */
     --activity-theatre-moon: rgba(214, 226, 255, 0.26);
     --activity-theatre-moon-dark: rgba(214, 226, 255, 0.04);
+    /* The end of the words on that moon. */
+    --activity-theatre-words-dark: rgba(214, 226, 255, 0.2);
 
     /* Layout dimensions (desktop sidebar at all widths; icon-only below 641px) */
     --sidebar-width: 180px;

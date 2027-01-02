@@ -679,6 +679,13 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     content: "\f494"; /* bi-moon-fill, as large as bi-moon */
 }
 
+/* Its words have the same light: they fade to the right, and the last letters can still be read. */
+.branch-activity-panel[data-activity-theatre] .gm-moon__text {
+    background: linear-gradient(to right, var(--text-secondary) 35%, var(--activity-theatre-words-dark));
+    background-clip: text;
+    color: transparent;
+}
+
 /* The buttons of the view fade with the tools of the map, and are not pressed then. Without this mode they stay, and in the bar of the viewer, where they cover nothing. */
 .changes-view-buttons:not(.changes-view-buttons--in-viewer)[data-activity-theatre][data-activity-tools-faded] {
     opacity: 0;

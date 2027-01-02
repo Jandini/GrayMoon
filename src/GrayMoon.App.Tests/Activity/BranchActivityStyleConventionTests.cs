@@ -323,11 +323,19 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("--activity-theatre-file: rgba(5, 7, 12, 0.84);", app, StringComparison.Ordinal);
 
         var users = Rules.Where(r => r.Body.Contains("--activity-", StringComparison.Ordinal)).ToList();
-        Assert.Equal(new HashSet<string> { ThePanel, TheFile, TheMoon, TheSky, ThePageSky, TheEarlySky }, users.Select(r => r.Selector).ToHashSet());
-        Assert.All(users, r => Assert.Equal(r.Selector == TheFile ? ["--activity-theatre-file"] : r.Selector == TheMoon ? ["--activity-theatre-moon", "--activity-theatre-moon-dark"] : r.Selector is TheSky or ThePageSky or TheEarlySky ? ["--activity-sky-back"] : ["--activity-theatre-tint"], Regex.Matches(r.Body, "--activity-[a-z-]+").Select(m => m.Value).Distinct()));
+        Assert.Equal(new HashSet<string> { ThePanel, TheFile, TheMoon, TheMoonWords, TheSky, ThePageSky, TheEarlySky }, users.Select(r => r.Selector).ToHashSet());
+        Assert.All(users, r => Assert.Equal(r.Selector == TheFile ? ["--activity-theatre-file"] : r.Selector == TheMoon ? ["--activity-theatre-moon", "--activity-theatre-moon-dark"] : r.Selector == TheMoonWords ? ["--activity-theatre-words-dark"] : r.Selector is TheSky or ThePageSky or TheEarlySky ? ["--activity-sky-back"] : ["--activity-theatre-tint"], Regex.Matches(r.Body, "--activity-[a-z-]+").Select(m => m.Value).Distinct()));
     }
 
-    private const string Theatre = ".branch-activity[data-activity-theatre]", ThePanel = ".branch-activity-panel[data-activity-theatre]", TheMoon = ThePanel + " .gm-moon__bg";
+    /// <summary>"Nothing to commit" fades to the right as the moon behind it does, and only in theatre mode. Its end is not gone.</summary>
+    [Fact]
+    public void The_words_on_the_moon_fade_to_the_right_in_theatre_mode()
+    {
+        Assert.Equal("background: linear-gradient(to right, var(--text-secondary) 35%, var(--activity-theatre-words-dark)); background-clip: text; color: transparent;", Only(TheMoonWords));
+        Assert.Contains("--activity-theatre-words-dark: rgba(214, 226, 255, 0.2);", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "app.css")), StringComparison.Ordinal);
+    }
+
+    private const string Theatre = ".branch-activity[data-activity-theatre]", ThePanel = ".branch-activity-panel[data-activity-theatre]", TheMoon = ThePanel + " .gm-moon__bg", TheMoonWords = ThePanel + " .gm-moon__text";
     private const string Splitter = ".git-changes-splitter", Around = Splitter + ":has(" + Theatre + ")";
     private const string TheSky = Around + ":not(:has(.branch-activity--expanded)) > .branch-activity__space", ThePageSky = ".branch-activity-space:has(+ .branch-activity--expanded[data-activity-theatre])";
     private const string NoMapYet = "[data-activity-sky] " + Splitter + ":not(:has(.branch-activity[data-activity-opened], .branch-activity--none))", TheEarlySky = NoMapYet + " > .branch-activity__space";
@@ -398,6 +406,7 @@ public sealed class BranchActivityStyleConventionTests
                 ThePanel + " " + Scrolling,
                 TheMoon,
                 TheMoon + "::before",
+                TheMoonWords,
                 LineAtRest,
                 ThumbAtRest,
                 TheFile,
