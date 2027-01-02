@@ -186,6 +186,7 @@
         let holder = null, space = null, given = null, area = null, reach, isSpaceOld = true, isExpanded = root.classList.contains(EXPANDED), isMarked = false;
         const heard = []; // what the playback answered and the sound does not know yet: { model, result, status, now, isSilent }. Empty while the sound is off
         let madeUp = null, stateBefore = ''; // the data that was made up for: what it brings in Live was not made just now. The state of the playback a tick ago
+        let isFirstArriving = false; // the first commits of an empty map came while it was open, and are played: the person is at Now and works there
         let firstCommits = null; // the data with the first commits of a branch, made while the map was open: at the first visit they are played as a story, and are heard as what they are
 
         function listen(target, type, handler, how) {
@@ -257,7 +258,7 @@
             if (isOpen && P.status(playback).isNow && !playback.drag) notice = null;
             return {
                 phase: phase, error: error, loadError: loadError, rendererError: rendererError, notice: notice,
-                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, forgottenPlaces: unsavedPlaces, isNow: isOpen && P.status(playback).isNow, stop: stop,
+                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, forgottenPlaces: unsavedPlaces, isNow: stop.isNow, stop: stop,
                 repositoryCount: isOpen ? model.repoCount : 0, stepCount: isOpen ? model.stepCount : 0, playback: P.status(playback),
                 isFollowing: camera.following, isHolding: hold, showsAllDependencies: state.showAllEdges, showsCommit: state.showsCommit,
                 moment: isOpen && position > 0 ? commitRow(position - 1) : null, sideCommit: sideCommit ? sideRow() : null,
@@ -279,10 +280,12 @@
          */
         function describeStop() {
             if (!scene) return { isNow: false, arrived: false, isPlaying: false, moment: null };
-            const status = P.status(playback), isPlaying = status.state === 'Playing' || isCatchingUp() || playback.drag !== null, s = model.position - 1, isAtCommit = !status.isNow && playback.drag === null && s >= 0;
+            const status = P.status(playback), isPlaying = status.state === 'Playing' || isCatchingUp() || playback.drag !== null, s = model.position - 1;
+            // A story that began with the map is read as a replay is. Commits that arrive take nothing from the one who works at Now.
+            const isNow = status.isNow && (status.state !== 'Playing' || isFirstArriving), isAtCommit = !isNow && playback.drag === null && s >= 0;
             if (sideCommit && !(isAtCommit && !isPlaying && model.manifest.repositories[model.stepRepo[s]].id === sideCommit.repositoryId && model.stepSha[s] === sideCommit.merge)) sideCommit = null; // the person went on
             return {
-                isNow: status.isNow, arrived: arrived(), isPlaying: isPlaying,
+                isNow: isNow, arrived: arrived(), isPlaying: isPlaying,
                 moment: !isAtCommit ? null : {
                     generation: sideCommit ? null : model.generation, stepIndex: sideCommit ? null : s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: sideCommit ? sideCommit.sha : model.stepSha[s],
                     path: null, comparison: state.showsCommit ? 'commit' : 'branch'
@@ -548,6 +551,7 @@
             const begun = State.begin(state, next);
             if (!begun) throw new Error('The map cannot begin with this data.');
             P.open(playback, next, begun.how);
+            hearStory(true); // one that begins by itself, or that was left while it played
             state = begun.state;
             if (begun.notice) notice = begun.notice;
             model = next;
@@ -578,8 +582,11 @@
             keepRings();
             hovered = -1;
             if (isNewData) {
-                const moved = P.adopt(playback, next);
+                const wasEmpty = model.stepCount === 0, moved = P.adopt(playback, next);
                 if (!moved) throw new Error('New data arrived while the position was held.'); // whenFree waits for the end of a drag
+                // A map can open before the histories were read. Their story is the one of a first visit.
+                if (wasEmpty) isFirstArriving = moved.arrived.length > 0;
+                if (wasEmpty && !isFirstArriving) hearStory(true);
                 if (!moved.exact) notice = 'rewritten';
                 outline.version++;
                 if (hold && wasLive) news = moved.shown;
@@ -795,7 +802,7 @@
             if (status.state === 'Paused') firstCommits = null;
             const answered = model === firstCommits ? Object.assign({ isLive: true }, r) : r;
             if (sound.isOn) heard.push({ model: model, result: answered, status: status, now: now, isSilent: model === madeUp && stateBefore === 'Live' && status.state === 'Live' }); // by Next it can become Live, too
-            if (status.state !== 'Playing') firstCommits = null;
+            if (status.state !== 'Playing') { firstCommits = null; isFirstArriving = false; }
             stateBefore = status.state;
         }
 
@@ -823,8 +830,8 @@
             Sound.feed(sound, playback, { steps: [], position: playback.position, changed: false, settled: false, saves: list }, P.status(playback), placed, camera, now);
         }
 
-        /** The person asked for the story: it is heard from here on. Commits that arrive in Live are no story. */
-        function hearStory() { if (P.status(playback).state === 'Playing') Sound.start(sound, playback); }
+        /** The story is heard from here on. Commits that arrive in Live are no story. `isByItself`: nobody pressed anything for it. */
+        function hearStory(isByItself) { if (P.status(playback).state === 'Playing') Sound.start(sound, playback, isByItself === true); }
 
         /** A browser begins with sound only after the person did something in the page. */
         function allowSound() {

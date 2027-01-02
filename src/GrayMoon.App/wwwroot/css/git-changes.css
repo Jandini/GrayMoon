@@ -345,7 +345,7 @@
 /* The left side of Changes and of Documents: one width, so that nothing jumps from one to the other. */
 .git-changes-splitter__left {
     flex: 0 0 22rem;
-    min-width: 20rem; /* both switches of a commit and "Details" in one line */
+    min-width: 20rem; /* a switch of a commit with its words, and the commit box with its buttons */
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -477,7 +477,7 @@ textarea.git-changes-workspace-commit__message {
     flex-shrink: 0;
 }
 
-/* As flat as "Details" at a commit (.branch-activity-switch__action). */
+/* As flat as the switches at a commit (.branch-activity-switch__option). */
 .git-changes-workspace-commit__buttons > .btn {
     height: var(--side-control-height);
     padding: 0 0.5rem;

@@ -35,12 +35,10 @@ public sealed partial class ChangesListPanel : IDisposable
     [Parameter] public HistoricalMoment? Moment { get; set; }
     [Parameter] public HistoricalComparison Comparison { get; set; }
     [Parameter] public EventCallback<HistoricalComparison> ComparisonChanged { get; set; }
-    [Parameter] public bool ListsCommits { get; set; }
-    [Parameter] public EventCallback<bool> ListsCommitsChanged { get; set; }
 
-    /// <summary>The details are there in the place of the list of a commit. At Now there are none: the list, the map and the messages say all of it.</summary>
-    [Parameter] public bool ShowsDetails { get; set; }
-    [Parameter] public EventCallback<bool> ShowsDetailsChanged { get; set; }
+    /// <summary>What is there at a commit. At Now it is always the list: with the map and the messages it says all that the details would.</summary>
+    [Parameter] public ChangesPanelView View { get; set; }
+    [Parameter] public EventCallback<ChangesPanelView> ViewChanged { get; set; }
 
     // ---- what is known of Now
 
@@ -179,8 +177,6 @@ public sealed partial class ChangesListPanel : IDisposable
             _arrivals++;
         (_shownFiles, _shown, _isKept) = (Files, next is not null && context.Equals(next.Identity) ? next : null, false);
     }
-
-    private Task ToggleDetailsAsync() => ShowsDetailsChanged.InvokeAsync(!ShowsDetails);
 
     private Task ToggleAsync(GitChangesTreeRow folder)
     {

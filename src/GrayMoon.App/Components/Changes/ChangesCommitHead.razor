@@ -1,7 +1,7 @@
 @using GrayMoon.App.Components.BranchActivity
 @using GrayMoon.App.Services.BranchActivity
 @using GrayMoon.Application.GitChanges
-@* The head of the panel at a commit: what it is, what the list compares it with, and what the list has. *@
+@* The head of the panel at a commit: what it is, what the panel shows of it, and what its files are compared with. *@
 <div class="pt-2">
     @if (Subject is { } subject)
     {
@@ -21,21 +21,19 @@
         <div class="text-truncate px-2 text-muted">The files as the branch began</div>
     }
     <div class="branch-activity-panel__switches">
-        <BranchActivitySwitch Label="What is compared" First="This commit" Second="Branch to here"
-                              FirstTitle="What the commit changed"
-                              SecondTitle="@(IsSideCommit ? "The Workspace was never in the state of this commit" : "Everything that changed in all repositories from the start of the branch to this commit")"
-                              IsSecond="@(!IsSideCommit && Comparison == HistoricalComparison.BranchToHere)" IsSecondDisabled="IsSideCommit"
-                              IsSecondChanged="second => ComparisonChanged.InvokeAsync(second ? HistoricalComparison.BranchToHere : HistoricalComparison.ThisCommit)" />
-        <ChangesDetailsButton IsPressed="ShowsDetails" OnPressed="OnDetails" />
+        <BranchActivitySwitch TValue="ChangesPanelView" Label="What the panel shows" Options="Views" Value="View" ValueChanged="ViewChanged" />
     </div>
-    @* A line of its own: both switches and the button have no room in the least width of the panel. *@
-    <div class="branch-activity-panel__switches">
-        <BranchActivitySwitch Label="What the list has" First="Files" Second="Commits" IsSecond="ListsCommits" IsSecondChanged="ListsCommitsChanged" />
-        @if (CountText is not null)
-        {
-            <span class="text-truncate ms-auto text-muted" role="status">@CountText</span>
-        }
-    </div>
+    @* Only the files follow it. The map has a button of its own for the same choice. *@
+    @if (View == ChangesPanelView.Files)
+    {
+        <div class="branch-activity-panel__switches">
+            <BranchActivitySwitch TValue="HistoricalComparison" Label="What is compared" Options="Comparisons" Value="@(IsSideCommit ? HistoricalComparison.ThisCommit : Comparison)" ValueChanged="ComparisonChanged" />
+            @if (CountText is not null)
+            {
+                <span class="text-truncate ms-auto text-muted" role="status">@CountText</span>
+            }
+        </div>
+    }
 </div>
 
 @code {
@@ -47,13 +45,25 @@
 
     [Parameter] public HistoricalComparison Comparison { get; set; }
     [Parameter] public EventCallback<HistoricalComparison> ComparisonChanged { get; set; }
-    [Parameter] public bool ListsCommits { get; set; }
-    [Parameter] public EventCallback<bool> ListsCommitsChanged { get; set; }
+    [Parameter] public ChangesPanelView View { get; set; }
+    [Parameter] public EventCallback<ChangesPanelView> ViewChanged { get; set; }
 
     /// <summary>How many files the list has, or how far its read is.</summary>
     [Parameter] public string? CountText { get; set; }
-    [Parameter] public bool ShowsDetails { get; set; }
-    [Parameter] public EventCallback OnDetails { get; set; }
+
+    private static readonly IReadOnlyList<BranchActivitySwitch<ChangesPanelView>.Option> Views =
+    [
+        new(ChangesPanelView.Files, "Files", "The files that changed"),
+        new(ChangesPanelView.Commits, "Commits", "The commits of the branch"),
+        new(ChangesPanelView.Details, "Details", "This commit, and what is selected"),
+    ];
+
+    private IReadOnlyList<BranchActivitySwitch<HistoricalComparison>.Option> Comparisons =>
+    [
+        new(HistoricalComparison.ThisCommit, "This commit", "What the commit changed"),
+        new(HistoricalComparison.BranchToHere, "Branch to here",
+            IsSideCommit ? "The Workspace was never in the state of this commit" : "Everything that changed in all repositories from the start of the branch to this commit", IsSideCommit),
+    ];
 
     private bool IsSideCommit => Moment?.Commit.IsSideCommit ?? Commit?.MergedBySha is not null;
     private string? MergedBySha => Moment is { } moment ? moment.Commit.MergedBySha : Commit?.MergedBySha;

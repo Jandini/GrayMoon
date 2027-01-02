@@ -208,8 +208,7 @@
     font-size: 0.85rem;
 }
 
-/* The line of the panel with its switches and "Details", with all of its measures here. The commit box (.git-changes-workspace-commit) is as high. Both switches and
-   "Details" have room in the least width of the side, 320px. */
+/* A line of the panel with one switch, with all of its measures here. The commit box (.git-changes-workspace-commit) is as high. */
 .branch-activity-panel__switches {
     display: flex;
     flex-shrink: 0;
@@ -221,12 +220,11 @@
 }
 
 /* The controls are lower than those of Changes. */
-.branch-activity-switch__option,
-.branch-activity-switch__action {
+.branch-activity-switch__option {
     height: 1.5rem;
 }
 
-/* With a larger font the words end with an ellipsis, and the button at the end stays whole. */
+/* With a larger font the words end with an ellipsis. */
 .branch-activity-switch {
     display: flex;
     gap: 0.125rem;
@@ -249,8 +247,7 @@
     color: var(--text-primary);
 }
 
-.branch-activity-switch__option[aria-pressed="true"],
-.branch-activity-panel__switches > .branch-activity-switch__action[aria-pressed="true"]:not(:disabled) {
+.branch-activity-switch__option[aria-pressed="true"] {
     background: var(--accent-blue-light);
     color: var(--text-primary);
 }
@@ -259,16 +256,6 @@
     background: transparent;
     color: var(--text-secondary);
     opacity: 0.5;
-}
-
-/* "Details" beside the switches: as high as they are, at the
-   right end. Must win over .btn (Bootstrap), which comes before this stylesheet. */
-.branch-activity-switch__action {
-    flex: 0 0 auto;
-    margin-left: auto;
-    padding: 0 0.5rem;
-    border: 0;
-    font-size: inherit;
 }
 
 /* A button keeps the focus after a click, and Bootstrap and app.css (.btn:focus, .btn:active:focus, .btn-secondary:focus) frame and color it for that.

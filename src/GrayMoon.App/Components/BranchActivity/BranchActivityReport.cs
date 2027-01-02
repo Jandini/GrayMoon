@@ -120,7 +120,7 @@ public sealed record BranchActivityReport
 }
 
 /// <summary>Where the timeline is.</summary>
-/// <param name="IsNow">At Now or on the way there, also during the first story and while new commits are played.</param>
+/// <param name="IsNow">At Now, or on the way there while new commits are played. False in a story that began with the map: that is read as a replay.</param>
 /// <param name="Arrived">At Now, and nothing is on the way.</param>
 /// <param name="IsPlaying">It does not rest at this stop: a replay, new commits on their way, or a scrubber that is held. Live alone is none of them.</param>
 /// <param name="Moment">The commit, when it rests at one. At a merge it can be a commit that this brought in, which the person chose in the details.</param>

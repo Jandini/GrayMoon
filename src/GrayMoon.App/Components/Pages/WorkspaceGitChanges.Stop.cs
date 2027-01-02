@@ -267,6 +267,15 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>The choice is that of the map: it shows the same, and its button is the same one.</summary>
     private Task CompareAsync(HistoricalComparison comparison) => RunOnMapAsync("setShowsCommit", comparison == HistoricalComparison.ThisCommit);
 
+    private ChangesPanelView PanelView => _showsDetails ? ChangesPanelView.Details : _listsCommits ? ChangesPanelView.Commits : ChangesPanelView.Files;
+
+    /// <summary>The browser keeps Files or Commits. The details are for this visit only.</summary>
+    private Task ShowInPanelAsync(ChangesPanelView view)
+    {
+        _showsDetails = view == ChangesPanelView.Details;
+        return _showsDetails ? Task.CompletedTask : ListCommitsAsync(view == ChangesPanelView.Commits);
+    }
+
     private Task ListCommitsAsync(bool listsCommits)
     {
         _listsCommits = listsCommits;

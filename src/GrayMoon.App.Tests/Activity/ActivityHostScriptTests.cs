@@ -567,6 +567,40 @@ public sealed class ActivityHostScriptTests
         Assert.Equal("true,false,true,", host.Text(Stop)); // new commits are on their way
     }
 
+    /// <summary>The first visit plays by itself, and the page reads its commits as those of a replay. At its end it is at Now.</summary>
+    [Fact]
+    public void A_story_that_began_with_the_map_is_at_its_commits()
+    {
+        var host = new HostScripts().Open().Go(2000);
+        Assert.True(host.Is("last().playback.state === 'Playing' && last().playback.isNow && !last().isNow && !last().stop.isNow && last().stop.isPlaying && last().stop.moment.sha === last().moment.sha"));
+
+        host.Run("host.last();").Go(600);
+        Assert.True(host.Is("last().isNow && last().stop.isNow && last().stop.moment === null"));
+    }
+
+    /// <summary>The person made the first commits of a new Feature in the open page, and goes on with the files that are not committed.</summary>
+    [Fact]
+    public void The_first_commits_of_an_open_map_leave_the_page_at_now()
+    {
+        var host = new HostScripts("gmThree('g0', 0)").Open().Run("server.data = gmThree('g1', 2); host.load();").Go(900);
+        Assert.True(host.Is("last().playback.state === 'Playing' && last().stop.isNow && last().stop.moment === null"), host.Text("JSON.stringify(last().playback)"));
+
+        // More of them, while the first ones are played.
+        host.Run("server.data = gmThree('g2', 4); host.load();").Go(900);
+        Assert.True(host.Is("last().stepCount === 12 && last().playback.state === 'Playing' && last().stop.isNow"));
+        host.Run("host.replay();").Go(1500);
+        Assert.False(host.Is("last().stop.isNow"));
+    }
+
+    /// <summary>The map can open before the histories were read. What comes then was not made just now: it is the story of a first visit.</summary>
+    [Fact]
+    public void Histories_that_are_read_after_the_map_opened_are_a_story_too()
+    {
+        var host = new HostScripts("gmThree('g0', 0)").Run("server.data.manifest.repositories.forEach(function (r) { r.state = 'Reading'; r.spineCount = 0; });").Open().Run("server.data = gmThree('g1', 2); host.load();").Go(2000);
+
+        Assert.True(host.Is("last().playback.state === 'Playing' && !last().stop.isNow && last().stop.moment !== null"), host.Text("JSON.stringify(last().playback)"));
+    }
+
     /// <summary>Enter and a double click open the file as the stop has it, and nothing without one.</summary>
     [Fact]
     public void Enter_and_a_double_click_open_the_file_in_the_page()

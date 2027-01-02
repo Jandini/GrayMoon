@@ -320,40 +320,47 @@ public sealed class ChangesListPanelTests
     }
 
     [Fact]
-    public async Task Details_take_the_place_of_the_list_until_the_next_press()
+    public async Task Files_commits_and_details_are_one_choice_and_each_has_the_place_of_the_others()
     {
-        var asked = new List<bool>();
-        await using var rig = await Rig.OpenAsync(AtCommit, new Files("a.cs"), ("ShowsDetailsChanged", EventCallback.Factory.Create<bool>(new object(), asked.Add)));
-        Assert.Matches(Details("false"), await rig.HtmlAsync());
+        var asked = new List<ChangesPanelView>();
+        await using var rig = await Rig.OpenAsync(AtCommit, new Files("a.cs"), ("ViewChanged", EventCallback.Factory.Create<ChangesPanelView>(new object(), asked.Add)));
+        Assert.Equal("Files", Chosen(await rig.HtmlAsync()));
+        foreach (var text in new[] { "Details", "Commits", "Files" })
+            await rig.Renderer.ClickAsync(text);
+        Assert.Equal([ChangesPanelView.Details, ChangesPanelView.Commits, ChangesPanelView.Files], asked);
 
-        await rig.Renderer.ClickAsync("Details");
-        await rig.SetAsync("ShowsDetails", true);
-        var html = await rig.HtmlAsync();
-        Assert.DoesNotContain(">a.cs<", html);
-        Assert.Matches(Details("true"), html);
-        Assert.Contains("title=\"Back to the list\"", html);
-        Assert.Contains("The map loads", html);
+        foreach (var view in new[] { ChangesPanelView.Details, ChangesPanelView.Commits })
+        {
+            await rig.SetAsync("View", view);
+            var html = await rig.HtmlAsync();
+            Assert.Equal(view.ToString(), Chosen(html));
+            Assert.DoesNotContain(">a.cs<", html);
+            Assert.Contains("The map loads", html);
 
-        await rig.Renderer.ClickAsync("Details");
-        Assert.Equal([true, false], asked);
+            // At Now there is the list again, and the choice comes back with the next commit.
+            await rig.SetAsync("Stop", AtNow);
+            Assert.Contains(">a.cs<", await rig.HtmlAsync());
+            await rig.SetAsync("Stop", AtCommit);
+            Assert.DoesNotContain(">a.cs<", await rig.HtmlAsync());
+        }
 
-        // At Now there is the list again, and the choice comes back with the next commit.
-        await rig.SetAsync("Stop", AtNow);
-        Assert.Contains(">a.cs<", await rig.HtmlAsync());
-        await rig.SetAsync("Stop", AtCommit);
-        Assert.DoesNotContain(">a.cs<", await rig.HtmlAsync());
-
-        static string Details(string isPressed) => $"branch-activity-switch__action[^>]*aria-pressed=\"{isPressed}\"[^>]*>Details<";
+        static string Chosen(string html) => Assert.Single(Regex.Matches(html, "aria-pressed=\"true\"[^>]*>(Files|Commits|Details)<")).Groups[1].Value;
     }
 
+    /// <summary>A button that changes nothing in the panel is not in it: the details are about one commit, and the commits are always those of the branch.</summary>
     [Fact]
-    public async Task The_commits_are_listed_at_a_commit_and_not_at_now()
+    public async Task What_is_compared_is_asked_for_the_files_only()
     {
-        await using var rig = await Rig.OpenAsync(AtCommit, new Files("a.cs"), ("ListsCommits", true));
-        Assert.DoesNotContain(">a.cs<", await rig.HtmlAsync());
+        await using var rig = await Rig.OpenAsync(AtCommit, new Files("a.cs"));
+        var files = await rig.HtmlAsync();
+        Assert.Contains(">Branch to here<", files);
+        Assert.True(files.IndexOf(">Details<", StringComparison.Ordinal) < files.IndexOf(">This commit<", StringComparison.Ordinal)); // the first line stays where it is
 
-        await rig.SetAsync("Stop", AtNow);
-        Assert.Contains(">a.cs<", await rig.HtmlAsync());
+        foreach (var view in new[] { ChangesPanelView.Details, ChangesPanelView.Commits })
+        {
+            await rig.SetAsync("View", view);
+            Assert.DoesNotMatch(">(This commit|Branch to here)<", await rig.HtmlAsync());
+        }
     }
 
     [Fact]

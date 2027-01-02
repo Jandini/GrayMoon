@@ -11,10 +11,10 @@
         <div hidden="@(!Stop.IsNow)">@CommitBox</div>
         @if (!Stop.IsNow)
         {
-            <ChangesCommitHead Moment="Moment" Commit="Report.Shown" Comparison="Comparison" ComparisonChanged="ComparisonChanged" ListsCommits="ListsCommits" ListsCommitsChanged="ListsCommitsChanged"
-                               CountText="@((Files as CommitListSource)?.CountText)" ShowsDetails="ShowsDetails" OnDetails="ToggleDetailsAsync" />
+            <ChangesCommitHead Moment="Moment" Commit="Report.Shown" Comparison="Comparison" ComparisonChanged="ComparisonChanged" View="View" ViewChanged="ViewChanged"
+                               CountText="@((Files as CommitListSource)?.CountText)" />
         }
-        @if (ShowsDetails && !Stop.IsNow)
+        @if (!Stop.IsNow && View == ChangesPanelView.Details)
         {
             <div class="branch-activity-panel__content gm-thin-scrollbar">
                 @if (IsMapReady)
@@ -39,7 +39,7 @@
                 }
             </div>
         }
-        else if (!Stop.IsNow && ListsCommits)
+        else if (!Stop.IsNow && View == ChangesPanelView.Commits)
         {
             <div class="branch-activity-panel__content gm-thin-scrollbar">
                 @if (IsMapReady)

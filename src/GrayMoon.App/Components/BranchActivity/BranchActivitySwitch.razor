@@ -1,16 +1,19 @@
-@* One of two: flat, and the chosen one has the blue of what is active. *@
+@typeparam TValue
+@* One of a few: flat, and the chosen one has the blue of what is active. *@
 <div class="branch-activity-switch" role="group" aria-label="@Label">
-    <button type="button" class="branch-activity-switch__option text-nowrap" title="@FirstTitle" aria-pressed="@(IsSecond ? "false" : "true")" @onclick="() => IsSecondChanged.InvokeAsync(false)">@First</button>
-    <button type="button" class="branch-activity-switch__option text-nowrap" title="@SecondTitle" aria-pressed="@(IsSecond ? "true" : "false")" disabled="@IsSecondDisabled" @onclick="() => IsSecondChanged.InvokeAsync(true)">@Second</button>
+    @foreach (var option in Options)
+    {
+        <button @key="option.Value" type="button" class="branch-activity-switch__option text-nowrap" title="@option.Title" aria-pressed="@(IsChosen(option) ? "true" : "false")" disabled="@option.IsDisabled" @onclick="() => ValueChanged.InvokeAsync(option.Value)">@option.Text</button>
+    }
 </div>
 
 @code {
+    public sealed record Option(TValue Value, string Text, string? Title = null, bool IsDisabled = false);
+
     [Parameter, EditorRequired] public string Label { get; set; } = "";
-    [Parameter, EditorRequired] public string First { get; set; } = "";
-    [Parameter, EditorRequired] public string Second { get; set; } = "";
-    [Parameter] public string? FirstTitle { get; set; }
-    [Parameter] public string? SecondTitle { get; set; }
-    [Parameter] public bool IsSecondDisabled { get; set; }
-    [Parameter] public bool IsSecond { get; set; }
-    [Parameter] public EventCallback<bool> IsSecondChanged { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<Option> Options { get; set; } = [];
+    [Parameter, EditorRequired] public TValue Value { get; set; } = default!;
+    [Parameter] public EventCallback<TValue> ValueChanged { get; set; }
+
+    private bool IsChosen(Option option) => EqualityComparer<TValue>.Default.Equals(option.Value, Value);
 }

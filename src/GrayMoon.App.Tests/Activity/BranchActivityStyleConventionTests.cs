@@ -197,23 +197,22 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("padding-inline: 0.125rem;", File.ReadAllText(Path.Combine(Components, "BranchActivityTimeline.razor.css")), StringComparison.Ordinal);
 
     /// <summary>
-    /// The two switches with "Changes", which was the widest button, needed 314.5px with the frame and the padding of the line, in Arial at 16px (measured in Chrome). The splitter stops at the least width.
+    /// Two switches with a button needed 314.5px with the frame and the padding of the line, in Arial at 16px (measured in Chrome). Each line has one switch since, which is less. The splitter stops at the least width.
     /// </summary>
     [Fact]
-    public void Both_switches_and_the_button_fit_into_the_least_width()
+    public void A_switch_fits_into_the_least_width()
     {
         Assert.Contains("gap: 0.5rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
         Assert.Contains("padding: 0 0.3125rem;", Rule(".branch-activity-switch__option"), StringComparison.Ordinal);
         Assert.Contains("min-width: 20rem;", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter__left"), StringComparison.Ordinal);
     }
 
-    /// <summary>With a larger or another font the switches give way, and "Details" is never cut off.</summary>
+    /// <summary>With a larger or another font the words are cut, and nothing goes over the edge.</summary>
     [Fact]
-    public void The_switches_give_way_and_the_button_does_not()
+    public void The_switches_give_way()
     {
         Assert.Contains("min-width: 0;", Rule(".branch-activity-switch"), StringComparison.Ordinal);
         Assert.Matches("min-width: 0;\\s*overflow: hidden;\\s*text-overflow: ellipsis;", Rule(".branch-activity-switch__option"));
-        Assert.Contains("flex: 0 0 auto;", Rule(".branch-activity-switch__action"), StringComparison.Ordinal);
     }
 
     /// <summary>Below the map the panel is as wide as the page. This has to win over the least width of the side.</summary>
@@ -221,7 +220,7 @@ public sealed class BranchActivityStyleConventionTests
     public void Below_the_map_the_panel_has_all_of_the_width() =>
         Assert.Matches("@media \\(max-width: 56rem\\) \\{[\\s\\S]*?\\.git-changes-splitter > \\.git-changes-splitter__left \\{[^}]*min-width: 100%;", InChanges);
 
-    /// <summary>"Details" and the switches of a commit have this line, and nothing else has it.</summary>
+    /// <summary>The switches of a commit have this line, and nothing else has it.</summary>
     [Fact]
     public void The_line_of_the_panel_has_measures_of_its_own()
     {
@@ -248,9 +247,7 @@ public sealed class BranchActivityStyleConventionTests
     public void The_switches_are_flat()
     {
         Assert.Contains("border: 0;", Rule(".branch-activity-switch__option"), StringComparison.Ordinal);
-        // With "Details" at the end, all in one line at the least width of the panel.
         Assert.DoesNotContain("flex-wrap", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
-        Assert.Contains("margin-left: auto;", Rule(".branch-activity-switch__action"), StringComparison.Ordinal);
     }
 
     [Fact]

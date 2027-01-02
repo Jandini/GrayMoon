@@ -98,15 +98,27 @@ public sealed class ActivitySoundHostScriptTests
         Assert.Equal(Heard("false"), Heard("true"));
     }
 
-    [Fact]
-    public void A_story_that_begins_by_itself_is_silent_until_the_person_asks_for_it()
+    /// <summary>A change to another Workspace, or back to one that was left while it played: the sound is on, so the story is heard.</summary>
+    [Theory]
+    [InlineData("server.data.manifest.contextId = 2; gmMount(2);")]
+    [InlineData("gmMount(1);")]
+    public void A_story_that_plays_when_the_map_opens_is_heard(string other)
     {
-        var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open().Run("page.fire('pointerup', { target: parts.stage });").Go();
-        Assert.Equal("Playing", host.Text("last().playback.state"));
-        Assert.False(host.Is("sound.isReplay"));
+        var host = Host().Open().Run("key('m'); host.replay(); window.navigator.userActivation.hasBeenActive = true;").Go(1000).Run("host.dispose(); contexts = []; fed = [];" + other).Go(1500);
 
-        host.Run("host.play();").Go();
-        Assert.True(host.Is("sound.isReplay"));
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+        Assert.True(host.Is("sound.isReplay && sound.isAllowed && contexts.length === 1 && fed.length > 0"));
+    }
+
+    [Fact]
+    public void A_story_that_begins_by_itself_makes_no_engine_and_is_heard_from_the_first_press_on()
+    {
+        var host = Host().Run("stored.set('graymoon.activity.v1.sound', '1');").Open();
+        Assert.Equal("Playing", host.Text("last().playback.state"));
+        Assert.Equal(0, host.Number("contexts.length"));
+
+        host.Run("page.fire('pointerup', { target: parts.stage });").Go();
+        Assert.True(host.Is("sound.isReplay && sound.isAllowed"));
         host.Run("host.pause();");
         Assert.False(host.Is("sound.isReplay"));
         host.Run("host.play();");
