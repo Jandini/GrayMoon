@@ -37,15 +37,13 @@
   justify-content: center;
 }
 
-/* The dark background of the overlay, and of JobLogStrip over the viewer */
-.loading-overlay--simple,
-.job-log-strip--viewer {
+/* The dark background of the overlay */
+.loading-overlay--simple {
   background-color: rgba(0, 0, 0, 0.7);
 }
 
 /* Opaque simple overlay: solid black (no app show-through). */
-.loading-overlay--simple.loading-overlay--backdrop-opaque,
-.job-log-strip--viewer.loading-overlay--backdrop-opaque {
+.loading-overlay--simple.loading-overlay--backdrop-opaque {
   background-color: #000000;
 }
 

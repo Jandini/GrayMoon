@@ -1,6 +1,6 @@
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
-using Selection = GrayMoon.App.Services.GitChanges.WorkspaceGitChangesSelectionMemory.Selection;
 
 namespace GrayMoon.App.Tests.Changes;
 
@@ -9,34 +9,19 @@ public sealed class GitChangesSelectionMemoryTests
     private static readonly WorkspaceFeatureContextId One = new(1), Two = new(2);
 
     [Fact]
-    public void Each_context_has_its_own_file_and_a_new_one_knows_the_last()
+    public void Each_context_has_its_own_search_and_its_own_closed_folders()
     {
         var memory = new WorkspaceGitChangesSelectionMemory();
-        memory.Set(7, One, new Selection(1, "a.cs", false));
-        memory.Set(7, Two, new Selection(1, "b.cs", true));
+        var closed = new ChangesClosedFolders("abc", ["src"]);
+        memory.Change(7, One, v => v with { Search = "a.cs" });
+        memory.Change(7, One, v => v with { Closed = closed });
+        memory.Change(7, Two, v => v with { Search = "" });
 
-        Assert.True(memory.TryGet(7, One, out var file) && file.FilePath == "a.cs");
-        Assert.False(memory.TryGet(7, new(3), out _));
-        Assert.Equal("b.cs", memory.LastOf(7)!.FilePath);
-        Assert.Null(memory.LastOf(8));
-
-        memory.Clear(7, One);
-        Assert.False(memory.TryGet(7, One, out _));
-        Assert.Equal("b.cs", memory.LastOf(7)!.FilePath);
-        memory.Clear(7, Two);
-        Assert.Null(memory.LastOf(7));
-    }
-
-    [Fact]
-    public void A_context_that_has_no_file_on_purpose_has_that_only_until_the_next_one()
-    {
-        var memory = new WorkspaceGitChangesSelectionMemory();
-        memory.Change(7, One, v => v with { HasNoFile = true });
-        Assert.True(memory.Of(7, One).HasNoFile);
-        Assert.False(memory.Of(7, Two).HasNoFile);
-
-        memory.Set(7, One, new Selection(1, "a.cs", false));
-        Assert.False(memory.Of(7, One).HasNoFile);
+        Assert.Equal(("a.cs", closed), (memory.Of(7, One).Search, memory.Of(7, One).Closed));
+        // Cleared is not the same as never searched.
+        Assert.Equal(("", null), (memory.Of(7, Two).Search, memory.Of(7, Two).Closed));
+        Assert.Equal(new(), memory.Of(7, new(3)));
+        Assert.Equal(new(), memory.Of(8, One));
     }
 
     [Fact]
@@ -44,16 +29,16 @@ public sealed class GitChangesSelectionMemoryTests
     {
         var memory = new WorkspaceGitChangesSelectionMemory();
         for (var i = 1; i <= WorkspaceGitChangesSelectionMemory.MostContexts; i++)
-            memory.Change(7, new(i), v => v with { MapSearch = "x" });
-        memory.Set(7, One, new Selection(1, "a.cs", false));
-        memory.Change(8, new(1000), v => v with { MapSearch = "y" });
+            memory.Change(7, new(i), v => v with { Search = "x" });
+        memory.Change(7, One, v => v);
+        memory.Change(8, new(1000), v => v with { Search = "y" });
 
         Assert.Equal(WorkspaceGitChangesSelectionMemory.MostContexts, memory.Contexts.Count);
-        Assert.Equal(["", "x", "y"], new[] { memory.Of(7, Two), memory.Of(7, One), memory.Of(8, new(1000)) }.Select(v => v.MapSearch));
+        Assert.Equal([null, "x", "y"], new[] { memory.Of(7, Two), memory.Of(7, One), memory.Of(8, new(1000)) }.Select(v => v.Search));
 
         foreach (var (workspace, context) in memory.Contexts.Where(c => c.WorkspaceId == 7))
             memory.Forget(workspace, context);
-        Assert.Null(memory.LastOf(7));
+        Assert.Null(memory.Of(7, One).Search);
         Assert.Single(memory.Contexts);
     }
 }

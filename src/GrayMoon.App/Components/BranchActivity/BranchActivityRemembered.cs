@@ -4,7 +4,7 @@ namespace GrayMoon.App.Components.BranchActivity;
 /// <param name="IsNow">The map was left at Now, or on the way there. Also at the first visit.</param>
 /// <param name="Selected">The selected file, folder or repository.</param>
 public sealed record BranchActivityRemembered(
-    bool IsNow = true, BranchActivityPlace? Selected = null, bool IsInspectorOpen = true, bool ShowsOutline = false, bool ListsCommits = false)
+    bool IsNow = true, BranchActivityPlace? Selected = null, bool ListsCommits = false)
 {
     public static readonly BranchActivityRemembered Nothing = new();
 }

@@ -128,12 +128,6 @@ public sealed record BranchActivityStatus
         : repository.Gap is null || repository.PendingCount is null ? BranchActivityUnknownReason.NotRead
         : null;
 
-    /// <summary>
-    /// Commits on the main lines after the last seen ones (<see cref="BranchActivityBridge.SetLastSeen"/>); 0 until those are
-    /// set. For a page that does not show the map. The map counts its own.
-    /// </summary>
-    public required int UnseenCommits { get; init; }
-
     /// <summary>The stored histories have at least one step for the map, seen or not. False as long as none was read.</summary>
     public bool HasCommits { get; init; }
 
@@ -164,11 +158,6 @@ public sealed record BranchActivityStatus
 /// </param>
 public sealed record BranchActivityUpdate(
     BranchActivityStatus Status, bool HistoryChanged, IReadOnlyList<BranchActivityRepositoryStatus> Changed, bool IsFirst);
-
-/// <summary>The last commit of a repository the person saw, as <c>activity-state.js</c> keeps it. Comes from the browser and is not trusted.</summary>
-/// <param name="Sha">Empty when the repository had no commits.</param>
-/// <param name="Time">Seconds since 1970; null when it is not known.</param>
-public sealed record BranchActivityLastSeen(int RepositoryId, string? Sha, long? Time);
 
 /// <summary>
 /// Tells the Changes page of one circuit what happens to the context it shows. It listens to what the App reports anyway
@@ -400,26 +389,6 @@ public sealed class BranchActivityBridge(
     }
 
     /// <summary>
-    /// For a page that shows no Activity and wants to know <see cref="BranchActivityStatus.HasCommits"/>: repositories whose history was never read are
-    /// read as when Activity opens. Each one is asked for once while the context is open, whatever comes of it, and only when its checkout can be read now.
-    /// Nothing is asked while a stored history has commits already. The answer comes as an update.
-    /// </summary>
-    public void ReadMissingHistories(WorkspaceFeatureContextId contextId)
-    {
-        lock (_gate)
-        {
-            if (_isActivityShown || _session is not { Status: { HasCommits: false } status } session || session.ContextId != contextId
-                || PendingFiles.MonitoringOf(contextId.Value, pause, worker) != BranchActivityMonitoring.Active)
-                return;
-            // A number of changed files: the last scan found the checkout.
-            var missing = status.Repositories
-                .Where(r => r is { State: nameof(BranchHistoryState.Missing), PendingCount: not null } && session.AskedFor.Add(r.Id)).Select(r => r.Id).ToList();
-            if (missing.Count > 0)
-                _ = Task.Run(() => ReadFirstAsync(session, missing));
-        }
-    }
-
-    /// <summary>
     /// Repositories without a history, also those that joined the context while Activity is shown. Nothing else asks for it before the first Sync, and the map would wait for it.
     /// </summary>
     private async Task ReadFirstAsync(Session session, IReadOnlyCollection<int> repositoryIds)
@@ -438,24 +407,6 @@ public sealed class BranchActivityBridge(
             logger.LogWarning(ex, "The branch histories of new repositories could not be asked for. ContextId={ContextId}", session.ContextId);
             EndCheck(session, check, hasFailed: true);
         }
-    }
-
-    /// <summary>
-    /// What <c>activity.state</c> has in <c>lastSeen</c>, for <see cref="BranchActivityStatus.UnseenCommits"/>: after the stored
-    /// state was read, and again when Activity is left. Ignored when another context is open by now.
-    /// </summary>
-    public void SetLastSeen(WorkspaceFeatureContextId contextId, IReadOnlyCollection<BranchActivityLastSeen> lastSeen)
-    {
-        Session? session;
-        lock (_gate)
-        {
-            session = _session;
-            if (session is null || session.ContextId != contextId)
-                return;
-            session.LastSeen = lastSeen.DistinctBy(s => s.RepositoryId).ToDictionary(s => s.RepositoryId);
-        }
-
-        Signal(session);
     }
 
     public void Dispose()
@@ -562,15 +513,14 @@ public sealed class BranchActivityBridge(
             {
                 if (session.Status is not null)
                     await Task.Delay(CollectTime, timeProvider, session.Ended);
-                IReadOnlyDictionary<int, BranchActivityLastSeen> lastSeen;
                 bool hasCheckFailed;
                 lock (_gate)
                 {
                     session.HasNews = false;
-                    (lastSeen, hasCheckFailed) = (session.LastSeen, session.HasCheckFailed);
+                    hasCheckFailed = session.HasCheckFailed;
                 }
 
-                status = await LoadAsync(session, lastSeen, session.Ended) with { HasCheckFailed = hasCheckFailed };
+                status = await LoadAsync(session, session.Ended) with { HasCheckFailed = hasCheckFailed };
             }
             catch (OperationCanceledException) when (session.Ended.IsCancellationRequested)
             {
@@ -682,8 +632,7 @@ public sealed class BranchActivityBridge(
 
     // ---------------------------------------------------------------- read
 
-    private async Task<BranchActivityStatus> LoadAsync(
-        Session session, IReadOnlyDictionary<int, BranchActivityLastSeen> lastSeen, CancellationToken cancellationToken)
+    private async Task<BranchActivityStatus> LoadAsync(Session session, CancellationToken cancellationToken)
     {
         var contextId = session.ContextId.Value;
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
@@ -729,9 +678,6 @@ public sealed class BranchActivityBridge(
             UncommittedFiles = withCheckout.Count == 0 || withCheckout.Exists(r => pendingCounts[r.RepositoryId] is null)
                 ? null
                 : withCheckout.Sum(r => pendingCounts[r.RepositoryId]),
-            UnseenCommits = await CountUnseenAsync(
-                db, rows.Where(r => r.History is { SpineCount: > 0 }).Select(r => new StoredTip(r.RepositoryId, r.History!.Id, r.History.TipSha, r.History.SpineCount)),
-                lastSeen, cancellationToken),
             HasCommits = rows.Exists(r => r.History is { SpineCount: > 0 }),
             Repositories = rows.ConvertAll(r =>
             {
@@ -769,62 +715,8 @@ public sealed class BranchActivityBridge(
         ContextId = session.ContextId.Value,
         Opening = session.Opening,
         Monitoring = monitoring,
-        UnseenCommits = 0,
         Repositories = [],
     };
-
-    private sealed record StoredTip(int RepositoryId, int HistoryId, string? TipSha, int SpineCount);
-
-    /// <summary>
-    /// The rules of <c>unseenSteps</c> in <c>activity-state.js</c>, answered by the database: the commits after the last seen
-    /// one, or, when that one is gone, those from the first later commit time on. A repository that was never seen counts
-    /// nothing. The tips alone cannot tell this: after a reset the tip is another one and nothing is new.
-    /// </summary>
-    private static async Task<int> CountUnseenAsync(
-        AppDbContext db, IEnumerable<StoredTip> tips, IReadOnlyDictionary<int, BranchActivityLastSeen> lastSeen, CancellationToken cancellationToken)
-    {
-        var count = 0;
-        var moved = new List<(StoredTip Tip, string Sha, long? Time)>();
-        foreach (var tip in tips)
-        {
-            // Usually every tip is the one that was seen, and nothing is asked.
-            if (!lastSeen.TryGetValue(tip.RepositoryId, out var seen) || seen.Sha is null || seen.Sha == tip.TipSha)
-                continue;
-            if (seen.Sha.Length == 0)
-                count += tip.SpineCount;
-            else
-                moved.Add((tip, seen.Sha, seen.Time));
-        }
-
-        if (moved.Count == 0)
-            return count;
-
-        var historyIds = moved.ConvertAll(m => m.Tip.HistoryId);
-        var shas = moved.Select(m => m.Sha).Distinct().ToList();
-        var found = (await db.WorkspaceGitContextCommits
-                .Where(c => historyIds.Contains(c.HistoryId) && shas.Contains(c.Sha) && c.SpineIndex > 0)
-                .Select(c => new { c.HistoryId, c.Sha, SpineIndex = c.SpineIndex!.Value })
-                .ToListAsync(cancellationToken))
-            .ToDictionary(c => (c.HistoryId, c.Sha), c => c.SpineIndex);
-        foreach (var (tip, sha, time) in moved)
-        {
-            if (found.TryGetValue((tip.HistoryId, sha), out var last))
-            {
-                count += tip.SpineCount - last;
-            }
-            else if (time is >= 0 and < 253_402_300_799)
-            {
-                // Rewritten. Each repository has its own time to compare with, so it gets its own query.
-                var later = DateTimeOffset.FromUnixTimeSeconds(time.Value + 1).UtcDateTime;
-                var first = await db.WorkspaceGitContextCommits
-                    .Where(c => c.HistoryId == tip.HistoryId && c.SpineIndex > 0 && c.CommittedAtUtc >= later)
-                    .MinAsync(c => c.SpineIndex, cancellationToken);
-                count += tip.SpineCount - (first - 1 ?? tip.SpineCount);
-            }
-        }
-
-        return count;
-    }
 
     /// <summary>One context that is or was open. The fields are used under the lock.</summary>
     private sealed class Session(int workspaceId, WorkspaceFeatureContextId contextId) : IDisposable
@@ -838,11 +730,7 @@ public sealed class BranchActivityBridge(
         /// <summary>Stands for this session in its states, which a handler can keep for as long as it likes.</summary>
         public object Opening { get; } = new();
         public BranchActivityStatus? Status { get; set; }
-        public IReadOnlyDictionary<int, BranchActivityLastSeen> LastSeen { get; set; } = new Dictionary<int, BranchActivityLastSeen>();
         public ITimer? Renewal { get; set; }
-
-        /// <summary>The repositories that <see cref="ReadMissingHistories"/> had read.</summary>
-        public HashSet<int> AskedFor { get; } = [];
 
         public bool HasCheckFailed { get; set; }
 

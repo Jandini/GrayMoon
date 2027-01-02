@@ -38,8 +38,6 @@ public sealed partial class WorkspaceGitChanges
             await action();
     }
 
-    private bool IsQuestionOpen => _confirmModal.IsVisible || _defaultBranchWarningModal.IsVisible;
-
     private sealed record DefaultBranchWarningModalState
     {
         public bool IsVisible { get; init; }

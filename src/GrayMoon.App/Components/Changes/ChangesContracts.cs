@@ -6,7 +6,8 @@ namespace GrayMoon.App.Components.Changes;
 
 /// <summary>Where the timeline is. Without a timeline it is at Now.</summary>
 /// <param name="Moment">The commit, only at a commit and not while playing.</param>
-public sealed record ChangesStop(bool IsNow, bool IsArrived, bool IsPlaying, BranchActivityReview? Moment);
+/// <param name="IsStart">The map rests at the start of the branch, before the first commit.</param>
+public sealed record ChangesStop(bool IsNow, bool IsArrived, bool IsPlaying, BranchActivityReview? Moment, bool IsStart = false);
 
 /// <summary>All: stage, unstage and Undo. Only at Now, and only while the gate of a mutation would let it pass.</summary>
 public enum ChangeListActions { None, All }

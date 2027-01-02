@@ -242,13 +242,13 @@ public sealed class ActivityUncommittedScriptTests
     {
         var host = Host().Run("host.setPending([list(1, 3, ['M src/api.cs', 'A new.txt'])]);").Go(2000);
         Assert.Equal("1 src/api.cs M | ? A", host.Text("dots()")); // the second one is the new file, which the history does not have
-        Assert.True(host.Is("last().hasUncommitted && last().opensChanges"));
+        Assert.True(host.Is("last().hasUncommitted && last().stop.arrived"));
         Assert.Equal(0, host.Number("world.frames.size"));
 
         // An earlier commit is shown as itself, without anything that is not committed.
         host.Run("host.setShowsCommit(true); host.goTo(1, 'api2');").Go(3000);
         Assert.Equal("1 src/api.cs M | ? A", host.Text("dots()")); // docs/api2.md
-        Assert.True(host.Is("!last().hasUncommitted && !last().opensChanges && last().outlineCommit !== ''"));
+        Assert.True(host.Is("!last().hasUncommitted && !last().stop.arrived && last().outlineCommit !== ''"));
         host.Run("host.setPending([list(1, 4, ['D src/api.cs', 'A new.txt'])]);").Go(1000);
         Assert.Equal("1 src/api.cs M | ? A", host.Text("dots()"));
         host.Run("host.goLive(); host.goLive();").Go(3000);
@@ -259,7 +259,7 @@ public sealed class ActivityUncommittedScriptTests
         // Thrown away a moment ago, as before: with the letter of the commits again.
         host.Run("host.setPending([list(1, 6, [])]);").Go(1000);
         Assert.Equal("1 src/api.cs A", host.Text("dots()"));
-        Assert.True(host.Is("!last().hasUncommitted && last().opensChanges")); // Now is no commit to review
+        Assert.True(host.Is("!last().hasUncommitted && last().stop.arrived")); // it is still Now
     }
 
     /// <summary>What was committed a moment ago is bright only when nothing else is uncommitted.</summary>
@@ -440,28 +440,24 @@ public sealed class ActivityUncommittedScriptTests
     // Where the person goes on.
 
     [Fact]
-    public void Changes_opens_with_the_selected_file_and_a_commit_is_reviewed_again()
+    public void Enter_opens_the_selected_file_whether_it_is_uncommitted_or_not()
     {
-        const string asked = "(function () { var c = calls.filter(function (c) { return c[0] === 'OnChanges' || c[0] === 'OnReview'; }), l = c[c.length - 1]; return l ? c.length + ' ' + l[0] + ' ' + l[1].repositoryId + ' ' + l[1].path : 'none'; })()";
+        const string asked = "(function () { var c = named('OnOpen'), l = c[c.length - 1]; return l ? c.length + ' ' + l.repositoryId + ' ' + l.path : 'none'; })()";
         var host = Host().Run("host.setPending([list(1, 3, ['M src/api.cs'])]); host.select(1, 'src/api.cs');").Go(1000).Run("key('Enter');").Go(100);
-        Assert.Equal("1 OnChanges 1 src/api.cs", host.Text(asked));
-        // A file that is committed is none of the changes. The button does the same as the key.
-        host.Run("host.select(2, 'src/web.cs');").Go(1000).Run("host.review(null, null);").Go(100);
-        Assert.Equal("2 OnChanges null null", host.Text(asked));
-        // A commit of the lists is still reviewed.
-        host.Run("host.review(2, 'web3');").Go(100);
-        Assert.Equal("3 OnReview 2 src/web.cs", host.Text(asked));
+        Assert.Equal("1 1 src/api.cs", host.Text(asked));
+        host.Run("host.select(2, 'src/web.cs');").Go(1000).Run("key('Enter');").Go(100);
+        Assert.Equal("2 2 src/web.cs", host.Text(asked));
         host.Run("host.goTo(1, 'api2'); host.clearSelection();").Go(3000).Run("key('Enter');").Go(100);
-        Assert.Equal("4 OnReview 1 null", host.Text(asked));
+        Assert.Equal("2 2 src/web.cs", host.Text(asked)); // nothing is selected
     }
 
     [Fact]
-    public void A_branch_without_commits_opens_the_changes_also_without_any()
+    public void A_branch_without_commits_is_at_now_and_opens_nothing_without_a_file()
     {
         var host = new HostScripts("gmData('g', [{ id: 1, name: 'api', commits: [] }])").Open();
-        Assert.True(host.Is("last().stepCount === 0 && last().opensChanges && !last().hasUncommitted"), host.Text("JSON.stringify(last())"));
+        Assert.True(host.Is("last().stepCount === 0 && last().stop.isNow && last().stop.arrived && !last().hasUncommitted"), host.Text("JSON.stringify(last())"));
         host.Run("key('Enter');").Go(100);
-        Assert.True(host.Is("calls.some(function (c) { return c[0] === 'OnChanges' && c[1].path === null; })"));
+        Assert.Equal(0, host.Number("named('OnOpen').length"));
     }
 
     [Fact]

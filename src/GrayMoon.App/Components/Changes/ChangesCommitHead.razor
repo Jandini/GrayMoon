@@ -5,13 +5,20 @@
 <div class="pt-2">
     @if (Subject is { } subject)
     {
-        <div class="text-truncate px-2 fw-semibold" title="@Title"><bdi>@subject</bdi></div>
-        <div class="text-truncate px-2 text-muted"><bdi>@Author</bdi>@SideText</div>
+        @* In a narrow panel the subject and the author are cut. The id and the date are not. *@
+        <div class="d-flex gap-2 px-2" title="@Title">
+            <span class="text-truncate fw-semibold"><bdi>@subject</bdi></span>
+            <code class="branch-activity-panel__sha ms-auto">@BranchActivityText.Sha(Sha)</code>
+        </div>
+        <div class="d-flex gap-2 px-2 text-muted">
+            <span class="text-truncate"><bdi>@Author</bdi>@SideText</span>
+            <span class="flex-shrink-0 ms-auto text-nowrap">@When</span>
+        </div>
     }
     else
     {
         <div class="text-truncate px-2 fw-semibold">Start of the branch</div>
-        <div class="text-truncate px-2 text-muted">Before the first commit</div>
+        <div class="text-truncate px-2 text-muted">The files as the branch began</div>
     }
     <div class="branch-activity-panel__switches">
         <BranchActivitySwitch Label="What is compared" First="This commit" Second="Branch to here"
@@ -48,9 +55,14 @@
     [Parameter] public bool ShowsDetails { get; set; }
     [Parameter] public EventCallback OnDetails { get; set; }
 
-    private bool IsSideCommit => Moment is { Commit.IsSideCommit: true };
+    private bool IsSideCommit => Moment?.Commit.IsSideCommit ?? Commit?.MergedBySha is not null;
+    private string? MergedBySha => Moment is { } moment ? moment.Commit.MergedBySha : Commit?.MergedBySha;
     private string? Subject => Moment?.Commit.Subject ?? Commit?.Subject;
     private string? Author => Moment?.Commit.Author ?? Commit?.Author;
-    private string SideText => !IsSideCommit ? "" : Moment!.Commit.MergedBySha is { } merge ? $", merged by {BranchActivityText.Sha(merge)}" : ", a merged commit";
-    private string Title => $"{Moment?.Commit.RepositoryName ?? Commit?.Repository} {Moment?.Commit.Sha ?? Commit?.Sha}\n{Subject}";
+    private string SideText => !IsSideCommit ? "" : MergedBySha is { } merge ? $", merged by {BranchActivityText.Sha(merge)}" : ", a merged commit";
+    private string? Sha => Moment?.Commit.Sha ?? Commit?.Sha;
+
+    /// <summary>As the map has it, which is there first and in the time zone of the browser.</summary>
+    private string? When => Commit is { When.Length: > 0 } known && known.Sha == Sha ? known.When : Moment?.Commit.CommittedAt?.LocalDateTime.ToString("g");
+    private string Title => $"{Moment?.Commit.RepositoryName ?? Commit?.Repository} {Sha}\n{Subject}";
 }

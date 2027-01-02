@@ -18,7 +18,7 @@
 //
 // `area` is null, or the part of the canvas that is free when the canvas is larger than the map (theatre mode): { x, y, width, height, clip: { left, top, right, bottom }, free },
 // in pixels of the page, from the top left corner of the canvas. `transform` begins at x, y, and the stars have their middle in the middle of the free area. The marks are
-// cut at `clip`; the background and the stars are everywhere. Left of `free` lies the panel: there the marks have less light, by `shade` of the look. 0 is no panel.
+// cut at `clip`; the background and the stars are everywhere. Left of `free` lies the panel: there the marks have less light, by `shade` of the look, and there are no names. 0 is no panel.
 //
 // The browser can take the graphics context away (driver update, sleep, too many pages) and give it back: then everything is built again. When it does
 // not come back, `draw` fails, and the host shows the error with "Try again". The map can be at rest then, so `askForFrame` asks for one `draw` in both cases.
@@ -120,6 +120,11 @@
     const SHADE = `
         uniform vec3 uShade; uniform vec3 uBack; uniform float uDpr;
         vec4 shade(vec4 c) { return vec4(mix(uBack * c.a, c.rgb, mix(uShade.x, 1.0, smoothstep(uShade.y * uDpr, (uShade.y + uShade.z) * uDpr, gl_FragCoord.x))), c.a); }`;
+    // A name has the text of the panel below it there. Left of the soft edge nothing of it is left, and its plate covers nothing. Within the edge its light and its plate go up together:
+    // the edge begins a little left of the free area, so where the panel ends there is already about a quarter of them, and all of them only at its end inside the free area.
+    const CUT = `
+        uniform vec3 uShade; uniform float uDpr;
+        vec4 cut(vec4 c) { return c * smoothstep(uShade.y * uDpr, (uShade.y + uShade.z) * uDpr, gl_FragCoord.x); }`;
     const NO_SHADE = [1, -1, 1]; // the full light, with an edge left of all pixels: a width of 0 is not defined
     const CIRCLE = 'layout(location=1) in vec3 aCircle; layout(location=2) in float aAlpha; layout(location=3) in float aCode;';
     const LINE = 'layout(location=1) in vec4 aEnds; layout(location=2) in vec2 aControl; layout(location=3) in vec2 aLook; layout(location=4) in vec2 aLevels;';
@@ -217,7 +222,7 @@
                 vec2 q = aCorner * 0.5 + 0.5;
                 vUv = aUv.xy + aUv.zw * q; vColor = toBack(uColor[int(aStyle + 0.5)], strengthOf(aLevels));
                 gl_Position = toClip(floor(toScreen(aAnchor) + 0.5) + aBox.xy + aBox.zw * q);
-            }`, COMMON + SHADE + '\nuniform sampler2D uAtlas; in vec2 vUv; flat in vec4 vColor; out vec4 color; void main() { color = shade(vColor * texture(uAtlas, vUv)); }']
+            }`, COMMON + CUT + '\nuniform sampler2D uAtlas; in vec2 vUv; flat in vec4 vColor; out vec4 color; void main() { color = cut(vColor * texture(uAtlas, vUv)); }']
     };
 
     // A star is one round point. Its depth, 0 far to 1 near, moves it away from the middle and says how much of a pan it goes along with. At both ends it is dark, so none comes or goes suddenly.

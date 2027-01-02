@@ -267,10 +267,23 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         {
             await (_preference ??= LoadPreferenceAsync());
             if (readAt is not null && !cancellation.IsCancellationRequested)
-                news = await source.FindNewsAsync(file, readAt, cancellation);
-            if (way != Way.Newer || news is null)
+                news = await FindNewsAsync(readAt);
+            if (way != Way.Newer || news is null or { Kind: ViewerNewsKind.NotKnownYet })
             {
                 answer = cancellation.IsCancellationRequested ? null : await source.OpenAsync(file, isRetry, cancellation);
+                // The text can be of a newer scan than the answer about its changes.
+                if (news is null && readAt is not null && answer?.Value is { } read && read.ReadAt != readAt && !cancellation.IsCancellationRequested)
+                {
+                    news = await FindNewsAsync(readAt);
+                    if (way == Way.Newer && news is not null and not { Kind: ViewerNewsKind.NotKnownYet })
+                        answer = null;
+                }
+
+                // That the changes are gone stays said until the file has changes again.
+                if (way == Way.Newer && news is { IsKnown: false } && _news is { Kind: ViewerNewsKind.NoChanges }
+                    && (answer?.Value is { ReadAt: null } || answer?.Outcome == HistoricalOutcome.FileMissing))
+                    (news, answer) = (_news, null);
+
                 if (answer?.Value is { } document && !cancellation.IsCancellationRequested)
                     next = await PrepareAsync(document, way is Way.OtherStop or Way.Newer ? _screen!.Key : document.PlaceKey, PlaceOf(source), cancellation);
             }
@@ -293,6 +306,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         if (cancellation.IsCancellationRequested)
             return;
         (_revision, _isReading) = (revision, false);
+        var toSay = news is { Kind: ViewerNewsKind.NotKnownYet } ? null : news;
         if (next is not null)
         {
             _reloaded = null;
@@ -303,19 +317,21 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
             else if (way != Way.Newer || next.Document.File.IsStagedSide != _screen!.Document.File.IsStagedSide || next.Document.AfterLabel != _screen.Document.AfterLabel || next.Document.Label != _screen.Document.Label)
                 _entry.IsOtherVersion = true;
             (_screen, _wanted, _failure, _missing, _stale) = (next, null, null, null, null);
-            (_news, _readAt) = (news, news is null ? next.Document.ReadAt : readAt);
+            if (news is not null)
+                next.Document.ReadAt = readAt;
+            (_news, _readAt) = (toSay, next.Document.ReadAt);
             await ShowAndTellAsync();
         }
         else if (answer is null)
         {
             // The changes are not there any more, so there is nothing newer to read of them. What the person reads stays.
-            (_news, _wanted, _failure) = (news is { Kind: ViewerNewsKind.NotKnownYet } ? _news ?? news : news, null, null);
+            (_news, _wanted, _failure) = (toSay, null, null);
         }
         else if (way is Way.Asked or Way.Back)
         {
             var isMissing = answer.Outcome == HistoricalOutcome.FileMissing;
             (_screen, _stale, _walk) = (null, null, 0);
-            (_news, _readAt) = (news, readAt);
+            (_news, _readAt) = (toSay, readAt);
             _missing = isMissing ? answer.Error + "." : null;
             _failure = isMissing ? null : FailureOf(answer.Outcome, answer.Error, () => OpenAsync(file, way, isRetry: true));
         }
@@ -342,6 +358,15 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         // What changed while it was read.
         if (!_isReading)
             await FollowAsync();
+
+        async Task<ViewerNews?> FindNewsAsync(string from)
+        {
+            var found = await source.FindNewsAsync(file, from, cancellation);
+            // A commit that took the changes stays said until something else is known.
+            return way == Way.Newer && found is { IsKnown: false } && _news is { Kind: ViewerNewsKind.Committed } ? _news
+                : found is { HasNewText: true } ? null
+                : found;
+        }
     }
 
     /// <summary>A reason that sounds like an absent Worker would not be shown by the callout, because the Worker card says that. The repository failed then, and not the Worker.</summary>
@@ -600,12 +625,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
 
         if (_screen is { Document.Label: null } screen && HasText)
         {
-            var isMoved = screen switch
-            {
-                { Html: null } when _editor is { } editor => await (way > 0 ? editor.GoToNextChangeAsync() : editor.GoToPreviousChangeAsync()),
-                { Html: not null, Mode: MarkdownProsePreviewMode.Changes } when _page is { } page => await (way > 0 ? page.GoToNextChangeAsync() : page.GoToPreviousChangeAsync()),
-                _ => false,
-            };
+            var isMoved = await MoveAsync(screen, way, wrap: false);
             // Another file can have come while the viewer answered for this one.
             if (isMoved || _isDisposed || _screen != screen || IsFileRead || _isPassing)
                 return true;
@@ -627,6 +647,21 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
             _walk = 0;
         return false;
     }
+
+    /// <summary>The page has no other file to go to: from the last change to the first one of the open file, or back.</summary>
+    public async Task GoRoundAsync(int way)
+    {
+        if (!_isDisposed && !IsFileRead && _screen is { Document.Label: null } screen && HasText)
+            await MoveAsync(screen, way, wrap: true);
+    }
+
+    /// <returns>False when there is no change in this direction.</returns>
+    private async Task<bool> MoveAsync(Screen screen, int way, bool wrap) => screen switch
+    {
+        { Html: null } when _editor is { } editor => await (way > 0 ? editor.GoToNextChangeAsync(wrap) : editor.GoToPreviousChangeAsync(wrap)),
+        { Html: not null, Mode: MarkdownProsePreviewMode.Changes } when _page is { } page => await (way > 0 ? page.GoToNextChangeAsync(wrap) : page.GoToPreviousChangeAsync(wrap)),
+        _ => false,
+    };
 
     // ---- source and preview
 

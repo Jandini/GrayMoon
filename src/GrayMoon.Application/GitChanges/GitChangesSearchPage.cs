@@ -15,6 +15,9 @@ public sealed record GitChangesSearchPage
     /// </summary>
     public int? TotalMatchCount { get; init; }
 
+    /// <summary>All files of the search, not only those of this page. On the first page, as <see cref="TotalMatchCount"/>, and of the same reading.</summary>
+    public GitChangesFoundFiles? Found { get; init; }
+
     public required IReadOnlyList<GitChangesSearchHit> Hits { get; init; }
 
     /// <summary>Pass as <c>afterKey</c> on the next request; null when every match has been returned.</summary>

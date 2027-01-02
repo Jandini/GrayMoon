@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services.GitChanges;
@@ -62,6 +63,23 @@ public sealed class ChangesViewerTests
         Assert.Equal(("before", "4", true), page.LastDiff);
     }
 
+    /// <summary>With a newer history the page has another object for the commit at which it still is.</summary>
+    [Theory]
+    [InlineData(null, "Not in this commit - shown as at one")]
+    [InlineData("web commit", "Not in this commit - shown as at web commit")]
+    public async Task Another_object_for_the_same_stop_changes_nothing_of_what_is_said(string? stopName, string said)
+    {
+        await using var page = await Page.OpenAsync(new Stop("one", isFixed: true).Has("a.cs", "1", stopName: stopName), "a.cs");
+        await page.GoToAsync(new Stop("two", isFixed: true));
+        Assert.Contains(said, await page.HtmlAsync());
+
+        await page.GoToAsync(new Stop("two", isFixed: true));
+        Assert.Contains(said, await page.HtmlAsync());
+
+        await page.GoToAsync(new Stop("two", isFixed: true).Fails("a.cs", "no"));
+        Assert.Contains(said["Not in this commit - s".Length..], await page.HtmlAsync());
+    }
+
     /// <summary>F-4: no read and no blink on the way, and one read at the stop where it rests.</summary>
     [Fact]
     public async Task While_the_playback_runs_nothing_is_read_and_it_is_once_at_the_end()
@@ -124,18 +142,23 @@ public sealed class ChangesViewerTests
 
     /// <summary>After a reload the text is one without changes already, which would be said for a moment.</summary>
     [Fact]
-    public async Task While_it_is_not_known_what_became_of_the_changes_nothing_is_said()
+    public async Task Until_it_is_known_whether_a_commit_took_the_changes_it_is_said_that_they_are_gone()
     {
-        var now = new Stop("Now") { News = new("", ViewerNewsKind.NotKnownYet) }.Has("a.cs", "1", label: "not changed here");
+        var now = new Stop("Now") { News = new("Gone", ViewerNewsKind.NoChanges, IsKnown: false) }.Has("a.cs", "1", label: "not changed here");
         await using var page = await Page.OpenAsync(now, "a.cs", readAt: "old head");
         Assert.DoesNotContain("ot changed here", await page.HtmlAsync());
-        Assert.DoesNotContain("Close</button>", await page.HtmlAsync());
+        Assert.Contains(">Gone</span>", await page.HtmlAsync());
 
         now.News = new("This file was committed", ViewerNewsKind.Committed, "sha");
         await page.SetAsync(p => p.Revision++);
 
         Assert.Contains(">This file was committed</span>", await page.HtmlAsync());
         Assert.Equal(["old head", "old head"], now.Asked);
+
+        // The history of the next commit is not read yet, and that takes nothing back.
+        now.News = new("Gone", ViewerNewsKind.NoChanges, IsKnown: false);
+        await page.SetAsync(p => p.Revision++);
+        Assert.Contains(">This file was committed</span>", await page.HtmlAsync());
         Assert.Single(now.Opened);
     }
 
@@ -249,7 +272,8 @@ public sealed class ChangesViewerTests
         now.News = null;
         now.Has("a.cs", "again", readAt: "newer head");
         await page.RenewAsync();
-        Assert.Equal(["head", "head"], now.Asked);
+        // Once more for the text, which is of another commit than the question was.
+        Assert.Equal(["head", "head", "head"], now.Asked);
         Assert.DoesNotContain("What became of it", await page.HtmlAsync());
         await page.RenewAsync();
         Assert.Equal("newer head", now.Asked[^1]);
@@ -743,6 +767,21 @@ public sealed class ChangesViewerTests
 
     // ---- documents
 
+    /// <summary>B-5. The zoom of a document. A text has none of these buttons: the editor has its own.</summary>
+    [Fact]
+    public async Task The_buttons_of_the_zoom_are_there_for_a_document_and_not_for_a_text()
+    {
+        var one = new Stop("one").Has("a.cs", "a").Has("b.md", "b");
+        await using var page = await Page.OpenAsync(one, "b.md");
+
+        foreach (var button in new[] { "Zoom in document", "Zoom out document", "Reset document zoom" })
+            await page.PressAsync(button);
+        Assert.Equal(["in", "out", "reset"], page.Js.Named("zoomPreview").Select(a => a[^1]));
+
+        await page.ClickAsync("a.cs");
+        Assert.DoesNotContain("document zoom", await page.HtmlAsync(), StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>The diagrams of a commit are never drawn like those of the folder, whichever of them came first.</summary>
     [Theory]
     [InlineData(true)]
@@ -1132,7 +1171,7 @@ public sealed class ChangesViewerTests
         /// <param name="button">Its text, or its label.</param>
         public async Task PressAsync(string button)
         {
-            await (button.StartsWith("Back") ? _renderer.ClickLabelledAsync(button) : _renderer.ClickAsync(button));
+            await (Regex.IsMatch(button, "^(Back|Zoom|Reset)") ? _renderer.ClickLabelledAsync(button) : _renderer.ClickAsync(button));
             await SettleAsync();
         }
 

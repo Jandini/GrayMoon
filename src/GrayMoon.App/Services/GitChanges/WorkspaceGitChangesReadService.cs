@@ -100,7 +100,7 @@ public interface IWorkspaceGitChangesReadService
     /// materialised; non-matching rows are streamed past and dropped. An empty filter matches every entry.
     /// Evaluates the same predicate as <see cref="Ui.WorkspaceGitChangeSearchMatcher"/>, so results equal the
     /// in-circuit filter used for small inventories. <paramref name="afterKey"/> is the previous page's
-    /// <see cref="GitChangesSearchPage.NextAfterKey"/> (null for the first page, which also reports the total).
+    /// <see cref="GitChangesSearchPage.NextAfterKey"/> (null for the first page, which also reports the total and the paths of all matches).
     /// </summary>
     Task<GitChangesSearchPage> SearchEntriesAsync(
         int workspaceId,
@@ -822,6 +822,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         }
 
         var hits = new List<GitChangesSearchHit>(take);
+        var found = new List<(int, bool, string)>();
         var totalMatches = 0;
         var hasMore = false;
         string? nextKey = null;
@@ -844,12 +845,21 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
             }
 
             // Streamed in path order on the (ctx, repo, Path) index: rows that do not match are dropped as soon
-            // as they are read, so memory is bounded by the page, not by the repository's inventory.
+            // as they are read, so memory is bounded by the matches, not by the repository's inventory. Of the matches after
+            // the page only the first page keeps something: their paths.
             await foreach (var entity in query.OrderBy(e => e.Path).AsAsyncEnumerable().WithCancellation(cancellationToken))
             {
                 var view = ToEntryView(entity);
                 if (!matches(repo.RepositoryName, view))
                     continue;
+
+                if (firstPage)
+                {
+                    if (view.IsStaged)
+                        found.Add((repo.WorkspaceRepositoryId, true, view.Path));
+                    if (view.IsChanged)
+                        found.Add((repo.WorkspaceRepositoryId, false, view.Path));
+                }
 
                 if (hits.Count < take)
                 {
@@ -885,6 +895,7 @@ public sealed class WorkspaceGitChangesReadService : IWorkspaceGitChangesReadSer
         {
             SnapshotVersion = snapshotVersion,
             TotalMatchCount = firstPage ? totalMatches : null,
+            Found = firstPage ? new GitChangesFoundFiles(found) : null,
             Hits = hits,
             NextAfterKey = nextKey,
         };

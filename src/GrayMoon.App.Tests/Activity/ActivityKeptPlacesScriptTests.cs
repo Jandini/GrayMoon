@@ -388,10 +388,11 @@ public sealed class ActivityKeptPlacesScriptTests
         before = spots(layout); more.push(['A ' + paths[0], 'A src/core/x.cs']);
         layout = L.update(layout, map(more)); L.keep(layout, 1, paths.slice(1));
         if (moved(before, spots(layout)) > 1e-6) steps.push('moved by a commit');
-        if (moved(spots(layout), spots(listed(reload(layout, more), paths.slice(1)))) > 1e-6) steps.push('moved by a reload');
+        if (moved(spots(layout), spots(listed(reload(layout, more), paths.slice(1)))) > unseen) steps.push('moved by a reload');
         """);
 
     private const string Whole = """
+        var unseen = 0.002; // what is stored is rounded: at the nearest zoom this is a sixtieth of a pixel
         function many(count, folder) { return Array.from({ length: count }, function (_, i) { return folder + '/n' + String(i).padStart(4, '0') + '.cs'; }); }
         function listed(layout, paths, other) { L.keep(layout, 1, paths); if (other) L.keep(layout, 3, other); return layout; }
         /** Everything on the map, with the circles: [x, y] or [x, y, r] by repository and path. */
@@ -417,14 +418,15 @@ public sealed class ActivityKeptPlacesScriptTests
         var committed = {}, before = everything(layout), again = reload(layout, more), early = everything(again);
         Object.keys(before).forEach(function (name) { if (!/\/(many|deep)\/|\/n\d{4}/.test(name)) committed[name] = before[name]; });
         if (Object.keys(committed).length < 20 || Object.keys(before).length < {{count}} + 450) steps.push('too little to compare');
-        if (farthest(committed, early) > 1e-6) steps.push('without the list ' + farthest(committed, early));
-        if (L.tighten(again, 1e6).changed || L.tighten(again, 1e7).changed || farthest(committed, everything(again)) > 1e-6) steps.push('a circle got smaller before the list was there');
+        if (farthest(committed, early) > unseen) steps.push('without the list ' + farthest(committed, early));
+        if (L.tighten(again, 1e6).changed || L.tighten(again, 1e7).changed || farthest(committed, everything(again)) > unseen) steps.push('a circle got smaller before the list was there');
         listed(again, paths, other);
-        if (farthest(before, everything(again)) > 1e-6) steps.push('with the list ' + farthest(before, everything(again)));
+        if (farthest(before, everything(again)) > unseen) steps.push('with the list ' + farthest(before, everything(again)));
         if (gmOverlaps(again)) steps.push('covered');
         // And once more, from what the reload made.
         var third = listed(reload(again, more), paths, other);
-        if (farthest(before, everything(third)) > 1e-6) steps.push('the second time ' + farthest(before, everything(third)));
+        if (farthest(before, everything(third)) > unseen) steps.push('the second time ' + farthest(before, everything(third)));
+        if (/\.\d{6}/.test(JSON.stringify(L.snapshot(layout).repositories[0].whole))) steps.push('longer numbers than anybody sees');
         if (JSON.stringify(L.snapshot(layout)).length > 128 * 1024) steps.push('it needs ' + JSON.stringify(L.snapshot(layout)).length);
         listed(again, [], []); L.tighten(again, 2e7); L.tighten(again, 3e7);
         if (!(again.repositories[0].r < before[1][2] * 0.95)) steps.push('it never gets smaller');
@@ -454,7 +456,7 @@ public sealed class ActivityKeptPlacesScriptTests
         delete before['many/n0850.cs']; // it is none of those that the snapshot names
         var kept = {}; Object.keys(before).forEach(function (p) { if (!/^many\//.test(p) || p <= 'many/n0399.cs') kept[p] = before[p]; });
         if (Object.keys(kept).length < 400) steps.push('too little to compare');
-        if (moved(kept, spots(again)) > 1e-6) steps.push('moved ' + moved(kept, spots(again)));
+        if (moved(kept, spots(again)) > unseen) steps.push('moved ' + moved(kept, spots(again)));
         if (gmOverlaps(again) || !spots(again)['src/core/other.cs'] || !spots(again)['many/n0850.cs']) steps.push('not all is there');
         """);
 
@@ -463,7 +465,7 @@ public sealed class ActivityKeptPlacesScriptTests
     public void An_amended_commit_keeps_the_folders_of_a_large_list_that_are_the_same() => Run(Whole + """
         var paths = many(500, 'many'), layout = listed(L.create(map()), paths), before = spots(layout);
         var amended = [first[0], { sha: 'c2b', at: 21, files: first[1].files.concat(['A src/ui/second.razor']) }], again = listed(reload(layout, [], amended), paths), after = spots(again);
-        ['src/core/a.cs', 'src/core/b.cs', 'docs/read.md', 'tools/run.ps1', 'many/n0001.cs'].forEach(function (p) { if (Math.hypot(before[p][0] - after[p][0], before[p][1] - after[p][1]) > 1e-6) steps.push(p + ' moved'); });
+        ['src/core/a.cs', 'src/core/b.cs', 'docs/read.md', 'tools/run.ps1', 'many/n0001.cs'].forEach(function (p) { if (Math.hypot(before[p][0] - after[p][0], before[p][1] - after[p][1]) > unseen) steps.push(p + ' moved'); });
         if (gmOverlaps(again) || !after['src/ui/page.razor'] || !after['src/ui/second.razor']) steps.push('not all is there');
         """);
 

@@ -132,7 +132,7 @@ public sealed class WorkspaceGitChangesParallelCommitTests
 
         public Task<GitChangesMutationResult> DiscardAsync(
             string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
-            GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
+            GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> confirmedPaths, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }
 }

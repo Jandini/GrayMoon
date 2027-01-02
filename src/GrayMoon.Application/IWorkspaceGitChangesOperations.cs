@@ -38,11 +38,13 @@ public interface IWorkspaceGitChangesOperations
         CancellationToken cancellationToken);
 
     /// <summary>Undoes unstaged changes. They are lost; the caller has asked the person first.</summary>
+    /// <param name="confirmedPaths">The files that the person was asked about, for every scope. Another file of the scope stays, and an empty list undoes nothing.</param>
     Task<GitChangesMutationResult> DiscardAsync(
         int workspaceId,
         WorkspaceFeatureContextId contextId,
         int repositoryId,
         GitChangeOperationScope scope,
         IReadOnlyList<string> paths,
+        IReadOnlyList<string> confirmedPaths,
         CancellationToken cancellationToken);
 }

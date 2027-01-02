@@ -54,6 +54,9 @@ public sealed record BranchActivityReport
     /// <summary>Positions that were given up because there were too many.</summary>
     public int ForgottenPins { get; init; }
 
+    /// <summary>So many repositories are arranged anew after a reload: what this browser keeps for one Workspace or Feature is full.</summary>
+    public int ForgottenPlaces { get; init; }
+
     public int RepositoryCount { get; init; }
     public int StepCount { get; init; }
     public BranchActivityTimelineStatus Playback { get; init; } = new();
@@ -67,13 +70,10 @@ public sealed record BranchActivityReport
     /// <summary>Something is not committed and the map shows it, and nothing else in its colors.</summary>
     public bool HasUncommitted { get; init; }
 
-    /// <summary>Enter leads to the working changes and not to a review, and the panel has no "Review": the map shows Now, which is no commit.</summary>
-    public bool OpensChanges { get; init; }
     public bool IsFollowing { get; init; } = true;
 
     /// <summary>The camera follows and stays at the selected file until it is let go. Only the title of the button says so.</summary>
     public bool IsHolding { get; init; }
-    public bool IsInspectorOpen { get; init; } = true;
     public bool ShowsAllDependencies { get; init; }
 
     /// <summary>"This commit": what the shown commit did not touch is dark. Else "Branch to here". The browser keeps it with the context.</summary>
@@ -94,6 +94,13 @@ public sealed record BranchActivityReport
     /// <summary>The commit that was applied last; null before the first one. At Now it is the newest one, which is not what is shown there.</summary>
     public BranchActivityCommit? Moment { get; init; }
 
+    /// <summary>The commit that the merge in <see cref="Moment"/> brought in, while the page lists its files in place of those of the merge.</summary>
+    public BranchActivityCommit? SideCommit { get; init; }
+
+    /// <summary>The commit that the head, the list and the viewer of the page are about. The map itself stays at <see cref="Moment"/>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public BranchActivityCommit? Shown => SideCommit ?? Moment;
+
     public BranchActivitySelection? Selection { get; init; }
     public BranchActivityOverview? Overview { get; init; }
     public BranchActivitySearch? Search { get; init; }
@@ -110,20 +117,14 @@ public sealed record BranchActivityReport
 
     /// <summary>Where the outline goes with the work. Null while the camera does not follow, or the outline is not shown.</summary>
     public BranchActivityFollow? OutlineFollow { get; init; }
-
-    /// <summary>The tabs of the panel as the browser has them. They count once, when the map opens: after that the page has the newer ones.</summary>
-    public BranchActivityPanelTabs? Panel { get; init; }
 }
 
 /// <summary>Where the timeline is.</summary>
 /// <param name="IsNow">At Now or on the way there, also during the first story and while new commits are played.</param>
 /// <param name="Arrived">At Now, and nothing is on the way.</param>
 /// <param name="IsPlaying">It does not rest at this stop: a replay, new commits on their way, or a scrubber that is held. Live alone is none of them.</param>
-/// <param name="Moment">The commit, when it rests at one.</param>
+/// <param name="Moment">The commit, when it rests at one. At a merge it can be a commit that this brought in, which the person chose in the details.</param>
 public sealed record BranchActivityStop(bool IsNow, bool Arrived, bool IsPlaying, BranchActivityReview? Moment);
-
-/// <summary>Which tab the panel shows, and what its outline lists.</summary>
-public sealed record BranchActivityPanelTabs(bool ShowsOutline, bool ListsCommits);
 
 /// <param name="Number">Another one is another place to go to.</param>
 /// <param name="Row">In the whole list.</param>
@@ -161,6 +162,9 @@ public sealed record BranchActivityCommit
     public bool IsIntegration { get; init; }
     public int FileCount { get; init; }
     public int SideCount { get; init; }
+
+    /// <summary>The merge that brought it in; null for a commit of the main line.</summary>
+    public string? MergedBySha { get; init; }
     public bool IsCurrent { get; init; }
 
     /// <summary>Later than the shown moment.</summary>
@@ -308,38 +312,6 @@ public sealed record BranchActivitySearch(string Text, int Total, int Index, IRe
 /// <param name="Sha">The commit that is shown for it: itself, or the last one of an author.</param>
 public sealed record BranchActivitySearchItem(string Kind, string Label, string Repository, string? Sha);
 
-/// <summary>A row of the outline.</summary>
-public sealed record BranchActivityOutlineRow
-{
-    public int RepositoryId { get; init; }
-    public string Path { get; init; } = "";
-    public string Name { get; init; } = "";
-    public BranchActivityNodeKind Kind { get; init; }
-    public int Depth { get; init; }
-
-    /// <summary>Which one it is among the <see cref="Siblings"/> rows of the same folder, from 1 on.</summary>
-    public int Place { get; init; }
-    public int Siblings { get; init; }
-    public int Net { get; init; }
-    public int Sign { get; init; }
-
-    /// <summary>What the shown commit did to the file (<c>ActivityEventKind</c>), when the outline is of that commit alone. <see cref="TouchedCount"/> is then of the commit too.</summary>
-    public int? Change { get; init; }
-    public int TouchedCount { get; init; }
-    public bool CanExpand { get; init; }
-    public bool IsExpanded { get; init; }
-    public bool IsSelected { get; init; }
-
-    /// <summary>The shown commit changed this file, or something in this folder, which is closed.</summary>
-    public bool IsCurrent { get; init; }
-
-    /// <summary>The state of a repository.</summary>
-    public string? State { get; init; }
-
-    /// <summary>Nobody knows now whether something in the repository is not committed. When something is, the working changes are listed in place of the outline.</summary>
-    public bool IsUnknown { get; init; }
-}
-
 /// <summary>A part of a list that stays in the browser.</summary>
 public sealed record BranchActivityPart<TRow>(int Total, IReadOnlyList<TRow> Rows)
 {
@@ -347,9 +319,9 @@ public sealed record BranchActivityPart<TRow>(int Total, IReadOnlyList<TRow> Row
 }
 
 /// <summary>
-/// "Review": what the page needs to open the read-only Changes. A commit of the main line is the step <see cref="StepIndex"/> of
+/// The commit at which the timeline rests, for the list and the viewer of the page. A commit of the main line is the step <see cref="StepIndex"/> of
 /// <see cref="Generation"/> (<c>IHistoricalChangesReadService.OpenStepAsync</c>); one that a merge brought in has neither
-/// (<c>OpenSideCommitAsync</c>), and so do uncommitted files (<c>IUncommittedChangesReadService.OpenAsync</c>). All of it comes from the browser and is checked by these methods.
+/// (<c>OpenSideCommitAsync</c>). All of it comes from the browser and is checked by these methods.
 /// </summary>
 public sealed record BranchActivityReview
 {
@@ -358,15 +330,9 @@ public sealed record BranchActivityReview
     public int RepositoryId { get; init; }
     public string Sha { get; init; } = "";
 
-    /// <summary>The files of the repository as they are in the folder, and not a commit; <see cref="Sha"/> is empty then.</summary>
-    public bool IsUncommitted { get; init; }
-
     /// <summary>The selected file, when it is in the repository of the commit.</summary>
     public string? Path { get; init; }
 
     /// <summary><c>commit</c> or <c>branch</c>: what the person chose last.</summary>
     public string Comparison { get; init; } = "commit";
-
-    /// <summary>What is closed in the outline, for the tree of the review. Null while the outline is not shown: then the review has its own.</summary>
-    public IReadOnlyList<BranchActivityFolder>? Closed { get; init; }
 }

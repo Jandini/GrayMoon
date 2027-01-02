@@ -268,7 +268,7 @@ public sealed class BatchLookupTests
         public Task<GitChangesMutationResult> UnstageAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken)
             => throw new NotSupportedException();
 
-        public Task<GitChangesMutationResult> DiscardAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+        public Task<GitChangesMutationResult> DiscardAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> confirmedPaths, CancellationToken cancellationToken)
             => throw new NotSupportedException();
 
         public Task<GitChangesCommitResult> CommitAsync(string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName, string commitMessage, bool stageAllFirst, CancellationToken cancellationToken)

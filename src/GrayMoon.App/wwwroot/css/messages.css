@@ -323,6 +323,15 @@
     pointer-events: none;
 }
 
+/* Above the strip of a running job (JobLogStrip.razor.css), which has the button that closes it at the right. Without a strip it stays where it is. */
+@supports (bottom: anchor(--job-log-strip top)) {
+    .gm-corner {
+        top: calc(var(--topbar-height) + 1.25rem);
+        bottom: max(1.25rem + var(--gm-corner-lift, 0px), anchor(--job-log-strip top, 0px) + 0.5rem);
+        max-height: none;
+    }
+}
+
 /* The corner's parts are separate interactive components; each renders its items into this column. */
 .gm-corner__part {
     display: flex;

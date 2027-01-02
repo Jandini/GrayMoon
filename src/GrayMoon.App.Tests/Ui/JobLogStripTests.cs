@@ -410,14 +410,11 @@ public sealed class JobLogStripTests
     }
 
     [Theory]
-    [InlineData(JobLogStripLook.Map, true, "job-log-strip--map")]
-    [InlineData(JobLogStripLook.Map, false, "job-log-strip--map")]
-    [InlineData(JobLogStripLook.Viewer, true, "job-log-strip--viewer")]
-    [InlineData(JobLogStripLook.Viewer, false, "job-log-strip--viewer loading-overlay--backdrop-opaque")]
-    public async Task The_look_follows_the_page_and_the_setting_of_the_overlay(JobLogStripLook look, bool isTransparent, string expected)
+    [InlineData(JobLogStripLook.Map, "job-log-strip--map")]
+    [InlineData(JobLogStripLook.Viewer, "job-log-strip--viewer")]
+    public async Task The_look_follows_the_page(JobLogStripLook look, string expected)
     {
         await using var tab = new Tab();
-        tab.Services.GetRequiredService<LoadingOverlayUiSettingsService>().TransparentBackdrop = isTransparent;
         var work = await tab.ShowCommitAsync(look);
 
         Assert.Contains($"class=\"job-log-strip {expected} job-log-strip--log", await tab.HtmlAsync(), StringComparison.Ordinal);
@@ -446,13 +443,17 @@ public sealed class JobLogStripTests
         var reduced = css.IndexOf("@media (prefers-reduced-motion: reduce)", StringComparison.Ordinal);
         var root = FileTreeLookTests.Rule(css[..reduced], ".job-log-strip");
         var map = FileTreeLookTests.Rule(css, ".job-log-strip--map");
-        var lines = FileTreeLookTests.Rule(css, ".job-log-strip--map.job-log-strip--log");
+        var lines = FileTreeLookTests.Rule(css, ".job-log-strip--log");
 
-        // Inside the map or the viewer, never over the left panel or the page.
+        var viewer = FileTreeLookTests.Rule(css, ".job-log-strip--viewer");
+
+        // At the bottom of the map or the viewer, never over the left panel or the page, and as high over both.
         Assert.Contains("position: absolute;", root, StringComparison.Ordinal);
         Assert.Contains("bottom: 0;", root, StringComparison.Ordinal);
-        Assert.DoesNotMatch("(^|\\s)top:", root + map + lines);
-        Assert.Contains("height: 33%;", lines, StringComparison.Ordinal);
+        Assert.DoesNotMatch("(^|\\s)top:", root + map + lines + viewer);
+        Assert.Contains("max-height: 40%;", root, StringComparison.Ordinal);
+        Assert.Contains("height: 40%;", lines, StringComparison.Ordinal);
+        Assert.DoesNotContain("height", map + viewer, StringComparison.Ordinal);
         Assert.Contains("pointer-events: none;", map, StringComparison.Ordinal);
         Assert.Contains("pointer-events: auto;", FileTreeLookTests.Rule(css, ".job-log-strip__line ::deep button"), StringComparison.Ordinal);
         Assert.InRange(double.Parse(Regex.Match(map, "background: rgba\\(0, 0, 0, ([0-9.]+)\\)").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 0.05, 0.3);
@@ -461,11 +462,14 @@ public sealed class JobLogStripTests
         Assert.Contains($"transition: opacity {JobLogStrip.FadeTime.TotalMilliseconds}ms", root, StringComparison.Ordinal);
         Assert.Matches("^[^{]*\\{\\s*\\.job-log-strip \\{\\s*transition: none;", css[reduced..]);
 
-        // Over the viewer: as large as it, with the one dark background of the overlay.
-        Assert.Contains("top: 0;", FileTreeLookTests.Rule(css, ".job-log-strip--viewer"), StringComparison.Ordinal);
-        var global = FileTreeLookTests.Css("loading-overlay.css");
-        Assert.Contains("background-color: rgba(0, 0, 0, 0.7);", FileTreeLookTests.Rule(global, ".job-log-strip--viewer"), StringComparison.Ordinal);
-        Assert.Contains("background-color: rgba(0, 0, 0, 0.7);", FileTreeLookTests.Rule(global, ".loading-overlay--simple"), StringComparison.Ordinal);
+        // Nothing of the file is seen through it.
+        Assert.Contains("background: var(--bg-primary);", viewer, StringComparison.Ordinal);
+
+        // The message corner stands above it, and the three buttons of the page are never below it.
+        Assert.Contains("anchor-name: --job-log-strip;", root, StringComparison.Ordinal);
+        Assert.Matches("@supports \\(bottom: anchor\\(--job-log-strip top\\)\\) \\{\\s*\\.gm-corner \\{[^}]*bottom: max\\([^;]*anchor\\(--job-log-strip top, 0px\\)", FileTreeLookTests.Css("messages.css"));
+        var (strip, buttons) = (Regex.Match(root, "z-index: (\\d+)"), Regex.Match(FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".changes-view-buttons"), "z-index: (\\d+)"));
+        Assert.True(int.Parse(buttons.Groups[1].Value) > int.Parse(strip.Groups[1].Value));
     }
 
     /// <summary>Work of a job that ends when the test says so.</summary>

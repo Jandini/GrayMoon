@@ -32,6 +32,9 @@ window.grayMoonVirtualScroll = (function () {
         if (!state || !state.dotNetRef) {
             return;
         }
+        if (!state.sizes || el.clientHeight) {
+            state.top = el.scrollTop;
+        }
         if (state.raf) {
             cancelAnimationFrame(state.raf);
         }
@@ -56,7 +59,8 @@ window.grayMoonVirtualScroll = (function () {
      * The observer is called after all changes of the same render and before the browser draws them, so the rows and the place change together.
      *
      * A list whose rows come from reading, one part above the other, says two other things. data-scroll-shift: how far the rows in view went down since the list is
-     * there; the place goes along, wherever the person scrolled meanwhile. It is told back with the place, which is about the rows of that time.
+     * there; the place goes along, wherever the person scrolled meanwhile. When the list got shorter than the place, the browser is at the new end already, and
+     * the place before (state.top) is the one that goes along. It is told back with the place, which is about the rows of that time.
      * data-scroll-row, "2:5200:26": the second time, the row at 5200 that is 26 high has to be in view. While it waits,
      * the same time can get another place, because rows came above; done is done, and then that says nothing.
      *
@@ -109,10 +113,15 @@ window.grayMoonVirtualScroll = (function () {
         }
         var shift = shiftOf(el);
         if (shift !== state.shifted) {
-            el.scrollTop += shift - state.shifted;
+            var from = el.scrollTop;
+            if (from >= el.scrollHeight - el.clientHeight - 1) {
+                from = Math.max(from, state.top);
+            }
+            el.scrollTop = from + shift - state.shifted;
             state.shifted = shift;
         }
         showRow(el, state);
+        state.top = el.scrollTop;
     }
 
     function showRow(el, state) {
@@ -148,6 +157,7 @@ window.grayMoonVirtualScroll = (function () {
                 row: '',
                 start: (typeof initialScrollTop === 'number' && isFinite(initialScrollTop) && initialScrollTop > 0) ? initialScrollTop : 0,
                 height: tbody.clientHeight,
+                top: 0,
                 places: new MutationObserver(onPlace),
                 sizes: tbody.getAttribute('data-scroll-size') === null ? null : new ResizeObserver(onSize)
             };

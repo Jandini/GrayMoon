@@ -92,9 +92,10 @@ public sealed class WorkspaceGitChangesOperations(
         int repositoryId,
         GitChangeOperationScope scope,
         IReadOnlyList<string> paths,
+        IReadOnlyList<string> confirmedPaths,
         CancellationToken cancellationToken)
         => WithResolvedRepo(OperationDescriptors.ChangesDiscard, workspaceId, contextId, repositoryId, cancellationToken, (root, workspaceName, repoName, workspaceRepositoryName) =>
-            workerClient.DiscardAsync(root, workspaceName, repoName, workspaceRepositoryName, scope, paths, cancellationToken));
+            workerClient.DiscardAsync(root, workspaceName, repoName, workspaceRepositoryName, scope, paths, confirmedPaths, cancellationToken));
 
     private async Task<T> WithResolvedRepo<T>(
         OperationDescriptor change,

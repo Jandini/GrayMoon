@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using GrayMoon.App.Data;
-using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.Application.BranchActivity;
 using GrayMoon.Application.Features;
@@ -66,11 +65,11 @@ public sealed class UncommittedChangesReadService(
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var history = await db.WorkspaceGitContextBranchHistories.AsNoTracking()
             .Where(h => h.WorkspaceFeatureContextId == moment.ContextId.Value && h.WorkspaceRepository!.RepositoryId == moment.Commit.RepositoryId)
-            .Select(h => new { h.Id, h.TipSha, h.AnchorSha, h.State })
+            .Select(h => new { h.Id, h.TipSha, h.AnchorSha })
             .FirstOrDefaultAsync(cancellationToken);
         // The same as the map goes by when it lets go of the files that were committed.
         if (history is null || history.TipSha != toSha)
-            return new(null, IsKnown: history?.State is BranchHistoryState.Failed or BranchHistoryState.Deferred);
+            return new(null, IsKnown: false);
         if (toSha is null)
             return new(null);
 

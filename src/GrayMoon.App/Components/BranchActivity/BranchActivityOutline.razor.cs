@@ -25,28 +25,16 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
     /// <summary><see cref="BranchActivityReport.OutlineFollow"/>: another number goes there.</summary>
     [Parameter] public BranchActivityFollow? Follow { get; set; }
 
-    /// <summary>Commits in place of the files. The switch is in the row above, beside that of the panel.</summary>
-    [Parameter] public bool ShowsCommits { get; set; }
-
-    /// <summary><see cref="BranchActivityReport.OutlineCommit"/>: another text is another tree, which begins at its first row.</summary>
-    [Parameter] public string Commit { get; set; } = "";
-
-    private bool IsOfCommit => Commit.Length > 0;
-
-    /// <summary>The lists show only what this found; null without a search.</summary>
+    /// <summary>The list shows only what this found; null without a search.</summary>
     [Parameter] public BranchActivitySearch? Search { get; set; }
 
     private string FilterText(BranchActivitySearch search) =>
-        Total == 0 && _readText == search.Text ? IsOfCommit && !_showsCommits ? "Nothing matches in this commit." : "Nothing matches."
-        : $"Only what matches: {(_showsCommits ? BranchActivityText.Count(search.Commits, "commit", "commits") : BranchActivityText.Count(search.Files, "file", "files"))}";
+        Total == 0 && _readText == search.Text ? "Nothing matches." : $"Only what matches: {BranchActivityText.Count(search.Commits, "commit", "commits")}";
 
     private readonly string _id = "branch-activity-row-" + Guid.NewGuid().ToString("N");
-    private BranchActivityPart<BranchActivityOutlineRow> _nodes = BranchActivityPart<BranchActivityOutlineRow>.Empty;
     private BranchActivityPart<BranchActivityCommit> _commits = BranchActivityPart<BranchActivityCommit>.Empty;
-    private bool _showsCommits;
     private ElementReference _list;
     private DotNetObjectReference<BranchActivityOutline>? _self;
-    private bool? _attached; // to the list of commits, or to that of the files
     private double _top; // how far the list is scrolled
     private double _height;
     private string? _jump; // read by virtual-scroll.js: another text scrolls there before the rows of the same render are drawn
@@ -61,20 +49,18 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
     private int? _mustFollow;
     private bool _isTold;
     private bool _mustTell;
-    private (bool Commits, int Offset, int Count, int Active) _wanted; // where the reading goes; what is shown changes only together with its rows
+    private (int Offset, int Count, int Active) _wanted; // where the reading goes; what is shown changes only together with its rows
     private int _read;
     private string _text = ""; // of the search
-    private string _said = ""; // to a screen reader, when the rows for another text or of the other list are there
-    private string _commit = ""; // that the rows are read for
-    private bool _isOtherTree; // no row of it is known yet
-    private string? _readText; // the one that the rows are for, null while the other list is read
-    private (bool Commits, double Top, int Active, (int, string)? ActiveRow)? _before; // where the list was before the search
+    private string _said = ""; // to a screen reader, when the rows for another text are there
+    private string? _readText; // the one that the rows are for
+    private (double Top, int Active, (int, string)? ActiveRow)? _before; // where the list was before the search
     private string? _shownVersion;
     private bool _mustReveal;
     private bool _isDisposed;
 
-    private int Total => _showsCommits ? _commits.Total : _nodes.Total;
-    private int RowCount => _showsCommits ? _commits.Rows.Count : _nodes.Rows.Count;
+    private int Total => _commits.Total;
+    private int RowCount => _commits.Rows.Count;
     private string? ActiveId => IsHere(_active) ? RowId(_active) : null;
     private int First => (int)(_top / RowHeight);
     private int Visible => _height > 0 ? (int)Math.Ceiling(_height / RowHeight) + 1 : VisibleAtFirst;
@@ -85,40 +71,25 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
     private bool IsHere(int row) => row >= _offset && row < _offset + RowCount;
 
     /// <summary>Where the map was before this list came is no news; it hears that the list is there, and says where to go.</summary>
-    protected override void OnInitialized() => (_followed, _commit) = (Follow?.Number, Commit);
+    protected override void OnInitialized() => _followed = Follow?.Number;
 
     protected override async Task OnParametersSetAsync()
     {
-        var goal = Follow is { } follow && follow.Number != _followed && follow.IsCommits == ShowsCommits ? follow : null;
-        if (_shownVersion == Version && _wanted.Commits == ShowsCommits && goal is null)
+        var goal = Follow is { } follow && follow.Number != _followed && follow.IsCommits ? follow : null;
+        if (_shownVersion == Version && goal is null)
             return;
         _shownVersion = Version;
         var text = Search?.Text ?? "";
         var isOtherText = text != _text;
         if (_text.Length == 0 && isOtherText)
-            _before = (_wanted.Commits, _top, _wanted.Active, _activeRow);
+            _before = (_top, _wanted.Active, _activeRow);
         _text = text;
-        var isOtherCommit = _commit != Commit;
-        _commit = Commit;
-        if (isOtherCommit && !ShowsCommits)
-            _before = null; // the place in the tree of another commit
-        if (isOtherText || _wanted.Commits != ShowsCommits)
-            _said = "";
-        if (_wanted.Commits != ShowsCommits)
-        {
-            _wanted = (ShowsCommits, 0, Visible + 2 * Reserve, 0);
-            _top = 0; // another list in the page
-            _activeRow = null;
-            _goal = _mustFollow = null;
-            _isTold = false;
-            _readText = null;
-        }
-
         if (isOtherText)
         {
+            _said = "";
             // Another list: from its start, and after the search from where it was before.
-            var back = text.Length == 0 && _before is { } before && before.Commits == ShowsCommits ? _before : null;
-            _wanted = (ShowsCommits, back is null ? 0 : OffsetFor((int)(back.Value.Top / RowHeight)), Visible + 2 * Reserve, back?.Active ?? 0);
+            var back = text.Length == 0 ? _before : null;
+            _wanted = (back is null ? 0 : OffsetFor((int)(back.Value.Top / RowHeight)), Visible + 2 * Reserve, back?.Active ?? 0);
             _jumpTo = back?.Top;
             _activeRow = back?.ActiveRow;
             _isMoving = back is null;
@@ -139,19 +110,6 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
                 _wanted = _wanted with { Active = goal.Row };
         }
 
-        // Another tree begins at its first row, also under a hand. Only what the person selected, or a tree that is not of one commit, has a goal further down.
-        if (isOtherCommit && !ShowsCommits)
-        {
-            _isOtherTree = true;
-            if (goal is null or { IsSelection: false, Row: 0 })
-            {
-                _wanted = (false, 0, Visible + 2 * Reserve, _wanted.Active);
-                _goal = _mustFollow = null;
-                _isMoving = false;
-                _jumpTo = 0;
-            }
-        }
-
         if (_wanted.Count == 0)
             _wanted = _wanted with { Count = Visible + 2 * Reserve };
         await ReadAsync();
@@ -160,11 +118,8 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_attached != _showsCommits)
-        {
-            _attached = _showsCommits;
+        if (firstRender)
             await AttachAsync();
-        }
 
         if (_mustTell)
         {
@@ -249,21 +204,20 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
         var (read, text, moved) = (++_read, _text, 0);
         while (true)
         {
-            var (commits, offset, count, _) = _wanted;
-            var nodes = commits ? _nodes : await Script.OutlineAsync(offset, count);
-            var list = commits ? await Script.CommitsAsync(offset, count) : _commits;
+            var (offset, count, _) = _wanted;
+            var list = await Script.CommitsAsync(offset, count);
             if (read != _read || _isDisposed)
                 return; // Something newer is on its way.
-            var total = commits ? list.Total : nodes.Total;
+            var total = list.Total;
             if (offset > 0 && offset + count > total && Math.Max(0, total - count) is var last && last < offset)
             {
                 _wanted = _wanted with { Offset = last }; // the list is shorter than where it was, or its end has the room for more
                 continue;
             }
 
-            var isStaying = commits == _showsCommits && !_isMoving && _goal is null && _jumpTo is null;
+            var isStaying = !_isMoving && _goal is null && _jumpTo is null;
             // How far the rows in view went down in the list, or up; null when none of them was read.
-            var shift = commits == _showsCommits ? ShiftOf(i => commits ? (list.Rows[i].RepositoryId, list.Rows[i].Sha) : (nodes.Rows[i].RepositoryId, nodes.Rows[i].Path), offset, commits ? list.Rows.Count : nodes.Rows.Count) : null;
+            var shift = ShiftOf(list.Rows, offset);
             if (isStaying && moved == 0 && shift is null && _top > 0 && RowCount > 0 && total != Total && total > 0)
             {
                 // More came above than the reserve has rows.
@@ -274,7 +228,7 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
 
             if (isStaying && moved != 0 && shift is null)
                 _jumpTo = _top + moved * RowHeight; // all of what was in view is gone: what is there now
-            (_showsCommits, _offset, _nodes, _commits) = (commits, offset, nodes, list);
+            (_offset, _commits) = (offset, list);
             _top = Math.Clamp(_top > 0 ? _top + (shift ?? 0) * RowHeight : 0, 0, MostTop);
             if (_jumpTo is { } top)
                 JumpTo(top);
@@ -283,11 +237,10 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
             _jumpTo = null;
             // When following left the row of the keyboard behind, nothing takes its place, and a screen reader says nothing.
             var known = _isMoving || _activeRow is not { } row ? -1 : IndexOf(row);
-            // In another tree the same number is another file.
-            var isLeftBehind = known < 0 && !_isMoving && (_goal is not null || _active < 0 || _isOtherTree);
+            var isLeftBehind = known < 0 && !_isMoving && (_goal is not null || _active < 0);
             SetActive(known >= 0 ? known : isLeftBehind ? -1 : Math.Clamp(_wanted.Active + (_isMoving ? 0 : shift ?? 0), 0, Math.Max(0, total - 1)));
             _wanted = _wanted with { Active = _active };
-            _isMoving = _isOtherTree = false;
+            _isMoving = false;
             _mustFollow = _goal ?? _mustFollow;
             _goal = null;
             _readText = text;
@@ -307,11 +260,11 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
         _jump = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{++_jumps}:{_top}");
     }
 
-    private int? ShiftOf(Func<int, (int, string)> rowAt, int offset, int count)
+    private int? ShiftOf(IReadOnlyList<BranchActivityCommit> read, int offset)
     {
         var rows = new Dictionary<(int, string), int>();
-        for (var i = 0; i < count; i++)
-            rows[rowAt(i)] = offset + i;
+        for (var i = 0; i < read.Count; i++)
+            rows[(read[i].RepositoryId, read[i].Sha)] = offset + i;
         for (var i = Math.Max(First, _offset); i < First + Visible && IsHere(i); i++)
         {
             if (rows.TryGetValue(RowAt(i), out var now))
@@ -321,9 +274,7 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
         return null;
     }
 
-    private (int RepositoryId, string Name) RowAt(int row) => _showsCommits
-        ? (_commits.Rows[row - _offset].RepositoryId, _commits.Rows[row - _offset].Sha)
-        : (_nodes.Rows[row - _offset].RepositoryId, _nodes.Rows[row - _offset].Path);
+    private (int RepositoryId, string Name) RowAt(int row) => (_commits.Rows[row - _offset].RepositoryId, _commits.Rows[row - _offset].Sha);
 
     private int IndexOf((int RepositoryId, string Name) row)
     {
@@ -343,12 +294,12 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
             _activeRow = RowAt(index);
     }
 
-    /// <summary>What the shown commit changed first among the rows that are in the page, or the first row in view.</summary>
+    /// <summary>The shown commit when its row is in the page, or the first row in view.</summary>
     private int CurrentRow()
     {
         for (var i = 0; i < RowCount; i++)
         {
-            if (_showsCommits ? _commits.Rows[i].IsCurrent : _nodes.Rows[i].IsCurrent)
+            if (_commits.Rows[i].IsCurrent)
                 return _offset + i;
         }
 
@@ -362,7 +313,7 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
         if (_wanted.Active < 0 && e.Key is not ("Home" or "End"))
         {
             // Following went on without the keyboard. Its first key marks where the list is.
-            if (e.Key is "ArrowDown" or "ArrowUp" or "ArrowLeft" or "ArrowRight" or "PageDown" or "PageUp" or "Enter" or " ")
+            if (e.Key is "ArrowDown" or "ArrowUp" or "PageDown" or "PageUp" or "Enter" or " ")
                 await MoveAsync(CurrentRow());
             return;
         }
@@ -376,72 +327,20 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
             case "Home": await MoveAsync(0); break;
             case "End": await MoveAsync(Total - 1); break;
             // The rest is done to a row. After following left the marked one behind there is none until Home or End was read, and one that was scrolled away comes back first.
-            case "Enter" or " " or "ArrowRight" or "ArrowLeft" when _active >= 0 && !IsHere(_active) && _wanted.Active == _active:
+            case "Enter" or " " when _active >= 0 && !IsHere(_active) && _wanted.Active == _active:
                 await MoveAsync(_active);
                 if (IsHere(_active))
-                    await ActOnAsync(e.Key);
+                    await ActAsync(_active);
                 break;
-            case var key when IsHere(_active): await ActOnAsync(key); break;
+            case "Enter" or " " when IsHere(_active): await ActAsync(_active); break;
         }
     }
-
-    private Task ActOnAsync(string key) => key switch
-    {
-        "Enter" or " " => ActAsync(_active),
-        "ArrowRight" when !_showsCommits => OpenOrEnterAsync(),
-        "ArrowLeft" when !_showsCommits => CloseOrLeaveAsync(),
-        _ => Task.CompletedTask,
-    };
 
     private async Task MoveAsync(int row)
     {
         await GoToAsync(row);
         _mustReveal = true;
     }
-
-    private async Task OpenOrEnterAsync()
-    {
-        if (NodeAt(_active) is not { CanExpand: true } node)
-            return;
-        if (node.IsExpanded)
-            await MoveAsync(_active + 1);
-        else
-            await ToggleAsync(_active);
-    }
-
-    private async Task CloseOrLeaveAsync()
-    {
-        var node = NodeAt(_active);
-        if (node is { CanExpand: true, IsExpanded: true })
-        {
-            await ToggleAsync(_active);
-            return;
-        }
-
-        // The folder can be far above, with more files than the page has. Whatever comes while its rows are read has the last word: the rows can have moved.
-        var (read, active) = (_read, _wanted.Active);
-        for (var (end, rows, offset) = (_active, _nodes.Rows, _offset); node.Depth > 0;)
-        {
-            for (var i = end - 1; i >= offset; i--)
-            {
-                if (rows[i - offset].Depth >= node.Depth)
-                    continue;
-                await MoveAsync(i);
-                return;
-            }
-
-            if (offset == 0)
-                return;
-            (end, offset) = (offset, Math.Max(0, offset - MostRows));
-            rows = (await Script.OutlineAsync(offset, end - offset)).Rows;
-            if (_isDisposed || read != _read || active != _wanted.Active || rows.Count < end - offset)
-                return;
-        }
-    }
-
-    private BranchActivityOutlineRow NodeAt(int row) => _nodes.Rows[row - _offset];
-
-    // The script reports another version for each of these, and that reads the rows again.
 
     private void Mark(int index)
     {
@@ -450,26 +349,10 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
             _wanted = _wanted with { Active = index };
     }
 
-    private Task ToggleAsync(int index)
-    {
-        Mark(index);
-        var node = NodeAt(index);
-        return node.CanExpand ? Script.RunAsync("toggleOutline", node.RepositoryId, node.Path) : Task.CompletedTask;
-    }
-
     private Task ActAsync(int index)
     {
         Mark(index);
-        return _showsCommits
-            ? Script.RunAsync("goTo", _commits.Rows[index - _offset].RepositoryId, _commits.Rows[index - _offset].Sha)
-            : Script.RunAsync("visit", NodeAt(index).RepositoryId, NodeAt(index).Path);
-    }
-
-    /// <summary>The icon of a file. The row does not hear the click: the map stays where it is.</summary>
-    private Task ReviewAsync(int index)
-    {
-        Mark(index);
-        return Script.RunAsync("reviewFile", NodeAt(index).RepositoryId, NodeAt(index).Path);
+        return Script.RunAsync("goTo", _commits.Rows[index - _offset].RepositoryId, _commits.Rows[index - _offset].Sha);
     }
 
     private string RowId(int row) => $"{_id}-{row}";
@@ -479,13 +362,4 @@ public sealed partial class BranchActivityOutline(IJSRuntime js, ILogger<BranchA
         _isDisposed = true;
         _self?.Dispose();
     }
-
-    private static string? Expanded(BranchActivityOutlineRow node) => node.CanExpand ? node.IsExpanded ? "true" : "false" : null;
-
-    /// <summary>What a repository has at the right, where a file has its letter.</summary>
-    private static string Detail(BranchActivityOutlineRow node) =>
-        node.State is { } state && state != "Ready" ? BranchActivityText.State(state)
-        : node.IsUnknown ? "Status unknown"
-        : node.TouchedCount > 0 ? BranchActivityText.Count(node.TouchedCount, "file", "files")
-        : "";
 }

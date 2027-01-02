@@ -42,6 +42,29 @@ public sealed class ChangesCommitStopTests : IDisposable
 
     private Task GoToAsync(BranchActivityReview? at) => _stop.GoToAsync(1, Context, at);
 
+    /// <summary>It has no files, and its viewer is another one than that of the commit before.</summary>
+    [Fact]
+    public async Task The_start_of_the_branch_ends_the_read_of_the_commit_and_has_sources_of_its_own()
+    {
+        var held = _history.Hold("repo:api");
+        await GoToAsync(Step(0));
+        var (viewer, wait) = (_stop.Viewer, WaitForApi(_stop.Reader!));
+
+        _stop.GoToStart(1, Context);
+
+        await AssertEndedAsync(wait);
+        Assert.Null(_stop.Moment);
+        Assert.IsType<StartViewerSource>(_stop.Viewer);
+        Assert.NotSame(viewer, _stop.Viewer);
+        Assert.Equal((ChangeListPhase.Ready, 0, null), (_stop.Files!.State.Phase, _stop.Files.State.Rows.Count, _stop.Files.State.Error));
+        Assert.Equal(new ChangeListIdentity(1, Context.Value), _stop.Files.State.Identity);
+
+        held.TrySetResult();
+        await GoToAsync(null);
+        Assert.Null(_stop.Files);
+        Assert.Null(_stop.Viewer);
+    }
+
     /// <summary>Somebody who waits for the repository that does not answer. The end of the read ends the wait too.</summary>
     private static Task WaitForApi(CommitChangesReader reader) => reader.GetAsync(ApiId, CancellationToken.None);
 

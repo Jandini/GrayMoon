@@ -150,20 +150,63 @@ internal sealed class KeepingActivator(IServiceProvider services) : IComponentAc
     }
 }
 
-/// <summary>The page around the view: it has the timeline, below the map and outside of it.</summary>
+/// <summary>The page around the view: it has the timeline, below the map and outside of it, and the panel beside it with the details.</summary>
 internal sealed class MapPage : ComponentBase
 {
     private BranchActivityTimeline? _timeline;
     private BranchActivityTimelineState _state = BranchActivityTimelineState.Initial;
     private BranchActivityView? _view;
+    private BranchActivityPanelState? _panel;
+    private ElementReference _panelElement;
 
     /// <summary>The parameters of the view.</summary>
     [Parameter] public Dictionary<string, object?> Map { get; set; } = [];
 
+    private Task ShowPanelAsync(BranchActivityPanelState state)
+    {
+        _panel = state;
+        return Map.GetValueOrDefault(nameof(BranchActivityView.OnPanelChanged)) is EventCallback<BranchActivityPanelState> test ? test.InvokeAsync(state) : Task.CompletedTask;
+    }
+
+    private void BuildPanel(RenderTreeBuilder builder)
+    {
+        builder.OpenElement(0, "aside");
+        builder.AddAttribute(1, "data-activity", "panel");
+        builder.AddElementReferenceCapture(2, element => _panelElement = element);
+        if (_panel is { Script: { } script } panel)
+        {
+            if (panel.Report.Search is { } search)
+            {
+                builder.OpenComponent<BranchActivitySearchResults>(3);
+                builder.AddComponentParameter(4, nameof(BranchActivitySearchResults.Search), search);
+                builder.AddComponentParameter(5, nameof(BranchActivitySearchResults.Script), script);
+                builder.AddComponentParameter(6, nameof(BranchActivitySearchResults.ContextId), Map[nameof(BranchActivityView.ContextId)]);
+                builder.CloseComponent();
+            }
+
+            builder.OpenComponent<BranchActivityInspector>(7);
+            builder.AddComponentParameter(8, nameof(BranchActivityInspector.Report), panel.Report);
+            builder.AddComponentParameter(9, nameof(BranchActivityInspector.Script), script);
+            builder.AddComponentParameter(10, nameof(BranchActivityInspector.Monitoring), panel.Status?.Monitoring);
+            builder.CloseComponent();
+            builder.AddContent(11, panel.Report.StorageProblem is null ? null : "This browser does not keep the position and the layout for the next visit.");
+        }
+        else
+        {
+            builder.AddContent(12, _panel?.NoMapText);
+        }
+
+        builder.CloseElement();
+    }
+
     protected override void BuildRenderTree(RenderTreeBuilder builder)
     {
+        builder.AddContent(13, BuildPanel);
         builder.OpenComponent<BranchActivityView>(0);
+        if (!Map.ContainsKey(nameof(BranchActivityView.PanelElement)))
+            builder.AddComponentParameter(1, nameof(BranchActivityView.PanelElement), (Func<ElementReference?>)(() => _panelElement));
         builder.AddMultipleAttributes(1, Map!);
+        builder.AddComponentParameter(2, nameof(BranchActivityView.OnPanelChanged), EventCallback.Factory.Create<BranchActivityPanelState>(this, ShowPanelAsync));
         builder.AddComponentParameter(2, nameof(BranchActivityView.TimelineElement), (Func<int, ElementReference?>)(number => _state.MapNumber == number ? _timeline?.Element : null));
         builder.AddComponentParameter(3, nameof(BranchActivityView.OnTimelineChanged), EventCallback.Factory.Create<BranchActivityTimelineState>(this, state => _state = state));
         builder.AddComponentReferenceCapture(4, view => _view = (BranchActivityView)view);

@@ -807,10 +807,10 @@ AI commit message
 copy path
 keyboard shortcuts
 Activity map of commits and uncommitted files
-read-only review of a commit
+files and diffs of each commit, read only
 ```
 
-The page opens on the **Activity map**: the commits of the checked-out branches of the shown context, played as changes to repositories, folders and files, with the files that are not committed yet marked on it. The user can follow agents at work, walk from file to file, search, and review a commit or an uncommitted file without changing anything. The Activity button switches to Working Changes, where staging and committing happen. A switch between these views and a review takes the open folders and the selected file of the tree along. See `09-branch-activity.md`.
+The page is one view. At the left are the files, at the right the **map** or an open file, and below both the timeline. The map plays the commits of the checked-out branches of the shown context as changes to repositories, folders and files, with the files that are not committed yet marked on it. The timeline decides what the whole page is about: at **Now** the left side has the commit box and the uncommitted files with Stage, Unstage and Undo; at a commit it has the files of that commit, read only. An open file follows the timeline. Three buttons show or hide the side panel, hide the page header, and switch between the map and the file. See `09-branch-activity.md`.
 
 There is one Commit button. It reads "Commit Staged" when any repository has staged content (commits only what is staged) and "Commit All" otherwise (stages everything, then commits) (`WorkspaceCommitModeHelper.ResolveOfferedMode`). Commit Staged is yellow with black text, Commit All is blue. The mode is captured when the button is rendered, never re-inferred at click time. The button is joined to an AI provider segment and a chevron menu; the menu's "On Commit" header holds "Generate commit message" (starts ticked, until you change it) and "Push committed" (starts unticked). Both are remembered per Workspace across a reload, F5 or Ctrl+F5, until GrayMoon restarts. Ctrl/Cmd+Enter triggers only the Commit button.
 

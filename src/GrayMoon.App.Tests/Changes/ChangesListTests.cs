@@ -408,11 +408,11 @@ public sealed class ChangesListTests
         var before = page.Tree.Rows.Select(r => r.Key).ToList();
 
         await page.TypeInSearchAsync("nowhere");
-        await page.WhenAsync(h => h.Contains("No changes match the current filter.") && h.Contains("0 matches"));
-        Assert.Empty(page.Tree.Rows);
+        await page.WhenAsync(h => h.Contains(">No uncommitted file matches<") || h.Contains(">No file matches<"));
+        Assert.DoesNotContain("git-changes-tree__row", await page.Renderer.HtmlAsync());
 
         await page.TypeInSearchAsync("");
-        await page.WhenAsync(h => !h.Contains("matches"));
+        await page.WhenAsync(h => !h.Contains("matches") && h.Contains("git-changes-tree__row"));
         Assert.Equal(before, page.Tree.Rows.Select(r => r.Key));
     }
 

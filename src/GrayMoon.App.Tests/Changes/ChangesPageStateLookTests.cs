@@ -5,11 +5,11 @@ using static GrayMoon.App.Tests.Changes.ChangesPageFixture;
 
 namespace GrayMoon.App.Tests.Changes;
 
-/// <summary>What is not known can be read: in the header it stands apart, and in the empty body it is not as dim as "No changes".</summary>
+/// <summary>What is not known can be read: in the header it stands apart, and in the panel it has a title and a reason.</summary>
 public sealed class ChangesPageStateLookTests
 {
-    private const string NotKnownClass = "git-changes-empty__status--not-known";
     private static readonly string Css = FileTreeLookTests.Css("git-changes.css");
+    private static readonly string Panel = FileTreeLookTests.Css("branch-activity.css");
     private static readonly string App = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "app.css"));
 
     /// <summary>The chip was beside the number of repositories in one piece of text: "3 of 4 repositories1 not known".</summary>
@@ -43,17 +43,17 @@ public sealed class ChangesPageStateLookTests
     }
 
     [Fact]
-    public async Task What_is_not_known_is_readable_and_no_changes_stays_quiet()
+    public async Task What_is_not_known_has_a_title_and_the_reason_below_it()
     {
         await using var page = await CreateAsync();
         await page.ScanAsync();
         await page.OpenListAsync();
-        Assert.DoesNotContain(NotKnownClass, await page.WhenAsync(h => h.Contains(">No changes<")));
+        await page.WhenAsync(h => h.Contains(">Nothing to commit<"));
 
         await page.FailAsync("The HEAD is damaged.");
 
         var html = await page.WhenAsync(h => h.Contains(">It is not known what is uncommitted<"));
-        Assert.Matches($"class=\"{NotKnownClass}\"[^>]*>\\s*<div class=\"git-changes-empty__label\">It is not known[^<]*</div>\\s*<div class=\"git-changes-empty__reason\">Could not be read", html);
+        Assert.Matches("<h3 class=\"branch-activity-panel__title\">It is not known[^<]*</h3>\\s*<p class=\"branch-activity-panel__quiet\"[^>]*>Could not be read", html);
     }
 
     [Fact]
@@ -64,24 +64,17 @@ public sealed class ChangesPageStateLookTests
         page.HistoryNews.Answers["add_Changed"] = _ => throw new InvalidOperationException("no");
         await page.OpenListAsync();
 
-        Assert.Contains(NotKnownClass, await page.WhenAsync(h => h.Contains("Branch Activity could not be opened.")));
+        Assert.Matches("branch-activity-panel__title\">It is not known[\\s\\S]*branch-activity-panel__quiet\"[^>]*>Branch Activity could not be opened\\.", await page.WhenAsync(h => h.Contains("Branch Activity could not be opened.")));
     }
 
-    /// <summary>The words are on the page and on the large logo, which is a little lighter.</summary>
+    /// <summary>The title says the doubt, and the quiet line below it the reason. The panel has the background of the page.</summary>
     [Fact]
-    public void The_words_of_a_doubt_have_a_contrast_of_4_5_on_the_page_and_on_the_logo()
+    public void The_words_of_a_doubt_have_a_contrast_of_4_5_on_the_page()
     {
-        var page = ColorOf("var(--bg-primary)");
-        var logo = FileTreeLookTests.Rule(Css, ".git-changes-empty__bg-icon");
-        var opacity = double.Parse(Regex.Match(logo, "opacity: ([0-9.]+);").Groups[1].Value, CultureInfo.InvariantCulture);
-        var onLogo = ColorOf(Regex.Match(logo, "(?<![-\\w])color: ([^;]+);").Groups[1].Value).Zip(page, (ink, back) => ink * opacity + back * (1 - opacity)).ToArray();
-
-        foreach (var part in new[] { "label", "reason" })
+        foreach (var part in new[] { "title", "quiet" })
         {
-            var ink = ColorOf(Regex.Match(FileTreeLookTests.Rule(Css, $".{NotKnownClass} .git-changes-empty__{part}"), "(?<![-\\w])color: ([^;]+);").Groups[1].Value);
-            Assert.InRange(Contrast(ink, page), 4.5, 21);
-            Assert.InRange(Contrast(ink, onLogo), 4.5, 21);
-            Assert.Contains("color: var(--text-muted);", FileTreeLookTests.Rule(Css, $".git-changes-empty__{part}"), StringComparison.Ordinal);
+            var ink = ColorOf(Regex.Match(FileTreeLookTests.Rule(Panel, $".branch-activity-panel__{part}"), "(?<![-\\w])color: ([^;]+);").Groups[1].Value);
+            Assert.InRange(Contrast(ink, ColorOf("var(--bg-primary)")), 4.5, 21);
         }
     }
 

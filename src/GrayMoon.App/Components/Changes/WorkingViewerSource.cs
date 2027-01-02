@@ -13,6 +13,9 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
 
     private WorkingFileReader Reader { get; } = reader;
 
+    /// <summary>The last answer of <see cref="HasNewerTextAsync"/>: it is asked at every scan, and holds as long as the file and the last commit are the same.</summary>
+    private ((int RepositoryId, string HeadSha, WorkingFileChange Change) Asked, bool HasNewerText)? _compared;
+
     public string Name => "Now";
     public bool IsFixed => false;
     public string? Comparison => null;
@@ -27,7 +30,7 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
     public async Task<ViewerAnswer<ViewerDocument>> OpenAsync(ViewerFile file, bool isRetry, CancellationToken cancellationToken)
     {
         if (await Reader.FindAsync(workspaceId, contextId, file.RepositoryId, file.Path, cancellationToken) is not { } state)
-            return new(HistoricalOutcome.NotFound, Error: "This context has no such repository.");
+            return new(HistoricalOutcome.NotFound, Error: await Reader.GetReasonMissingAsync(contextId, file.RepositoryId, cancellationToken));
         if (state.Change is not { IsConflicted: false } change)
             return await OpenFolderAsync(file, state, cancellationToken);
 
@@ -57,7 +60,7 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
             return new(answer.Outcome, Error: answer.Outcome == HistoricalOutcome.FileMissing ? "Not in the folder" : answer.Error);
 
         // A change that no scan found yet looks like a file without one, so the texts decide. Only where they cannot be compared the scan is all there is to know.
-        var isSame = state.Change is null && diff.State == GitDiffContentState.Normal && (diff.OriginalContent == diff.ModifiedContent || read.Note == GitDiffDocument.SameTextNote);
+        var isSame = state.Change is null && IsSame(read);
         var isUnclear = state is { Change: null, IsKnown: true } && !isSame && !IsComparable(diff);
         var isUnchanged = isSame || isUnclear;
         return new(HistoricalOutcome.Ok, new Document(this)
@@ -85,16 +88,41 @@ public sealed class WorkingViewerSource(int workspaceId, WorkspaceFeatureContext
 
     public async Task<ViewerNews?> FindNewsAsync(ViewerFile file, string? readAt, CancellationToken cancellationToken)
     {
-        // Without a scan nothing says that a change is gone.
-        if (readAt is null || await Reader.FindAsync(workspaceId, contextId, file.RepositoryId, file.Path, cancellationToken) is not { IsKnown: true } state)
+        if (readAt is null || await Reader.FindAsync(workspaceId, contextId, file.RepositoryId, file.Path, cancellationToken) is not { } state)
             return null;
+        // Without a scan nothing says that a change is gone.
+        if (!state.IsKnown)
+            return new(string.Empty, ViewerNewsKind.NotKnownYet, IsKnown: false);
         var answer = await Reader.FindEndAsync(workspaceId, contextId, file.RepositoryId, file.Path, readAt, state.HeadSha, cancellationToken);
         if (answer.End is { } end)
-            return new(state.Change is null ? "This file was committed" : "This file was committed, and it has new changes", ViewerNewsKind.Committed, end.Sha, end.Path);
-        return state.Change is not null ? null
-            : answer.IsKnown ? new("No uncommitted changes any more", ViewerNewsKind.NoChanges)
-            : new(string.Empty, ViewerNewsKind.NotKnownYet);
+        {
+            var hasNew = state.Change is { } change && await HasNewerTextAsync(file.RepositoryId, state.HeadSha, change, cancellationToken);
+            return new(hasNew ? "This file was committed, and it has new changes" : "This file was committed", ViewerNewsKind.Committed, end.Sha, end.Path);
+        }
+
+        // Git reads the list of the files before the last commit, so a scan during a commit still has the change that this commit took.
+        return state.Change is null ? new("No uncommitted changes any more", ViewerNewsKind.NoChanges, IsKnown: answer.IsKnown)
+            : answer.IsKnown ? null
+            : new(string.Empty, ViewerNewsKind.NotKnownYet, IsKnown: false, HasNewText: await HasNewerTextAsync(file.RepositoryId, state.HeadSha, state.Change, cancellationToken));
     }
+
+    /// <summary>Whether the folder has more than the last commit, for a file that the list has a change of. False when it could not be read: nothing says so then.</summary>
+    private async Task<bool> HasNewerTextAsync(int repositoryId, string headSha, WorkingFileChange change, CancellationToken cancellationToken)
+    {
+        if (change.IsConflicted)
+            return true;
+        var asked = (repositoryId, headSha, change);
+        if (change.Stamp is not null && _compared is { } last && last.Asked == asked)
+            return last.HasNewerText;
+        if ((await Reader.GetFolderAsync(workspaceId, contextId, repositoryId, change.Path, change.OriginalPath, cancellationToken)).Value is not { } read)
+            return false;
+        var hasNewerText = !IsSame(read);
+        _compared = (asked, hasNewerText);
+        return hasNewerText;
+    }
+
+    private static bool IsSame(GitRevisionFileDiff read) => read.Document is { State: GitDiffContentState.Normal } diff
+        && (diff.OriginalContent == diff.ModifiedContent || read.Note == GitDiffDocument.SameTextNote);
 
     private sealed class Document(WorkingViewerSource source) : ViewerDocument
     {

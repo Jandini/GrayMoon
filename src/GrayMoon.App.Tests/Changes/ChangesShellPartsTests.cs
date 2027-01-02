@@ -80,17 +80,13 @@ public sealed class ChangesShellPartsTests
         await ReportAsync(isNow: true);
         Assert.Empty(Corner(await page.Renderer.HtmlAsync()));
 
-        await page.OnPageAsync(() => page.Map.OnToggleExpanded.InvokeAsync());
+        await page.OnPageAsync(() => page.Buttons.IsFullPageChanged.InvokeAsync(true));
         Assert.StartsWith("M 2", Corner(await page.Renderer.HtmlAsync()), StringComparison.Ordinal);
 
         await ReportAsync(isNow: false);
         Assert.Empty(Corner(await page.Renderer.HtmlAsync()));
 
-        Task ReportAsync(bool isNow) => page.OnPageAsync(() => page.Map.OnReport(0, new BranchActivityReport
-        {
-            Phase = BranchActivityPhase.Open, RepositoryCount = 1, StepCount = 3,
-            Playback = new() { State = BranchActivityPlaybackState.Paused, IsNow = isNow, StepCount = 3, AtStart = false, AtEnd = isNow, Live = false },
-        }));
+        Task ReportAsync(bool isNow) => page.ReportAsync(isNow ? AtNow : At());
 
         static string Corner(string html) => Text(Regex.Match(html, "<div[^>]*data-activity-timeline-corner[^>]*>.*?(?=<span class=\"visually-hidden\" role=\"status\")", RegexOptions.Singleline).Value);
     }

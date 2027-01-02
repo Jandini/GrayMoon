@@ -28,7 +28,7 @@ public sealed partial class ChangesListPanel : IDisposable
 
     // ---- the heads
 
-    [Parameter] public RenderFragment? CommitBox { get; set; }
+    [Parameter] public RenderFragment<RenderFragment>? CommitBox { get; set; }
 
     /// <summary><see cref="ChangesCommitHead.Moment"/></summary>
     [Parameter] public HistoricalMoment? Moment { get; set; }
@@ -83,6 +83,9 @@ public sealed partial class ChangesListPanel : IDisposable
     [Parameter] public int MultiSelectionCount { get; set; }
     [Parameter] public Func<int, bool> IsMutating { get; set; } = _ => false;
     [Parameter] public Func<GitChangesTreeRow, bool, bool> IsRowMutating { get; set; } = (_, _) => false;
+
+    /// <summary><see cref="GitChangesTree.FoundActionOf"/></summary>
+    [Parameter] public Func<GitChangesTreeRow, GitChangesRowAction, GitChangesFoundAction?> FoundActionOf { get; set; } = (_, _) => null;
 
     [Parameter] public EventCallback<GitChangesFileSelectEventArgs> OnSelectFile { get; set; }
     [Parameter] public EventCallback<GitChangesTreeRow> OnOpenFile { get; set; }

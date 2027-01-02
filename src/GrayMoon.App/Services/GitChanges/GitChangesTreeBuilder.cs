@@ -498,6 +498,22 @@ public static class GitChangesTreeBuilder
         AppendLevel(rows, key, depth + 1, isStagedSection, repo, items, collapsedKeys);
     }
 
+    /// <summary>The order of two files of a repository in the tree, as <see cref="AppendLevel"/> makes it: on each level the folders first, and then the files.</summary>
+    public static int CompareFiles(string path, string other)
+    {
+        var (left, right) = (path.Split('/', StringSplitOptions.RemoveEmptyEntries), other.Split('/', StringSplitOptions.RemoveEmptyEntries));
+        for (var i = 0; i < left.Length && i < right.Length; i++)
+        {
+            var (isLeftFile, isRightFile) = (i == left.Length - 1, i == right.Length - 1);
+            if (isLeftFile != isRightFile)
+                return isLeftFile ? 1 : -1;
+            if (StringComparer.OrdinalIgnoreCase.Compare(left[i], right[i]) is not 0 and var order)
+                return order;
+        }
+
+        return 0;
+    }
+
     private static void AppendLevel(
         List<GitChangesTreeRow> rows,
         string parentKey,

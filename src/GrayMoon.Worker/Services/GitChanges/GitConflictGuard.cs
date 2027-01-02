@@ -21,15 +21,16 @@ internal sealed class GitConflictGuard(Func<IReadOnlyList<string>, CancellationT
     private const int MostNamed = 5;
 
     /// <param name="paths">What is staged, files and folders; null for everything.</param>
+    /// <param name="isNamed">The person chose the files themselves. The one file that a search found in a folder is a part of the folder.</param>
     /// <param name="failedCode">The code when Git could not say what is in conflict.</param>
     /// <returns>Why nothing may be staged, or null.</returns>
-    public async Task<GitRefusal?> GetStageRefusalAsync(IReadOnlyList<string>? paths, string failedCode, CancellationToken cancellationToken)
+    public async Task<GitRefusal?> GetStageRefusalAsync(IReadOnlyList<string>? paths, bool isNamed, string failedCode, CancellationToken cancellationToken)
     {
         var (conflicts, failure) = await ListAsync(paths, failedCode, cancellationToken);
         if (failure is not null)
             return failure;
         // A caller can name the one file twice.
-        var byItself = paths?.Distinct(StringComparer.Ordinal).ToList() is [var path] && conflicts is [var conflict] && string.Equals(path, conflict, StringComparison.OrdinalIgnoreCase);
+        var byItself = isNamed && paths?.Distinct(StringComparer.Ordinal).ToList() is [var path] && conflicts is [var conflict] && string.Equals(path, conflict, StringComparison.OrdinalIgnoreCase);
         return byItself ? null : Refusal(conflicts, "Nothing was staged.");
     }
 

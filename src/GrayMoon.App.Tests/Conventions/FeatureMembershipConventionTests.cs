@@ -58,7 +58,6 @@ public sealed class FeatureMembershipConventionTests
     private static readonly Dictionary<string, Site> Sites = new(StringComparer.Ordinal)
     {
         ["WorkspaceGitChanges.CopyPathAsync"] = new(Mark.Classified, 1, "The path of the row that was clicked; for several rows, the members among them."),
-        ["WorkspaceGitChanges.LoadDiffAsync"] = new(Mark.Classified, 1, "The difference of one file."),
         ["WorkspaceGitChanges.ResolveRepositoryAsync"] = new(Mark.Classified, 1, "The checkout a click on the page works in."),
         ["WorkspaceVersions.LoadAsync"] = new(Mark.Members, 1, "The repositories and files the page shows."),
         ["WorkspaceAiGenerationOperations.SendEvidenceAsync"] = new(Mark.Classified, 1, "Each repository of the request."),

@@ -90,9 +90,10 @@ public interface IGitChangesWorkerClient
 
     /// <summary>Discards unstaged changes only: restores tracked working-tree edits from the index and
     /// deletes untracked files - never touches staged/index content.</summary>
+    /// <param name="confirmedPaths">The only files that may be discarded, for every scope.</param>
     Task<GitChangesMutationResult> DiscardAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
-        GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken);
+        GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> confirmedPaths, CancellationToken cancellationToken);
 
     Task<GitChangesCommitResult> CommitAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
@@ -190,9 +191,9 @@ public sealed class GitChangesWorkerClient(
 
     public async Task<GitChangesMutationResult> DiscardAsync(
         string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
-        GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+        GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> confirmedPaths, CancellationToken cancellationToken)
     {
-        var args = new { workspaceRoot, workspaceRepositoryName, workspaceName, repositoryName, scope = (int)scope, paths };
+        var args = new { workspaceRoot, workspaceRepositoryName, workspaceName, repositoryName, scope = (int)scope, paths, confirmedPaths };
         var response = await workerBridge.SendCommandAsync("DiscardGitChanges", args, cancellationToken);
         return WorkerResponseJson.DeserializeWorkerResponse<GitChangesMutationResult>(response.Data)
             ?? new GitChangesMutationResult { Success = false, ErrorMessage = response.Error ?? "No response from worker." };

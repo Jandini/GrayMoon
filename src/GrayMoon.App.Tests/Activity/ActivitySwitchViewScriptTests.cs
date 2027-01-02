@@ -1,8 +1,8 @@
 namespace GrayMoon.App.Tests.Activity;
 
 /// <summary>
-/// What the map does with the other views of the page (<c>activity-host.js</c>): the file and the folders that it takes over and gives away, and the clicks on a
-/// row that go to a file and back to the whole map.
+/// What the map does with the list and the viewer of the page (<c>activity-host.js</c>): the file that it shows and the one that it opens, and the clicks on a row that go
+/// to a file and back to the whole map.
 /// </summary>
 [Trait("Category", "Slow")]
 public sealed class ActivitySwitchViewScriptTests
@@ -17,8 +17,6 @@ public sealed class ActivitySwitchViewScriptTests
         """;
 
     private const string Helpers = """
-        function closed(i) { var c = named('OnReview')[i || 0].closed; return c && c.map(function (f) { return f.repositoryId + ':' + f.path; }).join(', '); }
-        function review(i) { var r = named('OnReview')[i || 0]; return [r.repositoryId, r.sha, r.path, r.comparison].join(' '); }
         /** The whole map or a file, by the zoom that the camera has when it is there. */
         function lens() { return drawing.at.k > 1.2 * whole ? 'file' : 'whole'; }
         var whole = 0, shownFiles = [];
@@ -141,7 +139,7 @@ public sealed class ActivitySwitchViewScriptTests
         Assert.Equal("file", host.Text("lens()"));
     }
 
-    // A file of another view.
+    // A file that the page asks for.
 
     [Fact]
     public void A_file_that_was_asked_for_is_selected_and_in_the_middle()
@@ -151,7 +149,7 @@ public sealed class ActivitySwitchViewScriptTests
         Assert.Equal("page.ts", host.Text("gmGoal()"));
     }
 
-    /// <summary>The person was at Changes and comes back with the same file: the map did not move meanwhile.</summary>
+    /// <summary>The person comes back from the viewer with the same file: the map did not move meanwhile.</summary>
     [Fact]
     public void The_file_that_is_selected_already_moves_the_map_only_when_it_was_asked_for()
     {
@@ -207,7 +205,7 @@ public sealed class ActivitySwitchViewScriptTests
     public void An_uncommitted_file_is_shown_now(string before, string state)
     {
         var host = Host().Run(before + "save('3');").Go(1000).Run("host.goTo(1, 'a1');").Go(1000).Run("show(2, 'new/reader.h', true, true);").Go(100);
-        Assert.Equal($"true {state} true true true", host.Text("[shownFiles.join(), last().playback.state, last().isNow, last().playback.atEnd, last().opensChanges].join(' ')"));
+        Assert.Equal($"true {state} true true true", host.Text("[shownFiles.join(), last().playback.state, last().isNow, last().playback.atEnd, last().stop.arrived].join(' ')"));
         host.Go(3000);
         Assert.Equal("file new/reader.h", host.Text("lens() + ' ' + last().selection.path"));
     }
@@ -273,125 +271,54 @@ public sealed class ActivitySwitchViewScriptTests
 
     // The folders.
 
-    [Fact]
-    public void The_review_gets_what_is_closed_in_the_tree_of_the_branch()
-    {
-        var host = Host().Run("['', 'src', 'src/core'].forEach(function (p) { host.toggleOutline(1, p); });").Go();
-        Assert.Equal("0 api, 1 docs, 1 src, 2 core, 3 one.cs, 3 two.cs, 2 web, 0 web", host.Text("gmRows().replaceAll('*', '')"));
-        host.Run("host.review(null, null);").Go();
-        Assert.Equal("1:docs, 1:src/web, 2:, 2:pages", host.Text("closed().split(', ').sort().join(', ')"));
-    }
-
-    [Fact]
-    public void The_review_gets_what_is_closed_in_the_tree_of_the_commit_also_from_a_file()
-    {
-        var host = Host().Run("host.goTo(1, 'a2'); host.setShowsCommit(true);").Go(1000).Run("host.review(null, null);").Go();
-        Assert.Equal("", host.Text("closed()")); // all are open there, and so they are in the review
-        host.Run("host.toggleOutline(1, 'src/web'); host.reviewFile(1, 'src/core/one.cs');").Go();
-        Assert.Equal("1 a2 src/core/one.cs commit|1:src/web", host.Text("review(1) + '|' + closed(1)"));
-        Assert.Equal("src/core/one.cs", host.Text("last().selection.path"));
-    }
-
-    /// <summary>In Live the tree is that of the branch, and the icon of a file in it opens the review. That stops at the commit, which would be another tree.</summary>
-    [Fact]
-    public void The_review_from_live_gets_the_tree_that_was_shown()
-    {
-        var host = Host().Run("host.setShowsCommit(true); host.goLive(); host.goLive();").Go(6000).Run("host.setFollowing(false); host.toggleOutline(1, ''); host.toggleOutline(1, 'src'); host.toggleOutline(1, 'src/core');").Go();
-        var open = host.Text("host.outline(0, 99).rows.filter(function (r) { return r.canExpand && !r.isExpanded; }).map(function (r) { return r.repositoryId + ':' + r.path; }).join(', ')");
-        Assert.Contains("1:docs", open);
-        host.Run("host.reviewFile(1, 'src/core/one.cs');").Go();
-        Assert.Equal("Paused false", host.Text("last().playback.state + ' ' + last().isNow"));
-        Assert.True(host.Is($"'{open}'.split(', ').every(function (one) {{ return closed().split(', ').indexOf(one) >= 0; }})"));
-        Assert.True(host.Is("closed().split(', ').indexOf('1:src') < 0"));
-    }
-
     /// <summary>What a search opens is not what the person opened: the whole tree is there again after it.</summary>
     [Fact]
     public void A_search_is_no_choice_of_folders()
     {
-        var host = Host().Run("host.toggleOutline(1, '');").Go().Run("host.search('one'); host.review(null, null); host.search(''); host.review(null, null);").Go();
-        Assert.Equal("1:docs, 1:src, 1:src/core, 1:src/web, 2:, 2:pages", host.Text("closed(0).split(', ').sort().join(', ')"));
-        Assert.True(host.Is("closed(0) === closed(1)"));
+        var host = Host().Run("host.toggleOutline(1, '');").Go().Run("var before = gmRows(); host.search('one');").Go();
+        Assert.Contains("one.cs", host.Text("gmRows()"));
+        host.Run("host.search('');").Go();
+        Assert.Equal("0 api, 1 docs, 1 src, 0 web", host.Text("gmRows().replaceAll('*', '')"));
+        Assert.True(host.Is("gmRows() === before"));
     }
 
-    [Theory]
-    [InlineData("gmList('commits', 30);")]
-    [InlineData("world.outline = null;")]
-    [InlineData("host.setInspectorOpen(false);")]
-    public void Without_the_tree_in_the_page_the_review_has_its_own(string act)
-    {
-        var host = Host().Run(act).Go().Run("host.review(null, null);").Go();
-        Assert.True(host.Is("named('OnReview').length === 1 && closed() === null"));
-    }
-
+    /// <summary>The tree of the branch begins closed and that of a commit open. What a person opens or closes in one is not so in the other.</summary>
     [Fact]
-    public void All_closed_folders_are_handed_over()
+    public void A_folder_that_is_closed_in_the_tree_of_the_commit_is_not_closed_in_that_of_the_branch()
     {
-        var host = new HostScripts("gmData('g1', [{ id: 1, name: 'api', commits: [{ sha: 'a1', at: 1000, files: gmRange(0, 700).map(function (i) { return 'A f' + i + '/a.cs'; }) }] }], 1000)")
-            .Run(Helpers).Open().Run("host.last(); host.previous(); host.setFollowing(false); gmList('files', 30); host.toggleOutline(1, '');").Go(1000).Run("host.review(null, null);").Go();
-        Assert.Equal(700, host.Number("named('OnReview')[0].closed.length"));
-    }
-
-    [Fact]
-    public void The_folders_of_the_review_are_taken_over_in_the_tree_that_is_shown_and_not_in_the_other_one()
-    {
-        const string Folders = "host.setOutlineFolders([{ repositoryId: 1, path: '', isClosed: false }, { repositoryId: 1, path: 'src', isClosed: false }, { repositoryId: 1, path: 'src/web', isClosed: false }, { repositoryId: 1, path: 'src/core', isClosed: true }]);";
-        var host = Host().Run("host.goTo(1, 'a2');").Go(1000).Run(Folders).Go();
-        Assert.Equal("0 api, 1 docs, 1 src, 2 core, 2 web, 3 page.ts", host.Text("gmRows().replaceAll('*', '')"));
+        var host = Host().Run("host.goTo(1, 'a2');").Go(1000).Run("['', 'src', 'src/core'].forEach(function (p) { host.toggleOutline(1, p); });").Go();
+        var branch = host.Text("gmRows()");
+        Assert.Contains("one.cs", branch);
         host.Run("host.setShowsCommit(true);").Go();
         Assert.Equal("0 api, 1 src, 2 core, 3 one.cs, 2 web, 3 page.ts", host.Text("gmRows()"));
-
-        host = Host().Run("host.goTo(1, 'a2'); host.setShowsCommit(true);").Go(1000).Run(Folders).Go();
+        host.Run("host.toggleOutline(1, 'src/core');").Go();
         Assert.Equal("0 api, 1 src, 2 core, 2 web, 3 page.ts", host.Text("gmRows()"));
         host.Run("host.setShowsCommit(false);").Go();
-        Assert.Equal("0 api", host.Text("gmRows().replaceAll('*', '')"));
+        Assert.Equal(branch, host.Text("gmRows()"));
     }
 
-    /// <summary>The camera follows, and would open the folders of the shown commit.</summary>
-    [Fact]
-    public void Following_does_not_open_what_was_closed_in_the_review()
-    {
-        var host = Host().Run("host.goTo(1, 'a2'); host.setFollowing(true);").Go(3000);
-        Assert.Contains("one.cs", host.Text("gmRows()"));
-        host.Run("host.setOutlineFolders([{ repositoryId: 1, path: 'src', isClosed: true }]);").Go(3000);
-        Assert.DoesNotContain("one.cs", host.Text("gmRows()"));
-    }
+    // To the viewer.
 
-    // To the other views.
-
-    /// <summary>The icon of a file. One that the shown commits did not change has no review of its own, and the commit opens.</summary>
+    /// <summary>The icon of a file. What the file has at that commit is a matter of the viewer.</summary>
     [Theory]
-    [InlineData("a3", "docs/guide.md", "1 a3 docs/guide.md branch")]
-    [InlineData("a3", "src/core/one.cs", "1 a3 src/core/one.cs branch")]
-    [InlineData("a1", "src/web/page.ts", "1 a1  branch")]
-    public void The_icon_of_a_file_opens_its_review_and_the_map_does_not_move(string sha, string path, string expected)
+    [InlineData("a3", "docs/guide.md")]
+    [InlineData("a3", "src/core/one.cs")]
+    [InlineData("a1", "src/web/page.ts")] // not there yet
+    public void The_icon_of_a_file_opens_it_and_the_map_does_not_move(string sha, string path)
     {
-        var host = Host().Run($"host.goTo(1, '{sha}');").Go(3000).Run($"var was = JSON.stringify(drawing.at); host.reviewFile(1, '{path}');").Go(1000);
-        Assert.Equal(expected, host.Text("review()"));
-        Assert.Equal(path, host.Text("last().selection.path"));
+        var host = Host().Run($"host.goTo(1, '{sha}');").Go(3000).Run($"var was = JSON.stringify(drawing.at); host.openFile(1, '{path}');").Go(1000);
+        Assert.Equal($"1 {path} {sha} {path}", host.Text("[named('OnOpen')[0].repositoryId, named('OnOpen')[0].path, last().stop.moment.sha, last().selection.path].join(' ')"));
         Assert.True(host.Is("JSON.stringify(drawing.at) === was"));
-        host.Run("host.reviewFile(1, 'not/here.cs');").Go();
-        Assert.Equal(1, host.Number("named('OnReview').length"));
-    }
-
-    [Theory]
-    [InlineData("", "null null")]
-    [InlineData("host.select(2, 'new/reader.h');", "2 new/reader.h")]
-    [InlineData("host.select(1, 'src/core/one.cs');", "null null")] // Changes does not have it
-    [InlineData("host.select(1, 'src/core');", "null null")]
-    public void Changes_opens_with_the_file_that_is_selected_here(string select, string expected)
-    {
-        var host = Host().Run("save('3'); host.goLive(); host.goLive();").Go(6000).Run(select).Go(1000).Run("var isDone = host.leaveToChanges();").Go();
-        Assert.Equal("true " + expected, host.Text("isDone + ' ' + named('OnChanges').map(function (c) { return c.repositoryId + ' ' + c.path; }).join('|')"));
+        host.Run("host.openFile(1, 'not/here.cs'); host.openFile(1, 'src/core');").Go();
+        Assert.Equal(1, host.Number("named('OnOpen').length"));
     }
 
     [Fact]
-    public void Without_data_the_page_goes_to_changes_itself()
+    public void Without_data_no_file_is_shown_or_opened()
     {
         var host = new HostScripts(Data).Run("gmMount();");
-        Assert.False(host.Is("host.leaveToChanges()"));
         Assert.False(host.Is("host.showFile(1, 'src/core/one.cs', false, true)"));
-        host.Run("host.setOutlineFolders([{ repositoryId: 1, path: 'src', isClosed: true }]); host.reviewFile(1, 'src/core/one.cs');");
+        host.Run("host.openFile(1, 'src/core/one.cs'); host.showSideCommit(1, 'a1');");
         Assert.Equal(0, host.Number("calls.length"));
     }
 }

@@ -20,6 +20,7 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
     private object? _opening;
     private CommitListSource? _list;
     private Refused? _refused;
+    private NoFiles? _start;
     private string? _search;
     private bool _isDisposed;
 
@@ -34,10 +35,14 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
 
     public CommitChangesReader? Reader { get; private set; }
 
-    /// <summary>The files of the commit, or why it cannot be opened. Null while that is not known.</summary>
-    public IChangeListSource? Files => (IChangeListSource?)_list ?? _refused;
+    /// <summary>The files of the commit, or why it cannot be opened. None at the start of the branch. Null while that is not known.</summary>
+    public IChangeListSource? Files => _list ?? _refused ?? (IChangeListSource?)_start;
 
-    public CommitViewerSource? Viewer { get; private set; }
+    /// <summary>At the start of the branch the files as they were there.</summary>
+    public IFileViewerSource? Viewer { get; private set; }
+
+    /// <summary>The repository of the open or selected file at the moment when a commit is opened. It is read first.</summary>
+    public Func<int?>? Wanted { get; init; }
 
     /// <summary>What the person closed last. At that commit it is closed again.</summary>
     public ChangesClosedFolders? Closed { get; set; }
@@ -67,6 +72,20 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
         if (Moment is { } moment && ComparisonOf(at) != Comparison)
             Show(moment, ComparisonOf(at));
         return Task.CompletedTask;
+    }
+
+    /// <summary>The start of the branch, before its first commit. It has no moment and no files, and a file is shown there as the branch began with it.</summary>
+    public void GoToStart(int workspaceId, WorkspaceFeatureContextId contextId)
+    {
+        if (_isDisposed)
+            return;
+
+        _asked = null;
+        _opening = null;
+        End(isTold: false);
+        _start = new NoFiles(new([], ChangeListPhase.Ready, null, 0, new ChangeListIdentity(workspaceId, contextId.Value)));
+        Viewer = new StartViewerSource(workspaceId, contextId, history, documents);
+        Changed?.Invoke();
     }
 
     /// <summary>The text of the search box, for this list and for every later one.</summary>
@@ -143,7 +162,7 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
     {
         End(isTold: false);
         (Moment, _opened, Comparison) = (moment, moment, comparison);
-        Reader = new CommitChangesReader(history, moment, comparison, logger);
+        Reader = new CommitChangesReader(history, moment, comparison, logger) { Wanted = Wanted?.Invoke() };
         Viewer = new CommitViewerSource(Reader, history, documents);
         _list = new CommitListSource(Reader, workerNotice, Closed is { } closed && closed.Sha == moment.Commit.Sha ? closed.Folders : null);
         _list.ClosedChanged += OnClosedChanged;
@@ -186,7 +205,7 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
         }
 
         Reader?.Dispose();
-        (Moment, Reader, Viewer, _list, _refused) = (null, null, null, null, null);
+        (Moment, Reader, Viewer, _list, _refused, _start) = (null, null, null, null, null, null);
         if (isTold && wasThere)
             Changed?.Invoke();
     }
@@ -201,20 +220,24 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
     }
 
     /// <summary>In the place of the files: why there are none, with "Try again".</summary>
-    private sealed class Refused(ChangesCommitStop stop, ChangeListIdentity identity, string error) : IChangeListSource
+    private sealed class Refused(ChangesCommitStop stop, ChangeListIdentity identity, string error) : NoFiles(new([], ChangeListPhase.Failed, error, 0, identity))
     {
-        public ChangeListState State { get; } = new([], ChangeListPhase.Failed, error, 0, identity);
+        public override Task RetryAsync(GitChangesTreeRow? row) =>
+            !ReferenceEquals(stop._refused, this) || stop._opening is not null || stop.IsWorkerAway() ? Task.CompletedTask : stop.OpenAsync(isSameCommit: true);
+    }
 
-        /// <summary>Never raised: an answer is another source.</summary>
+    private class NoFiles(ChangeListState state) : IChangeListSource
+    {
+        public ChangeListState State => state;
+
+        /// <summary>Never raised: what comes after it is another source.</summary>
         public event Action? Changed
         {
             add { }
             remove { }
         }
 
-        public Task RetryAsync(GitChangesTreeRow? row) =>
-            !ReferenceEquals(stop._refused, this) || stop._opening is not null || stop.IsWorkerAway() ? Task.CompletedTask : stop.OpenAsync(isSameCommit: true);
-
+        public virtual Task RetryAsync(GitChangesTreeRow? row) => Task.CompletedTask;
         public Task ToggleAsync(GitChangesTreeRow folder) => Task.CompletedTask;
         public Task LoadMoreAsync(GitChangesTreeRow sentinel) => Task.CompletedTask;
         public Task SearchAsync(string? text) => Task.CompletedTask;

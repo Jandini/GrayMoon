@@ -17,7 +17,6 @@ public sealed partial class WorkspaceGitChanges
     private string _workspaceCommitMessage = string.Empty;
     private bool _workspaceCommitMessageHasContent;
     private int _commitMessageBoxKey;
-    private string? _ignoreStaleCommitMessage;
 
     /// <summary>
     /// Restores the in-progress commit message for the current Workspace and Feature context. Called once the
@@ -31,15 +30,13 @@ public sealed partial class WorkspaceGitChanges
         ShowCommitMessage(CommitMessageMemory.Get(WorkspaceId, contextId.Value));
     }
 
-    private void OnWorkspaceCommitMessageInput(ChangeEventArgs e)
+    /// <param name="box">The box that it was typed in. A key that was on its way when that box was replaced has the text from before, which is committed by now.</param>
+    private void OnWorkspaceCommitMessageInput(ChangeEventArgs e, int box)
     {
+        if (box != _commitMessageBoxKey)
+            return;
+
         var newValue = e.Value?.ToString() ?? string.Empty;
-        if (_ignoreStaleCommitMessage != null)
-        {
-            if (newValue == _ignoreStaleCommitMessage)
-                return;
-            _ignoreStaleCommitMessage = null;
-        }
         var hadContent = _workspaceCommitMessageHasContent;
         var hasContent = !string.IsNullOrWhiteSpace(newValue);
         _workspaceCommitMessage = newValue;
@@ -106,12 +103,12 @@ public sealed partial class WorkspaceGitChanges
     /// PushOrchestrator/DependencyUpdateOrchestrator rather than introducing a new scheduler abstraction,
     /// bounded by the shared <see cref="GitChangesOptions.MaxParallelRepositoryOperations"/> - the same
     /// limit used by the workspace status scan - rather than a separately hard-coded value.
-    /// Runs behind the page's LoadingOverlay/terminal job - this can touch many files across many
+    /// Runs as a page job with its log in the strip - this can touch many files across many
     /// repositories and run commit hooks, unlike the fast single-file/folder stage/unstage actions.
     /// When <paramref name="pushAfterCommit"/> is true, a push of exactly the repositories that
     /// committed successfully runs immediately afterward, inside the same job/terminal.
     /// With an empty message box and <see cref="CommitGeneratesMessage"/>, the job first writes the message with the
-    /// pinned AI provider (same overlay/terminal), then commits and pushes exactly as with a typed message.
+    /// pinned AI provider (in the same strip), then commits and pushes exactly as with a typed message.
     /// <paramref name="mode"/> must be the value captured when the command was rendered/chosen - never
     /// recompute from mutable <c>_view</c> here.
     /// </summary>
@@ -200,7 +197,7 @@ public sealed partial class WorkspaceGitChanges
 
         // The message is written first, with no lock (the AI CLI can take minutes); the commit job, which takes the
         // context lock, starts only when the message is ready, and commits only the repositories it was written for.
-        // Both steps show the loading overlay under this page's key; the first one holds only that key.
+        // Both steps show the strip under this page's key; the first one holds only that key.
         var generation = new CommitMessageGeneration(writer, BuildAiCommitScope(mutation.WorkspaceId, mutation.ContextId, mode, clickedTargets));
         var key = new WorkspaceGitChangesCommitGeneration.Key(mutation.WorkspaceId, mutation.ContextId.Value);
         _aiLocalError = null;
@@ -219,7 +216,8 @@ public sealed partial class WorkspaceGitChanges
                     isShownInPlace: true);
                 if (outcome.Error is not null)
                     await SayWhereNoStripIsAsync(mutation, JobService.GetJob(jobKey), $"{writer.Label} could not write the commit message, so nothing was committed.");
-                return outcome;
+                // It was said, by the strip or by a message: not a third time below the box.
+                return outcome.Error is null ? outcome : WorkspaceGitChangesCommitGeneration.Outcome.CancelledResult;
             },
             message => InvokeAsync(() =>
                 StartCommitJob(mutation, jobKey, descriptor, mode, pushAfterCommit, clickedTargets, message, writer.Label)),
@@ -374,7 +372,7 @@ public sealed partial class WorkspaceGitChanges
                 {
                     semaphore.Release();
                     var done = Interlocked.Increment(ref completed);
-                    job.ReportProgress($"Committed {done} of {targets.Count} repositories...");
+                    job.ReportProgress($"Finished {done} of {targets.Count} repositories...");
                 }
             });
 
@@ -428,7 +426,6 @@ public sealed partial class WorkspaceGitChanges
                     CommitMessageMemory.Clear(mutation.WorkspaceId, mutation.ContextId.Value);
                     if (_disposed || _selectedContextId != mutation.ContextId)
                         return;
-                    _ignoreStaleCommitMessage = message;
                     _workspaceCommitMessage = string.Empty;
                     _workspaceCommitMessageHasContent = false;
                     _commitMessageBoxKey++;
@@ -441,7 +438,7 @@ public sealed partial class WorkspaceGitChanges
             else
                 SafeInvoke(() => ToastService.Show(summary));
 
-            // Runs inside the same job/terminal as the commit above - the overlay is never hidden and
+            // Runs inside the same job as the commit above - the strip is never hidden and
             // re-shown between the two phases. Only repositories that committed successfully are pushed;
             // a simple parallel push (no dependency-level ordering, no NuGet registry wait) since this
             // repo set doesn't necessarily line up with the workspace's dependency levels.
@@ -511,22 +508,18 @@ public sealed partial class WorkspaceGitChanges
     private void UnstageAllStagedAsync() => BulkSectionActionAsync(unstageStagedSection: true);
 
     /// <summary>Stage all items in the Changed section, or unstage all items in the Staged section, across
-    /// every repository represented in that section. Same bounded fan-out idiom as <see cref="CommitWorkspaceAsync"/>,
-    /// sharing the same <see cref="GitChangesOptions.MaxParallelRepositoryOperations"/> limit, also behind
-    /// the page's LoadingOverlay/terminal job since it spans every repository in the section.</summary>
+    /// every repository represented in that section.</summary>
     private void BulkSectionActionAsync(bool unstageStagedSection)
     {
         if (StartMutation() is not { } mutation)
             return;
 
-        var inSection = (_view?.Repositories ?? [])
-            .Where(r => unstageStagedSection ? r.StagedCount > 0 : r.ChangedCount > 0)
-            .ToList();
+        // The buttons are off while the found files are not known, but a click can be on its way.
+        var found = FoundFiles;
+        if (IsSearched && found is null)
+            return;
 
-        // Across several repositories one that is read only or on a tag is left out. Alone in the section it is the
-        // repository the user means, and its own stage/unstage action does the same.
-        var leftOut = inSection.Count > 1 ? inSection.Where(r => r.IsLocked).ToList() : [];
-        var targets = inSection.Except(leftOut).ToList();
+        var (targets, leftOut) = SplitSection(unstageStagedSection, isUndo: false);
 
         if (leftOut.Count > 0)
         {
@@ -541,72 +534,19 @@ public sealed partial class WorkspaceGitChanges
             return;
         }
 
+        if (found is not null)
+        {
+            var files = targets.Select(r => new RepositoryFiles(r.WorkspaceRepositoryId, r.RepositoryName, found.In(r.WorkspaceRepositoryId, unstageStagedSection))).ToList();
+            var count = files.Sum(r => r.Paths.Count);
+            StartStageJob(mutation, $"{(unstageStagedSection ? "Unstaging" : "Staging")} {count} found file{(count == 1 ? "" : "s")}...", unstageStagedSection, FoundScope, files);
+            return;
+        }
+
         var label = unstageStagedSection
             ? $"Unstaging {targets.Count} repositories..."
             : $"Staging {targets.Count} repositories...";
 
-        StartPageJob(mutation, label, unstageStagedSection ? OperationDescriptors.ChangesUnstage : OperationDescriptors.ChangesStage, async (job, ct) =>
-        {
-            var outcomes = new RepositoryOutcomes(targets.Select(t => (t.WorkspaceRepositoryId, t.RepositoryName)));
-            var completed = 0;
-            using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
-
-            var tasks = targets.Select(async repo =>
-            {
-                try
-                {
-                    await semaphore.WaitAsync(ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, "Cancelled before it started.");
-                    throw;
-                }
-
-                try
-                {
-                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, repo.WorkspaceRepositoryId);
-                    if (checkout is null)
-                    {
-                        outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, refusal);
-                        return;
-                    }
-
-                    var result = unstageStagedSection
-                        ? await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.Repository, [], ct)
-                        : await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.Repository, [], ct);
-
-                    await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false, showError: false);
-
-                    if (result.Success)
-                        outcomes.Succeeded(repo.WorkspaceRepositoryId, repo.RepositoryName);
-                    else
-                        outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, result.ErrorMessage ?? "Operation failed.");
-                }
-                catch (OperationCanceledException)
-                {
-                    outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, "Cancelled.");
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    Logger.LogError(ex, "Bulk section {Action} failed for repository {RepositoryName}", unstageStagedSection ? "unstage" : "stage", repo.RepositoryName);
-                    outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, $"Unexpected error ({ex.GetType().Name}) - see logs.");
-                }
-                finally
-                {
-                    semaphore.Release();
-                    var done = Interlocked.Increment(ref completed);
-                    job.ReportProgress(unstageStagedSection
-                        ? $"Unstaged {done} of {targets.Count} repositories..."
-                        : $"Staged {done} of {targets.Count} repositories...");
-                }
-            });
-
-            await Task.WhenAll(tasks);
-
-            await ReportBulkOutcomesAsync(mutation, job, outcomes, unstageStagedSection ? "Unstaged" : "Staged", unstageStagedSection ? "Not unstaged" : "Not staged");
-        });
+        StartStageJob(mutation, label, unstageStagedSection, GitChangeOperationScope.Repository, AllFilesOf(targets));
     }
 
     /// <summary>

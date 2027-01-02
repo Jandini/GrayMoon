@@ -10,9 +10,13 @@ public sealed class BranchActivityStyleConventionTests
     private static readonly string Components = Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity");
     private static readonly string Css = Regex.Replace(File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "css", "branch-activity.css")), "/\\*.*?\\*/", "", RegexOptions.Singleline);
 
-    private static readonly string Panel = Path.Combine(ConventionSource.AppDirectory, "Components", "Changes", "ChangesPanel.razor");
+    private static readonly string Panel = Path.Combine(ConventionSource.AppDirectory, "Components", "Changes", "ChangesListPanel.razor");
+    private static readonly string Page = Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor");
 
-    private static string Markup() => string.Join('\n', Directory.EnumerateFiles(Components).Append(Panel).Where(f => f.EndsWith(".razor", StringComparison.Ordinal) || f.EndsWith(".cs", StringComparison.Ordinal)).Select(File.ReadAllText));
+    /// <summary>The parts of the page that have classes of the map.</summary>
+    private static readonly string[] InPage = [.. Directory.GetFiles(Path.GetDirectoryName(Panel)!, "*.razor").Where(f => File.ReadAllText(f).Contains("branch-activity", StringComparison.Ordinal)), Page];
+
+    private static string Markup() => string.Join('\n', Directory.EnumerateFiles(Components).Concat(InPage).Where(f => f.EndsWith(".razor", StringComparison.Ordinal) || f.EndsWith(".cs", StringComparison.Ordinal)).Select(File.ReadAllText));
 
     [Fact]
     public void Every_color_is_a_variable_of_the_theme()
@@ -154,9 +158,7 @@ public sealed class BranchActivityStyleConventionTests
         // Everything of the view is in that element, and a new kind of button has to say what its focus looks like.
         Assert.Matches("(?s)<section class=\"branch-activity[\" ].*</section>", File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")));
         var buttons = Regex.Matches(Markup(), "<button[^>]*? class=\"([^\" ]+)").Select(m => m.Groups[1].Value).Distinct().Order(StringComparer.Ordinal);
-        Assert.Equal(["branch-activity-menu__button", "branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "git-changes-tree__icon", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
-        // git-changes-tree__icon: only the mouse gets there, and the tree has the line of the keyboard. It is no .btn, so nothing frames it after a click: Bootstrap takes the outline of the browser away.
-        Assert.All(Regex.Matches(Markup(), "<button[^>]*? class=\"git-changes-tree__icon[^>]*"), m => Assert.Matches("tabindex=\"-1\" class=\"git-changes-tree__icon git-changes-tree__icon--action\"", m.Value));
+        Assert.Equal(["branch-activity-menu__button", "branch-activity-panel__item", "branch-activity-switch__option", "btn", "btn-close", "dropdown-item", "gm-callout__btn"], buttons); // dropdown-item: app.css fills the entry of a menu
         Assert.Contains("button:focus:not(:focus-visible){outline:0}", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "bootstrap", "bootstrap.min.css")), StringComparison.Ordinal);
     }
 
@@ -164,11 +166,11 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void The_frame_around_the_map_gets_brighter_with_the_keyboard()
     {
-        const string Frame = ".branch-activity__body:has(> .branch-activity__stage:focus-visible)";
+        const string Frame = Splitter + ":has(.branch-activity__stage:focus-visible)";
         Assert.Equal("outline: none;", Rule(".branch-activity__stage:focus-visible").Trim());
         Assert.Equal("border-color: var(--focus-ring-area);", Rule(Frame).Trim());
         Assert.Contains("border: 1px solid var(--border-color);", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter"), StringComparison.Ordinal); // the frame
-        Assert.Matches("<div class=\"[^\"]*\\bgit-changes-splitter branch-activity__body ", Markup()); // one element has both, and the stage is in it
+        Assert.Matches("<div class=\"[^\"]*\\bgit-changes-splitter [\\s\\S]*<BranchActivityView\\s", File.ReadAllText(Page)); // the stage is in it
     }
 
     [Fact]
@@ -194,7 +196,7 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("padding-inline: 0.125rem;", File.ReadAllText(Path.Combine(Components, "BranchActivityTimeline.razor.css")), StringComparison.Ordinal);
 
     /// <summary>
-    /// The two switches with "Changes", the widest button, need 314.5px with the frame and the padding of the line, in Arial at 16px (measured in Chrome). The splitter stops at the least width.
+    /// The two switches with "Changes", which was the widest button, needed 314.5px with the frame and the padding of the line, in Arial at 16px (measured in Chrome). The splitter stops at the least width.
     /// </summary>
     [Fact]
     public void Both_switches_and_the_button_fit_into_the_least_width()
@@ -204,7 +206,7 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("min-width: 20rem;", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter__left"), StringComparison.Ordinal);
     }
 
-    /// <summary>With a larger or another font the switches give way, and "Review" and "Changes" are never cut off.</summary>
+    /// <summary>With a larger or another font the switches give way, and "Details" is never cut off.</summary>
     [Fact]
     public void The_switches_give_way_and_the_button_does_not()
     {
@@ -213,20 +215,18 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("flex: 0 0 auto;", Rule(".branch-activity-switch__action"), StringComparison.Ordinal);
     }
 
-    /// <summary>Below the map the panel is as wide as the view. This has to win over the least width of the side, which is in another stylesheet.</summary>
+    /// <summary>Below the map the panel is as wide as the page. This has to win over the least width of the side.</summary>
     [Fact]
     public void Below_the_map_the_panel_has_all_of_the_width() =>
-        Assert.Contains("min-width: 100%;", Rule(".branch-activity__body > .branch-activity-panel"), StringComparison.Ordinal);
+        Assert.Matches("@media \\(max-width: 56rem\\) \\{[\\s\\S]*?\\.git-changes-splitter > \\.git-changes-splitter__left \\{[^}]*min-width: 100%;", InChanges);
 
-    /// <summary>"Review" and "Back" stand at the same place: the map and the read-only Changes have the same line in a side of the same width.</summary>
+    /// <summary>"Details" and the switches stand at the same place at Now and at a commit: each has this line, and nothing else has it.</summary>
     [Fact]
-    public void The_line_of_the_panel_and_the_one_of_the_review_are_the_same()
+    public void The_line_of_the_panel_is_the_same_at_Now_and_at_a_commit()
     {
-        var (map, review) = (File.ReadAllText(Panel), File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "GitChanges", "HistoricalChangesView.razor")));
-        foreach (var markup in new[] { map, review })
-        {
-            Assert.Single(Regex.Matches(markup, "<div class=\"branch-activity-panel__switches\">"));
-        }
+        foreach (var head in new[] { "ChangesNowHead.razor", "ChangesCommitHead.razor" })
+            Assert.Contains("<div class=\"branch-activity-panel__switches\">", File.ReadAllText(Path.Combine(Path.GetDirectoryName(Panel)!, head)), StringComparison.Ordinal);
+        Assert.DoesNotMatch("(?<!<div class=\")branch-activity-panel__switches", Markup());
 
         // All of its measures are its own; no line is below it.
         Assert.Contains("height: calc(var(--side-control-height) + 1rem);", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
@@ -248,7 +248,7 @@ public sealed class BranchActivityStyleConventionTests
     public void The_switches_are_flat()
     {
         Assert.Contains("border: 0;", Rule(".branch-activity-switch__option"), StringComparison.Ordinal);
-        // With "Review" at the end, all in one line at the least width of the panel.
+        // With "Details" at the end, all in one line at the least width of the panel.
         Assert.DoesNotContain("flex-wrap", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
         Assert.Contains("margin-left: auto;", Rule(".branch-activity-switch__action"), StringComparison.Ordinal);
     }
@@ -282,7 +282,7 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void What_the_browser_writes_is_never_rendered_from_a_value()
     {
-        var elements = Regex.Matches(File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")) + File.ReadAllText(Panel), "<[^>]*data-activity=\"(?<name>\\w+)\"[^>]*>(?<content>[^<]*)").ToDictionary(m => m.Groups["name"].Value);
+        var elements = Regex.Matches(File.ReadAllText(Path.Combine(Components, "BranchActivityView.razor")) + File.ReadAllText(Panel) + File.ReadAllText(Page), "<[^>]*data-activity=\"(?<name>\\w+)\"[^>]*>(?<content>[^<]*)").ToDictionary(m => m.Groups["name"].Value);
 
         // In "tools", the buttons, and in "panel" it writes nothing: it reads how much of the picture they cover, and hears when the panel is used.
         Assert.Equal(["author", "canvas", "handle", "map", "minimap", "pageSpace", "panel", "progress", "progressText", "space", "stage", "tools", "window"], elements.Keys.Order(StringComparer.Ordinal));
@@ -325,16 +325,17 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("--activity-theatre-tint: rgba(5, 7, 12, 0.08);", app, StringComparison.Ordinal);
 
         var users = Rules.Where(r => r.Body.Contains("--activity-", StringComparison.Ordinal)).ToList();
-        Assert.Equal([Theatre + " .branch-activity-panel"], users.Select(r => r.Selector).Distinct());
+        Assert.Equal([ThePanel], users.Select(r => r.Selector).Distinct());
         Assert.All(users.SelectMany(r => Regex.Matches(r.Body, "--activity-[a-z-]+")), m => Assert.Equal("--activity-theatre-tint", m.Value));
     }
 
-    private const string Theatre = ".branch-activity[data-activity-theatre]";
+    private const string Theatre = ".branch-activity[data-activity-theatre]", ThePanel = ".branch-activity-panel[data-activity-theatre]";
+    private const string Splitter = ".git-changes-splitter", Around = Splitter + ":has(" + Theatre + ")";
     private const string Messages = ".git-changes-page:has(.branch-activity--expanded[data-activity-theatre]) .gm-strips";
-    private const string Scrolling = ".branch-activity-panel :is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)";
+    private const string Scrolling = ":is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)";
     private const string ThumbColor = "--gm-thin-scrollbar-thumb";
-    private const string LineAtRest = Theatre + ":not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover)) .branch-activity-panel";
-    private const string ThumbAtRest = Theatre + ":not([data-activity-panel-used], :has(.branch-activity-panel:hover, .git-changes-splitter__handle:hover, .branch-activity-panel :focus-visible)) " + Scrolling;
+    private const string LineAtRest = ThePanel + ":not([data-activity-panel-used], :hover, :has(+ .git-changes-splitter__handle:hover))";
+    private const string ThumbAtRest = ThePanel + ":not([data-activity-panel-used], :hover, :has(+ .git-changes-splitter__handle:hover), :has(:focus-visible)) " + Scrolling;
 
     private sealed record StyleRule(string Condition, string Selector, string Body);
 
@@ -345,13 +346,16 @@ public sealed class BranchActivityStyleConventionTests
                 .Select(selector => new StyleRule(Line(block.Groups["condition"].Value), Line(selector), Line(rule.Groups["body"].Value)))))
         .ToList();
 
-    private static List<StyleRule> TheatreRules => Rules.Where(r => r.Selector.StartsWith(Theatre, StringComparison.Ordinal)).ToList();
+    private static List<StyleRule> TheatreRules => Rules.Where(r => new[] { Theatre, ThePanel, Around }.Any(mark => r.Selector.StartsWith(mark, StringComparison.Ordinal))).ToList();
+
+    /// <summary>The stylesheet of the page, where the splitter around the map and the playback are.</summary>
+    private static readonly string InChanges = FileTreeLookTests.Css("git-changes.css");
 
     private static string Line(string text) => Regex.Replace(text, "\\s+", " ").Trim();
 
     private static string Only(string selector, string condition = "") => Assert.Single(Rules, r => r.Selector == selector && r.Condition == condition).Body;
 
-    /// <summary>The usual look, Changes, the review and Documents share elements and rules with the map. So nothing of the mode applies without its mark, and no other stylesheet knows it.</summary>
+    /// <summary>The usual look and Documents share elements and rules with the map. So nothing of the mode applies without its mark, and no other stylesheet knows it.</summary>
     [Fact]
     public void Every_rule_of_the_theatre_mode_starts_with_its_mark()
     {
@@ -359,9 +363,8 @@ public sealed class BranchActivityStyleConventionTests
         // The page messages are outside of the section, and only the full page has stars behind them.
         Assert.Equal([Messages], Rules.Where(r => Regex.IsMatch(r.Selector, "theatre|panel-used")).Except(TheatreRules).Select(r => r.Selector));
         Assert.Equal("position: relative; z-index: 1;", Only(Messages));
-        // A map that is hidden keeps its mark. So the review and Changes have their messages as usual only because the class of the full page goes with the map.
-        Assert.Contains("private bool IsMapExpanded => _isMapExpanded && IsActivityShown && !_hasActivityFailed;", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.Mode.cs")), StringComparison.Ordinal);
-        Assert.Contains("IsExpanded=\"IsMapExpanded\"", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "Pages", "WorkspaceGitChanges.razor")), StringComparison.Ordinal);
+        // The class of the full page is that of the page itself.
+        Assert.Contains("IsExpanded=\"_page.IsFullPage\"", File.ReadAllText(Page), StringComparison.Ordinal);
 
         var others = Directory.EnumerateFiles(Path.Combine(ConventionSource.AppDirectory, "wwwroot"), "*.css", SearchOption.AllDirectories)
             .Concat(Directory.EnumerateFiles(Path.Combine(ConventionSource.AppDirectory, "Components"), "*.css", SearchOption.AllDirectories))
@@ -385,11 +388,11 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Equal(
             new[]
             {
-                Theatre + " .branch-activity-panel",
-                Theatre + " .branch-activity__body",
-                Theatre + " .branch-activity__body:not(:has(> .branch-activity__stage:focus-visible))",
+                ThePanel,
+                Around,
+                Around + ":not(:has(.branch-activity__stage:focus-visible))",
                 Theatre + " .branch-activity__stage",
-                Theatre + " " + Scrolling,
+                ThePanel + " " + Scrolling,
                 LineAtRest,
                 ThumbAtRest
             }.Order(StringComparer.Ordinal),
@@ -399,22 +402,22 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void In_the_theatre_the_space_is_behind_the_body_and_the_panel_has_only_the_tint()
     {
-        Assert.Equal("background: transparent;", Only(Theatre + " .branch-activity__body"));
+        Assert.Equal("background: transparent;", Only(Around));
         Assert.Equal("background: transparent;", Only(Theatre + " .branch-activity__stage"));
 
-        const string Panel = Theatre + " .branch-activity-panel", Narrow = "@container branch-activity (max-width: 43rem)";
+        const string Panel = ThePanel, Narrow = "@media (max-width: 56rem)";
         Assert.Contains("background: linear-gradient(to right, var(--activity-theatre-tint) calc(100% - 8px), transparent) no-repeat;", Only(Panel), StringComparison.Ordinal);
         Assert.Contains("border-top-color: transparent;", Only(Panel), StringComparison.Ordinal); // the line between the map and the panel below it
         Assert.Equal("background: linear-gradient(to top, var(--activity-theatre-tint) calc(100% - 8px), transparent) no-repeat;", Only(Panel, Narrow));
         Assert.True(Rules.FindIndex(r => r.Selector == Panel && r.Condition == "") < Rules.FindIndex(r => r.Selector == Panel && r.Condition == Narrow)); // as strong, so the later one wins
     }
 
-    /// <summary>The rule for the frame of the focus is as strong as one for the body in theatre mode. So the frame loses its color only without the focus.</summary>
+    /// <summary>The rule for the frame of the focus is as strong as one for the splitter in theatre mode. So the frame loses its color only without the focus.</summary>
     [Fact]
     public void In_the_theatre_the_frame_has_no_line_but_that_of_the_keyboard()
     {
-        Assert.Equal("border-color: transparent;", Only(Theatre + " .branch-activity__body:not(:has(> .branch-activity__stage:focus-visible))"));
-        Assert.DoesNotContain("border-color", Only(Theatre + " .branch-activity__body"), StringComparison.Ordinal);
+        Assert.Equal("border-color: transparent;", Only(Around + ":not(:has(.branch-activity__stage:focus-visible))"));
+        Assert.DoesNotContain("border-color", Only(Around), StringComparison.Ordinal);
     }
 
     /// <summary>Without use both are transparent. In use no rule of the mode is left, so they have the color of the usual look. The keyboard needs the place in the list, and cannot drag the line.</summary>
@@ -466,7 +469,7 @@ public sealed class BranchActivityStyleConventionTests
     public void The_panel_bars_fade_quickly_and_without_a_fade_for_whom_movement_disturbs()
     {
         const string Still = "@media (prefers-reduced-motion: reduce)";
-        foreach (var (selector, color) in new[] { (Theatre + " .branch-activity-panel", "border-right-color"), (Theatre + " " + Scrolling, ThumbColor) })
+        foreach (var (selector, color) in new[] { (ThePanel, "border-right-color"), (ThePanel + " " + Scrolling, ThumbColor) })
         {
             Assert.Contains($"transition: {color} 0.2s linear;", Only(selector), StringComparison.Ordinal);
             Assert.Equal("transition: none;", Only(selector, Still));
@@ -477,43 +480,46 @@ public sealed class BranchActivityStyleConventionTests
     }
 
     /// <summary>
-    /// The body and the playback have one more element around them than before, with the measures of the view, so nothing moves. Its layers are its own: the canvas is behind the body and
-    /// not behind the page. The host of the full page has no layer, and gets its box from the script. A press goes through both.
+    /// The layers of the splitter are its own: the canvas is behind the panel and the map and not behind the page. The host of the full page is fixed, and gets its box from the script,
+    /// so nothing around it is a container: that would be its frame in place of the window. A press goes through both.
     /// </summary>
     [Fact]
-    public void The_canvas_has_a_place_behind_the_body_and_one_behind_the_full_page()
+    public void The_canvas_has_a_place_behind_the_splitter_and_one_behind_the_full_page()
     {
-        foreach (var part in new[] { "gap: 0.5rem;", "flex: 1 1 auto;", "min-height: 0;" })
-            Assert.All(new[] { ".branch-activity", ".branch-activity__view" }, name => Assert.Contains(part, Rule(name), StringComparison.Ordinal));
-        Assert.Contains("display: flex; flex-direction: column;", Line(Rule(".branch-activity")), StringComparison.Ordinal);
-        Assert.Contains("position: relative; isolation: isolate;", Line(Rule(".branch-activity__view")), StringComparison.Ordinal);
-        Assert.DoesNotContain("container", Rule(".branch-activity__view"), StringComparison.Ordinal); // the narrow layout is measured in the section
+        // The messages are in the first row of the stage, and the map has all of the second.
+        Assert.Equal("display: grid; grid-row: 1 / 3; grid-template: subgrid / minmax(0, 1fr);", Only(".branch-activity"));
+        Assert.Equal("position: relative; isolation: isolate; display: flex; grid-row: 2; min-height: 0;", Only(".branch-activity__view"));
+        Assert.Equal("display: grid; grid-row: 1 / 3; grid-column: 1; grid-template: subgrid / minmax(0, 1fr);", Line(FileTreeLookTests.Rule(InChanges, ".changes-stage__map")));
+        Assert.Contains("position: relative; isolation: isolate;", Line(Regex.Match(InChanges, "\\n\\.git-changes-splitter \\{[^}]*\\}").Value), StringComparison.Ordinal);
+        foreach (var around in new[] { ".git-changes-splitter", ".git-changes-splitter__right", ".changes-stage", ".changes-stage__map" })
+            Assert.DoesNotMatch("container|transform|filter|contain:", FileTreeLookTests.Rule(InChanges, around));
+        Assert.DoesNotContain("container", Rule(".branch-activity"), StringComparison.Ordinal);
 
-        Assert.Equal("position: absolute; grid-area: 1 / 1 / 2 / 2; inset: 0; z-index: -1; overflow: hidden; border-radius: 0.375rem; pointer-events: none;", Only(".branch-activity__space"));
+        Assert.Equal("position: absolute; inset: 0; z-index: -1; overflow: hidden; border-radius: 0.375rem; pointer-events: none;", Only(".branch-activity__space"));
         Assert.Equal("position: fixed; overflow: hidden; pointer-events: none;", Only(".branch-activity-space"));
     }
 
     /// <summary>
-    /// On the usual page the controls, the timeline and its text have the background of the page: the space is as high as the body. Its element is positioned in the row of the body, and
-    /// both ends of that row are named. The playback is below the view, in the page: it is as high as it is, over the canvas of the full page, and as wide as the map for the narrow layout.
+    /// On the usual page the controls, the timeline and its text have the background of the page: the space is in the splitter, and the playback is below it. It is as high as it is,
+    /// over the canvas of the full page, and its narrow layout begins at its own width.
     /// </summary>
     [Fact]
-    public void The_space_ends_with_the_body_and_is_not_behind_the_playback()
+    public void The_space_ends_with_the_splitter_and_is_not_behind_the_playback()
     {
-        Assert.Contains("position: relative; isolation: isolate; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); gap: 0.5rem;", Only(".branch-activity__view"), StringComparison.Ordinal);
-        Assert.StartsWith("position: absolute; grid-area: 1 / 1 / 2 / 2; inset: 0;", Only(".branch-activity__space"), StringComparison.Ordinal);
-
-        Assert.Equal("container: branch-activity / inline-size; position: relative; flex: 0 0 auto; margin-top: 0.5rem;", Only(".changes-playback"));
+        var page = File.ReadAllText(Page);
+        var (splitter, space, side, playback) = (page.IndexOf("git-changes-splitter ", StringComparison.Ordinal), page.IndexOf("data-activity=\"space\"", StringComparison.Ordinal), page.IndexOf("<ChangesListPanel", StringComparison.Ordinal), page.IndexOf("class=\"changes-playback\"", StringComparison.Ordinal));
+        Assert.True(splitter >= 0 && splitter < space && space < side && side < playback, $"{splitter} {space} {side} {playback}");
+        Assert.Equal("container: branch-activity / inline-size; position: relative; flex: 0 0 auto; margin-top: 0.5rem;", Line(FileTreeLookTests.Rule(InChanges, ".changes-playback")));
 
         // In no other rule, and nothing else in the view has a place of its own.
         Assert.Equal([".branch-activity__space", ".branch-activity__view"], Rules.Where(r => Regex.IsMatch(r.Selector, "branch-activity__(space|view)(?![\\w-])")).Select(r => r.Selector).Order(StringComparer.Ordinal));
-        var playback = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityTimeline.razor.css"));
-        Assert.DoesNotMatch("\\.branch-activity-timeline\\s*[,{]", Css + playback);
-        Assert.DoesNotContain(Rules, r => Regex.IsMatch(r.Selector, "branch-activity__body(:[^>]*)?$") && Regex.IsMatch(r.Body, "(^|; )(position|order|margin[\\w-]*|grid-(area|row|column)[\\w-]*):"));
+        var timeline = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityTimeline.razor.css"));
+        Assert.DoesNotMatch("\\.branch-activity-timeline\\s*[,{]", Css + timeline);
+        Assert.DoesNotContain(Rules, r => r.Selector.StartsWith(Splitter, StringComparison.Ordinal) && Regex.IsMatch(r.Body, "(^|; )(position|order|margin[\\w-]*|grid-(area|row|column)[\\w-]*):"));
     }
 
     /// <summary>
-    /// On the usual page the space ends in the corners of the frame of the usual look, and the frame of the keyboard focus, which is that of the body, fits into them.
+    /// On the usual page the space ends in the corners of the frame of the usual look, and the frame of the keyboard focus, which is that of the splitter, fits into them.
     /// The full page has its own host for the canvas, which goes from edge to edge.
     /// </summary>
     [Fact]
@@ -525,6 +531,6 @@ public sealed class BranchActivityStyleConventionTests
         Assert.NotEqual("", frame);
         Assert.Equal(frame, Radius(Only(".branch-activity__space")));
         Assert.Equal("", Radius(Only(".branch-activity-space")));
-        Assert.DoesNotContain(Rules, r => Regex.IsMatch(r.Selector, "branch-activity__body$|branch-activity__body:[^>]*$") && r.Body.Contains("radius", StringComparison.Ordinal));
+        Assert.DoesNotContain(Rules, r => r.Selector.StartsWith(Splitter, StringComparison.Ordinal) && r.Body.Contains("radius", StringComparison.Ordinal));
     }
 }

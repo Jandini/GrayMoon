@@ -916,9 +916,9 @@ public sealed class ActivityLiveScriptTests
     }
 
     [Fact]
-    public void Back_from_the_review_the_map_in_Live_is_as_it_was()
+    public void Shown_again_the_map_is_as_it_was_and_goes_live_from_there()
     {
-        var host = Host().Run("save(1, ['M src/api.cs']);").Go(6000).Run("host.zoom(1); host.zoom(1);").Go(2000).Run("host.review(1, 'api5'); host.setShown(false);").Go(3000).Run("host.setShown(true);").Go(500);
+        var host = Host().Run("save(1, ['M src/api.cs']);").Go(6000).Run("host.zoom(1); host.zoom(1);").Go(2000).Run("host.goTo(1, 'api5'); host.setShown(false);").Go(3000).Run("host.setShown(true);").Go(500);
         host.Run("var one = goalNow();").Go(6000);
         Assert.True(host.Is("goalNow() === one && !last().isFollowing"), host.Text("JSON.stringify(last().playback)"));
         host.Run("host.goLive();").Go(4000);

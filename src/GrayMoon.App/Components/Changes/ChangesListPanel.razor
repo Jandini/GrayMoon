@@ -10,7 +10,7 @@
         <ChangesNowHead Stop="Stop" CommitBox="CommitBox" ShowsDetails="ShowsDetails" OnDetails="ToggleDetailsAsync" />
         @if (!Stop.IsNow)
         {
-            <ChangesCommitHead Moment="Moment" Commit="Report.Moment" Comparison="Comparison" ComparisonChanged="ComparisonChanged" ListsCommits="ListsCommits" ListsCommitsChanged="ListsCommitsChanged"
+            <ChangesCommitHead Moment="Moment" Commit="Report.Shown" Comparison="Comparison" ComparisonChanged="ComparisonChanged" ListsCommits="ListsCommits" ListsCommitsChanged="ListsCommitsChanged"
                                CountText="@((Files as CommitListSource)?.CountText)" ShowsDetails="ShowsDetails" OnDetails="ToggleDetailsAsync" />
         }
         @if (ShowsDetails)
@@ -43,12 +43,18 @@
             <div class="branch-activity-panel__content gm-thin-scrollbar">
                 @if (IsMapReady)
                 {
-                    <BranchActivityOutline Script="Script!" Version="@Report.OutlineVersion" Follow="Report.OutlineFollow" ShowsCommits="true" Commit="@Report.OutlineCommit" Search="Report.Search" />
+                    <BranchActivityOutline Script="Script!" Version="@Report.OutlineVersion" Follow="Report.OutlineFollow" Search="Report.Search" />
                 }
                 else
                 {
                     <p class="branch-activity-panel__quiet" role="status">@NoMapText</p>
                 }
+            </div>
+        }
+        else if (Stop.IsStart)
+        {
+            <div class="branch-activity-panel__content gm-thin-scrollbar">
+                <p class="branch-activity-panel__quiet" role="status">Before the first commit</p>
             </div>
         }
         else
@@ -98,6 +104,7 @@
                                         IsSearching="IsSearching"
                                         IsMutating="IsMutating"
                                         IsRowMutating="IsRowMutating"
+                                        FoundActionOf="FoundActionOf"
                                         IsMultiSelected="@(CanChangeFiles ? IsMultiSelected : _ => false)"
                                         MultiSelectionCount="MultiSelectionCount"
                                         OnToggleExpand="ToggleAsync"

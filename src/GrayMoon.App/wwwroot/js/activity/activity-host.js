@@ -21,11 +21,11 @@
 // mount(root, options) returns what BranchActivityView.razor.cs calls. `options`:
 //   workspaceId, contextId
 //   visit             names the visit of the page: the next map of the same visit goes on with what this one learned about the machine
-//   calls, number     the .NET object: OnReport(number, report), OnReview(number, moment), OnChanges(number, file), OnOpen(number, file), OnFocusSearch(number), OnLastSeen(number, list). The number
+//   calls, number     the .NET object: OnReport(number, report), OnOpen(number, file), OnFocusSearch(number). The number
 //                     names this map there, because a call can still be on its way when the map has ended
 //   timeline          the module BranchActivityTimeline.razor.js, and timelineElement its element. It is outside of `root`, and its keys are those of the map
 //   panelElement      the panel with the details and the outline, or nothing. It can be in `root`, or outside of it beside the map: then the element around both can have "space" and "handle"
-//   opensFiles        Enter and a double click open the file in the page (OnOpen), and there is no review: neither OnReview nor OnChanges is called for them
+//   isCovered         the map begins covered, see setCovered
 //   pageSpace         the element that can hold the canvas on the full page, or nothing. It is not in `root`, and the next map uses it too: the host never empties it
 // Elements of the view have data-activity="...": stage, canvas, author, minimap (with map and window in it), progress and progressText. What is in them is
 // written here and never rendered by Blazor. A list with data-activity-keys handles the keys of LIST_KEYS itself. The element "tools" with the buttons of the
@@ -41,7 +41,7 @@
 // Time: everything that moves gets `clock()`, never the time stamp of a frame, so that commands and frames count on one clock. Only watchFrames takes the
 // time stamps: a callback can come late, and the next one in time again.
 //
-// remembered(workspaceId, contextId) and remember(workspaceId, contextId, { intent }) are for the page around the view, also while no view is mounted. They work like another tab on the same storage: activity-state.js joins what both change.
+// remembered(workspaceId, contextId) is for the page around the view, also while no view is mounted.
 (function () {
     'use strict';
     const activity = window.grayMoonActivity = window.grayMoonActivity || {};
@@ -56,6 +56,7 @@
     const RECENT_MS = 20000, BETWEEN_MOVES_MS = 4000; // files that were saved so shortly ago are looked at together; the time between two moves for them
     const NARROW_MS = 8000; // so long after the last new place the camera comes nearer again
     const TIMELINE_KEYS = [' ', '[', ']', 'Home', 'End', 'l']; // those that work while the map is covered
+    const FREE_KEYS = ['[', ']', 'l']; // those of them that nothing else in the page needs, except a text
     const FRESH_MS = 60000, FALL_STEP_MS = 5000; // so long a changed file has its ring and name in Live; then those of some seconds lose them together
     const HAND_MS = 3000, KEPT_TARGETS = 3, ROOM = 20; // see followOutline
     const LIST_MS = 3000; // so long the clean look waits for the list of the first uncommitted files
@@ -64,6 +65,7 @@
     const STOP_MS = 250; // see isStop
     const USED_MS = 250; // so long after a scroll, a touch or a drag of the splitter the panel is still in use, see onPanelScroll
     const GONE = new Error('The generation is gone.');
+    const PRESS_KEYS = ['Enter', ' '];
     const LIST_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', ' '];
     // The dialogs of the App (.modal.show), its other ones (the image of a document, the error that needs a reload, the lost connection), the overlay of a job, menus.
     const OVER_THE_PAGE = '.modal.show, [aria-modal="true"], dialog[open], .loading-overlay.show, .dropdown-menu.show, [role="menu"]';
@@ -113,12 +115,12 @@
         const surfaces = [root, options.timelineElement, parts.panel].filter(Boolean); // all that belongs to this map in the page
         const stage = parts.stage, motion = window.matchMedia('(prefers-reduced-motion: reduce)');
         const main = root.closest('main'), article = root.closest('article'), pageSpace = main && options.pageSpace || null; // the full page is all of `main` from the top of `article` on
-        const removals = [], timers = new Set(), requests = new Map(), waiters = [];
+        const removals = [], timers = new Set(), requests = new Map(), waiters = [], readers = [];
         const store = State.open(storage, options.workspaceId, options.contextId);
 
-        let disposed = false, shown = true, isMapCovered = false, isAimLate = false; // isAimLate: the playback has shown something while the map was covered
+        let disposed = false, shown = true, isMapCovered = options.isCovered === true, isStillDue = false, isAimLate = false; // isAimLate: the playback has shown something while the map was covered
         const inSight = new Set([root, options.timelineElement]); // of the map and its timeline, those that are on the screen. Both, until the browser says otherwise
-        let state = store.state, savedSeen = '', sendingSeen = '', isSaveDue = false, storageProblem = store.problem, droppedPins = 0, unsavedPins = 0;
+        let state = store.state, isSaveDue = false, storageProblem = store.problem, droppedPins = 0, unsavedPins = 0, unsavedPlaces = 0, sideCommit = null; // { repositoryId, merge, sha }: see showSideCommit
         let model = null, layout = null, scene = null; // null until the first data is open
         let phase = 'loading', error = null, loadError = null, notice = null;
         let shareRead = 0; // of the first histories: the most that was shown
@@ -245,20 +247,22 @@
         }
 
         function describe() {
-            const isOpen = scene !== null, position = isOpen ? model.position : 0;
+            const isOpen = scene !== null, position = isOpen ? model.position : 0, stop = describeStop(); // that also ends a side commit
+            // It is about the commit that the person was at. Now is there whatever became of the commits.
+            if (isOpen && P.status(playback).isNow && !playback.drag) notice = null;
             return {
                 phase: phase, error: error, loadError: loadError, rendererError: rendererError, notice: notice,
-                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, isNow: isOpen && P.status(playback).isNow, stop: describeStop(),
+                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, forgottenPlaces: unsavedPlaces, isNow: isOpen && P.status(playback).isNow, stop: stop,
                 repositoryCount: isOpen ? model.repoCount : 0, stepCount: isOpen ? model.stepCount : 0, playback: P.status(playback),
-                isFollowing: camera.following, isHolding: hold, isInspectorOpen: state.inspectorOpen, panel: { showsOutline: state.showsOutline, listsCommits: state.listsCommits }, showsAllDependencies: state.showAllEdges, showsCommit: state.showsCommit,
-                moment: isOpen && position > 0 ? commitRow(position - 1) : null,
-                selection: isOpen && state.inspectorOpen ? describeSelection() : null,
-                overview: isOpen && state.inspectorOpen ? describeAll() : null,
+                isFollowing: camera.following, isHolding: hold, showsAllDependencies: state.showAllEdges, showsCommit: state.showsCommit,
+                moment: isOpen && position > 0 ? commitRow(position - 1) : null, sideCommit: sideCommit ? sideRow() : null,
+                selection: isOpen ? describeSelection() : null,
+                overview: isOpen ? describeAll() : null,
                 search: describeSearch(),
                 isSoundOn: sound.isOn, soundProblem: Sound.problemOf(sound),
                 isTheatreOn: isTheatreOn, theatreProblem: problemOfTheatre(),
                 outlineVersion: isOpen ? [model.generation, arrived() ? 'now' : position, model.nodeCount, outline.version, keyOfCommit()].join('/') : '', outlineCommit: isOpen ? keyOfCommit() : '',
-                hasUncommitted: hasUncommitted(), opensChanges: opensChanges(),
+                hasUncommitted: hasUncommitted(),
                 canNextFile: isOpen && walked(M.canWalk, 1), canPreviousFile: isOpen && walked(M.canWalk, -1),
                 outlineFollow: isOpen && (trail.isOn || trail.isChosen) && trail.row >= 0 && listOfOutline() ? { number: trail.number, row: trail.row, isCommits: trail.isCommits, isSelection: trail.isChosen } : null
             };
@@ -266,16 +270,17 @@
 
         /**
          * Where the timeline is, for the page. isPlaying: it does not rest there. That is also the way to new commits, and a scrubber that is held, and not Live alone. moment:
-         * the commit, as the page opens it; null at Now, at the start and on the way.
+         * the commit, as the page opens it; null at Now, at the start and on the way. At a merge it can be one of the commits that it brought in, which is no step.
          */
         function describeStop() {
             if (!scene) return { isNow: false, arrived: false, isPlaying: false, moment: null };
             const status = P.status(playback), isPlaying = status.state === 'Playing' || isCatchingUp() || playback.drag !== null, s = model.position - 1, isAtCommit = !status.isNow && !isPlaying && s >= 0;
+            if (sideCommit && !(isAtCommit && model.manifest.repositories[model.stepRepo[s]].id === sideCommit.repositoryId && model.stepSha[s] === sideCommit.merge)) sideCommit = null; // the person went on
             return {
                 isNow: status.isNow, arrived: arrived(), isPlaying: isPlaying,
                 moment: !isAtCommit ? null : {
-                    generation: model.generation, stepIndex: s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: model.stepSha[s],
-                    path: null, comparison: state.showsCommit ? 'commit' : 'branch', isUncommitted: false, closed: null
+                    generation: sideCommit ? null : model.generation, stepIndex: sideCommit ? null : s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: sideCommit ? sideCommit.sha : model.stepSha[s],
+                    path: null, comparison: state.showsCommit ? 'commit' : 'branch'
                 }
             };
         }
@@ -291,9 +296,18 @@
             return {
                 position: step + 1, repositoryId: repository.id, repository: clean(repository.name), sha: model.stepSha[step], subject: clean(model.stepSubject[step], 1000),
                 author: clean(model.authors[model.stepAuthor[step]]), when: whenOf(model.stepCommittedAt[step]), isMerge: (flags & 1) !== 0, isIntegration: (flags & 2) !== 0,
-                fileCount: model.stepEventCount[step], sideCount: model.stepSideCount[step], isCurrent: step + 1 === model.position && !arrived(), isAhead: step >= model.position,
+                fileCount: model.stepEventCount[step], sideCount: model.stepSideCount[step], mergedBySha: null, isCurrent: step + 1 === model.position && !arrived(), isAhead: step >= model.position,
                 isNew: playback.unseen.has(step)
             };
+        }
+
+        /** The merged commit that the page shows, at the position of its merge. */
+        function sideRow() {
+            const c = sideCommit.commit;
+            return Object.assign(commitRow(model.position - 1), {
+                sha: c.sha, subject: clean(c.subject, 1000), author: clean(c.author), when: whenOf(c.committedAt), isMerge: (c.flags & 1) !== 0, isIntegration: false, fileCount: c.fileCount,
+                sideCount: 0, mergedBySha: sideCommit.merge, isNew: false
+            });
         }
 
         function kindOf(node) { return node < model.repoCount ? 'Repository' : model.isFile[node] ? 'File' : 'Folder'; }
@@ -404,6 +418,7 @@
             if (!isCurrent(job)) return;
             loading = null;
             if (job.again) load(); else note();
+            if (!loading && !needsLoad) readers.splice(0).forEach(function (resolve) { resolve(); });
         }
 
         /** Reads what the App has now. While that is under way it is done once more afterwards: the answer can be older than the reason to ask. */
@@ -871,9 +886,6 @@
         /** Something is not committed, and the map is where that is shown. Then it is all that stands out. */
         function hasUncommitted() { return arrived() && edits.model === model && model.manifest.repositories.some(function (_, r) { return edits.counts.get(r) > 0; }); }
 
-        /** The person goes on in the Changes view, and not in a review: Now is no commit. */
-        function opensChanges() { return arrived(); }
-
         /** { count, state } of a node, or null when there is nothing to say: the state is Known, TooMany or Unknown. */
         function uncommittedAt(node) {
             if (edits.model !== model) return null;
@@ -1172,10 +1184,10 @@
             save();
         }
 
-        /** After each change of the places: everything goes there, and the camera goes with the held file, or with the repository in the middle of the picture. */
+        /** After each change of the places: everything goes there, and the camera goes with the held file, or without Follow with what is selected when its middle is seen, or else with the repository in the middle of the picture. */
         function goToPlaces() {
-            const now = clock(), view = camera.view, held = hold && selectedAt ? nodeAt(selectedAt.repositoryId, selectedAt.path) : -1;
-            const by = S.glide(scene, now, { held: held, middle: { x: view.cx, y: view.cy }, isStill: !isDrawn() });
+            const now = clock(), view = camera.view, node = selectedAt ? nodeAt(selectedAt.repositoryId, selectedAt.path) : -1;
+            const by = S.glide(scene, now, { held: hold ? node : -1, selected: camera.following ? -1 : node, transform: C.transformOf(camera), middle: { x: view.cx, y: view.cy }, isStill: !isDrawn() });
             if (by.x !== 0 || by.y !== 0) {
                 C.carry(camera, by.x, by.y);
                 if (saveFrame) saveFrame = Object.assign({}, saveFrame, { bounds: C.shifted(saveFrame.bounds, by.x, by.y) });
@@ -1343,9 +1355,9 @@
             if (watch.empty && isLeftOut(stamp)) { requestNext(); return; }
             const now = clock();
             if (P.isRunning(playback)) { tick(); if (disposed) return; } // whatever a tick calls can end the view
-            if (isMapCovered) { hear(); if (P.isRunning(playback)) requestNext(); return; } // the playback needs the time of the frames, and nothing else does
+            if (isMapCovered) { drawStill(); hear(); if (P.isRunning(playback) || isStillDue) requestNext(); return; } // the playback needs the time of the frames
             prepare(); // before the scene: it says how far the marks go
-            S.set(scene, { isPlaying: P.isRunning(playback), lit: litSteps(), isAlone: isAlone(), hovered: camera.following || arrived() || isLive() || isAlone() ? hovered : -1 });
+            setLights();
             if (!isMeasured && selected >= 0) measure();
             const c = C.update(camera, now), t = c.transform;
             if (!c.moving) S.arrive(scene, now, camera.following && isLooking ? t : null);
@@ -1366,6 +1378,22 @@
             if (watch.isReduced && watch.calm >= watch.calmNeeded && pointers.size === 0 && miniPointer === null && !playback.drag) setReduced(false);
             if (mustDraw) requestNext(); // the renderer is not ready, or the detail is back
             hearFrame(now);
+        }
+
+        function setLights() { S.set(scene, { isPlaying: P.isRunning(playback), lit: litSteps(), isAlone: isAlone(), hovered: camera.following || arrived() || isLive() || isAlone() ? hovered : -1 }); }
+
+        /**
+         * In the theatre mode the space is seen below the panel also while something lies over the map. With another size, place or look, or when the renderer asks, it gets one picture
+         * from where the camera was, with everything at its end. A map that begins covered gets its first one too, or the panel would look different after a reload.
+         */
+        function drawStill() {
+            if (rendererError || !(isTheatreOn || isTheatreLook)) { isStillDue = false; return; }
+            const isOther = prepare() || !drawn, now = clock(), t = drawn || C.update(camera, now).transform;
+            if (!isOther && !isStillDue) return;
+            // Only once for each change: a renderer that is not ready gets the same picture again, also while the playback goes on.
+            if (isOther) { setLights(); S.still(scene, t, now); }
+            draw(t);
+            isStillDue = mustDraw; // the renderer is not ready
         }
 
         /** The ring of a save that waits for its time needs no frame until then. */
@@ -1391,12 +1419,12 @@
         /**
          * The renderer with the look of now, its canvas where that look has it, and the boxes. `draw` does the rest in the same frame, so the picture and the page change together.
          * A map that the page has just hidden, which the host hears a moment later, stays as it is: it has no boxes, and the full page ends with it only until it is shown again. Its
-         * new size brings the next frame then.
+         * new size brings the next frame then. True when the picture has to be drawn again for it.
          */
         function prepare() {
             const isTheatre = isTheatreOn && parts.space !== null, container = !isTheatre ? parts.canvas : isExpanded && pageSpace ? pageSpace : parts.space;
             const isOther = !rendererError && (!renderer || isTheatreLook !== isTheatre || holder !== container);
-            if (!(isOther || isSpaceOld) || !(stage.clientWidth > 0)) return;
+            if (!(isOther || isSpaceOld) || !(stage.clientWidth > 0)) return false;
             if (isOther) {
                 try {
                     if (!renderer) startRenderer(isTheatre, container);
@@ -1405,6 +1433,7 @@
                 } catch (e) { fail(e); }
             }
             if (isSpaceOld) measureSpace();
+            return !isSpaceOld;
         }
 
         /** Reads the boxes: how large the canvas is, and where the free area is in it. */
@@ -1486,7 +1515,7 @@
             const kind = activity.renderer;
             if (!kind || typeof kind.create !== 'function' || typeof kind.theme !== 'function') throw new Error('No renderer is loaded.');
             renderer = kind.create();
-            renderer.init(container, lookOfMap(isTheatre), wake);
+            renderer.init(container, lookOfMap(isTheatre), function () { isStillDue = true; wake(); });
             holder = container;
             isSpaceOld = true;
         }
@@ -1897,12 +1926,12 @@
         }
 
         /**
-         * What is under the pointer stands out like what is lit, and a file whose review a double click would open says so. The map can move below a pointer
+         * What is under the pointer stands out like what is lit, and a file that a double click would open says so. The map can move below a pointer
          * that rests, so each frame looks again.
          */
         function lookUnder() {
             const hit = pointer ? S.hit(scene, C.transformOf(camera), pointer.x, pointer.y) : null, node = hit ? hit.node : -1;
-            const title = node >= 0 && isInFront(node) && reviewOf(node) ? 'Double-click to review' : '';
+            const opens = node >= 0 && isInFront(node), title = opens ? 'Double-click to open' : '';
             if ((parts.stage.title || '') !== title) parts.stage.title = title;
             if (node === hovered) return;
             hovered = node;
@@ -1974,35 +2003,6 @@
             return !!at && C.isClose(camera, bounds, { left: at.x - at.r, top: at.y - at.r, right: at.x + at.r, bottom: at.y + at.r });
         }
 
-        /**
-         * What the review of a file, or of none with -1, at a step begins with: the choice of the map. What the commit did not touch is compared with the start of the
-         * branch, and what the branch as a whole did not change, with the parent.
-         */
-        function comparisonAt(step, node) {
-            if (node >= 0 && !M.isInStep(model, step, node)) return 'branch';
-            return state.showsCommit || node >= 0 && !isChanged(node) ? 'commit' : 'branch';
-        }
-        function isChanged(node) { return [M.NET.added, M.NET.modified, M.NET.deleted].indexOf(model.net[node]) >= 0; }
-
-        /**
-         * The review of a file at this moment, as { step, node, path }: at the shown commit when that changed it, else at the last one that can have. Null when there
-         * is nothing to review: no commit here changed it, or it is again as it was. One that was renamed away is in the list with its newest path. At Now the
-         * uncommitted changes of a file come before both: { repositoryId, path, isUncommitted }.
-         */
-        function reviewOf(node) {
-            // While the person goes from file to file it is about the commit of that way, although a newer one can be shown.
-            const walkedStep = isWalking && node === selected && !(walk && walk.isIn) ? positionOfWalk() - 1 : -1;
-            if (M.isInStep(model, walkedStep, node)) return { step: walkedStep, node: node, path: M.pathOf(model, node) };
-            const s = playback.position - 1, r = model.repoOf[node], file = M.newestOf(model, node, s + 1), path = M.pathOf(model, file), id = model.manifest.repositories[r].id;
-            const listed = listedPath(id, M.pathOf(model, node)) || listedPath(id, path);
-            if (listed) return { repositoryId: id, path: listed, isUncommitted: true };
-            if (M.isInStep(model, s, file)) return { step: s, node: file, path: path };
-            if (!isChanged(file)) return null;
-            let last = s; // the last commit of its repository up to this moment: the map stays at the one that is shown
-            while (last >= 0 && model.stepRepo[last] !== r) last--;
-            return { step: last, node: file, path: path, isElsewhere: last !== s };
-        }
-
         /** The path of a file in the list of uncommitted changes, where a renamed one has its new path. Null when it is not there, or the list says nothing about now. */
         function listedPath(repositoryId, path) {
             const entry = uncommitted.get(repositoryId);
@@ -2010,36 +2010,6 @@
             if (entry.files.has(path)) return path;
             const renamed = Array.from(entry.files.values()).find(function (f) { return f.kind === 'R' && f.oldPath === path; });
             return renamed ? renamed.path : null;
-        }
-
-        /** Asks the page for the Changes view, with the selected file when that is not committed. */
-        function openChanges() {
-            const id = selected >= 0 ? model.manifest.repositories[model.repoOf[selected]].id : null, file = edits.model === model ? edits.files.get(selected) : undefined;
-            // The old place of a renamed file is uncommitted too, but the list of the page has the new path only.
-            const listed = selected >= 0 ? listedPath(id, M.pathOf(model, selected)) : null, path = listed === null && file ? file.path : listed;
-            saveNow();
-            call('OnChanges', { repositoryId: path === null ? null : id, path: path });
-        }
-
-        /** The review of what is not committed. The map stays live behind it. */
-        function openUncommitted(review) {
-            saveNow();
-            call('OnReview', { generation: null, stepIndex: null, repositoryId: review.repositoryId, sha: '', path: review.path, comparison: 'commit', isUncommitted: true, closed: null });
-        }
-
-        /**
-         * The folders and repositories that are closed in the outline, for the tree of the review. Null while the person does not see that tree: then the review has
-         * its own. What a search opens and closes is no choice for the whole tree, and is left out. A movement of the playback can be to another tree, so this is asked before it.
-         */
-        function closedInOutline() {
-            const list = scene ? listOfOutline() : null, one = scene ? ofCommit() : null, closed = [];
-            if (!list || listsCommits(list)) return null;
-            for (let node = 0; node < model.nodeCount; node++) {
-                if (model.isFile[node] || !isInOutline(node)) continue;
-                const at = placeOf(node);
-                if (!isOpenInTree(one, keyOf(at.repositoryId, at.path))) closed.push(at);
-            }
-            return closed;
         }
 
         /** Asks the page to open a file as this moment has it. The playback waits there. False when it is no file. */
@@ -2052,32 +2022,11 @@
             return true;
         }
 
-        /** Asks the page to open the review of a step. The playback waits there, and what the branch did up to there is known only then. That is never Now, and Live stays as it is. */
-        function openReview(review) {
-            const s = review.step, closed = closedInOutline();
-            command(function () { P.stopAt(playback, review.isElsewhere ? playback.position : s + 1); });
-            saveNow();
-            call('OnReview', { generation: model.generation, stepIndex: s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: model.stepSha[s], path: review.path, comparison: review.isElsewhere ? 'branch' : comparisonAt(s, review.node), isUncommitted: false, closed: closed });
-        }
-
-        /** The review of the selected file. False when that is no file, or has nothing to review. */
-        function reviewSelected() {
-            const review = selected >= 0 && kindOf(selected) === 'File' ? reviewOf(selected) : null;
-            if (!review) return false;
-            if (review.isUncommitted) openUncommitted(review); else openReview(review);
-            return true;
-        }
-
         function click(p, hit, isMouse) {
             const now = clock(), node = hit ? hit.node : -1, isDouble = lastClick !== null && now - lastClick.at < DOUBLE_MS && Math.hypot(p.x - lastClick.x, p.y - lastClick.y) < 2 * CLICK_PX;
-            // The first press ends the walk.
-            const held = isDouble ? lastClick.held : isWalking && node >= 0 && node === selected && kindOf(node) === 'File' ? reviewOf(node) : null;
-            lastClick = isDouble ? null : { at: now, x: p.x, y: p.y, held: held };
+            lastClick = isDouble ? null : { at: now, x: p.x, y: p.y };
             if (!isDouble) { choose(node); showInOutline(node); return; }
-            if (options.opensFiles && isMouse && node >= 0 && isInFront(node) && openFile(node)) return;
-            const review = !options.opensFiles && isMouse && node >= 0 && isInFront(node) ? held || reviewOf(node) : null;
-            if (review && review.isUncommitted) { openUncommitted(review); return; }
-            if (review) { openReview(review); return; }
+            if (isMouse && node >= 0 && isInFront(node) && openFile(node)) return;
             if (node < 0) showWhole(); else if (isFilePlaced(node)) lookAt(node); else focusNode(node);
         }
 
@@ -2199,7 +2148,7 @@
         }
 
         /** What the buttons of the map show as pressed. */
-        function toolState() { return [camera.following, state.showsCommit, state.showAllEdges, state.inspectorOpen, sound.isOn].join(); }
+        function toolState() { return [camera.following, state.showsCommit, state.showAllEdges, sound.isOn].join(); }
 
         /** A key that changes one of the buttons shows them. */
         function onKeyDown(e) {
@@ -2213,18 +2162,20 @@
         function onMapKey(e) {
             if (!scene || !isVisible() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
             const target = e.target, isOnPage = target === page.body || target === page.documentElement;
-            const name = e.key.length === 1 ? e.key.toLowerCase() : e.key, isOfTimeline = TIMELINE_KEYS.indexOf(name) >= 0;
-            // The timeline is for the whole page: its keys work beside the map too, for example in the file that covers it.
-            if ((!isOnPage && !(isOfTimeline && article ? [article] : surfaces).some(function (part) { return part.contains(target); })) || isCovered()) return;
+            const name = e.key.length === 1 ? e.key.toLowerCase() : e.key, isOfTimeline = TIMELINE_KEYS.indexOf(name) >= 0, isFree = FREE_KEYS.indexOf(name) >= 0;
+            function isIn(part) { return part.contains(target); }
+            if (!isFree && !isOnPage && !surfaces.some(isIn) || isCovered()) return;
             if (e.key === 'Escape' && gesture) { e.preventDefault(); endGesture(false); return; }
-            // A button has the focus after a click on it. It needs Space, Enter and the arrows, but no letter.
-            if (isControl(target) && (target.closest(FIELDS) || !/^[a-z]$/i.test(e.key))) return;
+            // A button has the focus after a click on it. It needs Space and Enter only. In the panel the arrows, Home and End are for the list that it is in.
+            if (isControl(target) && (target.closest(FIELDS) || PRESS_KEYS.indexOf(name) >= 0 || LIST_KEYS.indexOf(name) >= 0 && ![stage, options.timelineElement].some(isIn))) return;
             // A list moves its own mark, and .NET hears the key too; the page must not scroll with it.
             if (LIST_KEYS.indexOf(e.key) >= 0 && target.closest && target.closest('[data-activity-keys]')) { e.preventDefault(); return; }
+            // The panel scrolls and presses with Space, Home and End, as the file beside it does. They are for the timeline where nothing else can need them.
+            if (isOfTimeline && !isFree && !isOnPage && ![stage, options.timelineElement].some(isIn)) return;
             const act = isMapCovered && !isOfTimeline ? null : keys[name];
             if (!act) return;
             e.preventDefault();
-            act();
+            if (name !== 'Enter' || !e.repeat) act(); // one press opens one file
         }
 
         function pan(x, y) { return function () { moveMap(function () { C.panBy(camera, x * PAN_PX, y * PAN_PX); }); }; }
@@ -2235,7 +2186,7 @@
             '[': function () { api.previous(); }, ']': function () { api.next(); },
             Home: function () { api.first(); }, End: function () { api.last(); },
             f: function () { api.setFollowing(!camera.following); }, l: function () { api.goLive(); }, m: function () { api.setSound(!sound.isOn); },
-            Enter: function () { if (options.opensFiles) openFile(selected); else api.review(null, null); }, '/': function () { call('OnFocusSearch'); }
+            Enter: function () { openFile(selected); }, '/': function () { call('OnFocusSearch'); }
         };
 
         // Search.
@@ -2453,7 +2404,7 @@
         function rowOfStep(step) { return matching() ? outlineSteps().indexOf(step) : model.stepCount - 1 - step; }
 
         /** The list in the page, or null: then nothing follows. */
-        function listOfOutline() { return isVisible() && state.inspectorOpen && parts.panel ? parts.panel.querySelector('[data-activity-outline]') : null; }
+        function listOfOutline() { return isVisible() && parts.panel ? parts.panel.querySelector('[data-activity-outline]') : null; }
 
         /** The nodes above a node, the repository first. */
         function wayTo(node) {
@@ -2635,22 +2586,23 @@
             later(function () { isSaveDue = false; saveNow(); }, SAVE_MS);
         }
 
+        /** The id of the repository that the person looks at: the one in the middle of the picture, when it is at least a third as high as that, or else the selected one. */
+        function watchedRepository() {
+            const view = camera.view, near = isDrawn() && size ? layout.repositories.findIndex(function (a) { return Math.hypot(a.x + a.cx - view.cx, a.y + a.cy - view.cy) < a.r && 2 * a.r * view.k >= size.height / 3; }) : -1;
+            const r = near >= 0 || selected < 0 ? near : model.repoOf[selected];
+            return r < 0 ? null : model.manifest.repositories[r].id;
+        }
+
         function saveNow() {
             if (!scene) return;
-            const now = { model: model, layout: layout, playback: playback, camera: camera, isHolding: hold, outlineOpen: Array.from(outline.open, placeOfKey), outlineShut: Array.from(outline.shut, placeOfKey), visible: isDrawn() && phase === 'open' };
+            const now = { model: model, layout: layout, playback: playback, camera: camera, isHolding: hold, looked: watchedRepository(), outlineOpen: Array.from(outline.open, placeOfKey), outlineShut: Array.from(outline.shut, placeOfKey), visible: isDrawn() && phase === 'open' };
             if (selected >= 0 || !selectedAt) now.selected = selected; // one that is not in the data now can come back
             state = State.capture(state, now);
             const result = State.save(store, state, Date.now());
             // Every time the ones that do not fit are the same ones again.
             if (unsavedPins !== result.dropped.pins) { unsavedPins = result.dropped.pins; note(); }
+            if (unsavedPlaces !== result.dropped.whole) { unsavedPlaces = result.dropped.whole; note(); }
             if (storageProblem !== store.problem) { storageProblem = store.problem; note(); }
-            const seen = JSON.stringify(state.lastSeen);
-            if (seen === savedSeen || seen === sendingSeen) return;
-            sendingSeen = seen;
-            call('OnLastSeen', state.lastSeen).then(function (isThere) {
-                if (isThere) savedSeen = seen;
-                if (sendingSeen === seen) sendingSeen = '';
-            });
         }
 
         // Around the view.
@@ -2705,11 +2657,13 @@
         const api = {
             /** There can be newer data. */
             load: function () { load(); },
+            /** Everything that the App has now is read, or could not be. */
+            newest: function () { return new Promise(function (resolve) { readers.push(resolve); load(); }); },
             tryAgain: function () { if (rendererError) { rendererError = null; wake(); } if (phase === 'failed') setPhase('loading'); loadError = null; note(); load(); },
             /** False while something else is shown in place of the map. Nothing is loaded or drawn then. */
             setShown: function (on) { if (shown === on) return; shown = on; if (!on) endAsked(false); onVisibility(); if (on) onSize(); },
             /**
-             * True while something lies over the map, and its timeline and the panel are still in use. The map is not drawn, its camera does not move, and no pointer and none of its own
+             * True while something lies over the map, and its timeline and the panel are still in use. The map is not drawn but for drawStill, its camera does not move, and no pointer and none of its own
              * keys reach it; no commit counts as seen. The playback, the data, the reports and the keys of the timeline go on. Afterwards it shows what the playback has reached.
              */
             setCovered: function (on) {
@@ -2766,7 +2720,8 @@
             /** "This commit" in place of "Branch to here". Nothing else changes by it. */
             setShowsCommit: function (on) { state = State.capture(state, { showsCommit: on }); note(); save(); wake(); },
             setSpeed: function (speed) { command(function () { P.setSpeed(playback, speed); }); },
-            goTo: function (repositoryId, sha) { const s = scene ? stepOf(repositoryId, sha) : -1; if (s >= 0) travel(function () { P.seek(playback, s + 1); }); },
+            /** False when the commit is not on the timeline: then nothing happens. */
+            goTo: function (repositoryId, sha) { const s = scene ? stepOf(repositoryId, sha) : -1; if (s >= 0) travel(function () { P.seek(playback, s + 1); }); return s >= 0; },
 
             zoom: function (way) { if (scene) moveMap(function () { C.zoomAt(camera, size.width / 2, size.height / 2, way > 0 ? KEY_ZOOM : 1 / KEY_ZOOM); }); },
             fit: function () { if (scene) showWhole(); },
@@ -2786,7 +2741,6 @@
                 });
             },
             unpin: function () { if (scene && selected >= 0 && L.unpin(layout, selected)) { goToPlaces(); checkHeld(); note(); save(); wake(); } },
-            setInspectorOpen: function (on) { state = State.capture(state, { inspectorOpen: on }); note(); save(); },
             setAllDependencies: function (on) { state = State.capture(state, { showAllEdges: on }); if (scene) S.set(scene, { showAllDependencies: on }); note(); save(); wake(); },
 
             select: function (repositoryId, path) { const node = scene ? nodeAt(repositoryId, path) : -1; if (node >= 0) goToNode(node); },
@@ -2865,25 +2819,13 @@
                 note();
             },
             outline: function (offset, count) { return scene ? part(outlineNodes(), offset, count, outlineRow) : nothing(); },
-            /** What is open and closed in the tree of the review that the person leaves, for the tree that the outline shows: [{ repositoryId, path, isClosed }]. */
-            setOutlineFolders: function (folders) {
-                if (!scene) return;
-                const one = ofCommit();
-                folders.forEach(function (f) { setOpenInTree(one, keyOf(f.repositoryId, f.path), !f.isClosed); });
-                trail.done = momentKey(); // following does not open the folders of this moment again
-                outline.version++;
-                save();
-                note();
-            },
-            /** The icon of a file in the outline: its review, as a double click on the map. Without one of its own it is that of the commit, as with the button. */
-            reviewFile: function (repositoryId, path) {
+            /** The icon of a file in the outline: it is selected, and the page opens it as with a double click on the map. */
+            openFile: function (repositoryId, path) {
                 const node = scene ? nodeAt(repositoryId, path) : -1;
                 if (node < 0) return;
                 choose(node);
-                if (!reviewSelected()) api.review(null, null); // not that first: at Now it leads to Changes
+                openFile(node);
             },
-            /** The button of the page that leads to Changes. False when there is no map yet: then the page goes there itself. */
-            leaveToChanges: function () { if (!scene) return false; openChanges(); return true; },
             toggleOutline: function (repositoryId, path) {
                 const key = keyOf(repositoryId, path), node = scene ? nodeAt(repositoryId, path) : -1;
                 if (node < 0) return;
@@ -2897,8 +2839,8 @@
                 outline.version++;
                 note();
             },
-            /** The tab of the panel, and what the outline lists. The page has it already; it is kept for the next visit. */
-            keepPanel: function (showsOutline, listsCommits) { state = Object.assign({}, state, { showsOutline: showsOutline, listsCommits: listsCommits }); save(); },
+            /** Whether the panel lists the commits. The page has it already; it is kept for the next visit. */
+            keepPanel: function (listsCommits) { state = State.capture(state, { listsCommits: listsCommits }); save(); },
             commits: function (offset, count) { return scene ? part(outlineSteps(), offset, count, commitRow) : nothing(); },
             history: function (repositoryId, path, offset, count) {
                 const node = scene ? nodeAt(repositoryId, path) : -1;
@@ -2948,22 +2890,14 @@
             uncommitted: function (repositoryId, offset, count, folder) {
                 return Object.assign(part(uncommittedIn(repositoryId, folder || ''), offset, count, uncommittedRow), { state: State.pendingState(uncommitted.get(repositoryId)) });
             },
-            /** The review of the newest commit, also from Now. The map waits at that commit, and the way back is to it. */
-            reviewNewest: function () {
-                if (scene && model.stepCount > 0) api.review(model.manifest.repositories[model.stepRepo[model.stepCount - 1]].id, model.stepSha[model.stepCount - 1]);
-            },
-            /** Asks the page to open the review of a commit, or of the one at this moment, or without one for the Changes view when that is where the person goes on. The playback waits at a commit. One that a merge brought in is not a step: the map stays where it is. */
-            review: function (repositoryId, sha) {
-                if (!sha && opensChanges()) { openChanges(); return; }
-                // The same as a double click on the file. One that has nothing to review leaves the commit.
-                if (scene && !sha && reviewSelected()) return;
-                const s = !scene ? -1 : sha ? stepOf(repositoryId, sha) : positionOfWalk() - 1;
-                if (s < 0 && !(scene && sha && model.repoOfId.has(repositoryId))) return;
-                const closed = closedInOutline();
-                command(function () { P.stopAt(playback, s >= 0 ? s + 1 : playback.position); });
-                saveNow();
-                const id = s < 0 ? repositoryId : model.manifest.repositories[model.stepRepo[s]].id, isFile = !!sha && selected >= 0 && kindOf(selected) === 'File' && selectedAt.repositoryId === id;
-                call('OnReview', { generation: s < 0 ? null : model.generation, stepIndex: s < 0 ? null : s, repositoryId: id, sha: s < 0 ? sha : model.stepSha[s], path: isFile ? selectedAt.path : null, comparison: comparisonAt(s, isFile && s >= 0 ? selected : -1), isUncommitted: false, closed: closed });
+            /** The page lists the files of a commit that the merge at this moment brought in. The map stays at the merge. The same one again, and every movement of the playback, leads back to it. */
+            showSideCommit: function (repositoryId, sha) {
+                const at = scene ? describeStop().moment : null, s = model ? model.position - 1 : -1;
+                const commit = at && at.repositoryId === repositoryId ? M.sideCommits(model, repositoryId, model.stepSha[s]).commits.find(function (c) { return c.sha === sha; }) : null;
+                if (!commit) return;
+                // With newer data the map does not know it any more, so its words are kept with it.
+                sideCommit = at.sha === sha ? null : { repositoryId: repositoryId, merge: model.stepSha[s], sha: sha, commit: commit };
+                note();
             },
 
             dispose: function () {
@@ -2982,7 +2916,8 @@
                 timers.forEach(function (t) { window.clearTimeout(t); });
                 timers.clear();
                 removals.splice(0).forEach(function (remove) { remove(); });
-                waiters.splice(0).forEach(function (resolve) { resolve(); });
+                waiters.concat(readers).forEach(function (resolve) { resolve(); });
+                waiters.length = readers.length = 0;
                 pointers.clear();
                 stopRenderer();
                 parts.map.replaceChildren();
@@ -2994,6 +2929,7 @@
         // After the end nothing answers any more: a call of the page can still be on its way.
         Object.keys(api).forEach(function (name) { const act = api[name]; api[name] = function () { return disposed ? null : act.apply(api, arguments); }; });
 
+        stage.inert = isMapCovered;
         timeline = options.timeline.mount(options.timelineElement, {
             begin: function () { letGo(); const r = P.beginSeek(playback); tick(); return r; },
             preview: function (position) { const r = P.preview(playback, position); tick(); wake(); return r; },
@@ -3079,17 +3015,7 @@
     function remembered(workspaceId, contextId) {
         const state = activity.state.open(storage, workspaceId, contextId).state;
         // The panel is drawn with the rest before the map is there.
-        return {
-            intent: state.intent, lastSeen: state.lastSeen, isNow: state.isNow, selected: state.selected,
-            inspectorOpen: state.inspectorOpen, showsOutline: state.showsOutline, listsCommits: state.listsCommits
-        };
-    }
-
-    /** `changes`: { intent }. False when the browser does not keep it. */
-    function remember(workspaceId, contextId, changes) {
-        const store = activity.state.open(storage, workspaceId, contextId), next = {};
-        if (changes.intent) next.intent = changes.intent;
-        return activity.state.save(store, activity.state.capture(store.state, next), Date.now()).saved;
+        return { isNow: state.isNow, selected: state.selected, listsCommits: state.listsCommits };
     }
 
     /** For Settings: { names, chosen, canRead }. canRead: false when the browser does not say what was chosen, and every map has `chosen` then. */
@@ -3101,5 +3027,5 @@
     /** For every map that opens from now on. False when the browser does not keep it. */
     function keepSoundTheme(name) { return activity.state.keepSoundTheme(storage, name); }
 
-    activity.host = { mount: mount, remembered: remembered, remember: remember, soundThemes: soundThemes, keepSoundTheme: keepSoundTheme };
+    activity.host = { mount: mount, remembered: remembered, soundThemes: soundThemes, keepSoundTheme: keepSoundTheme };
 })();

@@ -1,7 +1,7 @@
 @* What the map shows at this moment, and what is selected on it, in words. *@
 <div>
     <section class="branch-activity-panel__section" aria-label="This moment">
-        @if (Report.Moment is { } commit && !Report.OpensChanges)
+        @if (Report.Moment is { } commit && !Report.Stop.Arrived)
         {
             <h3 class="branch-activity-panel__title"><bdi>@commit.Subject</bdi></h3>
             <dl class="branch-activity-panel__facts">
@@ -37,8 +37,8 @@
                             @foreach (var side in _side.Rows ?? [])
                             {
                                 <li>
-                                    <button type="button" class="branch-activity-panel__item" title="@(side.IsCut ? "This clone does not have what it changed" : "Review this commit")" disabled="@side.IsCut"
-                                            @onclick="() => ReviewAsync(commit.RepositoryId, side.Sha)">
+                                    <button type="button" class="branch-activity-panel__item @(IsShown(side) ? "branch-activity-panel__item--current" : "")" title="@(side.IsCut ? "This clone does not have what it changed" : IsShown(side) ? "Back to the files of the merge" : "List the files of this commit")" aria-pressed="@(IsShown(side) ? "true" : "false")" disabled="@side.IsCut"
+                                            @onclick="@(() => Script.RunAsync("showSideCommit", commit.RepositoryId, side.Sha))">
                                         <span class="branch-activity-panel__name"><bdi>@side.Subject</bdi></span>
                                         <span class="branch-activity-panel__detail"><bdi>@side.Author</bdi>@(side.IsCut ? "" : ", " + BranchActivityText.Count(side.FileCount, "file", "files"))</span>
                                         <code class="branch-activity-panel__sha">@BranchActivityText.Sha(side.Sha)</code>
@@ -58,7 +58,7 @@
                 </div>
             }
         }
-        else if (Report.StepCount > 0 && Report.OpensChanges)
+        else if (Report.StepCount > 0 && Report.Stop.Arrived)
         {
             <h3 class="branch-activity-panel__title">Now</h3>
             <p class="branch-activity-panel__quiet">@(IsClean ? "This is the state after the newest commit." : "This is the state after the newest commit, with what is not committed yet.")</p>
@@ -169,6 +169,11 @@
                 <p class="branch-activity-panel__quiet"><bdi>@pair[0]</bdi> and <bdi>@pair[1]</bdi> cover each other. Move one of them, or reset the layout.</p>
             }
         </section>
+    }
+
+    @if (Report.ForgottenPlaces > 0)
+    {
+        <p class="branch-activity-panel__quiet">This map is too large to remember all of it. After a reload, the files of @BranchActivityText.Count(Report.ForgottenPlaces, "repository", "repositories") can be at other places.</p>
     }
 
     <BranchActivityDetails Summary="Legend" CssClass="branch-activity-panel__section">

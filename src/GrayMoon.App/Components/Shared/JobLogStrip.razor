@@ -4,7 +4,6 @@
 @inject NavigationManager Nav
 @inject TimeProvider Time
 @inject CommandTerminalOverlayPreferenceService LogPreference
-@inject LoadingOverlayUiSettingsService OverlayUiSettings
 @implements IDisposable
 
 @* The job of this page that says it is shown in place (BackgroundJobHandle.IsShownInPlace). It lies inside its nearest positioned parent and covers nothing
@@ -57,11 +56,7 @@
     private ITimer? _timer;
     private bool _disposed;
 
-    private string LookClass => Look switch
-    {
-        JobLogStripLook.Map => "job-log-strip--map",
-        _ => OverlayUiSettings.TransparentBackdrop ? "job-log-strip--viewer" : "job-log-strip--viewer loading-overlay--backdrop-opaque",
-    };
+    private string LookClass => Look == JobLogStripLook.Map ? "job-log-strip--map" : "job-log-strip--viewer";
 
     protected override void OnInitialized()
     {
@@ -69,7 +64,6 @@
         JobService.Changed += Refresh;
         Nav.LocationChanged += OnLocationChanged;
         LogPreference.IsVisibleChanged += OnSettingChanged;
-        OverlayUiSettings.Changed += OnSettingChanged;
         Update();
     }
 
@@ -166,6 +160,5 @@
         JobService.Changed -= Refresh;
         Nav.LocationChanged -= OnLocationChanged;
         LogPreference.IsVisibleChanged -= OnSettingChanged;
-        OverlayUiSettings.Changed -= OnSettingChanged;
     }
 }

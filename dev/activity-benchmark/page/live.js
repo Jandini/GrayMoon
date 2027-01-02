@@ -132,7 +132,6 @@ window.live = {
         api = activity.host.mount(root, { workspaceId: 1, contextId: 1, visit: 'benchmark', calls, number: 1, timeline, timelineElement: document.getElementById('timeline'), panelElement: root.querySelector('[data-activity="panel"]') });
         await until(() => report?.phase === 'open' && draws > 0, 'The map');
         if (report.rendererError) throw new Error(report.rendererError);
-        api.setInspectorOpen(true);
         api.outlineShown();
         api.goLive();
         const loaded = round(performance.now() - began);

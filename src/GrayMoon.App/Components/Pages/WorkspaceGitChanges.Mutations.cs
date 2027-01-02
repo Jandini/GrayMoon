@@ -23,40 +23,50 @@ public sealed partial class WorkspaceGitChanges
         && row.Key == mutatingKey
         && _mutatingIsDiscardByRepository.GetValueOrDefault(row.WorkspaceRepositoryId) == isDiscard;
 
+    /// <summary>Stage, unstage and undo are for the rows of the working files that are shown, and for no row of a commit.</summary>
+    private bool IsWorkingRow(int workspaceRepositoryId, string rowKey) =>
+        _page.Stop.IsNow && _rows.Any(r => r.Key == rowKey && r.WorkspaceRepositoryId == workspaceRepositoryId);
+
     // File and folder scopes are fast, frequent clicks during diff review - keep them on the lightweight
-    // inline indicator (_mutatingRepositoryIds) rather than the full LoadingOverlay. Whole-repository
+    // inline indicator (_mutatingRepositoryIds) rather than a job. Whole-repository
     // scope stages/unstages every tracked and untracked file in one repository and can take a moment, so
-    // it gets the same overlay+terminal treatment as commit and the section-wide bulk actions.
+    // it is a job with a strip, as are a commit and the section-wide bulk actions.
     private Task StageAsync(int workspaceRepositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, string rowKey)
     {
-        if (StartMutation() is not { } mutation)
+        if (StartMutation(workspaceRepositoryId) is not { } mutation || !IsWorkingRow(workspaceRepositoryId, rowKey))
+            return Task.CompletedTask;
+        if (!TryTakeFound(workspaceRepositoryId, scope, paths, isStaged: false, out var found))
             return Task.CompletedTask;
         if (scope == GitChangeOperationScope.Repository)
-            return RunRepositoryScopedMutationJobAsync(mutation, workspaceRepositoryId, isStage: true);
+            return RunRepositoryScopedMutationJobAsync(mutation, workspaceRepositoryId, isStage: true, found);
 
         return RunMutationAsync(mutation, workspaceRepositoryId, rowKey, isDiscard: false, async checkout =>
         {
-            var result = await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, paths, CancellationToken.None);
+            var result = await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, found ?? paths, CancellationToken.None);
             await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage);
         });
     }
 
     private Task UnstageAsync(int workspaceRepositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, string rowKey)
     {
-        if (StartMutation() is not { } mutation)
+        if (StartMutation(workspaceRepositoryId) is not { } mutation || !IsWorkingRow(workspaceRepositoryId, rowKey))
+            return Task.CompletedTask;
+        if (!TryTakeFound(workspaceRepositoryId, scope, paths, isStaged: true, out var found))
             return Task.CompletedTask;
         if (scope == GitChangeOperationScope.Repository)
-            return RunRepositoryScopedMutationJobAsync(mutation, workspaceRepositoryId, isStage: false);
+            return RunRepositoryScopedMutationJobAsync(mutation, workspaceRepositoryId, isStage: false, found);
 
         return RunMutationAsync(mutation, workspaceRepositoryId, rowKey, isDiscard: false, async checkout =>
         {
-            var result = await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, paths, CancellationToken.None);
+            var result = await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, found ?? paths, CancellationToken.None);
             await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage);
         });
     }
 
-    private Task RunRepositoryScopedMutationJobAsync(PageMutation mutation, int workspaceRepositoryId, bool isStage)
+    /// <param name="found">With a search the files that it found in the repository, else null.</param>
+    private Task RunRepositoryScopedMutationJobAsync(PageMutation mutation, int workspaceRepositoryId, bool isStage, IReadOnlyList<string>? found)
     {
+        var (scope, paths) = found is null ? (GitChangeOperationScope.Repository, []) : (FoundScope, found);
         StartPageJob(
             mutation,
             isStage ? "Staging repository..." : "Unstaging repository...",
@@ -71,10 +81,10 @@ public sealed partial class WorkspaceGitChanges
                 }
 
                 var result = isStage
-                    ? await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.Repository, [], ct)
-                    : await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.Repository, [], ct);
+                    ? await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, paths, ct)
+                    : await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, paths, ct);
 
-                // reload:false - StartPageJob's own ReloadOnSuccess (properly dispatcher-marshalled via
+                // reload:false - StartPageJob itself (dispatcher-marshalled via
                 // InvokeAsync) does the final LoadAsync() once this job body returns; calling LoadAsync's
                 // StateHasChanged directly from here would run off the Blazor circuit's sync context.
                 await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false);
@@ -96,7 +106,7 @@ public sealed partial class WorkspaceGitChanges
 
         try
         {
-            var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
+            var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId, isWithoutJob: true);
             if (checkout is null)
                 await SayFailureAsync(mutation, refusal);
             else
@@ -118,102 +128,111 @@ public sealed partial class WorkspaceGitChanges
         await SayContextGoneAsync(mutation);
     }
 
-    /// <summary>The names as the page shows them at the click. A job does not ask the page: it can show something else by then.</summary>
-    private Dictionary<int, string> NamesOf(IEnumerable<int> workspaceRepositoryIds) => workspaceRepositoryIds.ToDictionary(
-        id => id,
-        id => _view?.Repositories.FirstOrDefault(r => r.WorkspaceRepositoryId == id)?.RepositoryName ?? $"repository {id}");
+    /// <summary>What a job for several repositories does in one of them. <paramref name="Paths"/> is empty for all of its files; an undo always names them.</summary>
+    private sealed record RepositoryFiles(int WorkspaceRepositoryId, string RepositoryName, IReadOnlyList<string> Paths);
 
-    private static Dictionary<int, IReadOnlyList<string>> PathsByRepository(IEnumerable<GitChangesTreeRow> files) => files
+    private static IEnumerable<int> RepositoriesOf(IEnumerable<GitChangesTreeRow> files) => files.Select(r => r.WorkspaceRepositoryId);
+
+    /// <summary>With the names as the page shows them at the click. A job does not ask the page: it can show something else by then.</summary>
+    private List<RepositoryFiles> ByRepository(IEnumerable<GitChangesTreeRow> files) => files
         .Where(r => r.Kind == GitChangesTreeRowKind.File)
         .GroupBy(r => r.WorkspaceRepositoryId)
-        .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Select(r => r.FilePath!).ToList());
+        .Select(g => new RepositoryFiles(
+            g.Key,
+            _view?.Repositories.FirstOrDefault(r => r.WorkspaceRepositoryId == g.Key)?.RepositoryName ?? $"repository {g.Key}",
+            g.Select(r => r.FilePath!).ToList()))
+        .ToList();
 
-    /// <summary>
-    /// Stages or unstages these files, as the list had them at the click. They are grouped by repository, and the repositories run with the
-    /// same bounded concurrency as in <see cref="BulkSectionActionAsync"/>.
-    /// </summary>
+    private static List<RepositoryFiles> AllFilesOf(IEnumerable<WorkspaceGitChangesRepositoryView> repositories) =>
+        repositories.Select(r => new RepositoryFiles(r.WorkspaceRepositoryId, r.RepositoryName, [])).ToList();
+
+    /// <summary>Stages or unstages these files, as the list had them at the click.</summary>
     private void StageFiles(IEnumerable<GitChangesTreeRow> files, bool unstage)
     {
-        if (StartMutation() is not { } mutation)
+        if (StartMutation(RepositoriesOf(files)) is not { } mutation)
             return;
 
-        var targets = PathsByRepository(files.Where(r => r.IsStagedSection == unstage));
-
+        var targets = ByRepository(files.Where(r => r.IsStagedSection == unstage));
         if (targets.Count == 0)
-        {
             return;
-        }
 
-        var fileCount = targets.Sum(t => t.Value.Count);
-        var label = unstage
-            ? $"Unstaging {fileCount} selected file{(fileCount == 1 ? "" : "s")}..."
-            : $"Staging {fileCount} selected file{(fileCount == 1 ? "" : "s")}...";
+        var fileCount = targets.Sum(t => t.Paths.Count);
+        StartStageJob(
+            mutation,
+            $"{(unstage ? "Unstaging" : "Staging")} {fileCount} selected file{(fileCount == 1 ? "" : "s")}...",
+            unstage,
+            GitChangeOperationScope.ExplicitPaths,
+            targets);
+    }
 
-        var names = NamesOf(targets.Keys);
+    /// <summary>
+    /// Stage or unstage in several repositories, as many at a time as <see cref="GitChangesOptions.MaxParallelRepositoryOperations"/> lets, which is also the
+    /// limit of a commit and of a scan. What fails in one of them stops no other one.
+    /// </summary>
+    /// <param name="scope">The whole repositories, or the paths that the targets name. <see cref="GitChangeOperationScope.ExplicitPaths"/> is the selection, which is done then.</param>
+    private void StartStageJob(PageMutation mutation, string label, bool unstage, GitChangeOperationScope scope, IReadOnlyList<RepositoryFiles> targets)
+    {
         StartPageJob(mutation, label, unstage ? OperationDescriptors.ChangesUnstage : OperationDescriptors.ChangesStage, async (job, ct) =>
         {
-            var outcomes = new RepositoryOutcomes(targets.Keys.Select(id => (id, names[id])));
+            var outcomes = new RepositoryOutcomes(targets.Select(t => (t.WorkspaceRepositoryId, t.RepositoryName)));
             var completed = 0;
             using var semaphore = new SemaphoreSlim(Math.Max(1, GitChangesOptions.Value.MaxParallelRepositoryOperations));
 
-            var tasks = targets.Select(async kvp =>
+            var tasks = targets.Select(async repo =>
             {
-                var (workspaceRepositoryId, paths) = (kvp.Key, kvp.Value);
-                var name = names[workspaceRepositoryId];
                 try
                 {
                     await semaphore.WaitAsync(ct);
                 }
                 catch (OperationCanceledException)
                 {
-                    outcomes.Failed(workspaceRepositoryId, name, "Cancelled before it started.");
+                    outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, "Cancelled before it started.");
                     throw;
                 }
 
                 try
                 {
-                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, workspaceRepositoryId);
+                    var (checkout, refusal) = await ResolveCheckoutAsync(mutation, repo.WorkspaceRepositoryId);
                     if (checkout is null)
                     {
-                        outcomes.Failed(workspaceRepositoryId, name, refusal);
+                        outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, refusal);
                         return;
                     }
 
                     var result = unstage
-                        ? await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.ExplicitPaths, paths, ct)
-                        : await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, GitChangeOperationScope.ExplicitPaths, paths, ct);
+                        ? await GitChangesOperations.UnstageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, repo.Paths, ct)
+                        : await GitChangesOperations.StageAsync(mutation.WorkspaceId, mutation.ContextId, checkout.RepositoryId, scope, repo.Paths, ct);
 
                     await PersistMutationResultAsync(checkout, result.Success, result.Snapshot, result.ErrorMessage, reload: false, showError: false);
 
                     if (result.Success)
-                        outcomes.Succeeded(workspaceRepositoryId, name);
+                        outcomes.Succeeded(repo.WorkspaceRepositoryId, repo.RepositoryName);
                     else
-                        outcomes.Failed(workspaceRepositoryId, name, result.ErrorMessage ?? "Operation failed.");
+                        outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, result.ErrorMessage ?? "Operation failed.");
                 }
                 catch (OperationCanceledException)
                 {
-                    outcomes.Failed(workspaceRepositoryId, name, "Cancelled.");
+                    outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, "Cancelled.");
                     throw;
                 }
                 catch (Exception ex)
                 {
-                    Logger.LogError(ex, "Multi-select {Action} failed for workspace-repository {WorkspaceRepositoryId}", unstage ? "unstage" : "stage", workspaceRepositoryId);
-                    outcomes.Failed(workspaceRepositoryId, name, $"Unexpected error ({ex.GetType().Name}) - see logs.");
+                    Logger.LogError(ex, "{Action} failed for repository {RepositoryName}", unstage ? "Unstage" : "Stage", repo.RepositoryName);
+                    outcomes.Failed(repo.WorkspaceRepositoryId, repo.RepositoryName, $"Unexpected error ({ex.GetType().Name}) - see logs.");
                 }
                 finally
                 {
                     semaphore.Release();
                     var done = Interlocked.Increment(ref completed);
-                    job.ReportProgress(unstage
-                        ? $"Unstaged {done} of {targets.Count} repositories..."
-                        : $"Staged {done} of {targets.Count} repositories...");
+                    job.ReportProgress($"{(unstage ? "Unstaged" : "Staged")} {done} of {targets.Count} repositories...");
                 }
             });
 
             await Task.WhenAll(tasks);
 
             await ReportBulkOutcomesAsync(mutation, job, outcomes, unstage ? "Unstaged" : "Staged", unstage ? "Not unstaged" : "Not staged");
-            SafeInvoke(ClearMultiSelection);
+            if (scope == GitChangeOperationScope.ExplicitPaths)
+                SafeInvoke(ClearMultiSelection);
         });
     }
 
@@ -262,7 +281,8 @@ public sealed partial class WorkspaceGitChanges
     /// The checkout in the context of the click, or why there is none. A context that is gone meanwhile is a refusal: the
     /// repository exists in the Workspace too, where nobody asked for anything.
     /// </summary>
-    private async Task<(MutationCheckout? Checkout, string Refusal)> ResolveCheckoutAsync(PageMutation mutation, int workspaceRepositoryId)
+    /// <param name="isWithoutJob">A job asked <see cref="HasLeftAsync"/> at its start, and this does it for what has none.</param>
+    private async Task<(MutationCheckout? Checkout, string Refusal)> ResolveCheckoutAsync(PageMutation mutation, int workspaceRepositoryId, bool isWithoutJob = false)
     {
         // The click was refused for the same reason; it can have come true since.
         if (mutation.IsFeature && MonitoringPause.IsPaused(mutation.ContextId.Value))
@@ -299,6 +319,8 @@ public sealed partial class WorkspaceGitChanges
         // Asked after everything was read, so what was read was still true.
         if (await IsContextGoneAsync(mutation))
             return (null, ContextGoneReason);
+        if (isWithoutJob && await HasLeftAsync(mutation))
+            return (null, LeftReason);
 
         mutation.Progress.Sent(checkout);
         return (checkout, string.Empty);
@@ -346,7 +368,7 @@ public sealed partial class WorkspaceGitChanges
     private Task SayWhereNoStripIsAsync(PageMutation mutation, BackgroundJobHandle? job, string? text, bool hasNoStrip = false) =>
         text is null || mutation.Progress.IsContextGone ? Task.CompletedTask : InvokeAsync(() =>
         {
-            if (!hasNoStrip && !_disposed && _modeContext == (mutation.WorkspaceId, mutation.ContextId))
+            if (!hasNoStrip && !_disposed && _pageContext == (mutation.WorkspaceId, mutation.ContextId))
                 return;
             job?.CloseFailure();
             ToastService.ShowError(text);

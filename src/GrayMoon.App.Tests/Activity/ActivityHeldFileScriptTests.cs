@@ -516,12 +516,12 @@ public sealed class ActivityHeldFileScriptTests
             Assert.Equal(there, host.Text("drawn()"));
     }
 
-    /// <summary>The review is that of the shown commit when no walk is on, and the map stays.</summary>
+    /// <summary>What opens is the file at the shown commit when no walk is on, and the map stays.</summary>
     [Fact]
     public void A_held_file_is_no_walk()
     {
-        var host = Host("gmList('files', 30); host.goTo(3, 'lib5'); host.visit(3, 'src/lib.cs');").Run("host.goTo(3, 'lib3'); host.visit(3, 'src/lib.cs');").Go(2000).Run("host.review(null, null);").Go(500);
-        Assert.Equal("lib3 src/lib.cs", host.Text("named('OnReview')[0].sha + ' ' + named('OnReview')[0].path"));
+        var host = Host("gmList('files', 30); host.goTo(3, 'lib5'); host.visit(3, 'src/lib.cs');").Run("host.goTo(3, 'lib3'); host.visit(3, 'src/lib.cs');").Go(2000).Run("key('Enter');").Go(500);
+        Assert.Equal("lib3 src/lib.cs", host.Text("last().stop.moment.sha + ' ' + named('OnOpen')[0].path"));
         // At Now the walk begins at the file that is selected, and not at the start of the list.
         host = Host("save(1, ['M src/api.cs', 'A new/file.cs']); save(3, ['M src/lib.cs']);").Run("host.visit(1, 'src/api.cs');").Go(2000).Run("host.stepFile(1);").Go(2000);
         Assert.NotEqual("held src/api.cs", host.Text("follow()"));

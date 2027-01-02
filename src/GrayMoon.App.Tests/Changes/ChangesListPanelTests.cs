@@ -21,7 +21,11 @@ public sealed class ChangesListPanelTests
 {
     private static readonly ChangesStop AtNow = new(IsNow: true, IsArrived: true, IsPlaying: false, Moment: null);
     private static readonly ChangesStop AtCommit = new(IsNow: false, IsArrived: true, IsPlaying: false, Moment: null);
-    private static readonly RenderFragment CommitBox = builder => builder.AddMarkupContent(0, "<textarea id=\"box\"></textarea>");
+    private static readonly RenderFragment<RenderFragment> CommitBox = after => builder =>
+    {
+        builder.AddMarkupContent(0, "<textarea id=\"box\"></textarea>");
+        builder.AddContent(1, after);
+    };
 
     private sealed class Files(params string[] paths) : IChangeListSource
     {
@@ -166,7 +170,9 @@ public sealed class ChangesListPanelTests
         var html = await rig.HtmlAsync();
 
         Assert.Contains("id=\"box\"", html);
-        Assert.Matches("aria-pressed=\"false\"[^>]*>Details<", html);
+        // In the row of the commit button: no line of its own.
+        Assert.Matches("id=\"box\"[^>]*></textarea><button [^>]*aria-label=\"Details\"[^>]*aria-pressed=\"false\"", Regex.Replace(html, ">\\s+<", "><"));
+        Assert.DoesNotContain("branch-activity-panel__switches", html);
         Assert.DoesNotContain("branch-activity-switch__option", html); // neither Files/Commits nor the comparison
         Assert.True(HasActions(html));
         Assert.Contains(">a.cs<", html);
@@ -321,15 +327,15 @@ public sealed class ChangesListPanelTests
         var asked = new List<bool>();
         await using var rig = await Rig.OpenAsync(AtNow, new Files("a.cs"), ("ShowsDetailsChanged", EventCallback.Factory.Create<bool>(new object(), asked.Add)));
 
-        await rig.Renderer.ClickAsync("Details");
+        await rig.Renderer.ClickLabelledAsync("Details");
         await rig.SetAsync("ShowsDetails", true);
         var html = await rig.HtmlAsync();
         Assert.Contains("id=\"box\"", html);
         Assert.DoesNotContain(">a.cs<", html);
-        Assert.Matches("aria-pressed=\"true\"[^>]*>Details<", html);
+        Assert.Matches("aria-label=\"Details\"[^>]*aria-pressed=\"true\"", html);
         Assert.Contains("The map loads", html);
 
-        await rig.Renderer.ClickAsync("Details");
+        await rig.Renderer.ClickLabelledAsync("Details");
         Assert.Equal([true, false], asked);
     }
 

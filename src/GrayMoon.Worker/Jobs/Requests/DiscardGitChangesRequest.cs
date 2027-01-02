@@ -16,4 +16,8 @@ public sealed class DiscardGitChangesRequest : WorkspaceCommandRequest, IReposit
 
     [JsonPropertyName("paths")]
     public IReadOnlyList<string>? Paths { get; set; }
+
+    /// <summary>For a folder or a repository: the only files that may be discarded. Null is no list, and an empty one discards nothing.</summary>
+    [JsonPropertyName("confirmedPaths")]
+    public IReadOnlyList<string>? ConfirmedPaths { get; set; }
 }

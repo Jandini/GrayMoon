@@ -99,8 +99,14 @@
                 </Options>
             </AiProviderControl>
         </div>
+        @AfterButtons
     </div>
     </div>
+    @* A line of its own, so that the button stays where it is at every width. *@
+    @if (HiddenFiles > 0)
+    {
+        <div class="small text-muted text-end" role="status">@(HiddenFiles == 1 ? "1 file is" : $"{HiddenFiles} files are") hidden by the search</div>
+    }
     @if (AiError is not null)
     {
         <div class="gm-ai-error" role="alert">
@@ -140,9 +146,15 @@
     [Parameter, EditorRequired] public WorkspaceCommitMode OfferedMode { get; set; }
     [Parameter] public bool IsCommitDisabled { get; set; }
 
+    /// <summary>How many files the offered commit takes that the list does not show because of the search.</summary>
+    [Parameter] public int HiddenFiles { get; set; }
+
     /// <summary>The tooltip of the Commit button of a mode.</summary>
     [Parameter, EditorRequired] public Func<WorkspaceCommitMode, string> TitleOf { get; set; } = null!;
     [Parameter] public EventCallback<WorkspaceCommitMode> OnCommit { get; set; }
+
+    /// <summary>At the end of the row of the buttons.</summary>
+    [Parameter] public RenderFragment? AfterButtons { get; set; }
 
     [Parameter] public AiProviderMenu? AiMenu { get; set; }
     [Parameter] public bool IsGenerating { get; set; }

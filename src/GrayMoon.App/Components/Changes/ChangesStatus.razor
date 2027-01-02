@@ -30,7 +30,7 @@
 }
 
 @code {
-    /// <summary>What is not known of the uncommitted files. Null at a commit, where everything is.</summary>
+    /// <summary>What is not known of the uncommitted files, or of a commit.</summary>
     [Parameter] public BranchActivityNowText? Now { get; set; }
 
     [Parameter] public GitChangesSummaryStats? Stats { get; set; }

@@ -31,7 +31,8 @@ public sealed partial class BranchActivityInspector
         }
     }
 
-    private Task ReviewAsync(int repositoryId, string sha) => Script.RunAsync("review", repositoryId, sha);
+    /// <summary>The page lists its files, and not those of the merge.</summary>
+    private bool IsShown(BranchActivitySideCommit side) => Report.Stop.Moment?.Sha == side.Sha;
 
     private Task ToggleSideAsync(BranchActivityCommit commit)
     {

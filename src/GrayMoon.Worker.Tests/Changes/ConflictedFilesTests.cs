@@ -72,6 +72,18 @@ public sealed class ConflictedFilesTests : IDisposable
         Assert.Equal("mine\n", Git("show", $"HEAD:{Other}"));
     }
 
+    /// <summary>A search found one file in a folder, and the person pressed the button of the folder: nobody said that the conflict is solved.</summary>
+    [Fact]
+    public async Task The_one_found_file_of_a_folder_is_not_staged_by_itself()
+    {
+        StartConflict("merge");
+
+        var result = await StageAsync(GitChangeOperationScope.Folder, Conflicted);
+
+        Assert.Equal("FilesInConflict", result.ErrorCode);
+        AssertNothingChanged();
+    }
+
     [Fact]
     public async Task One_file_that_is_named_twice_is_staged_by_itself()
     {

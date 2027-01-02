@@ -842,8 +842,9 @@
 
     // The arrangement itself, for a repository with too much to repeat.
 
-    /** To 1e-7: in the text it is half as long, and the difference is far below what `frame` allows. */
-    function short(v) { return Math.round(v * 1e7) / 1e7; }
+    // The numbers are as short as nobody sees it: a thousandth of a unit for a place, where a dot of a file is some units wide.
+    function short(v) { return Math.round(v * 1e3) / 1e3; }
+    function shortScale(v) { return Math.round(v * 1e5) / 1e5; }
 
     /** The files of a folder that a commit up to `last` has, by name. */
     function committedIn(layout, folder, last) {
@@ -860,7 +861,7 @@
     function wholeOf(layout, r) {
         const area = layout.repositories[r], model = layout.model, first = new Map(), begins = new Map();
         const bubbles = area.bubbles.map(function (n) {
-            const b = layout.bubbles[n], row = [activity.model.pathOf(model, b.folder), short(b.rx), short(b.ry), b.capacity, b.scale, (b.isMade ? 1 : 0) + (b.isKept ? 2 : 0)], before = first.get(b.folder);
+            const b = layout.bubbles[n], row = [activity.model.pathOf(model, b.folder), short(b.rx), short(b.ry), b.capacity, shortScale(b.scale), (b.isMade ? 1 : 0) + (b.isKept ? 2 : 0)], before = first.get(b.folder);
             if (!before) first.set(b.folder, { row: row, places: 0 });
             begins.set(n, first.get(b.folder).places);
             first.get(b.folder).places += b.capacity;
@@ -875,7 +876,17 @@
             });
             one.row.push(runs);
         });
-        return { circles: [area.core.cx, area.core.cy, area.core.r, area.cx, area.cy, area.r], bubbles: bubbles };
+        /** Around the shortened bubbles, and no larger than that needs: else the next layout has to make a new circle. The same numbers give the same ones again. */
+        function around(circle, isCore) {
+            const x = short(circle.cx), y = short(circle.cy);
+            let least = EMPTY_R;
+            area.bubbles.forEach(function (n, i) {
+                const b = layout.bubbles[n], row = bubbles[i];
+                if (!isCore || !b.isKept) least = Math.max(least, distance(row[1], row[2], x, y) + radiusFor(row[3], row[4], b.inner) + RIM);
+            });
+            return [x, y, Math.max(short(circle.r), Math.ceil(least * 1e3) / 1e3)];
+        }
+        return { circles: around(area.core, true).concat(around(area, false)), bubbles: bubbles };
     }
 
     /** The files without a commit that the snapshot of a whole arrangement names. */
@@ -1692,7 +1703,7 @@
     function distance(ax, ay, bx, by) { return Math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by)); }
 
     activity.layout = {
-        create: create, update: update, begin: begin, advance: advance, isPinned: isPinned, move: move, makeRoom: makeRoom, unpin: unpin, keep: keep, tighten: tighten, snapshot: snapshotOf, placeOf: placeOf, bubbleFor: bubbleFor, boundsOf: boundsOf,
+        create: create, update: update, begin: begin, advance: advance, isPinned: isPinned, move: move, makeRoom: makeRoom, unpin: unpin, keep: keep, tighten: tighten, snapshot: snapshotOf, placeOf: placeOf, bubbleFor: bubbleFor, boundsOf: boundsOf, isArrangement: isArrangement,
         FILE_R: FILE_R, FOLDER_R: FOLDER_R, REPOSITORY_R: REPOSITORY_R, RIM: RIM
     };
 })();

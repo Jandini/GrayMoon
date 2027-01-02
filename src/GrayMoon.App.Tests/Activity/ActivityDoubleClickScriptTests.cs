@@ -1,7 +1,7 @@
 namespace GrayMoon.App.Tests.Activity;
 
 /// <summary>
-/// A double click on a file: the camera goes to it, and when it is there already the review opens. <c>activity-camera.js</c> says what "there" is, and
+/// A double click on a file: the camera goes to it, and when it is there already the page opens it. <c>activity-camera.js</c> says what "there" is, and
 /// <c>activity-host.js</c> what is opened.
 /// </summary>
 [Trait("Category", "Slow")]
@@ -86,11 +86,12 @@ public sealed class ActivityDoubleClickScriptTests
             function twice(id, path, more) { var at = gmScreen(id, path); for (var i = 0; i < 2; i++) { press(at, more); release(at, more); } }
             /** The camera goes to the file. Then it is there. */
             function go(id, path) { host.select(id, path); }
-            function opened() { return named('OnReview').map(function (r) { return [r.repositoryId, r.sha, r.stepIndex, r.path, r.comparison, r.generation].join(' '); }).join(', '); }
+            /** What the page was asked to open, and the stop it has that from. */
+            function opened() { var m = last().stop.moment; return named('OnOpen').map(function (r) { return r.repositoryId + ' ' + r.path + (m ? ' at ' + m.sha + ' ' + m.comparison : ' now'); }).join(', '); }
             """;
 
     [Fact]
-    public void The_first_double_click_goes_there_and_the_next_one_opens_the_review()
+    public void The_first_double_click_goes_there_and_the_next_one_opens_the_file()
     {
         var host = Host().Run("go(1, 'src/last.cs');").Go(3000).Run("host.fit();").Go(3000).Run("host.zoom(-1);").Go(1000);
         host.Run("var k = drawing.at.k; go(1, 'src/last.cs');").Go(3000).Run("host.zoom(-1); host.zoom(-1); var before = drawing.at.k;").Go(500);
@@ -102,99 +103,70 @@ public sealed class ActivityDoubleClickScriptTests
         Assert.Equal("", host.Text("opened()"));
 
         host.Run("twice(1, 'src/last.cs');").Go(1000);
-        Assert.Equal("1 a3 3 src/last.cs branch g", host.Text("opened()"));
+        Assert.Equal("1 src/last.cs now", host.Text("opened()"));
         Assert.Equal("src/last.cs", host.Text("last().selection.path"));
     }
 
+    /// <summary>The file is the one under the pointer, with its path at that commit. What is compared there is what the map shows, and the page reads it from the stop.</summary>
     [Theory]
-    [InlineData("a3", 1, "src/last.cs", "1 a3 3 src/last.cs commit g")]
-    [InlineData("a3", 1, "src/both.cs", "1 a3 3 src/both.cs branch g")]
-    [InlineData("a3", 1, "src/gone.cs", "1 a3 3 src/gone.cs branch g")] // deleted before
-    [InlineData("a3", 2, "pages/web.cs", "2 w1 2 pages/web.cs branch g")] // the last commit of its own repository
-    [InlineData("a3", 1, "src/came.cs", "")] // added and removed again: it is not in the list of the branch
-    [InlineData("a3", 1, "src/back.cs", "")]
-    [InlineData("a2", 1, "src/both.cs", "1 a2 1 src/both.cs commit g")]
-    [InlineData("a2", 1, "src/came.cs", "1 a2 1 src/came.cs commit g")]
-    [InlineData("a2", 1, "src/old.cs", "1 a2 1 src/new.cs commit g")] // renamed in this commit: its row has the new path
-    [InlineData("a2", 1, "src/first.cs", "1 a2 1 src/first.cs branch g")]
-    [InlineData("a2", 2, "pages/web.cs", "")] // no commit up to here
-    public void With_this_commit_the_shown_commit_decides_what_is_compared(string commit, int repositoryId, string path, string expected)
+    [InlineData("a3", 1, "src/last.cs", "1 src/last.cs at a3")]
+    [InlineData("a3", 1, "src/gone.cs", "1 src/gone.cs at a3")] // deleted before
+    [InlineData("a3", 2, "pages/web.cs", "2 pages/web.cs at a3")] // of another repository than the commit: the stop stays
+    [InlineData("a3", 1, "src/came.cs", "1 src/came.cs at a3")] // added and removed again
+    [InlineData("a3", 1, "src/back.cs", "1 src/back.cs at a3")] // as at the start again
+    [InlineData("a2", 1, "src/both.cs", "1 src/both.cs at a2")]
+    [InlineData("a2", 1, "src/came.cs", "1 src/came.cs at a2")]
+    [InlineData("a2", 1, "src/old.cs", "1 src/new.cs at a2")] // renamed in this commit: its row has the new path
+    [InlineData("a2", 1, "src/first.cs", "1 src/first.cs at a2")] // of an earlier commit
+    public void At_a_commit_the_file_opens_with_its_path_there_and_the_stop_says_what_is_compared(string commit, int repositoryId, string path, string expected)
     {
-        var host = Host().Run($"host.goTo(1, '{commit}'); host.setShowsCommit(true); go({repositoryId}, '{path}');").Go(5000).Run($"var was = last().moment.sha; twice({repositoryId}, '{path}');").Go(3000);
-        Assert.Equal(expected, host.Text("opened()"));
-        Assert.True(host.Is("last().moment.sha === was"));
-        Assert.True(host.Is("last().showsCommit"));
+        foreach (var (showsCommit, comparison) in new[] { ("true", "commit"), ("false", "branch") })
+        {
+            var host = Host().Run($"host.goTo(1, '{commit}'); host.setShowsCommit({showsCommit}); go({repositoryId}, '{path}');").Go(5000).Run($"var was = last().moment.sha; twice({repositoryId}, '{path}');").Go(3000);
+            Assert.Equal($"{expected} {comparison}", host.Text("opened()"));
+            Assert.True(host.Is($"last().moment.sha === was && last().showsCommit === {showsCommit}"));
+        }
     }
 
-    /// <summary>The review shows what the map shows. What the branch as a whole did not change can only be seen in its commit.</summary>
+    /// <summary>For a selected file Enter does what a double click does, wherever the camera is. A folder is no file.</summary>
     [Theory]
-    [InlineData("a3", "src/last.cs", "1 a3 3 src/last.cs branch g")]
-    [InlineData("a2", "src/both.cs", "1 a2 1 src/both.cs branch g")]
-    [InlineData("a2", "src/came.cs", "1 a2 1 src/came.cs commit g")] // added before and removed now
-    [InlineData("a2", "src/back.cs", "1 a2 1 src/back.cs commit g")]
-    [InlineData("a3", "src/came.cs", "")]
-    public void With_the_branch_up_to_here_the_review_is_about_the_branch(string commit, string path, string expected)
+    [InlineData("a2", 1, "src/old.cs", "1 src/new.cs at a2 commit")] // renamed in this commit
+    [InlineData("a2", 1, "src/first.cs", "1 src/first.cs at a2 commit")]
+    [InlineData("a3", 2, "pages/web.cs", "2 pages/web.cs at a3 commit")] // of another repository
+    [InlineData("a3", 1, "src/came.cs", "1 src/came.cs at a3 commit")]
+    [InlineData("a3", 1, "src", "")]
+    [InlineData("a3", 1, "", "")]
+    public void Enter_opens_what_a_double_click_on_the_file_opens(string commit, int repositoryId, string path, string expected)
     {
-        var host = Host().Run($"host.goTo(1, '{commit}'); go(1, '{path}');").Go(5000).Run($"var was = last().moment.sha; twice(1, '{path}');").Go(3000);
-        Assert.Equal(expected, host.Text("opened()"));
-        Assert.True(host.Is("last().moment.sha === was"));
-    }
-
-    [Theory]
-    [InlineData(true, "src/last.cs", "1 a3 3 src/last.cs commit g")]
-    [InlineData(true, "src/both.cs", "1 a3 3 src/both.cs branch g")]
-    [InlineData(true, null, "1 a3 3  commit g")]
-    [InlineData(false, "src/last.cs", "1 a3 3 src/last.cs branch g")]
-    [InlineData(false, null, "1 a3 3  branch g")]
-    public void The_button_opens_with_the_same_choice(bool showsCommit, string? path, string expected)
-    {
-        var host = Host().Run($"host.previous(); host.setShowsCommit({(showsCommit ? "true" : "false")});").Go(500);
-        if (path is not null)
-            host.Run($"go(1, '{path}');").Go(3000);
-        host.Run("host.review(null, null);").Go(500);
-        Assert.Equal(expected, host.Text("opened()"));
-    }
-
-    /// <summary>For a selected file the button does what a double click does. One without anything to review leaves the commit.</summary>
-    [Theory]
-    [InlineData("a2", 1, "src/old.cs", "1 a2 1 src/new.cs commit g")] // renamed in this commit
-    [InlineData("a2", 1, "src/first.cs", "1 a2 1 src/first.cs branch g")]
-    [InlineData("a3", 2, "pages/web.cs", "2 w1 2 pages/web.cs branch g")] // of another repository
-    [InlineData("a3", 1, "src/came.cs", "1 a3 3  commit g")] // in neither list
-    [InlineData("a3", 1, "src", "1 a3 3  commit g")] // a folder
-    public void The_button_opens_what_a_double_click_on_the_file_opens(string commit, int repositoryId, string path, string expected)
-    {
-        var host = Host().Run($"host.goTo(1, '{commit}'); host.setShowsCommit(true); go({repositoryId}, '{path}');").Go(5000).Run("var was = last().moment.sha; host.review(null, null);").Go(1000);
+        var host = Host().Run($"host.goTo(1, '{commit}'); host.setShowsCommit(true); go({repositoryId}, '{path}'); host.fit();").Go(5000).Run("var was = last().moment.sha; key('Enter');").Go(1000);
         Assert.Equal(expected, host.Text("opened()"));
         Assert.True(host.Is("last().moment.sha === was && last().playback.state === 'Paused'"));
     }
 
-    /// <summary>In Live the changes that are not committed come first. The review of them has no commit, and the map stays live behind it.</summary>
+    /// <summary>At Now the page has the uncommitted files: the path is that of their list, and the map stays live.</summary>
     [Theory]
     [InlineData("src/both.cs", "src/both.cs")]
     [InlineData("src/new file.cs", "src/new file.cs")] // no commit has it
     [InlineData("src/last.cs", "src/later.cs")] // renamed and not committed: the list has the new path
     [InlineData("src/later.cs", "src/later.cs")]
-    [InlineData("src/new.cs", "")] // nothing uncommitted: as before
-    public void A_file_with_uncommitted_changes_opens_these(string path, string expected)
+    [InlineData("src/new.cs", "src/new.cs")] // nothing uncommitted
+    public void A_file_with_uncommitted_changes_opens_with_its_path_in_their_list(string path, string expected)
     {
         var host = Host(Uncommitted).Run("save('Known');").Go(6000).Run($"go(1, '{path}');").Go(5000).Run("twiceSelected();").Go(1000);
-        var one = "{\"generation\":null,\"stepIndex\":null,\"repositoryId\":1,\"sha\":\"\",\"path\":\"" + expected + "\",\"comparison\":\"commit\",\"isUncommitted\":true,\"closed\":null}";
-        if (expected == "") { Assert.Equal("1 a3 3 src/new.cs branch g", host.Text("opened()")); return; }
-        Assert.Equal(one, host.Text("JSON.stringify(named('OnReview')[0])"));
+        Assert.Equal($"1 {expected} now", host.Text("opened()"));
         Assert.Equal("Live", host.Text("last().playback.state"));
-        // Enter and the button lead to the list where the person can work with it.
-        host.Run("key('Enter'); host.review(null, null);").Go(500);
-        Assert.Equal($"1 {expected}|1 {expected}", host.Text("named('OnChanges').map(function (c) { return c.repositoryId + ' ' + c.path; }).join('|')"));
-        Assert.Equal(1, host.Number("named('OnReview').length"));
+        host.Run("key('Enter');").Go(500);
+        Assert.Equal($"1 {expected} now, 1 {expected} now", host.Text("opened()"));
+        Assert.Equal("Live", host.Text("last().playback.state"));
     }
 
+    /// <summary>The list has the file as 'src/later.cs'. Where it says nothing, the path is that of the commits.</summary>
     [Theory]
-    [InlineData("host.previous(); host.previous();", "1 a2 1 src/both.cs branch g")] // an earlier moment
-    [InlineData("save('TooMany');", "1 a3 3 src/both.cs branch g")] // nobody knows the files any more
-    public void Without_a_list_that_counts_now_the_commits_are_reviewed(string act, string expected)
+    [InlineData("host.previous();", "1 src/last.cs at a3 branch")] // at a commit
+    [InlineData("save('TooMany');", "1 src/last.cs now")] // nobody knows the files any more
+    public void Without_a_list_that_counts_now_the_path_is_that_of_the_commits(string act, string expected)
     {
-        var host = Host(Uncommitted).Run("save('Known');").Go(6000).Run($"{act} go(1, 'src/both.cs');").Go(500).Run("if (last().moment.sha === 'w1') host.previous(); go(1, 'src/both.cs');").Go(5000).Run("twice(1, 'src/both.cs');").Go(1000);
+        var host = Host(Uncommitted).Run("save('Known');").Go(6000).Run($"{act} go(1, 'src/last.cs');").Go(5000).Run("twice(1, 'src/last.cs');").Go(1000);
         Assert.Equal(expected, host.Text("opened()"));
     }
 
@@ -210,17 +182,17 @@ public sealed class ActivityDoubleClickScriptTests
         function save(state) { host.setPending([{ repositoryId: 1, count: files.length, state: state, version: String(++version) }]); }
         """;
 
-    /// <summary>'one' became 'two' and then 'three'. In the list of the branch only the newest path is left. 'three' is renamed once more only later.</summary>
+    /// <summary>'one' became 'two' and then 'three'. What opens is the file as it is at the commit. 'three' is renamed once more only later.</summary>
     [Theory]
-    [InlineData("a4", "src/one.cs", "1 a4 3 src/three.cs branch g")]
-    [InlineData("a4", "src/two.cs", "1 a4 3 src/three.cs branch g")]
-    [InlineData("a4", "src/three.cs", "1 a4 3 src/three.cs branch g")]
-    [InlineData("a3", "src/one.cs", "1 a3 2 src/three.cs commit g")]
-    [InlineData("a2", "src/one.cs", "1 a2 1 src/two.cs commit g")]
-    [InlineData("a5", "src/one.cs", "1 a5 4 src/four.cs commit g")]
-    [InlineData("a6", "src/one.cs", "1 a6 5 src/one.cs commit g")] // another file has the old path now
-    [InlineData("a6", "src/two.cs", "1 a6 5 src/four.cs branch g")]
-    [InlineData("a7", "src/three.cs", "1 a7 6 src/four.cs commit g")] // and in the end it was deleted
+    [InlineData("a4", "src/one.cs", "1 src/three.cs at a4 commit")]
+    [InlineData("a4", "src/two.cs", "1 src/three.cs at a4 commit")]
+    [InlineData("a4", "src/three.cs", "1 src/three.cs at a4 commit")]
+    [InlineData("a3", "src/one.cs", "1 src/three.cs at a3 commit")]
+    [InlineData("a2", "src/one.cs", "1 src/two.cs at a2 commit")]
+    [InlineData("a5", "src/one.cs", "1 src/four.cs at a5 commit")]
+    [InlineData("a6", "src/one.cs", "1 src/one.cs at a6 commit")] // another file has the old path now
+    [InlineData("a6", "src/two.cs", "1 src/four.cs at a6 commit")]
+    [InlineData("a7", "src/three.cs", "1 src/four.cs at a7 commit")] // and in the end it was deleted
     public void A_file_that_was_renamed_away_opens_with_its_newest_path(string commit, string path, string expected)
     {
         var host = new HostScripts("""
@@ -235,7 +207,7 @@ public sealed class ActivityDoubleClickScriptTests
     public void The_map_says_what_a_double_click_does_while_the_pointer_is_over_a_file_that_is_close()
     {
         var host = Host().Run("go(1, 'src/last.cs');").Go(5000).Run("function title() { return parts.stage.title || ''; } var at = gmScreen(1, 'src/last.cs'); move(at);").Go(100);
-        Assert.Equal("Double-click to review", host.Text("title()"));
+        Assert.Equal("Double-click to open", host.Text("title()"));
         Assert.Equal(0, host.Number("world.frames.size"));
         // On the empty map, and after the pointer has left.
         host.Run("move({ x: 4, y: 4 });").Go(100);
@@ -254,27 +226,30 @@ public sealed class ActivityDoubleClickScriptTests
         Assert.Equal("", host.Text("title()"));
         // While a button is down.
         host.Run("go(1, 'src/last.cs');").Go(5000).Run("late = gmScreen(1, 'src/last.cs'); move(late);").Go(100);
-        Assert.Equal("Double-click to review", host.Text("title()"));
+        Assert.Equal("Double-click to open", host.Text("title()"));
         host.Run("press(late); move({ x: late.x + 1, y: late.y });").Go(100);
         Assert.Equal("", host.Text("title()"));
     }
 
+    /// <summary>The viewer says that nothing is left of its changes.</summary>
     [Fact]
-    public void A_file_that_has_nothing_to_review_promises_nothing()
+    public void Also_a_file_that_is_as_at_the_start_again_says_that_it_opens_and_a_folder_does_not()
     {
         var host = Host().Run("go(1, 'src/back.cs');").Go(5000).Run("move(gmScreen(1, 'src/back.cs'));").Go(100);
+        Assert.Equal("Double-click to open", host.Text("parts.stage.title || ''"));
+        host.Run("move(gmScreen(1, 'src'));").Go(100);
         Assert.Equal("", host.Text("parts.stage.title || ''"));
     }
 
     [Fact]
-    public void The_playback_waits_only_when_the_review_opens()
+    public void The_playback_waits_only_when_a_file_opens()
     {
         var host = Host().Run("host.goTo(1, 'a1'); go(1, 'src/both.cs');").Go(5000).Run("host.play(); twice(1, '');").Go(32);
         Assert.Equal("Playing", host.Text("last().playback.state"));
         Assert.Equal("", host.Text("opened()"));
 
         host = Host().Run("host.goTo(1, 'a1'); go(1, 'src/both.cs');").Go(5000).Run("host.play(); twice(1, 'src/both.cs');").Go(1000);
-        Assert.Equal("Paused 1 a1 0 src/both.cs branch g", host.Text("last().playback.state + ' ' + opened()"));
+        Assert.Equal("Paused 1 src/both.cs at a1 branch", host.Text("last().playback.state + ' ' + opened()"));
     }
 
     [Theory]
@@ -282,7 +257,7 @@ public sealed class ActivityDoubleClickScriptTests
     [InlineData("twice(1, 'src/both.cs', { pointerType: 'touch' });")]
     [InlineData("twice(1, 'src/both.cs', { pointerType: 'pen' });")]
     [InlineData("var at = gmScreen(1, 'src/both.cs'); press(at); release(at);")]
-    public void Only_the_mouse_on_a_file_opens_the_review(string act)
+    public void Only_the_mouse_on_a_file_opens_it(string act)
     {
         var host = Host().Run("go(1, 'src/both.cs');").Go(5000).Run(act).Go(3000);
         Assert.Equal("", host.Text("opened()"));

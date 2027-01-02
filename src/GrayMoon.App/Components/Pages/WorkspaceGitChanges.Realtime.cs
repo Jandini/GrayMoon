@@ -26,9 +26,8 @@ public sealed partial class WorkspaceGitChanges
         }
 
         LeaveRemovedContext();
-        await FollowShownViewAsync();
-        await CompletePendingPaintAsync();
-        await ScrollSelectionIntoViewIfPendingAsync();
+        ShowHistories();
+        await FollowEscapeAsync();
         await OpenActivityAsync();
     }
 
@@ -43,7 +42,15 @@ public sealed partial class WorkspaceGitChanges
     {
         try
         {
-            await InvokeAsync(() => contextId == IWorkspaceGitChangesNotifier.AllContexts || _selectedContextId?.Value == contextId ? FollowStoredChangesAsync() : Task.CompletedTask);
+            await InvokeAsync(() =>
+            {
+                if (_disposed || (contextId != IWorkspaceGitChangesNotifier.AllContexts && _selectedContextId?.Value != contextId))
+                    return Task.CompletedTask;
+                _revision++;
+                if (_page.IsFileShown)
+                    StateHasChanged(); // the open file can be another one, also when its repository counts the same
+                return FollowStoredChangesAsync();
+            });
         }
         catch (ObjectDisposedException)
         {

@@ -25,7 +25,8 @@ public interface IRepositoryGitChangesService
     /// <summary>
     /// Discards unstaged changes only: restores tracked working-tree edits from the index (leaving any
     /// staged content untouched) and deletes untracked files/directories. Never touches the index/staged
-    /// state - callers must unstage first if they also want to discard staged content.
+    /// state - callers must unstage first if they also want to discard staged content. Takes only the files of
+    /// <see cref="GitStageOperationRequest.ConfirmedPaths"/>, when there is such a list.
     /// </summary>
     Task<GitMutationResult> DiscardAsync(string repoPath, GitStageOperationRequest request, long nextSnapshotVersion, CancellationToken cancellationToken);
 
@@ -43,6 +44,10 @@ public sealed record GitChangeStatusResult
 /// <param name="OriginalPath">Only for <see cref="GitDiffComparison.WorkingTree"/>: where the last commit has the file, when it was renamed or copied.</param>
 public sealed record GitDiffRequest(string? Path, GitDiffComparison Comparison, string? OriginalPath = null);
 
-public sealed record GitStageOperationRequest(GitChangeOperationScope Scope, IReadOnlyList<string> Paths);
+/// <param name="ConfirmedPaths">
+/// Only for a discard of a folder or a repository: the files that the person was asked about, as the status named them. What the scope has beside them
+/// stays. Empty discards nothing, and null everything in the scope. With <see cref="GitChangeOperationScope.ExplicitPaths"/> the paths are that list.
+/// </param>
+public sealed record GitStageOperationRequest(GitChangeOperationScope Scope, IReadOnlyList<string> Paths, IReadOnlyList<string>? ConfirmedPaths = null);
 
 public sealed record GitCommitOperationRequest(string CommitMessage, bool StageAllFirst);

@@ -24,18 +24,18 @@ public sealed class ChangesPageWorkerTests
         {
             asked.SetResult(failed);
             await reading;
-            await page.UntilAsync(() => page.Field<string?>("_diffError") == failed.ErrorMessage, "the error");
+            await page.WhenAsync(SaysNotRead);
         }
 
         worker.OnWorkerConnected("new");
         worker.OnWorkerDisconnected("old");
-        await page.UntilAsync(() => page.Field<GitDiffDocument?>("_selectedDiff")?.Path == "one.cs", "the difference");
+        await page.UntilAsync(() => page.ShownTexts is ["after"], "the difference");
         asked.TrySetResult(failed);
         await reading;
         await page.Renderer.HtmlAsync();
 
-        Assert.Null(page.Field<string?>("_diffError"));
-        Assert.Equal("one.cs", page.Field<GitDiffDocument?>("_selectedDiff")?.Path);
+        Assert.False(SaysNotRead(await page.Renderer.HtmlAsync()));
+        Assert.Equal(["after"], page.ShownTexts);
         Assert.Equal(2, page.Worker.Named("GetDiffAsync").Count);
     }
 
@@ -73,18 +73,18 @@ public sealed class ChangesPageWorkerTests
             return Task.CompletedTask;
         });
         await page.Renderer.HtmlAsync();
-        Assert.Null(page.Field<string?>("_diffError"));
-        Assert.Equal(!isAnsweredFirst, page.Field<bool>("_isDiffReading"));
+        Assert.False(SaysNotRead(await page.Renderer.HtmlAsync()));
+        Assert.Equal(!isAnsweredFirst, (await page.Renderer.HtmlAsync()).Contains("Reading the file..."));
         if (!isAnsweredFirst)
             await AnswerAsync();
 
-        Assert.Null(page.Field<string?>("_diffError"));
+        Assert.False(SaysNotRead(await page.Renderer.HtmlAsync()));
         Assert.Equal(2, page.Worker.Named("GetDiffAsync").Count);
 
         async Task AnswerAsync()
         {
             next.SetResult(Difference(asked));
-            await page.UntilAsync(() => page.Field<GitDiffDocument?>("_selectedDiff")?.Path == "one.cs", "the difference");
+            await page.UntilAsync(() => page.ShownTexts is ["after"], "the difference");
         }
     }
 
@@ -92,19 +92,21 @@ public sealed class ChangesPageWorkerTests
     public async Task A_difference_that_is_shown_stays_as_it_is()
     {
         await using var page = await ChangesPageFixture.CreateAsync();
+        page.Worker.Answers["GetDiffAsync"] = args => Task.FromResult(Difference(args));
         var worker = page.Get<WorkerConnectionTracker>();
         worker.OnWorkerConnected("old");
         await await SelectAsync(page);
-        var shown = page.Field<GitDiffDocument?>("_selectedDiff");
-        Assert.NotNull(shown);
+        Assert.Equal(["after"], page.ShownTexts);
 
         worker.OnWorkerConnected("new");
         worker.OnWorkerDisconnected("old");
         await page.Renderer.HtmlAsync();
 
-        Assert.Same(shown, page.Field<GitDiffDocument?>("_selectedDiff"));
+        Assert.Equal(["after"], page.ShownTexts);
         Assert.Single(page.Worker.Named("GetDiffAsync"));
     }
+
+    private static bool SaysNotRead(string html) => html.Contains(">Retry<") || html.Contains("The file was not read yet.");
 
     /// <summary>The outer task ends when the difference is asked for, the inner one when the page has the answer.</summary>
     private static async Task<Task> SelectAsync(ChangesPageFixture page)
@@ -112,7 +114,8 @@ public sealed class ChangesPageWorkerTests
         await page.ScanAsync(files: ChangesPageFixture.Changed("one.cs"));
         await page.OpenListAsync();
         await page.UntilAsync(() => page.Tree.Rows.Any(r => r.FilePath == "one.cs"), "the file");
-        var reading = page.OnPageAsync(() => page.Tree.OnSelectFile.InvokeAsync(new(page.Tree.Rows.Single(r => r.FilePath == "one.cs"), false, false)));
+        await page.WhenKnownAsync(s => s.UncommittedFiles == 1, "the state"); // with the first one the open file is looked at again
+        var reading = page.OpenFileAsync("one.cs");
         await page.UntilAsync(() => page.Worker.Named("GetDiffAsync").Count == 1, "the difference is asked for");
         return reading;
     }

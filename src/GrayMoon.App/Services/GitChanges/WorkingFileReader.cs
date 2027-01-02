@@ -20,7 +20,8 @@ public sealed record WorkingFileState(string HeadSha, bool IsKnown, WorkingFileC
 /// <param name="Path">The new path of a file that was renamed.</param>
 /// <param name="IsStaged">It has a staged side.</param>
 /// <param name="IsChanged">It has changes that are not staged.</param>
-public sealed record WorkingFileChange(string Path, string? OriginalPath, bool IsStaged, bool IsChanged, bool IsConflicted);
+/// <param name="Stamp">Of the file in the folder. Null when it is not known.</param>
+public sealed record WorkingFileChange(string Path, string? OriginalPath, bool IsStaged, bool IsChanged, bool IsConflicted, GitFileStamp? Stamp);
 
 /// <summary>
 /// Reads one uncommitted file for the viewer. Which sides it has is the answer of the last scan, as in the list, also when the list is too long
@@ -71,7 +72,19 @@ public sealed class WorkingFileReader(
             rows[0].Scan is { LastErrorCode: null },
             files.Count == 0 ? null : new(
                 files[0].Path, files.Select(f => f.OriginalPath).FirstOrDefault(p => p is not null),
-                files.Any(f => f.IndexChange != GitChangeKind.None), files.Any(f => f.WorktreeChange != GitChangeKind.None), files.Any(f => f.IsConflicted)));
+                files.Any(f => f.IndexChange != GitChangeKind.None), files.Any(f => f.WorktreeChange != GitChangeKind.None), files.Any(f => f.IsConflicted),
+                files.Select(f => f is { FileWriteTicks: { } ticks, FileLength: { } length } ? new GitFileStamp(ticks, length) : null).FirstOrDefault(s => s is not null)));
+    }
+
+    /// <summary>Why <see cref="FindAsync"/> found nothing, with what to do about it where there is something.</summary>
+    public async Task<string> GetReasonMissingAsync(WorkspaceFeatureContextId contextId, int repositoryId, CancellationToken cancellationToken)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        // A context that was removed has no name to say.
+        var refusal = await db.WorkspaceFeatureContexts.AnyAsync(c => c.WorkspaceFeatureContextId == contextId.Value, cancellationToken)
+            ? await FeatureMembership.RefusalAsync(db, contextId, repositoryId, cancellationToken)
+            : null;
+        return refusal?.Message ?? "This context has no such repository.";
     }
 
     /// <summary>One side of an uncommitted change: the last commit and the index, or the index and the folder.</summary>

@@ -20,10 +20,6 @@
                 <Callout Severity="MessageSeverity.Error" Title="The map cannot be drawn." Text="@(_report.RendererError + " The outline has all of its data.")" Strip="true">
                     <Actions>
                         <button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="TryAgainAsync">Try again</button>
-                        @if (PanelElement is null)
-                        {
-                            <button type="button" class="gm-callout__btn text-nowrap" @onclick="ShowOutlineAsync">Show the outline</button>
-                        }
                     </Actions>
                 </Callout>
             }
@@ -60,49 +56,9 @@
         </div>
     }
     @* All that is in the space on the full page. On the usual page the space is behind the splitter only. The page messages are in neither, and the playback is below all of this. *@
-    <div class="branch-activity__view">
-        @if (PanelElement is null)
-        {
-            <div class="branch-activity__space" data-activity="space" aria-hidden="true"></div>
-            @* The splitter of Changes (git-changes-splitter.js), with a width that Changes and the review share (data-width-of). The panel stays in the page when it is hidden: the script knows its element. *@
-            <div class="graymoon-splitter git-changes-splitter branch-activity__body @(HasPanel ? "" : "git-changes-splitter--review-expanded")" id="activity-splitter" data-workspace-id="@WorkspaceId" data-width-of="activity" data-min-width-percent="10">
-                <ChangesPanel @ref="_panel"
-                              IsOpen="HasPanel"
-                              ShowsOutline="_showsOutline"
-                              ShowsOutlineChanged="ChooseOutlineAsync"
-                              ListsCommits="_listsCommits"
-                              ListsCommitsChanged="ChooseCommitsAsync"
-                              Report="_report"
-                              Status="_status"
-                              ContextId="ContextId"
-                              Script="_script"
-                              IsMapReady="IsMapReady"
-                              NoMapText="@NoMapText"
-                              IsNow="IsNow"
-                              Now="Now"
-                              LeadsToChanges="LeadsToChanges"
-                              HasCommits="HasCommits"
-                              ShowsFiles="ShowsFiles"
-                              WorkingChanges="WorkingChanges"
-                              WorkingFiles="WorkingFiles"
-                              Selection="Selection"
-                              HasNoMatch="HasNoMatch"
-                              IsSearchWithoutFile="IsSearchWithoutFile"
-                              ShownSearch="ShownSearch"
-                              OnReview="ReviewAsync"
-                              OnReviewNewest="@(() => RunAsync("reviewNewest"))"
-                              OnRetryHistory="OnRetryHistory"
-                              OnShowFiles="ShowFilesAsync"
-                              OnRefresh="id => RefreshAsync(id)" />
-                <div class="graymoon-splitter__handle git-changes-splitter__handle" data-activity="handle" aria-hidden="true"></div>
-                @Stage
-            </div>
-        }
-        else
-        {
-            @* The splitter, the space and the frame are around the panel and the map, in the page. *@
-            @Stage
-        }
+    <div class="branch-activity__view" inert="@IsCovered">
+        @* The splitter, the space and the frame are around the panel and the map, in the page. *@
+        @Stage
     </div>
 </section>
 
@@ -124,8 +80,8 @@
 
     /// <summary>The map, with its tools and with what is said in its place.</summary>
     private RenderFragment Stage =>
-        @<div class="graymoon-splitter__right branch-activity__stage" data-activity="stage" tabindex="0" role="application" aria-label="Map of the repositories and their files" aria-describedby="@_helpId">
-            <span id="@_helpId" class="visually-hidden">Arrows move the map, plus and minus zoom, 0 shows all of it. Space plays or pauses, the brackets go one commit back or on, Home goes to the start, and End to Now, which comes after the newest commit and shows what is not committed. At Now Space switches Live on and off. F follows the changes, L goes to Now with Live on, M switches the sound, @(OnOpenFile.HasDelegate ? "Enter opens the selected file" : "Enter reviews the moment, or opens Changes at Now"). Slash searches. The map tools appear with the keyboard focus. The outline has all data as text.</span>
+        @<div class="branch-activity__stage" data-activity="stage" tabindex="0" role="application" aria-label="Map of the repositories and their files" aria-describedby="@_helpId">
+            <span id="@_helpId" class="visually-hidden">Arrows move the map, plus and minus zoom, 0 shows all of it. Space plays or pauses, the brackets go one commit back or on, Home goes to the start, and End to Now, which comes after the newest commit and shows what is not committed. At Now Space switches Live on and off. F follows the changes, L goes to Now with Live on, M switches the sound, Enter opens the selected file. Slash searches. The map tools appear with the keyboard focus. The outline has all data as text.</span>
             <div class="branch-activity__canvas" data-activity="canvas" aria-hidden="true"></div>
             <bdi class="branch-activity__author" data-activity="author"></bdi>
             <svg class="branch-activity__minimap" data-activity="minimap" aria-hidden="true" focusable="false" hidden>
@@ -171,10 +127,6 @@
             @if (IsOpen)
             {
                 <div class="branch-activity__tools" role="toolbar" aria-label="Map" data-activity="tools">
-                    @if (PanelElement is null)
-                    {
-                        @ExpandButton
-                    }
                     <button type="button" class="btn btn-sm btn-secondary" title="Zoom in (+)" aria-label="Zoom in" @onclick="@(() => RunAsync("zoom", 1))"><i class="bi bi-plus-lg" aria-hidden="true"></i></button>
                     <button type="button" class="btn btn-sm btn-secondary" title="Zoom out (-)" aria-label="Zoom out" @onclick="@(() => RunAsync("zoom", -1))"><i class="bi bi-dash-lg" aria-hidden="true"></i></button>
                     <button type="button" class="btn btn-sm btn-secondary" title="Show the whole map (0)" aria-label="Show the whole map" @onclick="@(() => RunAsync("fit"))"><i class="bi bi-aspect-ratio" aria-hidden="true"></i></button>
@@ -184,19 +136,8 @@
                     <button type="button" class="btn btn-sm btn-secondary" title="Reset the layout: moved things go back, the moment stays" aria-label="Reset the layout" @onclick="@(() => RunAsync("resetLayout"))"><i class="bi bi-bounding-box" aria-hidden="true"></i></button>
                     <button type="button" class="btn btn-sm btn-secondary @(_report.IsTheatreOn ? "active" : "")" title="@TheatreTitle" aria-label="Theatre" aria-pressed="@Bool(_report.IsTheatreOn)" @onclick="@(() => RunAsync("setTheatre", !_report.IsTheatreOn))"><i class="bi bi-film" aria-hidden="true"></i></button>
                     <button type="button" class="btn btn-sm btn-secondary @(_report.IsSoundOn ? "active" : "")" title="@SoundTitle" aria-label="Sound" aria-pressed="@Bool(_report.IsSoundOn)" @onclick="@(() => RunAsync("setSound", !_report.IsSoundOn))"><i class="bi @(_report.IsSoundOn ? "bi-volume-up" : "bi-volume-mute")" aria-hidden="true"></i></button>
-                    @if (PanelElement is null)
-                    {
-                    <button type="button" class="btn btn-sm btn-secondary @(_report.IsInspectorOpen ? "active" : "")" title="Details and outline" aria-label="Details and outline" aria-pressed="@Bool(_report.IsInspectorOpen)" @onclick="@(() => RunAsync("setInspectorOpen", !_report.IsInspectorOpen))"><i class="bi bi-layout-sidebar" aria-hidden="true"></i></button>
-                    }
                 </div>
-            }
-            else if (IsExpanded && PanelElement is null)
-            {
-                <div class="branch-activity__tools">@ExpandButton</div>
             }
         </div>;
 
-    /// <summary>As on the Documents page.</summary>
-    private RenderFragment ExpandButton =>
-        @<button type="button" class="btn btn-sm btn-secondary @(IsExpanded ? "active" : "")" title="@(IsExpanded ? "Show the page header (Esc)" : "Give the map the whole page")" aria-label="@(IsExpanded ? "Show the page header" : "Give the map the whole page")" aria-pressed="@Bool(IsExpanded)" @onclick="OnToggleExpanded"><i class="bi @(IsExpanded ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")" aria-hidden="true"></i></button>;
 }

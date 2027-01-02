@@ -51,9 +51,6 @@ public sealed class BranchActivityScript(IJSObjectReference map, ILogger logger)
         return fallback;
     }
 
-    public Task<BranchActivityPart<BranchActivityOutlineRow>> OutlineAsync(int offset, int count) =>
-        AskAsync(BranchActivityPart<BranchActivityOutlineRow>.Empty, "outline", offset, count);
-
     /// <summary>All commits of the main lines, the newest first.</summary>
     public Task<BranchActivityPart<BranchActivityCommit>> CommitsAsync(int offset, int count) =>
         AskAsync(BranchActivityPart<BranchActivityCommit>.Empty, "commits", offset, count);
@@ -71,6 +68,29 @@ public sealed class BranchActivityScript(IJSObjectReference map, ILogger logger)
 
     public Task<BranchActivitySideCommits> SideCommitsAsync(int repositoryId, string sha, bool more) =>
         AskAsync(new BranchActivitySideCommits(null, false, []), "sideCommits", repositoryId, sha, more);
+
+    /// <summary>Goes to a commit. False when it is not on the timeline: then the map stays where it is. Null when nobody answered.</summary>
+    public Task<bool?> GoToAsync(int repositoryId, string sha) => AskAsync<bool?>(null, "goTo", repositoryId, sha);
+
+    /// <summary>Ends when the map has read everything that the App has now, or could not.</summary>
+    public async Task ReadNewestAsync()
+    {
+        if (_isDisposed)
+            return;
+        try
+        {
+            // With a token there is no time limit of Blazor: a long history takes its time.
+            await map.InvokeVoidAsync("newest", CancellationToken.None);
+        }
+        catch (Exception ex) when (IsGone(ex))
+        {
+            logger.LogDebug(ex, "Branch Activity: the browser is gone, the newest history was not read");
+        }
+        catch (JSException ex)
+        {
+            logger.LogError(ex, "Branch Activity: newest failed in the browser");
+        }
+    }
 
     /// <summary>Selects a file by its path below the folder of the context. False when the map does not have it.</summary>
     public Task<bool> SelectFileAsync(string path) => AskAsync(false, "selectFile", path);
@@ -102,9 +122,6 @@ public sealed class BranchActivityScript(IJSObjectReference map, ILogger logger)
 
         return null;
     }
-
-    /// <summary>Asks for the Changes view with the selected file. False when there is no map that knows it.</summary>
-    public Task<bool> LeaveToChangesAsync() => AskAsync(false, "leaveToChanges");
 
     public async ValueTask DisposeAsync()
     {

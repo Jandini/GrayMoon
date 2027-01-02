@@ -50,7 +50,7 @@ public sealed class McpOperationToolTests
             return new GitChangesMutationResult { Success = true };
         }
 
-        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken) =>
+        public Task<GitChangesMutationResult> DiscardAsync(int workspaceId, WorkspaceFeatureContextId contextId, int repositoryId, GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> confirmedPaths, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
         private async Task RunAsync(string kind, GitChangeOperationScope scope, IReadOnlyList<string> paths, string? message)

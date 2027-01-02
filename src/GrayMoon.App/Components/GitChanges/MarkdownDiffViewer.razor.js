@@ -1624,7 +1624,7 @@ function isFindTargetInPreview(target, entry) {
         return true;
     }
 
-    return !!(entry && target.closest('.git-diff-chrome') && isPreviewSurfaceVisible(entry));
+    return !!(entry && target.closest('.git-diff-chrome, .changes-viewer__bar') && isPreviewSurfaceVisible(entry));
 }
 
 function onFindDocumentKeydown(e) {

@@ -117,10 +117,14 @@ public sealed class ActivityGrowthScriptTests
         Assert.Equal(96, scripts.Number("tests"));
     }
 
-    /// <summary>The repository that the person looks at stands still, and so does a held file.</summary>
+    /// <summary>The repository that the person looks at stands still, and so does a held file, or what is selected.</summary>
     [Theory]
     [InlineData("middle: { x: at.x, y: at.y }")]
     [InlineData("held: file")]
+    [InlineData("selected: file, transform: view, middle: other")]
+    [InlineData("selected: most, transform: view, middle: other")]
+    [InlineData("selected: folder, transform: view, middle: other")]
+    [InlineData("selected: 1, transform: { k: view.k, x: 1e6, y: 0 }, middle: { x: at.x, y: at.y }")] // out of view
     public void What_the_person_looks_at_stands_still(string anchor)
     {
         var scripts = Scripts().Run($$"""
@@ -130,11 +134,46 @@ public sealed class ActivityGrowthScriptTests
             L.keep(layout, 1, many(900));
             var ways = was.map(function (p, r) { return Math.hypot(p[0] - far(r)[0], p[1] - far(r)[1]); }), most = ways.indexOf(Math.max.apply(null, ways));
             var at = circle(most), file = model.firstNode[most]; while (!model.isFile[file]) file++;
+            var folder = layout.bubbles[layout.bubbleOf[file]].folder, grown = circle(1), other = { x: grown.x, y: grown.y };
             var spot = [scene.layout.x[file], scene.layout.y[file]], start = scene.rest, x = start.x[file], y = start.y[file], by = glide({ {{anchor}} });
             for (var i = 0; i < 50; i++) { var d = Math.hypot(scene.layout.x[file] - by.x - x, scene.layout.y[file] - by.y - y); if (d > 1e-6) wrong.push(i + ' is off by ' + d); draw(16); }
             """);
         Assert.Equal([], scripts.Get<string[]>("wrong"));
         Assert.True(scripts.Is("ways[most] > 5 && Math.abs(Math.hypot(by.x, by.y) - ways[most]) < 1e-6"), scripts.Text("ways.join()"));
+    }
+
+    /// <summary>Of what is selected only a part is seen: its middle is outside the picture, or below the panel or something else that lies over the picture. Then the repository in the middle of the picture
+    /// stands still. With its middle where nothing covers it, it stands still itself, however near to the edge.</summary>
+    [Theory]
+    [InlineData("1", -3, false)]
+    [InlineData("file", -3, false)]
+    [InlineData("folder", -3, false)]
+    [InlineData("1", 60, false)]
+    [InlineData("file", 60, false)]
+    [InlineData("folder", 60, false)]
+    [InlineData("1", 103, true)]
+    [InlineData("file", 103, true)]
+    [InlineData("folder", 103, true)]
+    public void What_is_selected_stands_still_when_its_middle_is_where_nothing_covers_it(string selected, int x, bool stands)
+    {
+        var scripts = Scripts().Run($$"""
+            var file = model.firstNode[1]; while (!model.isFile[file]) file++;
+            var bubble = layout.bubbles[layout.bubbleOf[file]], folder = bubble.folder, selected = {{selected}};
+            /** The middle of what is selected, and the middle repository of the picture, which is the one that goes the farthest. */
+            function spot() { var n = selected, l = scene.target, c = l.repositories[1], b = l.bubbles[l.bubbleOf[file]]; return n === 1 ? [c.x + c.cx, c.y + c.cy, c.r] : n === file ? [l.x[file], l.y[file], L.FILE_R] : [b.x, b.y, b.r]; }
+            function hub(r) { var a = scene.target.repositories[r]; return [a.x, a.y]; }
+            function way(a, b) { return [b[0] - a[0], b[1] - a[1]]; }
+            function off(a) { return Math.hypot(by.x - a[0], by.y - a[1]); }
+            var before = spot(), own = hub(1), hubs = layout.repositories.map(function (_, r) { return hub(r); });
+            S.set(scene, { covered: [0, 0, 100, scene.height] });
+            L.keep(layout, 1, many(900));
+            var ways = hubs.map(function (p, r) { return Math.hypot.apply(null, way(p, hub(r))); }), most = ways.indexOf(Math.max.apply(null, ways)), at = circle(most);
+            var transform = { k: view.k, x: {{x}} - before[0] * view.k, y: scene.height / 2 - before[1] * view.k };
+            var isSeen = {{x}} + before[2] * view.k > 0, its = selected === 1 ? way(own, hub(1)) : way(before, spot()), others = way(hubs[most], hub(most));
+            var by = glide({ selected: selected, transform: transform, middle: { x: at.x, y: at.y } });
+            """);
+        Assert.True(scripts.Is("isSeen && Math.hypot(its[0] - others[0], its[1] - others[1]) > 5"), "both go the same way: this shows nothing");
+        Assert.True(scripts.Is($"off({(stands ? "its" : "others")}) < 1e-6"), scripts.Text("JSON.stringify([by, its, others])"));
     }
 
     /// <summary>Under the hand of the person the end of a way moves. What is on its way does not jump for that.</summary>
@@ -172,8 +211,8 @@ public sealed class ActivityGrowthScriptTests
         server.data.manifest.repositories.forEach(function (r) { r.tipSha = r.name + 5; });
         var lists = {};
         server.change = function (url) { var id = /activity\/pending\/(\d+)$/.exec(url); return !id ? null : lists[id[1]] ? { status: 200, body: lists[id[1]] } : { status: 404, body: {} }; };
-        function list(id, version, count) {
-            lists[id] = { contextId: 1, repositoryId: id, state: 'Known', version: String(version), headSha: ['api', 'web', 'lib'][id - 1] + 5, count: count, entries: Array.from({ length: count }, function (_, i) { return { path: 'many/n' + i + '.cs', oldPath: null, kind: 'A', isStaged: false, isChanged: true, isConflicted: false }; }) };
+        function list(id, version, count, folder) {
+            lists[id] = { contextId: 1, repositoryId: id, state: 'Known', version: String(version), headSha: ['api', 'web', 'lib'][id - 1] + 5, count: count, entries: Array.from({ length: count }, function (_, i) { return { path: (folder || 'many') + '/n' + i + '.cs', oldPath: null, kind: 'A', isStaged: false, isChanged: true, isConflicted: false }; }) };
             host.setPending([{ repositoryId: id, count: count, state: 'Known', version: String(version) }]);
         }
         var scene = null, update = S.update, watch = function () { }; S.update = function (s) { scene = s; var result = update.apply(this, arguments); watch(); return result; };
@@ -209,6 +248,79 @@ public sealed class ActivityGrowthScriptTests
         host.Run("list(1, 3, 0);");
         for (var i = 0; i < 240; i++) host.Go(50).Run("look();");
         Assert.True(host.Is("scene.target.repositories[0].r < 200 && most < 0.01 && drawing.at.k === k"), host.Text("[scene.target.repositories[0].r, most, k, drawing.at.k].join()"));
+    }
+
+    /// <summary>The repository in the middle of the picture grows, and the neighbour with what the person selected would go aside. What is selected does not. On the way a circle can be smaller for a
+    /// moment, so that it covers no other, and a file in it is nearer to its middle by less than that.</summary>
+    [Theory]
+    [InlineData("docs/web1.md", false)]
+    [InlineData("", false)]
+    [InlineData("docs/web1.md", true)] // the held file
+    public void What_is_selected_stays_at_its_place_on_the_screen_while_another_repository_grows(string path, bool isFollowing)
+    {
+        var host = Host().Run($$"""
+            host.select(2, '{{path}}');
+            """).Go(3000).Run($"host.setFollowing({(isFollowing ? "true" : "false")});").Go(1000).Run("host.fit();" + (isFollowing ? "host.setFollowing(true);" : "")).Go(3000);
+        host.Run($$"""
+            function spot() { return '{{path}}' ? gmScreen(2, '{{path}}') : { x: seen(1)[0], y: seen(1)[1] }; }
+            var s = seen(0), dx = size()[0] / 2 - s[0], dy = size()[1] / 2 - s[1];
+            function size() { return [parts.stage.clientWidth, parts.stage.clientHeight]; }
+            if ({{(isFollowing ? "false" : "true")}}) { press({ x: 20, y: 20 }); move({ x: 20 + dx, y: 20 + dy }); release({ x: 20 + dx, y: 20 + dy }); }
+            """).Go(1000);
+        host.Run("""
+            var before = spot(), full = seen(1)[3], most = 0, was = scene.target.repositories[1].x + '/' + scene.target.repositories[1].y;
+            list(1, 2, 900);
+            """);
+        for (var i = 0; i < 60; i++) host.Go(50).Run("var p = spot(); most = Math.max(most, Math.hypot(p.x - before.x, p.y - before.y) - (full - seen(1)[3]));");
+
+        Assert.Equal(isFollowing, host.Is("last().isFollowing"));
+        Assert.True(host.Is("was !== scene.target.repositories[1].x + '/' + scene.target.repositories[1].y"), "the neighbour did not go aside: this shows nothing");
+        Assert.True(host.Is("most < 0.01"), host.Text("String(most)"));
+    }
+
+    /// <summary>A selected folder: the files come into another repository, or into its own, in another folder or in this one. Its middle stays. On the way a circle can be smaller
+    /// for a moment, so that it covers no other, and a folder in it is nearer to its middle by less than that.</summary>
+    [Theory]
+    [InlineData(1, "many")]
+    [InlineData(2, "many")]
+    [InlineData(2, "docs")]
+    public void A_selected_folder_stays_at_its_place_on_the_screen_when_files_come(int into, string folder)
+    {
+        var host = Host().Run("host.select(2, 'docs');").Go(3000).Run("host.setFollowing(false);").Go(1000).Run("host.fit();").Go(3000).Run($$"""
+            function folder(l) { var b = l.bubbles[L.placeOf(l, gmNode(2, 'docs')).bubble]; return { x: b.x, y: b.y }; }
+            /** The circle of the folder that is drawn. With many files it gets more of them, and the first one is what was selected. */
+            function spot() {
+                var n = drawing.list.nodes, v = drawing.at, node = gmNode(2, 'docs');
+                for (var i = n.under; i < n.count; i++) if (own === null ? n.node[i] === node : n.id[i] === own) { own = n.id[i]; return { x: n.x[i] * v.k + v.x, y: n.y[i] * v.k + v.y }; }
+                throw new Error('the folder is not on the screen');
+            }
+            function targets() { var l = scene.target, a = l.repositories[1], b = folder(l); return [a.x, a.y, b.x - a.x, b.y - a.y]; }
+            var own = null, before = spot(), was = targets(), full = seen(1)[3], most = 0, previous = before, step = 0;
+            list({{into}}, 2, 400, '{{folder}}');
+            """);
+        for (var i = 0; i < 180; i++) host.Go(16).Run("var p = spot(); most = Math.max(most, Math.hypot(p.x - before.x, p.y - before.y) - Math.max(0, full - seen(1)[3])); step = Math.max(step, Math.hypot(p.x - previous.x, p.y - previous.y)); previous = p;");
+
+        Assert.True(host.Is("!last().isFollowing"), "Follow is on: this shows nothing");
+        Assert.True(host.Is("targets().some(function (v, i) { return Math.abs(v - was[i]) > 1; })"), host.Text("JSON.stringify([was, targets()])") + " shows nothing");
+        Assert.True(host.Is("Math.hypot(previous.x - before.x, previous.y - before.y) < 0.01"), host.Text("JSON.stringify([before, previous])"));
+        Assert.True(host.Is("most < 0.01 && step < 5"), host.Text("[most, step].join()"));
+    }
+
+    /// <summary>A file of the list was opened and closed again, and the person looks at the whole map (key 0). The camera follows nothing then, and the files come while the map is seen or while it is covered.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void In_the_overview_the_file_that_was_opened_stays_at_its_place_while_another_repository_grows(bool isCovered)
+    {
+        var host = Host().Run("host.setFollowing(true); host.visit(3, 'docs/lib1.md');").Go(3000).Run("host.setCovered(true);").Go(1000).Run("host.setCovered(false);").Go(1000).Run("key('0');").Go(3000);
+        host.Run($$"""
+            function spot() { return gmScreen(3, 'docs/lib1.md'); }
+            var before = spot(), was = scene.target.repositories[2].x + '/' + scene.target.repositories[2].y;
+            host.setCovered({{(isCovered ? "true" : "false")}}); list(1, 2, 400);
+            """).Go(5000).Run("host.setCovered(false);").Go(1000);
+
+        Assert.True(host.Is("!last().isFollowing && !last().isHolding && was !== scene.target.repositories[2].x + '/' + scene.target.repositories[2].y"), "the neighbour did not go aside: this shows nothing");
+        Assert.True(host.Is("Math.hypot(spot().x - before.x, spot().y - before.y) < 0.01"), host.Text("JSON.stringify([before, spot()])"));
     }
 
     /// <summary>The map has the end of the way from the start, and the picture is still on it: a click is about the picture.</summary>

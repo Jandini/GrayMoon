@@ -31,6 +31,7 @@ public interface IFileViewerSource
 
     /// <summary>What became of the uncommitted changes that the person reads. Always null for a commit, where nothing changes.</summary>
     /// <param name="readAt"><see cref="ViewerDocument.ReadAt"/> of the text on screen. Null has no news.</param>
+    /// <returns>Null only when it is known that no commit took them until now.</returns>
     Task<ViewerNews?> FindNewsAsync(ViewerFile file, string? readAt, CancellationToken cancellationToken);
 }
 
@@ -62,9 +63,10 @@ public abstract class ViewerDocument
 
     /// <summary>
     /// For an uncommitted change: the last commit when it was read, empty before the first one. The page keeps it, so that after a reload
-    /// it is still found which commit took the changes. Null for everything else.
+    /// it is still found which commit took the changes. Null for everything else. The viewer puts an older one here as long as it is not known
+    /// whether a commit after that one took them: a commit that is passed over here is never found again.
     /// </summary>
-    public string? ReadAt { get; init; }
+    public string? ReadAt { get; set; }
 
     /// <summary>Names the text for the place in it: the same file at another stop has the same one.</summary>
     public string PlaceKey => $"{File.RepositoryId}/{File.Path}";
@@ -97,11 +99,13 @@ public enum ViewerNewsKind
     /// <summary>Discarded, or gone in another way. The button is "Close".</summary>
     NoChanges,
 
-    /// <summary>The changes are gone, and whether a commit took them is still being read. Nothing is said, and the next revision of the page asks again.</summary>
+    /// <summary>The file has changes, or can have them because the scan failed, and whether a commit took the older ones is not known. Nothing is said, and the newest text is shown.</summary>
     NotKnownYet,
 }
 
 /// <param name="Text">For a person.</param>
 /// <param name="Sha">The commit, for <see cref="ViewerNewsKind.Committed"/>.</param>
 /// <param name="Path">What the file is called in that commit.</param>
-public sealed record ViewerNews(string Text, ViewerNewsKind Kind, string? Sha = null, string? Path = null);
+/// <param name="IsKnown">False while nobody knows whether a commit took the changes. It decides only what is said: the next revision of the page asks again from the same commit.</param>
+/// <param name="HasNewText">For <see cref="ViewerNewsKind.NotKnownYet"/>: the folder differs from the last commit. A text that is read now is the newest state, and no commit until now is news for it.</param>
+public sealed record ViewerNews(string Text, ViewerNewsKind Kind, string? Sha = null, string? Path = null, bool IsKnown = true, bool HasNewText = false);

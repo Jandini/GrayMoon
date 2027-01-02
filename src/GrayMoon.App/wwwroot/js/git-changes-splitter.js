@@ -9,7 +9,7 @@
  * resized (the "keep responsive until the user picks their own position" requirement) while a
  * user-set width always wins over the CSS default once one has been saved.
  *
- * Splitters with the same "data-width-of" have one width (the map, the review of a commit, Changes and Documents): it is kept under that
+ * Splitters with the same "data-width-of" have one width (Changes and Documents): it is kept under that
  * name in place of the id, and a drag of one reaches the others that are in the page.
  *
  * "data-min-width-percent" on the container replaces the least width, for a left panel that is narrow by nature.
@@ -192,40 +192,10 @@
 })();
 
 /*
- * Esc on the Changes page, one listener at a time: it restores the file tree of the working changes when review-expand has hidden it, and it goes back from
- * the review of a commit and gives the page header back while the map has the whole page.
+ * Esc on the Changes page, one listener at a time: it goes back from a file to the map, and gives the page header back in full page.
  */
 (function () {
     let handler = null;
-
-    window.graymoonGitChangesBindDiffReviewEscape = function (dotNetRef) {
-        window.graymoonGitChangesUnbindDiffReviewEscape();
-        handler = function (e) {
-            if (e.key !== 'Escape' || e.repeat) {
-                return;
-            }
-            // Mermaid lightbox, markdown Find, and Bootstrap dialogs own Escape first.
-            if (document.getElementById('gm-mermaid-lightbox')) {
-                return;
-            }
-            const findWidget = document.querySelector('.markdown-find-widget:not([hidden])');
-            if (findWidget && findWidget.getClientRects().length > 0) {
-                return;
-            }
-            if (document.querySelector('.modal.show')) {
-                return;
-            }
-            const target = e.target;
-            if (target && typeof target.closest === 'function'
-                && target.closest('textarea, input:not([type="checkbox"]):not([type="radio"]), select, [contenteditable="true"]')) {
-                return;
-            }
-            e.preventDefault();
-            e.stopPropagation();
-            dotNetRef.invokeMethodAsync('CollapseDiffReviewFromEscapeAsync');
-        };
-        document.addEventListener('keydown', handler, true);
-    };
 
     // What the App lays over the page: dialogs, menus, the overlay of a job. A closed one can stay in the page, hidden by its style.
     const OVER_THE_PAGE = '.modal.show, [aria-modal="true"], dialog[open], .loading-overlay.show, .dropdown-menu.show, [role="menu"], .markdown-find-widget:not([hidden])';
@@ -254,7 +224,7 @@
      * only what they used. A field in which a text is being composed uses the key, and the search box while it has a text to clear.
      */
     window.graymoonGitChangesBindReviewEscape = function (dotNetRef) {
-        window.graymoonGitChangesUnbindDiffReviewEscape();
+        window.graymoonGitChangesUnbindReviewEscape();
         handler = function (e) {
             if (e.key !== 'Escape' || e.repeat || (e.defaultPrevented && !within(e, '.git-diff-viewer textarea')) || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) {
                 return;
@@ -275,9 +245,8 @@
         window.addEventListener('keydown', handler);
     };
 
-    window.graymoonGitChangesUnbindDiffReviewEscape = function () {
+    window.graymoonGitChangesUnbindReviewEscape = function () {
         if (handler) {
-            document.removeEventListener('keydown', handler, true);
             window.removeEventListener('keydown', handler);
             handler = null;
         }

@@ -221,12 +221,12 @@ public sealed class UncommittedChangesReadServiceTests : IAsyncLifetime
         Assert.Equal(notKnown, await AskAsync("a.cs", "one", "five"));
         Assert.Equal(notKnown, await AskAsync("a.cs", "one", null));
         Assert.Equal(notKnown, await Service.FindEndAsync(moment with { ContextId = new(9999) }, "a.cs", Sha("one"), Sha("four")));
-        // It was tried: nothing says what the newest commit took.
+        // Also when it was tried: nothing says what the newest commit took.
         foreach (var state in new[] { BranchHistoryState.Failed, BranchHistoryState.Deferred })
         {
             await using (var db = await _scope.ServiceProvider.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync())
                 await db.WorkspaceGitContextBranchHistories.ExecuteUpdateAsync(s => s.SetProperty(h => h.State, state));
-            Assert.Equal(new UncommittedEndAnswer(null), await AskAsync("a.cs", "one", "five"));
+            Assert.Equal(notKnown, await AskAsync("a.cs", "one", "five"));
             Assert.Equal(Sha("two"), (await EndAsync("a.cs", "one"))!.Sha);
         }
 

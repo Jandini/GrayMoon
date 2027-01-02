@@ -274,7 +274,7 @@ public sealed class WorkingViewerSourceTests : IAsyncLifetime
         await ScanAsync(Sha("head"));
         await _rig.FailAsync(_rig.Workspace, ++_version, "Broken");
         Assert.Null((await OpenAsync("a.cs")).Label);
-        Assert.Null(await Source().FindNewsAsync(File("a.cs"), Sha("head"), CancellationToken.None));
+        Assert.Equal(new ViewerNews("", ViewerNewsKind.NotKnownYet, IsKnown: false), await Source().FindNewsAsync(File("a.cs"), Sha("head"), CancellationToken.None));
         await ScanAsync(Sha("head"));
         _head["gone.cs"] = "text";
         Assert.Equal((null, GitDiffContentState.DeletedFile), (await OpenAsync("gone.cs")) is var gone ? (gone.Label, gone.Diff.State) : default);
@@ -332,12 +332,57 @@ public sealed class WorkingViewerSourceTests : IAsyncLifetime
         Assert.Null(await NewsAsync("a.cs", null));
 
         await ScanAsync(Sha("three"), Entry("a.cs", GitChangeKind.None, GitChangeKind.Modified));
+        (_head["a.cs"], _folder["a.cs"]) = ("text", "newer");
         Assert.Equal(new ViewerNews("This file was committed, and it has new changes", ViewerNewsKind.Committed, Sha("two"), "a.cs"), await NewsAsync("a.cs", Sha("one")));
+        // A scan that ran during the commit has the change, and the folder has nothing new.
+        (_head["a.cs"], _folder["a.cs"]) = ("text", "text");
+        Assert.Equal(new ViewerNews("This file was committed", ViewerNewsKind.Committed, Sha("two"), "a.cs"), await NewsAsync("a.cs", Sha("one")));
+        // Without an answer of the Worker nothing says that the folder has more than the commit.
+        _special["a.cs"] = new() { Path = "a.cs", Comparison = GitDiffComparison.WorkingTree, State = GitDiffContentState.Error, ErrorMessage = "in use" };
+        Assert.Equal("This file was committed", (await NewsAsync("a.cs", Sha("one")))!.Text);
+        _rig.Ctx.WorkerBridge.IsWorkerConnected = false;
+        Assert.Equal("This file was committed", (await NewsAsync("a.cs", Sha("one")))!.Text);
+        _rig.Ctx.WorkerBridge.IsWorkerConnected = true;
+        _special.Clear();
 
         // The history of the newest commit was not read yet. New changes are shown all the same.
         await ScanAsync(Sha("four"), Entry("again.cs", GitChangeKind.None, GitChangeKind.Modified));
-        Assert.Equal(new ViewerNews("", ViewerNewsKind.NotKnownYet), await NewsAsync("a.cs", Sha("one")));
-        Assert.Null(await NewsAsync("again.cs", Sha("one")));
+        Assert.Equal(new ViewerNews("No uncommitted changes any more", ViewerNewsKind.NoChanges, IsKnown: false), await NewsAsync("a.cs", Sha("one")));
+        Assert.Equal(new ViewerNews("", ViewerNewsKind.NotKnownYet, IsKnown: false), await NewsAsync("again.cs", Sha("one")));
+    }
+
+    /// <summary>The page asks at every scan, and the answer changes only with the file or the last commit.</summary>
+    [Fact]
+    public async Task The_folder_is_compared_again_only_when_the_file_or_the_last_commit_changed()
+    {
+        _rig.WorkspaceCheckout.Excluded = [Sha("base")];
+        _rig.WorkspaceCheckout.Commits = [Commit("two", "one") with { Files = [File2("a.cs")] }, Commit("one", "base")];
+        await _rig.OpenAsync(_rig.Workspace);
+        (_head["a.cs"], _folder["a.cs"]) = ("text", "newer");
+        var source = Source();
+        async Task<(string Text, int Reads)> AskAsync(GitFileStamp? stamp)
+        {
+            await ScanAsync(Sha("two"), new GitChangeEntry { Path = "a.cs", IndexChange = GitChangeKind.None, WorktreeChange = GitChangeKind.Modified, Stamp = stamp });
+            _asked.Clear();
+            var text = (await source.FindNewsAsync(File("a.cs"), Sha("one"), CancellationToken.None))!.Text;
+            return (text, _asked.Count);
+        }
+
+        const string both = "This file was committed, and it has new changes";
+        Assert.Equal((both, 1), await AskAsync(new(1, 5)));
+        Assert.Equal((both, 0), await AskAsync(new(1, 5)));
+        _folder["a.cs"] = "text";
+        Assert.Equal(("This file was committed", 1), await AskAsync(new(2, 4)));
+        Assert.Equal(("This file was committed", 0), await AskAsync(new(2, 4)));
+
+        // Nothing says that a file without its time and size is the same one, and a read that failed is no answer to keep.
+        Assert.Equal(1, (await AskAsync(null)).Reads);
+        Assert.Equal(1, (await AskAsync(null)).Reads);
+        _special["a.cs"] = new() { Path = "a.cs", Comparison = GitDiffComparison.WorkingTree, State = GitDiffContentState.Error, ErrorMessage = "in use" };
+        Assert.Equal(("This file was committed", 1), await AskAsync(new(3, 5)));
+        _special.Clear();
+        _folder["a.cs"] = "newer";
+        Assert.Equal((both, 1), await AskAsync(new(3, 5)));
     }
 
     private static GitRevisionFileChange File2(string path) => new() { Kind = GitChangeKind.Modified, Path = path };

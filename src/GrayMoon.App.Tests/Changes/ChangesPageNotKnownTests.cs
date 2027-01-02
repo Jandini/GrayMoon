@@ -12,10 +12,10 @@ using static GrayMoon.App.Tests.Changes.ChangesPageFixture;
 
 namespace GrayMoon.App.Tests.Changes;
 
-/// <summary>Working Changes says "No changes" only when that is proven, and its header does not read as clean before.</summary>
+/// <summary>Working Changes says "Nothing to commit" only when that is proven, and its header does not read as clean before.</summary>
 public sealed class ChangesPageNotKnownTests
 {
-    private const string NoChanges = ">No changes<", NotKnown = "It is not known what is uncommitted", Zeros = "0 staged";
+    private const string NoChanges = ">Nothing to commit<", NotKnown = "It is not known what is uncommitted", Zeros = "0 staged";
 
     /// <summary>The summary of the header as a person reads it.</summary>
     private static string Summary(string html) => Regex.Replace(Regex.Replace(
@@ -41,7 +41,7 @@ public sealed class ChangesPageNotKnownTests
     }
 
     [Fact]
-    public async Task A_clean_context_says_no_changes_and_its_header_counts_them()
+    public async Task A_clean_context_says_so_and_its_header_counts_them()
     {
         await using var page = await OpenScannedAsync();
 
@@ -137,13 +137,13 @@ public sealed class ChangesPageNotKnownTests
         Assert.Contains("Not known", Summary(html));
 
         page.Browser.Forget();
-        await page.Renderer.ClickAsync("Try again");
+        await page.RetryHistoryAsync();
         html = await page.WhenAsync(h => h.Contains(NotKnown));
         var focused = (string)Assert.Single(page.Browser.Calls, c => c.Name == "focusElement").Args[0]!;
         Assert.Matches($"<button[^>]* id=\"{focused}\"[^>]*>\\s*Try again", html);
 
         page.HistoryNews.Answers.Remove("add_Changed");
-        await page.Renderer.ClickAsync("Try again");
+        await page.RetryHistoryAsync();
         html = await page.WhenAsync(h => h.Contains(NoChanges));
         Assert.DoesNotContain("Try again", html);
     }
@@ -179,9 +179,9 @@ public sealed class ChangesPageNotKnownTests
         await using var page = await CreateAsync(o => o.AddInterceptors(bridge));
         await page.ScanAsync();
         var held = bridge.Next = page.Hold();
-        await page.OpenListAsync();
+        await page.OpenAsync();
 
-        var html = await page.Renderer.HtmlAsync();
+        var html = await page.WhenAsync(h => h.Contains("branch-activity-panel__now"));
         AssertNotClean(html);
         Assert.Contains("Reading the uncommitted files", html);
         Assert.DoesNotContain(NotKnown, html);
@@ -195,20 +195,20 @@ public sealed class ChangesPageNotKnownTests
     public async Task Files_that_may_be_old_have_one_line_that_names_the_repository()
     {
         await using var page = await OpenScannedAsync(Changed("src/a.cs"));
-        Assert.DoesNotContain("git-changes-not-known", await page.WhenAsync(h => h.Contains("a.cs")));
+        Assert.DoesNotContain("branch-activity-panel__now", await page.WhenAsync(h => h.Contains("a.cs")));
 
         await page.FailAsync("The HEAD is damaged.");
 
-        var html = await page.WhenAsync(h => h.Contains("git-changes-not-known"));
+        var html = await page.WhenAsync(h => h.Contains("branch-activity-panel__now"));
         Assert.Contains("a.cs", html);
         Assert.Contains("git-changes-commit-message", html);
-        Assert.Single(Regex.Matches(html, "class=\"git-changes-not-known\""));
-        Assert.Matches("class=\"git-changes-not-known\"[^>]*>[\\s\\S]*?Could not be read: graymoon-api\\. The HEAD is damaged\\.", html);
+        Assert.Single(Regex.Matches(html, "class=\"branch-activity-panel__now\""));
+        Assert.Matches("class=\"branch-activity-panel__now\"[^>]*>[\\s\\S]*?Could not be read: graymoon-api\\. The HEAD is damaged\\.", html);
         Assert.Contains("1 of 1 repository 1 not known 1 changed", Summary(html)); // what is there is counted, and no zero is claimed
         Assert.DoesNotContain("Try again", html);
 
         await page.ScanAsync(files: Changed("src/a.cs"));
-        await page.WhenAsync(h => h.Contains("a.cs") && !h.Contains("git-changes-not-known"));
+        await page.WhenAsync(h => h.Contains("a.cs") && !h.Contains("branch-activity-panel__now"));
     }
 
     [Fact]
@@ -224,7 +224,7 @@ public sealed class ChangesPageNotKnownTests
         Assert.Single(Regex.Matches(html, "Try again"));
 
         page.HistoryNews.Answers.Remove("add_Changed");
-        await page.Renderer.ClickAsync("Try again");
+        await page.RetryHistoryAsync();
         await page.WhenAsync(h => h.Contains("a.cs") && !h.Contains("could not be opened"));
     }
 
@@ -339,7 +339,7 @@ public sealed class ChangesPageNotKnownTests
         page.Histories.Answers.Remove("add_UnstoredReadsChanged");
         var held = bridge.Next = page.Hold();
 
-        await page.Renderer.ClickAsync("Try again");
+        await page.RetryHistoryAsync();
 
         var html = await page.WhenAsync(h => !h.Contains("Try again"));
         AssertNotClean(html);
@@ -369,7 +369,7 @@ public sealed class ChangesPageNotKnownTests
         await page.FailAsync("The repository is not on this computer.", GitChangesScanErrorCodes.RepositoryNotFound);
         await page.OpenListAsync();
 
-        var html = await page.WhenAsync(h => h.Contains("git-changes-not-known"));
+        var html = await page.WhenAsync(h => h.Contains("branch-activity-panel__now"));
         Assert.Contains("a.cs", html);
         Assert.Contains("No checkout any more, so its files are old: graymoon-api.", html);
         Assert.Contains("1 not known", Summary(html));
@@ -417,7 +417,6 @@ public sealed class ChangesPageNotKnownTests
         page.HistoryNews.Answers["add_Changed"] = _ => throw new InvalidOperationException("no");
         var held = page.Hold<WorkspaceGitChangesSummariesView>();
         page.Reads.Answers["GetContextSummariesAsync"] = _ => held.Task;
-        page.Remember(_ => "ExplicitWorking");
         var opening = page.OpenAsync();
 
         var html = await page.WhenAsync(h => h.Contains("Try again"));
@@ -439,7 +438,7 @@ public sealed class ChangesPageNotKnownTests
 
         var html = await page.WhenAsync(h => h.Contains(NotKnown));
 
-        Assert.Matches("<div role=\"status\"[^>]*>(?:(?!</?button)[\\s\\S])*?" + NotKnown + "(?:(?!<button)[\\s\\S])*?</div>\\s*</div>\\s*<button", html);
+        Assert.Matches("<div role=\"status\"[^>]*>(?:(?!</?button)[\\s\\S])*?" + NotKnown + "(?:(?!<button)[\\s\\S])*?</div>\\s*<button", html);
     }
 
     // ---- the record of the map
@@ -457,17 +456,17 @@ public sealed class ChangesPageNotKnownTests
         var held = page.Hold();
         page.Browser.Wait = name => name == "grayMoonActivity.host.remembered" ? held.Task : Task.CompletedTask;
         var reads = page.Browser.Count("grayMoonActivity.host.remembered");
-        await page.ToggleAsync();
+        await page.ChooseAsync(feature);
         await page.UntilAsync(() => page.Browser.Count("grayMoonActivity.host.remembered") > reads, "the read of the record");
         page.Browser.Wait = _ => Task.CompletedTask;
 
-        await page.ChooseAsync(feature);
-        await page.WhenKnownAsync(s => s.ContextId == feature.Value, "the Feature");
-        if (ShowsWorking(await page.Renderer.HtmlAsync()))
-            await page.ToggleAsync();
-
-        await page.WhenAsync(ShowsActivity);
+        await page.ChooseAsync(page.Workspace);
+        await page.WhenKnownAsync(s => s.ContextId == page.Workspace.Value, "the Workspace again");
+        await page.OpenMapAsync();
         held.SetResult();
-        await page.WhenAsync(ShowsActivity);
+        await page.OnPageAsync(() => Task.CompletedTask);
+
+        Assert.Equal(page.Workspace, page.Map.ContextId);
+        Assert.True(page.Map.IsMapReady);
     }
 }

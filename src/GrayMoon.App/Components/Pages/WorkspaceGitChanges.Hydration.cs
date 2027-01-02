@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.Application.Features;
 using GrayMoon.Common.Git;
@@ -153,18 +152,14 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>
     /// The one place where the tree gets the files of a context. The files, the rows, what is selected in them and the context
     /// they belong to change together, without an await in between: whoever acts on a row asks <see cref="_treeContextId"/>
-    /// whose row it is. A selection does not go over to another context; <see cref="TryPrepareRestoredSelectionAsync"/>
-    /// selects the same file there when it exists.
+    /// whose row it is. A selection does not go over to another context.
     /// </summary>
     private void ShowFiles(WorkspaceFeatureContextId? contextId, WorkspaceGitChangesView? view, GitChangesHydrationMode mode)
     {
         if (_treeContextId != contextId)
         {
-            // The tree stays hidden until the same file is selected again, as when the page opens.
-            _hideTreePendingRestore = DiffReviewHidesFileTree;
-            _selectedRow = null;
-            ForgetDiff();
-            ResetMarkdownLinkState(keepHistory: false);
+            if (_page.Stop.IsNow)
+                _selectedRow = null;
             ClearMultiSelection();
             ClearSearch();
             // Folders of the same path are other folders there. A refresh keeps what the person opened and closed.
@@ -175,6 +170,7 @@ public sealed partial class WorkspaceGitChanges
         _treeContextId = contextId;
         _hydrationMode = mode;
         _view = view;
+        _viewNumber++;
         ShowCountsOfLoad();
         _treeNodeCache.Clear();
         _prefixFetchInFlight.Clear();
@@ -194,7 +190,6 @@ public sealed partial class WorkspaceGitChanges
             GitChangesTreeBuilder.SeedCollapsedRepositories(view!, _collapsedKeys);
         }
 
-        ClearFilterIfNoChangesRemain();
         _arrivals++;
         RebuildRows();
     }
@@ -257,6 +252,7 @@ public sealed partial class WorkspaceGitChanges
                     InvalidateRepositoryCaches(removed.WorkspaceRepositoryId);
 
                 _countingRepositoryIds.Remove(repositoryId);
+                _viewNumber++;
                 _view = _view with
                 {
                     Repositories = _view.Repositories
@@ -288,7 +284,6 @@ public sealed partial class WorkspaceGitChanges
                 await RefreshSearchAsync();
 
             InvalidateWalkableFilesCache();
-            ClearFilterIfNoChangesRemain();
             // Another one is mid-way through reading its pages, and builds the rows when it has them.
             if (_quietCacheRefreshDepth == 0)
             {
@@ -374,6 +369,7 @@ public sealed partial class WorkspaceGitChanges
         else
             list.Add(patched);
 
+        _viewNumber++;
         _view = _view with
         {
             Repositories = list.OrderBy(r => r.RepositoryName, StringComparer.OrdinalIgnoreCase).ToList(),

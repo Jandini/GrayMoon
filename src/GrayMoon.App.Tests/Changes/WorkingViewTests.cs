@@ -2,6 +2,7 @@ using System.Text.Json;
 using GrayMoon.Abstractions.Worker;
 using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
+using GrayMoon.App.Models;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.App.Services.GitChanges;
 using GrayMoon.App.Services.Ui;
@@ -10,6 +11,7 @@ using GrayMoon.Application.GitChanges;
 using GrayMoon.Common.Git;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Rendering;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.JSInterop;
 using static GrayMoon.App.Tests.Activity.Rig;
@@ -34,6 +36,9 @@ public sealed class WorkingViewTests : IAsyncLifetime
 
     /// <summary>The uncommitted files of the folder, with the newest text.</summary>
     private readonly SortedDictionary<string, (string Text, GitChangeEntry Entry)> _files = new(StringComparer.Ordinal);
+
+    /// <summary>What the last commit has. Every other file has "before" there.</summary>
+    private readonly Dictionary<string, string> _taken = [];
     private string _head = Sha("one");
     private string _last = "one";
     private long _version;
@@ -61,8 +66,8 @@ public sealed class WorkingViewTests : IAsyncLifetime
             var json = JsonSerializer.SerializeToElement(args);
             var (path, comparison) = (json.GetProperty("path").GetString()!, (GitDiffComparison)json.GetProperty("comparison").GetInt32());
             var diff = _failure is not null ? new() { Path = path, Comparison = comparison, State = GitDiffContentState.Error, ErrorMessage = _failure }
-                : !_files.TryGetValue(path, out var file) ? new() { Path = path, Comparison = comparison, State = GitDiffContentState.Error, ErrorMessage = "Neither.", ErrorCode = GitRevisionErrorCodes.FileMissing }
-                : new GitDiffDocument { Path = path, Comparison = comparison, State = GitDiffContentState.Normal, OriginalContent = "before", ModifiedContent = file.Text };
+                : !_files.TryGetValue(path, out var file) && !_taken.ContainsKey(path) ? new() { Path = path, Comparison = comparison, State = GitDiffContentState.Error, ErrorMessage = "Neither.", ErrorCode = GitRevisionErrorCodes.FileMissing }
+                : new GitDiffDocument { Path = path, Comparison = comparison, State = GitDiffContentState.Normal, OriginalContent = _taken.GetValueOrDefault(path, "before"), ModifiedContent = file.Text ?? _taken[path] };
             if (_heldRead is { } held)
                 await held.Task.WaitAsync(cancellationToken);
             return new WorkerCommandResponse(true, JsonSerializer.SerializeToElement(new { success = true, diff }, Web), null);
@@ -122,7 +127,10 @@ public sealed class WorkingViewTests : IAsyncLifetime
         _file = path is null ? null : FileOf(path);
         await StoreAsync();
         await _renderer.RenderAsync<Host>(new() { ["Test"] = this }).WaitAsync(Limit);
-        await SettleAsync();
+        if (path is not null && _files.ContainsKey(path))
+            await UntilAsync(() => _shown.Count > 0, "the file");
+        else
+            await SettleAsync();
     }
 
     private ViewerFile FileOf(string path) => new(_rig.Ctx.RepositoryId, path, null, IsStagedSide: false, Sha: null);
@@ -156,7 +164,44 @@ public sealed class WorkingViewTests : IAsyncLifetime
 
     private Task<bool> StepAsync() => _renderer.Dispatcher.InvokeAsync(() => Viewer.StepChangeAsync(+1)).WaitAsync(Limit);
 
-    /// <summary>The viewer reads nothing any more, or waits for what the test holds.</summary>
+    /// <summary>
+    /// For what the test expects. A read and the preview after it go on beside the dispatcher, and on a busy computer that can take any time.
+    /// </summary>
+    private async Task UntilAsync(Func<bool> isSo, string what)
+    {
+        var end = DateTime.UtcNow + Limit;
+        while (!await _renderer.Dispatcher.InvokeAsync(isSo))
+        {
+            Assert.True(DateTime.UtcNow < end, $"It was waited for in vain: {what}.");
+            await Task.Delay(10);
+        }
+    }
+
+    private async Task UntilHtmlHasAsync(string text)
+    {
+        var end = DateTime.UtcNow + Limit;
+        while (!(await _renderer.HtmlAsync()).Contains(text, StringComparison.Ordinal))
+        {
+            Assert.True(DateTime.UtcNow < end, $"It was waited for in vain: {text}.");
+            await Task.Delay(10);
+        }
+    }
+
+    /// <summary>The line above the text says this, or will.</summary>
+    private async Task SaysAsync(string text)
+    {
+        var end = DateTime.UtcNow + Limit;
+        while (await SaidAsync() is var said && said != text)
+        {
+            Assert.True(DateTime.UtcNow < end, $"It says \"{said}\" and not \"{text}\".");
+            await Task.Delay(10);
+        }
+    }
+
+    /// <summary>
+    /// Only for what must not come: the viewer reads nothing any more, or waits for what the test holds. A preview that is drawn is not seen here, so for what has
+    /// to come there are <see cref="UntilAsync"/>, <see cref="UntilHtmlHasAsync"/> and <see cref="SaysAsync"/>.
+    /// </summary>
     private async Task SettleAsync()
     {
         for (var quiet = 0; quiet < 5;)
@@ -183,6 +228,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
 
         Save("a.cs", "two");
         await ScanAsync();
+        await UntilAsync(() => Updates.Count > 0, "the save");
         Assert.Equal(["two"], Updates);
         // Another time of the file and the same text, or the scan of a save that came after the file was opened with it.
         Save("a.cs", "two");
@@ -201,20 +247,27 @@ public sealed class WorkingViewTests : IAsyncLifetime
         await OpenAsync("a.cs");
         _failure = "in use";
         await ClickAsync("b.cs");
-        Assert.Contains("in use", await _renderer.HtmlAsync());
+        await UntilHtmlHasAsync("in use");
         _failure = null;
         Save("b.cs", "two");
         var held = _js.HeldDiff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await ScanAsync();
 
+        await UntilAsync(() => _js.Diffs.Count > 1, "the file that can be read now");
         Assert.Equal([("before", "one", false), ("before", "two", false)], _js.Named("setDiff").Select(a => ((string)a[1]!, (string)a[2]!, (bool)a[5]!)));
         Assert.True(await StepAsync());
         Assert.Empty(_passed);
         _js.HeldDiff = null;
         held.SetResult();
-        await SettleAsync();
-        Assert.False(await StepAsync());
+        // The viewer has the file now, and until it knows that a step stays in it.
+        var end = DateTime.UtcNow + Limit;
+        while (await StepAsync())
+        {
+            Assert.True(DateTime.UtcNow < end, "The viewer never had the file.");
+            await Task.Delay(10);
+        }
+
         Assert.Equal([+1], _passed);
     }
 
@@ -227,12 +280,11 @@ public sealed class WorkingViewTests : IAsyncLifetime
         _failure = "in use";
         _heldRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await ScanAsync();
-        Assert.Equal(2, Reads);
+        await UntilAsync(() => Reads == 2, "the read that is held back");
         Assert.Equal(html.Replace("aria-busy=\"true\"", "aria-busy=\"false\""), (await _renderer.HtmlAsync()).Replace("aria-busy=\"true\"", "aria-busy=\"false\""));
 
         _heldRead.SetResult();
-        await SettleAsync();
-        Assert.Contains("in use", await _renderer.HtmlAsync());
+        await UntilHtmlHasAsync("in use");
         Assert.Contains("git-diff-viewer-container\" style=\"display:flex\"", await _renderer.HtmlAsync());
         Assert.DoesNotContain("committed", await SaidAsync());
         Assert.Empty(Updates);
@@ -240,6 +292,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
 
         (_heldRead, _failure) = (null, null);
         await PressAsync("Retry");
+        await UntilAsync(() => Updates.Count > 0, "the newest text");
         Assert.Equal(["two"], Updates);
         Assert.DoesNotContain("in use", await _renderer.HtmlAsync());
     }
@@ -254,34 +307,83 @@ public sealed class WorkingViewTests : IAsyncLifetime
         await CommitAsync("two", Committed("a.cs"));
         await ScanAsync();
 
-        Assert.Equal("This file was committed", await SaidAsync());
+        await SaysAsync("This file was committed");
         Assert.Equal([("before", "one")], _js.Diffs);
         await PressAsync("Show the commit");
         Assert.Equal((Sha("two"), "a.cs"), (Assert.Single(_commits).Sha, _commits[0].Path));
     }
 
-    /// <summary>A scan is newer than the history that is read, for a moment after every commit. To say that the changes are gone would be a guess.</summary>
+    /// <summary>A scan is newer than the history that is read, for a moment after every commit. That the changes are gone is known already, and which commit took them comes with the history.</summary>
     [Fact]
-    public async Task Until_the_history_of_a_commit_was_read_nothing_is_said_about_the_changes()
+    public async Task Until_the_history_of_a_commit_was_read_only_that_the_changes_are_gone_is_said()
     {
         await OpenAsync("a.cs");
         _files.Remove("a.cs");
         _head = Sha("two");
         await ScanAsync();
 
-        Assert.Equal("", await SaidAsync());
-        Assert.DoesNotContain(">Close</button>", await _renderer.HtmlAsync());
+        await SaysAsync("No uncommitted changes any more");
+        Assert.Contains(">Close</button>", await _renderer.HtmlAsync());
         Assert.Equal([("before", "one")], _js.Diffs);
 
         await CommitAsync("two", Committed("a.cs"));
         await SetAsync(() => _revision++);
-        Assert.Equal("This file was committed", await SaidAsync());
+        await SaysAsync("This file was committed");
         Assert.Equal([("before", "one")], _js.Diffs);
 
         // The commit after it says nothing new about the text, also not for the moment until its history is read.
         _head = Sha("three");
         await ScanAsync();
         Assert.Equal("This file was committed", await SaidAsync());
+    }
+
+    /// <summary>
+    /// A repository without a stored history gets none as long as no map was opened. One whose state is any of these can keep it: the Worker is away, the
+    /// context is paused, the checkout cannot be read, or the database did not take the answer.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(BranchHistoryState.Missing)]
+    [InlineData(BranchHistoryState.Loading)]
+    [InlineData(BranchHistoryState.Ready)]
+    [InlineData(BranchHistoryState.Stale)]
+    [InlineData(BranchHistoryState.Deferred)]
+    [InlineData(BranchHistoryState.Failed)]
+    public async Task With_a_history_that_does_not_come_the_text_is_renewed_and_changes_that_are_gone_are_said_to_be(BranchHistoryState? state)
+    {
+        await OpenAsync("a.cs");
+        await _rig.Hydrator.StopAsync(CancellationToken.None);
+        await using (var db = await _rig.OpenDbAsync())
+        {
+            if (state is { } stored)
+                await db.WorkspaceGitContextBranchHistories.ExecuteUpdateAsync(s => s.SetProperty(h => h.State, stored));
+            else
+                await db.WorkspaceGitContextBranchHistories.ExecuteDeleteAsync();
+        }
+
+        foreach (var (before, text, commit) in new[] { ("other", "two", "two"), ("two", "three", "three") })
+        {
+            _head = Sha(before);
+            Save("a.cs", text);
+            await ScanAsync();
+            await UntilAsync(() => Updates.LastOrDefault() == text, "the newest text");
+            Assert.Equal("", await SaidAsync());
+
+            _files.Remove("a.cs");
+            _head = Sha(commit);
+            await ScanAsync();
+            await SaysAsync("No uncommitted changes any more");
+            Assert.Contains(">Close</button>", await _renderer.HtmlAsync());
+        }
+
+        // It comes after all.
+        await _rig.Hydrator.StartAsync(CancellationToken.None);
+        await CommitAsync("other", Committed("b.cs"));
+        await CommitAsync("two", Committed("a.cs"));
+        await CommitAsync("three", Committed("a.cs"));
+        await _rig.OpenAsync(_rig.Workspace);
+        await ScanAsync();
+        await SaysAsync("This file was committed");
     }
 
     [Fact]
@@ -292,12 +394,12 @@ public sealed class WorkingViewTests : IAsyncLifetime
         _rig.WorkspaceCheckout.Override = (_, _) => throw new InvalidOperationException("broken");
         await CommitAsync("two", Committed("a.cs"));
         await ScanAsync();
-        Assert.Equal("No uncommitted changes any more", await SaidAsync());
+        await SaysAsync("No uncommitted changes any more");
 
         _rig.WorkspaceCheckout.Override = null;
         await CommitAsync("three", Committed("other.cs"));
         await SetAsync(() => _revision++);
-        Assert.Equal("This file was committed", await SaidAsync());
+        await SaysAsync("This file was committed");
     }
 
     [Fact]
@@ -307,6 +409,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
         _files.Remove("a.cs");
         await CommitAsync("two", Committed("src/new.cs", from: "a.cs"));
         await ScanAsync();
+        await SaysAsync("This file was committed");
 
         await PressAsync("Show the commit");
 
@@ -320,13 +423,14 @@ public sealed class WorkingViewTests : IAsyncLifetime
         Save("a.cs", "two");
         await CommitAsync("two", Committed("a.cs"));
         await ScanAsync();
-        Assert.Equal("This file was committed, and it has new changes", await SaidAsync());
+        await SaysAsync("This file was committed, and it has new changes");
         Assert.Contains(">Show the commit</button>", await _renderer.HtmlAsync());
         Assert.Equal([("before", "one")], _js.Diffs);
 
         await ClickAsync("a.cs"); // the way to the new changes
 
-        Assert.Equal("", await SaidAsync());
+        await UntilAsync(() => _shown[^1].ReadAt == Sha("two"), "the new changes");
+        await SaysAsync("");
         Assert.Equal("two", Updates.Concat(_js.Diffs.Select(d => d.After)).First(t => t != "one"));
         Assert.Equal(Sha("two"), _shown[^1].ReadAt);
     }
@@ -340,16 +444,205 @@ public sealed class WorkingViewTests : IAsyncLifetime
 
         await CommitAsync("two", Committed("b.cs"));
         await ScanAsync();
+        await UntilAsync(() => _shown[^1].ReadAt == Sha("two"), "the commit that the text is of now");
         Assert.Equal("", await SaidAsync());
-        Assert.Equal(Sha("two"), _shown[^1].ReadAt);
 
         // And while the text stays, so does the commit that it is of.
         var told = _shown.Count;
         _files.Remove("a.cs");
         await CommitAsync("three", Committed("a.cs"));
         await ScanAsync();
-        Assert.Equal("This file was committed", await SaidAsync());
+        await SaysAsync("This file was committed");
         Assert.Equal(told, _shown.Count);
+    }
+
+    /// <summary>
+    /// Git reads the list of the files first and the last commit after it. A scan during a commit has the new commit with the change that it took, and the
+    /// folder has the text of that commit already.
+    /// </summary>
+    private async Task ScanDuringCommitAsync(string subject)
+    {
+        _taken["a.cs"] = "one";
+        _head = Sha(subject);
+        await ScanAsync();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_commit_that_a_scan_ran_into_is_found_also_when_its_history_comes_later(bool isHistoryFirst)
+    {
+        await OpenAsync("a.cs");
+        await ScanDuringCommitAsync("two");
+        await UntilAsync(() => _shown.Count > 1, "the text that was read again");
+        Assert.Equal("", await SaidAsync());
+        // For a reload of the page too.
+        Assert.Equal(Sha("one"), _shown[^1].ReadAt);
+
+        if (isHistoryFirst)
+        {
+            await CommitAsync("two", Committed("a.cs"), Committed("c.cs"), Committed("d.cs"));
+            await ScanAsync();
+            // Nothing is new in the folder, whatever the list says.
+            await SaysAsync("This file was committed");
+        }
+
+        _files.Remove("a.cs");
+        await ScanAsync();
+        if (!isHistoryFirst)
+        {
+            await SaysAsync("No uncommitted changes any more");
+            await CommitAsync("two", Committed("a.cs"), Committed("c.cs"), Committed("d.cs"));
+            await ScanAsync();
+        }
+
+        await SaysAsync("This file was committed");
+        await ScanAsync();
+        Assert.Equal("This file was committed", await SaidAsync());
+        await PressAsync("Show the commit");
+        Assert.Equal((Sha("two"), "a.cs"), (Assert.Single(_commits).Sha, _commits[0].Path));
+    }
+
+    [Fact]
+    public async Task A_commit_is_found_after_a_reload_during_it()
+    {
+        _taken["a.cs"] = "one";
+        _head = Sha("two");
+        await OpenAsync("a.cs", readAt: Sha("one"));
+        Assert.Equal(Sha("one"), _shown[^1].ReadAt);
+
+        _files.Remove("a.cs");
+        await CommitAsync("two", Committed("a.cs"));
+        await ScanAsync();
+
+        await SaysAsync("This file was committed");
+    }
+
+    /// <summary>The text is the one of the last commit, and a scan that failed does not say since when.</summary>
+    [Fact]
+    public async Task A_scan_that_fails_after_a_commit_does_not_lose_it()
+    {
+        await OpenAsync("a.cs");
+        _taken["a.cs"] = "one";
+        _files.Remove("a.cs");
+        _head = Sha("two");
+        await ScanAsync();
+        await _rig.FailAsync(_rig.Workspace, _version += 10, "Broken");
+        await SetAsync(() => _revision++);
+
+        await CommitAsync("two", Committed("a.cs"));
+        await ScanAsync();
+
+        await SaysAsync("This file was committed");
+    }
+
+    /// <summary>A scan that fails does not know better. Only a file that has changes again is renewed.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task That_the_changes_are_gone_stays_said_when_a_scan_fails(bool isInTheFolder)
+    {
+        const string said = "No uncommitted changes any more";
+        await OpenAsync("a.cs");
+        if (isInTheFolder)
+            _taken["a.cs"] = "before";
+        _files.Remove("a.cs");
+        await ScanAsync();
+        await SaysAsync(said);
+
+        async Task FailAsync()
+        {
+            await _rig.FailAsync(_rig.Workspace, _version += 10, "Broken");
+            await SetAsync(() => _revision++);
+        }
+
+        await FailAsync();
+        Assert.Equal(said, await SaidAsync());
+        await ScanAsync();
+        Assert.Equal(said, await SaidAsync());
+        Assert.Empty(Updates);
+        Assert.Single(_shown);
+
+        Save("a.cs", "three");
+        await FailAsync();
+        await UntilAsync(() => Updates.LastOrDefault() == "three", "the new changes");
+        Assert.Equal("", await SaidAsync());
+    }
+
+    /// <summary>An agent commits the open file and goes on writing. What is on screen then is the newest state, and no older commit is news for it.</summary>
+    [Fact]
+    public async Task New_changes_that_are_shown_before_the_history_came_stay_without_a_note_and_follow_the_saves()
+    {
+        await OpenAsync("a.cs");
+        _taken["a.cs"] = "one";
+        _head = Sha("two");
+        Save("a.cs", "one and more");
+        await ScanAsync();
+        await UntilAsync(() => Updates.LastOrDefault() == "one and more", "the new changes");
+        Assert.Equal(Sha("two"), _shown[^1].ReadAt);
+
+        await CommitAsync("two", Committed("a.cs"));
+        await ScanAsync();
+        Assert.Equal("", await SaidAsync());
+
+        Save("a.cs", "one and much more");
+        await ScanAsync();
+        await UntilAsync(() => Updates.LastOrDefault() == "one and much more", "the next save");
+        Assert.Equal("", await SaidAsync());
+    }
+
+    [Fact]
+    public async Task A_scan_that_comes_between_the_question_and_the_text_does_not_hide_the_commit()
+    {
+        await OpenAsync("a.cs");
+        var held = _source.Held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await SetAsync(() => _revision++);
+        await UntilAsync(() => _source.Waits == 1, "the question that is held back");
+
+        _taken["a.cs"] = "one";
+        _files.Remove("a.cs");
+        await CommitAsync("two", Committed("a.cs"));
+        await StoreAsync();
+        _source.Held = null;
+        held.SetResult();
+
+        await SaysAsync("This file was committed");
+        // What the person reads stays.
+        Assert.Single(_shown);
+        await SetAsync(() => _revision++);
+        Assert.Equal("This file was committed", await SaidAsync());
+    }
+
+    /// <summary>The note about the older commit is not exchanged for the new text while the history of the next one is read.</summary>
+    [Fact]
+    public async Task A_file_with_new_changes_keeps_its_note_while_another_commit_is_read()
+    {
+        const string said = "This file was committed, and it has new changes";
+        await OpenAsync("a.cs");
+        Save("a.cs", "two");
+        await CommitAsync("two", Committed("a.cs"));
+        await ScanAsync();
+        await SaysAsync(said);
+
+        _head = Sha("three");
+        await ScanAsync();
+
+        Assert.Equal(said, await SaidAsync());
+        Assert.Single(_shown);
+    }
+
+    /// <summary>The commit that the text was read at is not in the history any more, so nothing tells what the one in its place took from the folder.</summary>
+    [Fact]
+    public async Task After_an_amend_only_that_the_changes_are_gone_is_said()
+    {
+        await OpenAsync("a.cs");
+        _files.Remove("a.cs");
+        _rig.WorkspaceCheckout.Commits = [];
+        _last = "base";
+        await CommitAsync("amended", Committed("first.cs"), Committed("a.cs"));
+        await ScanAsync();
+
+        await SaysAsync("No uncommitted changes any more");
     }
 
     // ---- changes that are gone in another way
@@ -368,7 +661,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
 
         await ScanAsync();
 
-        Assert.Equal("No uncommitted changes any more", await SaidAsync());
+        await SaysAsync("No uncommitted changes any more");
         Assert.Equal([("before", "work")], _js.Diffs);
         Assert.Equal(0, _closed);
         await PressAsync("Close");
@@ -383,6 +676,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
 
         await ScanAsync();
 
+        await UntilAsync(() => _shown[^1].File.Path == "z.cs", "the file under its new name");
         Assert.Equal(("z.cs", "a.cs"), (_shown[^1].File.Path, _shown[^1].File.OriginalPath));
         Assert.Equal("z.cs", _file!.Path);
         Assert.Equal("", await SaidAsync());
@@ -397,7 +691,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
     {
         await CommitAsync("two", Committed(isCommitted ? "moved.cs" : "other.cs", from: isCommitted ? "gone.cs" : null));
         await OpenAsync("gone.cs", readAt: Sha("one"));
-        Assert.Equal(said, await SaidAsync());
+        await SaysAsync(said);
         await ScanAsync();
         Assert.Equal(said, await SaidAsync());
         Assert.Equal("gone.cs", _file!.Path);
@@ -410,6 +704,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
 
         // What was said is over with another file, also after the next scan.
         await ClickAsync("b.cs");
+        await UntilAsync(() => _shown.Any(d => d.File.Path == "b.cs"), "the other file");
         await ScanAsync();
         Assert.Equal("", await SaidAsync());
     }
@@ -421,8 +716,8 @@ public sealed class WorkingViewTests : IAsyncLifetime
         await CommitAsync("two", Committed("gone.cs"));
         await OpenAsync("gone.cs");
 
+        await UntilHtmlHasAsync("Not in the folder.");
         Assert.DoesNotContain("committed", await _renderer.HtmlAsync());
-        Assert.Contains("Not in the folder.", await _renderer.HtmlAsync());
     }
 
     [Fact]
@@ -431,6 +726,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
         Save("old.cs", "text");
         Rename("old.cs", "new.cs");
         await OpenAsync("old.cs", readAt: Sha("one"));
+        await UntilAsync(() => _shown.Count > 0, "the file");
 
         Assert.Equal("new.cs", _file!.Path);
         Assert.Equal([("before", "text")], _js.Diffs);
@@ -442,11 +738,12 @@ public sealed class WorkingViewTests : IAsyncLifetime
     public async Task A_file_that_comes_back_is_shown()
     {
         await OpenAsync("gone.cs", readAt: Sha("one"));
-        Assert.Equal("No uncommitted changes any more", await SaidAsync());
+        await SaysAsync("No uncommitted changes any more");
 
         Save("gone.cs", "again");
         await ScanAsync();
 
+        await UntilAsync(() => _shown.Count > 0, "the file");
         Assert.Equal("", await SaidAsync());
         Assert.Equal([("before", "again")], _js.Diffs);
     }
@@ -474,10 +771,11 @@ public sealed class WorkingViewTests : IAsyncLifetime
         await CommitAsync("two", Committed("a.cs"));
         var held = _source.Held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await ScanAsync();
-        Assert.Equal(1, _source.Waits);
+        await UntilAsync(() => _source.Waits == 1, "the news that is held back");
 
         _source.Held = null;
         await ClickAsync("b.cs");
+        await UntilAsync(() => _shown[^1].File.Path == "b.cs", "the other file");
         held.SetResult();
         await SettleAsync();
 
@@ -499,6 +797,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
 
         Save("read.md", "# Two");
         await ScanAsync();
+        await UntilAsync(() => _js.Named("updateHtml").Count > 0, "the newer document");
 
         var update = Assert.Single(_js.Named("updateHtml"));
         Assert.Contains("Two", (string)update[1]!);

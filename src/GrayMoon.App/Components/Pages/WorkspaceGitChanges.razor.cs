@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using GrayMoon.App.Components.BranchActivity;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Components.Shared;
 using GrayMoon.App.Data;
@@ -56,8 +56,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     [Inject] private IScopedServiceExecutor ScopedExecutor { get; set; } = default!;
     [Inject] private IJSRuntime Js { get; set; } = default!;
     [Inject] private WorkspaceContextNavigationService ContextNavigation { get; set; } = default!;
-    [Inject] private MarkdownProseDiffService MarkdownProseDiffService { get; set; } = default!;
-    [Inject] private MarkdownImageEmbedder MarkdownImageEmbedder { get; set; } = default!;
 
     private int? _loadedWorkspaceId;
     private readonly PageContextBinding _contextBinding = new();
@@ -69,10 +67,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     private string? _appliedFilterQuery;
     private string? _errorMessage;
     private bool _disposed;
-    private bool _scrollSelectionIntoViewPending;
-
-    // Selection: the currently chosen file row (diff panel wiring lands in Stage 6 - Monaco).
-    private GitChangesTreeRow? _selectedRow;
 
     private readonly HashSet<int> _mutatingRepositoryIds = [];
 
@@ -91,21 +85,17 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     {
         JobService.Changed += OnJobServiceChanged;
         CommitGeneration.Changed += OnCommitGenerationChanged;
+        WorkerConnectionTracker.OnStateChanged(OnAiWorkerStateChanged);
+        WorkerConnectionTracker.ConnectionReplaced += OnWorkerReplaced;
         if (WorkspaceId <= 0)
         {
             // No route value yet: OnParametersSetAsync reports it and the next parameter set loads the page.
-            WorkerConnectionTracker.OnStateChanged(OnAiWorkerStateChanged);
-            WorkerConnectionTracker.OnStateChanged(OnDiffWorkerStateChanged);
-            WorkerConnectionTracker.ConnectionReplaced += OnDiffWorkerReplaced;
             return Task.CompletedTask;
         }
 
         ApplyIncomingFilterQuery();
         EnsureActivitySubscription();
         _ = LoadAiMenuAsync();
-        WorkerConnectionTracker.OnStateChanged(OnAiWorkerStateChanged);
-        WorkerConnectionTracker.OnStateChanged(OnDiffWorkerStateChanged);
-        WorkerConnectionTracker.ConnectionReplaced += OnDiffWorkerReplaced;
         return ResolveContextAndStartLoadAsync();
     }
 
@@ -123,8 +113,9 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
         _appliedFilterQuery = incoming;
         _filterQuery = incoming;
-        _isFilterAskedFor = true;
+        _isLinkOwed = true;
         ApplyTreeFilter();
+        _ = CommitStop.SearchAsync(incoming);
     }
 
     /// <summary>Drops the typed filter when navigating to another workspace so the previous workspace's
@@ -134,21 +125,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     {
         _filterQuery = string.Empty;
         _appliedFilterQuery = null;
-    }
-
-    /// <summary>Clears the filter once every repository has no staged or changed files left (e.g. after a
-    /// successful commit). Leaves <see cref="_appliedFilterQuery"/> alone so an unchanged <c>?q=</c> is not
-    /// immediately re-applied on the next parameters pass. Files that could not be read are not files that are gone.</summary>
-    private void ClearFilterIfNoChangesRemain()
-    {
-        if (_view is null || string.IsNullOrEmpty(_filterQuery) || ChangedRepositoryCount > 0)
-        {
-            return;
-        }
-
-        _filterQuery = string.Empty;
-        if (IsTreeOfShownContext)
-            Remember(v => v with { ListSearch = v.ListSearch is null ? null : string.Empty });
     }
 
     private void OnJobServiceChanged()
@@ -221,7 +197,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// <summary>
     /// Runs the initial (or workspace-switch) load inline instead of a background job, so opening this
     /// page (including re-opening it with a remembered file selection) never shows the
-    /// BackgroundJobOverlay's "Loading changes..." LoadingOverlay - the tree itself renders as soon as
+    /// strip of a job - the tree itself renders as soon as
     /// the persisted projection is read, which is fast since it never sends a Worker command.
     /// </summary>
     private void StartInitialLoadJob()
@@ -274,11 +250,8 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         _errorMessage = null;
         try
         {
-            // Wider-review preference + pending-hide must be known before LoadProjectionAsync: Summary mode
-            // calls RefreshTreeAsync while hydrating, and any of those paints would flash the file tree if
-            // DiffReviewHidesFileTree is still false.
-            await EnsureDiffReviewExpandedLoadedAsync();
-            await ApplyPendingRestoreHideAsync(generation);
+            // Before the files: a hidden panel does not appear for a moment.
+            await ReadPanelChoiceAsync();
 
             // Fetched before the StateHasChanged below (rather than after, alongside the heavier git-status
             // read further down) so the header's Workspace name is already correct by the time this
@@ -302,7 +275,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
             StateHasChanged();
 
-            var (contextBefore, hadSelection) = (_treeContextId, _selectedRow is not null);
             if (!await LoadProjectionAsync(generation))
                 return;
 
@@ -310,23 +282,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             if (generation != _loadGeneration)
                 return;
 
-            // Select the remembered file before the splitter paints so wider review never shows the
-            // tree then hides it. Only the Worker diff fetch stays until after paint (IsDiffOwed).
-            var isRestored = await TryPrepareRestoredSelectionAsync(generation);
-            if (generation != _loadGeneration)
-                return;
-
-            _hideTreePendingRestore = false;
-            if (!isRestored)
-            {
-                // The file of the context before is not in this one, so its diff goes too.
-                if (hadSelection && contextBefore != _treeContextId && _selectedRow is null)
-                    await ClearSelectionQuietlyAsync(clearMemory: false);
-
-                // Remembered file is gone (or unrestorable): tree is forced visible - treat like the
-                // user showed it, so the next file click does not hide it again from the old preference.
-                await CollapseDiffReviewWhenTreeForcedVisibleAsync();
-            }
         }
         catch (Exception ex)
         {
@@ -338,62 +293,15 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             // Files of another context are not shown under the name of this one.
             if (!IsTreeOfShownContext)
                 ShowFiles(null, null, GitChangesHydrationMode.Full);
-            _hideTreePendingRestore = false;
         }
 
         StateHasChanged();
+        _workingList?.Raise();
     }
 
-    private async Task CompletePendingPaintAsync()
-    {
-        if (!IsDiffOwed || !IsWorkingShown || !IsTreeOfShownContext)
-            return;
-
-        // Diff fetch is a real Worker command - never gate the tree/splitter paint above.
-        if (_selectedRow is not { Kind: GitChangesTreeRowKind.File } row)
-            return;
-
-        // LoadDiffAsync takes the next request version before its first await.
-        var requestVersion = _diffRequestVersion + 1;
-        await LoadDiffAsync(row);
-
-        if (_disposed)
-            return;
-
-        // Diff failed (worker offline, path gone after an external commit, etc.) - drop auto-selection
-        // so the page stays on the empty "Select a file" placeholder instead of a stuck error pane.
-        // Not when the user picked another file meanwhile: this request then ended without a document
-        // because it was superseded, and the user's file may still be loading.
-        var superseded = requestVersion != _diffRequestVersion || _selectedRow?.Key != row.Key;
-        if (GitChangesRestoredSelection.ShouldDrop(superseded, _diffError != null || _selectedDiff == null))
-            await ClearSelectionQuietlyAsync(clearMemory: true);
-    }
-
-    /// <summary>
-    /// When wider review is on and a remembered file will be restored, hide the tree for every paint
-    /// until that file is selected (including Summary hydration's intermediate RefreshTreeAsync paints).
-    /// </summary>
-    private async Task ApplyPendingRestoreHideAsync(int generation)
-    {
-        _hideTreePendingRestore = false;
-        if (_disposed
-            || !_diffReviewExpanded
-            || _selectedRow is { Kind: GitChangesTreeRowKind.File })
-        {
-            return;
-        }
-
-        var isRemembered = (await RememberedSelectionsAsync()).Count > 0;
-        if (generation != _loadGeneration)
-            return;
-
-        _hideTreePendingRestore = isRemembered;
-        if (_hideTreePendingRestore)
-            await SyncDiffReviewEscListenerAsync();
-    }
     /// <summary>
     /// The Refresh button: a real, user-triggered rescan of every repository in the workspace (not just
-    /// the ones currently showing changes). Always runs via the non-overlay ScanJobKey job, whether the
+    /// the ones currently showing changes). Always runs via the ScanJobKey job, which has no strip, whether the
     /// page is showing the empty "No changes" state (inline center spinner + Abort) or an already
     /// populated tree/splitter (header scan indicator) - the panel is never covered by the full
     /// LoadingOverlay. Survives navigation via BackgroundJobService. Each result is stored as it comes in, and
@@ -404,7 +312,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         if (WorkerNotice.RefuseIfUnavailable())
             return;
 
-        // Own overlay job or an in-flight scan - not workspace-wide IsBusy (Push Updated elsewhere).
+        // Own job or an in-flight scan - not workspace-wide IsBusy (Push Updated elsewhere).
         switch (DecideManualRefresh(IsShownContextPaused, IsLocalGitChangesWorkRunning))
         {
             case ManualRefreshDecision.Nothing:
@@ -436,50 +344,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
     private bool IsShownContextPaused => PausedContextNote.IsShownFor(MonitoringPause, _selectedContextId, _isSpecialWorkspace);
 
-    /// <summary>
-    /// Diffs are read through the Worker. Without it the diff pane says so in one quiet line instead of a diff; the tree
-    /// keeps the state stored at the last scan.
-    /// </summary>
-    internal const string DiffNeedsWorkerText = "Worker not connected. Start the GrayMoon Worker to view diffs.";
-
-    private bool DiffNeedsWorker => !WorkerBridge.IsWorkerConnected && _selectedDiff == null && !IsDiffLoading;
-
-    /// <summary>
-    /// The diff pane follows the Worker: a drop shows the Worker line in it, and when the Worker is back the selected
-    /// file's diff loads. Runs on the tracker's thread; the first call is the current state and only records it.
-    /// </summary>
-    private void OnDiffWorkerStateChanged(WorkerConnectionState state)
-    {
-        var previous = _diffWorkerState;
-        _diffWorkerState = state;
-        if (_disposed || previous is null || previous == state)
-            return;
-
-        FollowDiffWorker(state);
-    }
-
-    /// <summary>Another Worker took over and the state stayed the same. What was asked over the old connection gets no answer.</summary>
-    private void OnDiffWorkerReplaced()
-    {
-        if (!_disposed)
-            FollowDiffWorker(WorkerConnectionTracker.State);
-    }
-
-    private void FollowDiffWorker(WorkerConnectionState state)
-    {
-        _ = InvokeAsync(async () =>
-        {
-            if (_disposed)
-                return;
-            if (state == WorkerConnectionState.Online && _selectedRow is { Kind: GitChangesTreeRowKind.File } row && _selectedDiff == null)
-                await LoadDiffAsync(row);
-            else
-                StateHasChanged();
-        });
-    }
-
-    private WorkerConnectionState? _diffWorkerState;
-
     private void RebuildRows()
     {
         if (_view == null)
@@ -492,34 +356,35 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             ? (SearchActive
                 ? BuildSearchRows()
                 : GitChangesTreeBuilder.BuildFromCache(_view, _treeNodeCache, _collapsedKeys))
-            : GitChangesTreeBuilder.Build(_view, TreeFilter, _collapsedKeys);
+            : GitChangesTreeBuilder.Build(_view, _filterQuery, _collapsedKeys);
     }
 
     /// <summary>
-    /// Clears the current file selection and diff (Monaco) whenever the selected file no longer has a
-    /// matching change entry in the freshly-reloaded view - e.g. after a commit removes it from Staged/
-    /// Changed. Runs off the underlying view rather than the rendered (filtered/collapsed) rows, so a
-    /// collapsed folder or an active filter never wrongly clears a still-valid selection.
+    /// The marked row follows its file through what was read: to the other section when it was staged, and away when it is gone, for example after a commit.
+    /// Looked up in the files and not in the rows, so a closed folder or a search never takes the mark away.
     /// </summary>
     private async Task ClearSelectionIfStaleAsync()
     {
         PruneStaleMultiSelection();
-
-        if (_selectedRow is not { Kind: GitChangesTreeRowKind.File } row)
-        {
+        if (!_page.Stop.IsNow)
             return;
+
+        if (_selectedRow is { Kind: GitChangesTreeRowKind.File } row)
+        {
+            // The answer is about this row in this tree: not about what was loaded or selected while it was looked for.
+            var generation = _loadGeneration;
+            if (await SelectionStillExistsAsync(row.WorkspaceRepositoryId, row.FilePath!, row.IsStagedSection)
+                || generation != _loadGeneration
+                || _selectedRow?.Key != row.Key
+                || !_page.Stop.IsNow)
+            {
+                return;
+            }
+
+            _selectedRow = null;
         }
 
-        // The answer is about this row in this tree: not about what was loaded or selected while it was looked for.
-        var generation = _loadGeneration;
-        if (await SelectionStillExistsAsync(row.WorkspaceRepositoryId, row.FilePath!, row.IsStagedSection)
-            || generation != _loadGeneration
-            || _selectedRow?.Key != row.Key)
-        {
-            return;
-        }
-
-        await ClearSelectionQuietlyAsync(clearMemory: true);
+        await MarkAsync();
     }
 
     /// <summary>Drops any multi-selected row keys that no longer exist in the freshly-rebuilt _rows -
@@ -540,91 +405,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// Re-selects the remembered file (expanding ancestors as needed) without fetching its diff.
-    /// Used from LoadAsync before the splitter paints so wider review never flashes the file tree.
-    /// Skipped when this page instance already has a selection (e.g. post-mutation reload).
-    /// Returns true when a file was selected and the caller should load its diff after paint.
-    /// </summary>
-    private async Task<bool> TryPrepareRestoredSelectionAsync(int generation)
-    {
-        try
-        {
-            if (_disposed || _selectedRow is { Kind: GitChangesTreeRowKind.File })
-                return false;
-
-            var candidates = await RememberedSelectionsAsync();
-            if (candidates.Count == 0)
-                return false;
-
-            WorkspaceGitChangesSelectionMemory.Selection? remembered = null;
-            foreach (var candidate in candidates)
-            {
-                if (_disposed || generation != _loadGeneration)
-                    return false;
-
-                var exists = await SelectionStillExistsAsync(candidate.WorkspaceRepositoryId, candidate.FilePath, candidate.IsStagedSection);
-                if (_disposed || generation != _loadGeneration)
-                    return false;
-
-                if (exists)
-                {
-                    remembered = candidate;
-                    break;
-                }
-            }
-
-            if (remembered is null)
-            {
-                ForgetSelection();
-                return false;
-            }
-
-            await EnsureAncestorsExpandedAsync(remembered.FilePath, remembered.WorkspaceRepositoryId, remembered.IsStagedSection);
-            if (generation != _loadGeneration)
-                return false;
-
-            var row = FindFileRow(remembered.WorkspaceRepositoryId, remembered.FilePath, remembered.IsStagedSection);
-            if (row == null)
-            {
-                // Still in the view but not rendered (active filter) - keep memory for a later visit. The search of the map is not the filter of the list.
-                _isRestoreOwed = !IsWorkingShown;
-                return false;
-            }
-
-            // Another file, or none, was chosen while this one was looked for.
-            if (_selectedRow is { Kind: GitChangesTreeRowKind.File } || (_selectedContextId is { } shown && SelectionMemory.Of(WorkspaceId, shown).HasNoFile))
-                return false;
-
-            _selectedRow = row;
-            if (_selectedContextId is { } contextId)
-                SelectionMemory.Set(WorkspaceId, contextId, remembered); // one that came along from another context is its own from now on
-            _scrollSelectionIntoViewPending = true;
-            _scrollSelectionAttempts = 0;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Logger.LogWarning(ex, "Failed to restore Git Changes selection for workspace {WorkspaceId}", WorkspaceId);
-            if (generation != _loadGeneration)
-                return false;
-
-            try
-            {
-                await ClearSelectionQuietlyAsync(clearMemory: true);
-            }
-            catch (Exception clearEx)
-            {
-                Logger.LogDebug(clearEx, "Failed to clear selection after restore failure");
-            }
-
-            return false;
-        }
-    }
-
-    /// <summary>The remembered file was not selected, because the tree was that of the map and its search left the file out. It is when the list is shown.</summary>
-    private bool _isRestoreOwed;
-
     private GitChangesTreeRow? FindFileRow(int workspaceRepositoryId, string filePath, bool isStagedSection) =>
         _rows.FirstOrDefault(r =>
             r.Kind == GitChangesTreeRowKind.File
@@ -636,9 +416,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// Expands any collapsed section/repo/folder ancestors so a restored file row is present in _rows
     /// and can be scrolled into view. In summary mode, also hydrates each expanded prefix from Layer B.
     /// </summary>
-    private void EnsureAncestorsExpanded(string filePath, int workspaceRepositoryId, bool isStagedSection) =>
-        _ = EnsureAncestorsExpandedAsync(filePath, workspaceRepositoryId, isStagedSection);
-
     private async Task EnsureAncestorsExpandedAsync(string filePath, int workspaceRepositoryId, bool isStagedSection)
     {
         if (SearchActive)
@@ -776,76 +553,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             yield return string.Join('/', segments.Take(i + 1));
     }
 
-    private async Task ClearSelectionQuietlyAsync(bool clearMemory)
-    {
-        _selectedRow = null;
-        ForgetDiff();
-        ResetMarkdownLinkState(keepHistory: false);
-        _scrollSelectionIntoViewPending = false;
-        _hideTreePendingRestore = false;
-
-        if (clearMemory)
-        {
-            ForgetSelection();
-        }
-
-        if (_diffViewerRef != null)
-        {
-            await _diffViewerRef.ClearAsync();
-        }
-
-        await ClearMarkdownViewerAsync();
-        // Tree is forced visible without a file - same as the user showing it (persist collapsed).
-        await CollapseDiffReviewWhenTreeForcedVisibleAsync();
-    }
-
-    /// <summary>Renders to wait for the selected row to appear in the flattened list before giving up on the scroll.</summary>
-    private const int MaxScrollSelectionAttempts = 12;
-
-    private int _scrollSelectionAttempts;
-
-    /// <summary>
-    /// Scrolls the virtualized tree to the selected file. The row may not be in the DOM yet (virtualization, or the
-    /// tree has not rendered since the selection was restored), so the scroll goes by the row's index in the
-    /// flattened list. Stays pending across a few renders until the row exists and is in view.
-    /// </summary>
-    private async Task ScrollSelectionIntoViewIfPendingAsync()
-    {
-        if (!_scrollSelectionIntoViewPending || _disposed || !IsWorkingShown || _selectedRow is not { Kind: GitChangesTreeRowKind.File } selected)
-        {
-            return;
-        }
-
-        var index = _rows.FindIndex(r => r.Key == selected.Key);
-        if (index < 0)
-        {
-            // Not rendered yet (still loading its folder pages) - try again on a later render, but not forever.
-            if (++_scrollSelectionAttempts >= MaxScrollSelectionAttempts)
-            {
-                _scrollSelectionIntoViewPending = false;
-            }
-
-            return;
-        }
-
-        try
-        {
-            var inView = await Js.InvokeAsync<bool>("scrollSelectedGitChangesRowIntoView", index, FileTree.RowHeightPx);
-            if (inView || ++_scrollSelectionAttempts >= MaxScrollSelectionAttempts)
-            {
-                _scrollSelectionIntoViewPending = false;
-            }
-        }
-        catch (JSDisconnectedException)
-        {
-            _scrollSelectionIntoViewPending = false;
-        }
-        catch (Exception ex)
-        {
-            _scrollSelectionIntoViewPending = false;
-            Logger.LogDebug(ex, "Failed to scroll restored Git Changes selection into view");
-        }
-    }
     private void OnFilterChanged(string value)
     {
         _filterQuery = value;
@@ -853,13 +560,13 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         ApplyTreeFilter();
     }
 
-    /// <summary>The tree gets the files that <see cref="TreeFilter"/> leaves. Files that are not read yet get it when they are.</summary>
+    /// <summary>The tree gets the files that the search leaves. Files that are not read yet get it when they are.</summary>
     private void ApplyTreeFilter()
     {
         if (_view is null)
             return;
 
-        var value = TreeFilter;
+        var value = _filterQuery;
         // Large inventory: the circuit holds no entries, so filtering is a debounced server-side search.
         if (_hydrationMode == GitChangesHydrationMode.Summary)
         {
@@ -882,17 +589,10 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         RebuildRows();
     }
 
-    private Task ToggleExpanded(GitChangesTreeRow row) => ToggleExpandedAsync(row);
-
-    private void SelectFile(GitChangesFileSelectEventArgs args)
+    /// <summary>The selection of several files. Only working files have it: it is for stage, unstage and undo.</summary>
+    private void SelectSeveral(GitChangesFileSelectEventArgs args)
     {
         var row = args.Row;
-        // A file of the context before, while the files of the chosen one are read, is nothing that can be opened there.
-        if (row.Kind != GitChangesTreeRowKind.File || !IsTreeOfShownContext)
-        {
-            return;
-        }
-
         if (args.ShiftKey && _multiSelectAnchorKey != null)
         {
             ApplyShiftRangeSelection(row);
@@ -906,17 +606,6 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
             _multiSelectedKeys.Clear();
             _multiSelectAnchorKey = row.Key;
         }
-
-        _selectedRow = row;
-        RememberSelection(row);
-        // The row is selected either way; without the Worker its diff is not read and the Worker card says why.
-        if (WorkerNotice.RefuseIfUnavailable())
-        {
-            AskForDiff(row, isRead: false);
-            return;
-        }
-
-        _ = LoadDiffAsync(row);
     }
 
     /// <summary>Ctrl+click toggles a File row in/out of the multi-selection. If nothing was selected yet,
@@ -1015,14 +704,21 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         _activitySubscription?.Dispose();
         ActivityBridge.Close();
         CancelFilterReload();
+        CancelSearch();
         CommitGeneration.Changed -= OnCommitGenerationChanged;
         WorkerConnectionTracker.RemoveStateChanged(OnAiWorkerStateChanged);
-        WorkerConnectionTracker.RemoveStateChanged(OnDiffWorkerStateChanged);
-        WorkerConnectionTracker.ConnectionReplaced -= OnDiffWorkerReplaced;
+        WorkerConnectionTracker.ConnectionReplaced -= OnWorkerReplaced;
         JobService.Changed -= OnJobServiceChanged;
         StopFollowing();
         ReleaseActivitySubscription();
-        await UnbindDiffReviewEscListenerAsync();
+        StopArrived?.Invoke(); // who waits for a stop waits no more
+        if (_commitStop is not null)
+        {
+            _commitStop.Changed -= OnCommitStopChanged;
+            _commitStop.Dispose();
+        }
+
+        await ReleaseEscapeAsync();
     }
     private async Task ResolveContextAndStartLoadAsync()
     {
@@ -1041,7 +737,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
         }
 
         // As in OnSelectedContextChangedAsync. The key of a scan belongs to its Workspace, so another Workspace has none to abort.
-        if (_modeContext is { } before && before.ContextId != info.ContextId)
+        if (_pageContext is { } before && before.ContextId != info.ContextId)
         {
             if (before.WorkspaceId == workspaceId)
                 AbortScan();
@@ -1051,7 +747,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
 
         _selectedContextId = info.ContextId;
         _contextBinding.Bind(info.ContextId, info.IsSpecialWorkspace);
-        SelectModeContext(info.ContextId);
+        SelectPageContext(info.ContextId);
         ShowFilesOfTheLink();
         _isSpecialWorkspace = info.IsSpecialWorkspace;
         RestoreWorkspaceCommitMessage();
@@ -1079,7 +775,7 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     /// <summary>The choice in the selector. It is newer than a link whose files were not shown yet.</summary>
     private Task ChooseContextAsync(WorkspaceFeatureContextId contextId)
     {
-        _isFilterAskedFor = false;
+        _isLinkOwed = false;
         return OnSelectedContextChangedAsync(contextId);
     }
 
@@ -1087,12 +783,12 @@ public sealed partial class WorkspaceGitChanges : IAsyncDisposable
     {
         var asked = _contextBinding.Ask();
         // Scans keep a captured context id; abort so a warm-up/Refresh for the previous context
-        // cannot keep writing snapshots after the user switched. Page overlay mutations stay
+        // cannot keep writing snapshots after the user switched. Mutation jobs of the page stay
         // blocked via IsOwnPageJobRunning on the selector instead (RequireSelectedContextId
         // mid-commit would retarget writes).
         AbortScan();
         _selectedContextId = contextId;
-        SelectModeContext(contextId);
+        SelectPageContext(contextId);
         _isSpecialWorkspace = true;
         _contextBinding.Bind(contextId, isSpecialWorkspace: false);
         _aiLocalError = null;

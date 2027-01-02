@@ -58,11 +58,9 @@ internal sealed class GitLinkGuard(
 
     /// <param name="changes">What git restores or deletes.</param>
     /// <returns>Why nothing may be discarded, or null.</returns>
-    public string? GetDiscardRefusal(IEnumerable<GitChangeEntry> changes)
+    public string? GetDiscardRefusal(IReadOnlyList<GitChangeEntry> changes)
     {
-        if (!OperatingSystem.IsWindows())
-            return null;
-        foreach (var change in changes)
+        foreach (var change in OperatingSystem.IsWindows() ? changes : [])
         {
             if (Reason(change.Path) is { } reason)
                 return DiscardRefusal(change.Path, reason);
@@ -70,7 +68,7 @@ internal sealed class GitLinkGuard(
                 return refusal;
         }
 
-        return null;
+        return GetLossRefusal(changes);
     }
 
     /// <summary>
@@ -81,10 +79,11 @@ internal sealed class GitLinkGuard(
     /// that Git remembers, also behind a junction to files that equal those of the last commit.
     /// </para>
     /// </summary>
-    public async Task<DiscardPlan> PrepareDiscardOfEverythingAsync(CancellationToken cancellationToken)
+    /// <param name="confirmed">The only files that are taken; null for all. A conflict refuses whether it is one of them or not.</param>
+    public async Task<DiscardPlan> PrepareDiscardOfEverythingAsync(ConfirmedFiles? confirmed, CancellationToken cancellationToken)
     {
-        // Without renames: a renamed file is one to restore and one to empty.
-        var (changes, error) = await ListAsync(null, cancellationToken, "--no-renames");
+        // Without renames: a renamed file is one to restore and one to empty. The person confirmed one file under its new name, so there it is found by that.
+        var (changes, error) = await ListAsync(null, cancellationToken, confirmed is null ? ["--no-renames"] : []);
         if (error is not null)
             return new DiscardPlan([], [], [], error);
 
@@ -95,8 +94,13 @@ internal sealed class GitLinkGuard(
                 $"{conflict.Path}: This file has a conflict. {NothingDiscarded} Resolve the conflict and try again.");
         }
 
+        if (confirmed is not null)
+            changes = confirmed.Take(changes);
+
+        var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var removed = new List<string>();
-        var refusal = OperatingSystem.IsWindows() ? await RemoveUntrackedLinksAsync(changes, removed, cancellationToken) : null;
+        var refusal = confirmed?.GetNothingLeftRefusal(changes) ?? FindUntrackedLinks(changes, links) ?? GetLossRefusal(changes)
+            ?? await RemoveLinksAsync(links, removed, cancellationToken);
         return new DiscardPlan(
             [.. changes.Where(c => c.IsTracked).Select(c => c.Path)],
             [.. changes.Where(c => !c.IsTracked && !removed.Exists(link => c.Path.StartsWith(link + "/", StringComparison.OrdinalIgnoreCase))).Select(c => c.Path)],
@@ -167,12 +171,64 @@ internal sealed class GitLinkGuard(
     public sealed record DiscardPlan(
         IReadOnlyList<string> Restore, IReadOnlyList<string> NewFiles, IReadOnlyList<string> RemovedLinks, string? Refusal);
 
-    /// <param name="removed">Gets each link that is gone.</param>
-    private async Task<string?> RemoveUntrackedLinksAsync(
-        IReadOnlyList<GitChangeEntry> changes, List<string> removed, CancellationToken cancellationToken)
+    /// <summary>
+    /// To write a file Git deletes what is in its place, a folder with all that is in it, also ignored files, or a file where a folder has to be. Git lists
+    /// that as changes of their own, or not at all. So only what the same discard deletes anyway may be there. An empty folder is no loss.
+    /// </summary>
+    /// <param name="changes">All that is discarded.</param>
+    /// <returns>Why nothing may be discarded, or null.</returns>
+    private string? GetLossRefusal(IReadOnlyList<GitChangeEntry> changes)
     {
-        var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var change in changes)
+        var deleted = changes.Where(c => !c.IsTracked).Select(c => c.Path)
+            .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var parents = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var change in changes.Where(c => c.IsTracked))
+        {
+            for (var end = change.Path.LastIndexOf('/'); end > 0 && parents.Add(change.Path[..end]); end = change.Path.LastIndexOf('/', end - 1))
+            {
+                if (!deleted.Contains(change.Path[..end]) && IsEntry(ExactPath(change.Path[..end])))
+                    return LossRefusal(change.Path[..end], change.Path);
+            }
+
+            var place = new DirectoryInfo(ExactPath(change.Path));
+            // A link there is the change itself.
+            if (IsSubmodule(change) || !place.Exists || IsLink(place))
+                continue;
+            var pending = new Stack<(DirectoryInfo Folder, string Path)>([(place, change.Path)]);
+            while (pending.TryPop(out var current))
+            {
+                if (GetEntries(current.Folder) is not { } entries)
+                    return $"{current.Path}: This folder is in the place of {change.Path} and could not be read, so a file in it would not be seen. {NothingDiscarded} Allow access to it and try again.";
+                foreach (var entry in entries)
+                {
+                    var path = current.Path + "/" + entry.Name;
+                    if (entry is DirectoryInfo folder && !IsLink(folder))
+                        pending.Push((folder, path));
+                    else if (!deleted.Contains(path))
+                        return LossRefusal(path, change.Path);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether Git has this as one entry and not as a folder: a file, or a link. A junction is a folder for Git for Windows; it always has the full path
+    /// of its target.
+    /// </summary>
+    private static bool IsEntry(string fullPath) =>
+        new FileInfo(fullPath) is { Exists: true }
+        || new DirectoryInfo(fullPath) is { LinkTarget: { } target } && !(OperatingSystem.IsWindows() && Path.IsPathFullyQualified(target));
+
+    private static string LossRefusal(string path, string restored) =>
+        $"{path}: This is in the place of {restored}, and Git would delete it. {NothingDiscarded} Move it away and try again.";
+
+    /// <param name="links">Gets each untracked link that leaves the repository, with a file behind it.</param>
+    /// <returns>Why nothing may be discarded, or null.</returns>
+    private string? FindUntrackedLinks(IReadOnlyList<GitChangeEntry> changes, Dictionary<string, string> links)
+    {
+        foreach (var change in OperatingSystem.IsWindows() ? changes : [])
         {
             if (GetReplacedRefusal(change) is { } refusal)
                 return refusal;
@@ -183,6 +239,12 @@ internal sealed class GitLinkGuard(
             links.TryAdd(link, change.Path);
         }
 
+        return null;
+    }
+
+    /// <param name="removed">Gets each link that is gone.</param>
+    private async Task<string?> RemoveLinksAsync(Dictionary<string, string> links, List<string> removed, CancellationToken cancellationToken)
+    {
         if (links.Count == 0)
             return null;
 
@@ -226,10 +288,11 @@ internal sealed class GitLinkGuard(
     private string? GetReplacedRefusal(GitChangeEntry change)
     {
         var place = new DirectoryInfo(FullPath(change.Path));
-        // The mark is also there when only the last commit has a submodule in this place and a file is staged. That one is deleted.
-        var isSubmodule = change.IsSubmodule && change.WorktreeChange == GitChangeKind.Modified;
-        return change.IsTracked && place.Exists ? GetReplacedRefusal(place, change.Path, isSubmodule, NothingDiscarded, RemoveLink) : null;
+        return change.IsTracked && place.Exists ? GetReplacedRefusal(place, change.Path, IsSubmodule(change), NothingDiscarded, RemoveLink) : null;
     }
+
+    /// <summary>The mark is also there when only the last commit has a submodule in this place and a file is staged. That one is deleted.</summary>
+    private static bool IsSubmodule(GitChangeEntry change) => change.IsSubmodule && change.WorktreeChange == GitChangeKind.Modified;
 
     /// <summary>
     /// A folder can be in the place of a file or link of the commit. Git deletes it with all that is in it before it writes the
@@ -265,11 +328,16 @@ internal sealed class GitLinkGuard(
     }
 
     /// <summary>The folders in a folder; null when it cannot be read.</summary>
-    private static DirectoryInfo[]? GetFolders(DirectoryInfo folder)
+    private static DirectoryInfo[]? GetFolders(DirectoryInfo folder) => Read(folder.GetDirectories);
+
+    /// <summary>What is in a folder; null when it cannot be read.</summary>
+    private static FileSystemInfo[]? GetEntries(DirectoryInfo folder) => Read(folder.GetFileSystemInfos);
+
+    private static T[]? Read<T>(Func<T[]> read)
     {
         try
         {
-            return folder.GetDirectories();
+            return read();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -278,6 +346,13 @@ internal sealed class GitLinkGuard(
     }
 
     private string FullPath(string path) => Path.Combine(repoPath, path);
+
+    /// <summary>For the disk as it is: Windows takes the dot or space at the end of a name away unless the path starts like this.</summary>
+    private string ExactPath(string path)
+    {
+        var root = Path.GetFullPath(repoPath);
+        return OperatingSystem.IsWindows() && !root.StartsWith('\\') ? @"\\?\" + Path.Combine(root, path).Replace('/', '\\') : Path.Combine(root, path);
+    }
 
     /// <summary>Of the folder that holds the path. The entry itself can be a link, or a repository behind one: git has those as one entry.</summary>
     private string? Reason(string path) => _containment.GetFolderEscapeReason(FullPath(path));

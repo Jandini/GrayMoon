@@ -1061,7 +1061,7 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
             {
                 "stage" => await changes.StageAsync(WorkspaceId, context, id, GitChangeOperationScope.ExplicitPaths, paths, CancellationToken.None),
                 "unstage" => await changes.UnstageAsync(WorkspaceId, context, id, GitChangeOperationScope.ExplicitPaths, paths, CancellationToken.None),
-                _ => await changes.DiscardAsync(WorkspaceId, context, id, GitChangeOperationScope.ExplicitPaths, paths, CancellationToken.None),
+                _ => await changes.DiscardAsync(WorkspaceId, context, id, GitChangeOperationScope.ExplicitPaths, paths, paths, CancellationToken.None),
             };
             Assert.Equal(result.Success, result.ErrorMessage is null);
             return result.ErrorMessage;
@@ -1312,7 +1312,7 @@ public sealed class RemoveFeatureWaitsForRunningWorkTests
 
         public async Task<GitChangesMutationResult> DiscardAsync(
             string workspaceRoot, string workspaceName, string repositoryName, string? workspaceRepositoryName,
-            GitChangeOperationScope scope, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+            GitChangeOperationScope scope, IReadOnlyList<string> paths, IReadOnlyList<string> confirmedPaths, CancellationToken cancellationToken)
         {
             await RunAsync(repositoryName);
             return new GitChangesMutationResult { Success = true };

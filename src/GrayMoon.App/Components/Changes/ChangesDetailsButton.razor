@@ -1,7 +1,17 @@
 @* Shows the details in the place of the list, until the next press. *@
-<button type="button" class="btn btn-outline-secondary branch-activity-switch__action text-nowrap @(IsPressed ? "active" : null)" title="@(IsPressed ? "Show the list" : "Show the details of the stop and of what is selected")" aria-pressed="@(IsPressed ? "true" : "false")" @onclick="OnPressed">Details</button>
+@if (IsIcon)
+{
+    <button type="button" class="btn btn-outline-secondary branch-activity-switch__action @(IsPressed ? "active" : null)" title="Details" aria-label="Details" aria-pressed="@(IsPressed ? "true" : "false")" @onclick="OnPressed"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+}
+else
+{
+    <button type="button" class="btn btn-outline-secondary branch-activity-switch__action text-nowrap @(IsPressed ? "active" : null)" title="@(IsPressed ? "Show the list" : "Show the details of the stop and of what is selected")" aria-pressed="@(IsPressed ? "true" : "false")" @onclick="OnPressed">Details</button>
+}
 
 @code {
+    /// <summary>In the row of the commit button, where a word has no room.</summary>
+    [Parameter] public bool IsIcon { get; set; }
+
     [Parameter] public bool IsPressed { get; set; }
     [Parameter] public EventCallback OnPressed { get; set; }
 }

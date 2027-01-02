@@ -13,305 +13,185 @@
 
 <PageTitle>Changes - GrayMoon</PageTitle>
 
-<div class="container-fluid page-container grid-page git-changes-page @(IsMapExpanded ? "grid-page--expanded" : null)">
+@* The header, and below it always the same page: the panel at the left, the map or a file at the right, and the timeline below both. Nothing of it goes away while another part changes. *@
+<div class="container-fluid page-container grid-page git-changes-page @(_page.IsFullPage ? "grid-page--expanded" : null)">
     <div class="grid-page-header">
         <GitChangesHeader View="_view"
-                           HasChanges="@(ChangedRepositoryCount > 0)"
                            WorkspaceId="WorkspaceId"
                            WorkspaceName="@(_workspace?.Name)"
                            SelectedContextId="_selectedContextId"
                            SelectedContextIdChanged="ChooseContextAsync"
                            IsContextSwitchDisabled="@IsOwnPageJobRunning"
-                           ShownView="_mode.View"
-                           UnseenCommits="@(_activityStatus?.UnseenCommits ?? 0)"
-                           UncommittedFiles="@_activityStatus?.UncommittedFiles"
                            Now="@Now"
                            LineCount="@LineCount"
-                           OnToggleActivity="SwitchViewAsync"
-                           Moment="_moment"
-                           MomentSummary="_momentSummary"
-                           OnWorkingChanges="ShowWorkingChangesAsync"
-                           FilterQuery="@SearchText"
+                           IsAtCommit="@(!_page.Stop.IsNow)"
+                           Commit="@_commitStop?.Reader"
+                           FilterQuery="@_filterQuery"
                            FilterQueryChanged="OnSearchTextChanged"
                            OnFilterKeyDown="OnSearchKeyDownAsync"
                            ActivityMatches="_activityMatches"
-                           FocusFilter="@(!_hasViewChanged)"
-                           IsFilterDisabled="@(!IsViewKnown || (IsWorkingShown && _view == null))"
+                           IsFilterDisabled="@(_pageContext is null)"
                            OnRefresh="RefreshAsync"
-                           OnPreviousChange="GoToPreviousChangeAsync"
-                           OnNextChange="GoToNextChangeAsync"
-                           IsNextDisabled="@(IsActivityShown ? !_activityFileSteps.CanNext : !_mode.IsHistorical && !CanWalkChanges)"
-                           IsPreviousDisabled="@(IsActivityShown ? !_activityFileSteps.CanPrevious : !_mode.IsHistorical && !CanWalkChanges)"
-                           IsRefreshDisabled="@IsLocalGitChangesWorkRunning"
-                           IsScanStatusShown="@(IsScanRunning && !IsEmptyBodyShown)"
+                           StepsInFile="_page.IsFileShown"
+                           OnPreviousChange="() => StepAsync(-1)"
+                           OnNextChange="() => StepAsync(1)"
+                           IsNextDisabled="@(!CanStep(1))"
+                           IsPreviousDisabled="@(!CanStep(-1))"
+                           IsScanStatusShown="@IsScanRunning"
                            ScanStatusText="@ScanStatus"
                            OnAbortScan="AbortScan" />
     </div>
 
     <div class="grid-page-body">
     <PausedContextNote ContextId="_selectedContextId" IsSpecialWorkspace="_isSpecialWorkspace" OnChanged="StateHasChanged" />
-    @if (_errorMessage != null && (!IsMapKept || _missingWorkspaceIdReported))
+    @if (_errorMessage is not null && (_pageContext is null || _missingWorkspaceIdReported))
     {
         <Callout Severity="MessageSeverity.Error" Text="@_errorMessage" Class="m-2" />
     }
-    else if (_errorMessage != null)
+    @if (_activityStatus is { HasCheckFailed: true })
     {
         <div class="gm-strips">
-            <Callout Severity="MessageSeverity.Error" Title="The working changes could not be loaded." Text="Refresh to try again. The log has the reason." Strip="true" />
-        </div>
-    }
-    @* Without a file and a scan the body says it, and has the button. *@
-    @if (_hasActivityFailed && IsWorkingShown && (!IsEmptyBodyShown || IsScanRunning))
-    {
-        <div class="gm-strips">
-            <Callout Severity="MessageSeverity.Error" Title="@BranchActivityNowText.HistoryNotOpened" Text="It is not known whether these files are all. The log has the reason." Strip="true">
-                <Actions><button type="button" id="@BranchActivityView.RetryHistoryId" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="RetryActivityAsync">Try again</button></Actions>
+            <Callout Severity="MessageSeverity.Error" Title="The histories could not be checked." Text="The map shows what was stored before. The log has the reason." Strip="true">
+                <Actions><button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="CheckHistoriesAsync">Try again</button></Actions>
             </Callout>
         </div>
     }
-    <div class="changes-stage">
-    @if (IsMapKept && _remembered is not null && _modeContext is { } activityContext)
+    @if (_pageContext is { } shown)
     {
-        <div class="git-changes-activity" style="@(IsActivityShown ? null : "display:none")">
-            @if (_activityStatus is { HasCheckFailed: true })
-            {
-                <div class="gm-strips">
-                    <Callout Severity="MessageSeverity.Error" Title="The histories could not be checked." Text="The map shows what was stored before. The log has the reason." Strip="true">
-                        <Actions><button type="button" class="gm-callout__btn gm-callout__btn--primary text-nowrap" @onclick="CheckHistoriesAsync">Try again</button></Actions>
-                    </Callout>
-                </div>
-            }
-            <BranchActivityView @ref="_activityView"
-                                WorkspaceId="activityContext.WorkspaceId"
-                                ContextId="activityContext.ContextId"
-                                IsShown="IsActivityShown"
-                                TimelineElement="TimelineElementOf"
-                                OnTimelineChanged="OnTimelineChanged"
-                                IsExpanded="IsMapExpanded"
-                                OnToggleExpanded="() => _isMapExpanded = !_isMapExpanded"
-                                SearchText="@_activitySearch"
-                                OnSearchChanged="OnActivityMatchesChanged"
-                                OnFileStepsChanged="OnActivityFileStepsChanged"
-                                OnSearchRequested="FocusSearchAsync"
-                                Remembered="_remembered"
-                                WorkingFiles="FilesOfPanel"
-                                HasNoMatch="HasNoMatch"
-                                Now="@Now"
-                                IsHistoryFailed="_hasActivityFailed"
-                                OnRetryHistory="RetryActivityAsync"
-                                FileToShow="_fileToShow"
-                                OnFileShown="OnFileShownOnMap"
-                                OnReviewRequested="ReviewMomentAsync"
-                                OnChangesRequested="ShowChangesAsync">
-                <WorkingChanges Context="selected">
-                    <WorkingChangesOutline Rows="@(IsTreeOfShownContext ? _rows : [])"
-                                           File="@OutlineFileOf(selected)"
-                                           Pressed="_outlineRow"
-                                           SearchSummary="@SearchSummaryText"
-                                           IsFilterActive="@(!string.IsNullOrWhiteSpace(TreeFilter))"
-                                           HasChanges="@(ChangedRepositoryCount > 0)"
-                                           IsSearching="@_searchInFlight"
-                                           OnToggleExpand="ToggleExpanded"
-                                           OnLoadMore="LoadMoreAsync"
-                                           OnCopyPath="CopyPathAsync"
-                                           OnSelectFile="SelectOnMapAsync"
-                                           OnOpenFile="OpenFromOutlineAsync"
-                                           OnFileHidden="OpenFoldersOfAsync" />
-                </WorkingChanges>
-            </BranchActivityView>
-        </div>
-    }
-    @if (_moment is { } moment)
-    {
-        <HistoricalChangesView @ref="_historicalView"
-                               Moment="moment"
-                               Comparison="_comparison"
-                               ComparisonChanged="ChangeComparison"
-                               SummaryChanged="OnMomentSummaryChanged"
-                               FilterQuery="@_historicalFilter"
-                               InitialFile="_momentFile"
-                               SelectedFileChanged="OnMomentFileChanged"
-                               InitialFileSha="@_momentFileSha"
-                               FileShaChanged="OnMomentFileShaChanged"
-                               InitialClosed="_momentClosed"
-                               ClosedChanged="OnMomentClosedChanged"
-                               IsNoLongerOnBranch="_isMomentGone"
-                               Newest="@NewestOf(moment)"
-                               OnReviewCommit="ReviewCommitAsync"
-                               OnShowOnMap="ShowOnMapAsync"
-                               OnBackToActivity="BackToActivityAsync" />
-    }
-    else if (_view == null || !IsWorkingShown)
-    {
-        @* Loading: the BackgroundJobOverlay (mounted in MainLayout) shows LoadingOverlay for the initial-load job. *@
-    }
-    else if (ChangedRepositoryCount == 0)
-    {
-        <div class="git-changes-empty text-muted">
-            <i class="bi bi-git git-changes-empty__bg-icon" aria-hidden="true"></i>
-            @if (IsScanRunning)
-            {
-                <div class="spinner-border" role="status">
-                    <span class="visually-hidden">Loading...</span>
-                </div>
-                <div class="git-changes-empty__label">@(ScanStatus ?? "Refreshing repositories...")</div>
-                <button type="button"
-                        class="btn btn-outline-secondary btn-sm git-changes-empty__button"
-                        @onclick="AbortScan">
-                    Abort
-                </button>
-            }
-            else
-            {
-                var now = Now;
-                <div role="status" class="@(now.Label is null ? null : "git-changes-empty__status--not-known")" title="@now.Tooltip">
-                    @if ((now.Kind == BranchActivityNowKind.Clean ? "No changes" : now.Title) is { } title)
-                    {
-                        <div class="git-changes-empty__label">@title</div>
-                    }
-                    @if (now.Text is not null)
-                    {
-                        <div class="git-changes-empty__reason">@now.Text</div>
-                    }
-                </div>
-                @if (now.Kind == BranchActivityNowKind.HistoryFailed)
-                {
-                    <button type="button" id="@BranchActivityView.RetryHistoryId" class="btn btn-outline-secondary text-nowrap git-changes-empty__button" @onclick="RetryActivityAsync">Try again</button>
-                }
-                @if (HasCommitsToShow)
-                {
-                    <button type="button"
-                            class="btn btn-outline-secondary text-nowrap git-changes-empty__button"
-                            title="Show the commits in Branch Activity"
-                            @onclick="ShowCommitsAsync">
-                        Commits
-                    </button>
-                }
-            }
-        </div>
-    }
-    else
-    {
-        <div class="graymoon-splitter git-changes-splitter @(DiffReviewHidesFileTree ? "git-changes-splitter--review-expanded" : null)" id="git-changes-splitter" data-workspace-id="@WorkspaceId" data-width-of="activity" data-min-width-percent="10">
-            <div class="graymoon-splitter__left git-changes-splitter__left">
-                @if (ChangedRepositoryCount > 0)
-                {
-                    <ChangesCommitBox Message="@_workspaceCommitMessage"
-                                      MessageBoxKey="_commitMessageBoxKey"
-                                      Placeholder="@CommitMessagePlaceholder"
-                                      OnMessageInput="OnWorkspaceCommitMessageInput"
-                                      GeneratesMessage="@CommitGeneratesMessage"
-                                      OfferedMode="@OfferedCommitMode"
-                                      IsCommitDisabled="@IsCommitButtonDisabled"
-                                      TitleOf="PrimaryCommitTitle"
-                                      OnCommit="mode => CommitWorkspaceAsync(mode, PushAfterCommit)"
-                                      AiMenu="_aiMenu"
-                                      IsGenerating="_aiGenerating"
-                                      IsAiDisabled="@IsAiControlDisabled"
-                                      OnGenerate="GenerateCommitMessageAsync"
-                                      OnCancelGeneration="CancelAiGeneration"
-                                      OnPin="OnAiPinAsync"
-                                      GenerateMessageOnCommitHint="@GenerateMessageOnCommitHint"
-                                      GenerateMessageOnCommit="@GenerateMessageOnCommit"
-                                      GenerateMessageOnCommitChanged="OnGenerateMessageOnCommitChanged"
-                                      PushAfterCommit="@PushAfterCommit"
-                                      PushAfterCommitChanged="OnPushAfterCommitChanged"
-                                      AiError="@_aiError"
-                                      OnDismissError="DismissAiError"
-                                      AiWarning="_aiWarning"
-                                      OnDismissWarning="DismissAiWarning"
-                                      AiSuggestion="_aiSuggestion"
-                                      OnReplaceWithSuggestion="ReplaceWithAiSuggestion"
-                                      OnDismissSuggestion="DismissAiSuggestion" />
-                }
+        var (source, file) = ForViewer();
+        <div class="graymoon-splitter git-changes-splitter @(_page.IsPanelShown ? null : "git-changes-splitter--panel-hidden")" id="git-changes-splitter" data-workspace-id="@WorkspaceId" data-width-of="activity" data-min-width-percent="10">
+            @* Holds the map behind the panel in theatre mode. *@
+            <div class="branch-activity__space" data-activity="space" aria-hidden="true"></div>
+            <RenderPart @ref="_panelPart">
+                <ChangesListPanel @ref="_listPanel"
+                                  IsOpen="_page.IsPanelShown"
+                                  Stop="_page.Stop"
+                                  Files="Files"
+                                  WorkspaceId="shown.WorkspaceId"
+                                  ContextId="shown.ContextId"
+                                  Actions="Actions"
+                                  CommitBox="@(IsStopKnown && ChangedRepositoryCount > 0 ? CommitBox : null)"
+                                  Moment="_commitStop?.Moment"
+                                  Comparison="Comparison"
+                                  ComparisonChanged="CompareAsync"
+                                  ListsCommits="_listsCommits"
+                                  ListsCommitsChanged="ListCommitsAsync"
+                                  ShowsDetails="_showsDetails"
+                                  ShowsDetailsChanged="isShown => _showsDetails = isShown"
+                                  Now="@Now"
+                                  HasCommits="_panelState.HasCommits"
+                                  OnShowNewest="@(() => RunOnMapAsync("previous"))"
+                                  OnRetryHistory="RetryActivityAsync"
+                                  Report="_panelState.Report"
+                                  Status="_panelState.Status"
+                                  Script="_panelState.Script"
+                                  IsMapReady="_panelState.IsMapReady"
+                                  NoMapText="@_panelState.NoMapText"
+                                  OnRefresh="RefreshRepositoryAsync"
+                                  SearchText="@_filterQuery"
+                                  IsSearching="_searchInFlight"
+                                  SearchSummary="@SearchSummaryText"
+                                  ShownSearch="ShownSearch"
+                                  SelectedRow="_selectedRow"
+                                  Reveal="_reveal"
+                                  OpenFileKey="@OpenFileKey"
+                                  IsMultiSelected="IsMultiSelected"
+                                  MultiSelectionCount="_multiSelectedKeys.Count"
+                                  IsMutating="IsMutating"
+                                  IsRowMutating="IsRowMutating"
+                                  FoundActionOf="FoundActionOf"
+                                  OnSelectFile="SelectRowAsync"
+                                  OnOpenFile="OpenRowAsync"
+                                  OnShowOnMap="ShowOnMapAsync"
+                                  OnCopyPath="CopyPathOfRowAsync"
+                                  OnStage="args => StageAsync(args.WorkspaceRepositoryId, args.Scope, args.Paths, args.RowKey)"
+                                  OnUnstage="args => UnstageAsync(args.WorkspaceRepositoryId, args.Scope, args.Paths, args.RowKey)"
+                                  OnUndo="args => ConfirmDiscardFileOrFolderAsync(args.WorkspaceRepositoryId, args.Scope, args.Paths, args.RowKey)"
+                                  OnStageSelected="StageSelectedAsync"
+                                  OnUnstageSelected="UnstageSelectedAsync"
+                                  OnUndoSelected="ConfirmDiscardSelected"
+                                  OnStageAll="StageAllChangedAsync"
+                                  OnUnstageAll="UnstageAllStagedAsync"
+                                  OnUndoAll="ConfirmDiscardAllChangedAsync" />
+            </RenderPart>
 
-                @if (Now is { Kind: not BranchActivityNowKind.HistoryFailed, Text: { } notKnown } said)
-                {
-                    <div class="git-changes-not-known" role="status" title="@said.Tooltip">@notKnown</div>
-                }
-
-                <GitChangesTree Rows="_rows"
-                                 IsFilterActive="@(!string.IsNullOrWhiteSpace(_filterQuery))"
-                                 HasChanges="@(ChangedRepositoryCount > 0)"
-                                 SearchSummary="@SearchSummaryText"
-                                 IsSearching="@_searchInFlight"
-                                 SelectedRow="_selectedRow"
-                                 OnToggleExpand="ToggleExpanded"
-                                 OnLoadMore="LoadMoreAsync"
-                                 OnSelectFile="SelectFile"
-                                 OnShowOnMap="ShowOnMapAsync"
-                                 OnCopyPath="CopyPathAsync"
-                                 OnStage="args => StageAsync(args.WorkspaceRepositoryId, args.Scope, args.Paths, args.RowKey)"
-                                 OnUnstage="args => UnstageAsync(args.WorkspaceRepositoryId, args.Scope, args.Paths, args.RowKey)"
-                                 OnStageSelected="StageSelectedAsync"
-                                 OnUnstageSelected="UnstageSelectedAsync"
-                                 IsMutating="IsMutating"
-                                 IsRowMutating="IsRowMutating"
-                                 IsMultiSelected="IsMultiSelected"
-                                 MultiSelectionCount="_multiSelectedKeys.Count"
-                                 OnStageAllChanged="StageAllChangedAsync"
-                                 OnUnstageAllStaged="UnstageAllStagedAsync"
-                                 OnDiscard="args => ConfirmDiscardFileOrFolderAsync(args.WorkspaceRepositoryId, args.Scope, args.Paths, args.RowKey)"
-                                 OnDiscardSelected="ConfirmDiscardSelected"
-                                 OnDiscardAllChanged="ConfirmDiscardAllChanged" />
-            </div>
-
-            <div class="graymoon-splitter__handle git-changes-splitter__handle" aria-hidden="true"></div>
+            <div class="graymoon-splitter__handle git-changes-splitter__handle" data-activity="handle" aria-hidden="true"></div>
 
             <div class="graymoon-splitter__right git-changes-splitter__right">
-                <ChangesFileViewer @ref="_fileViewer"
-                                   Row="_selectedRow"
-                                   Diff="_selectedDiff"
-                                   NeedsWorker="@DiffNeedsWorker"
-                                   IsRestorePending="_hideTreePendingRestore"
-                                   IsLoading="@IsDiffLoading"
-                                   Error="@_diffError"
-                                   IsMarkdownFile="@IsMarkdownFile"
-                                   IsLinkedDocument="@(_linkedDocument != null)"
-                                   Surface="_mdSurface"
-                                   OnSurfaceChosen="SetMdSurfaceAsync"
-                                   PreviewMode="@EffectiveMdPreviewMode"
-                                   OnPreviewModeChosen="SetMdPreviewModeAsync"
-                                   IsChangesDisabled="@IsMdChangesDisabled"
-                                   IsAfterDisabled="@IsMdAfterDisabled"
-                                   IsBeforeDisabled="@IsMdBeforeDisabled"
-                                   OnZoom="ZoomMarkdownPreviewAsync"
-                                   IsReviewExpanded="_diffReviewExpanded"
-                                   OnToggleReviewExpanded="ToggleDiffReviewExpandedAsync"
-                                   ShowsDiff="@ShowMonacoDiff"
-                                   ShowsPreview="@ShowMarkdownPreview"
-                                   IsPreviewLoading="_isMarkdownPreviewLoading"
-                                   PreviewError="@_markdownPreviewError"
-                                   PreviewFilePath="@MarkdownPreviewFilePath"
-                                   PreviewSideLabel="@MarkdownSideLabel"
-                                   CanGoBack="@CanGoBackInPreview"
-                                   OnGoBack="GoBackInPreviewAsync"
-                                   OnOpenLink="OpenMarkdownLinkAsync" />
+                <div class="changes-stage">
+                    @* Below the file the map stays as it is, and takes no input. Its messages are above both. *@
+                    <div class="changes-stage__map">
+                        @if (_remembered is not null)
+                        {
+                            <BranchActivityView @key="shown" @ref="_activityView"
+                                                WorkspaceId="shown.WorkspaceId"
+                                                ContextId="shown.ContextId"
+                                                IsCovered="_page.IsFileShown"
+                                                IsExpanded="_page.IsFullPage"
+                                                TimelineElement="TimelineElementOf"
+                                                PanelElement="() => _listPanel?.Element"
+                                                OnTimelineChanged="_onTimelineChanged"
+                                                OnPanelChanged="_onPanelChanged"
+                                                OnStopChanged="stop => IsSelected(shown) ? OnStopChanged(stop) : Task.CompletedTask"
+                                                OnOpenFile="file => IsSelected(shown) ? OpenFromMapAsync(file) : Task.CompletedTask"
+                                                SearchText="@_filterQuery"
+                                                OnSearchChanged="OnActivityMatchesChanged"
+                                                OnFileStepsChanged="OnActivityFileStepsChanged"
+                                                OnSearchRequested="FocusSearchAsync"
+                                                Remembered="_remembered"
+                                                IsHistoryFailed="_hasActivityFailed"
+                                                OnRetryHistory="RetryActivityAsync"
+                                                FileToShow="_fileToShow"
+                                                OnFileShown="OnFileShownOnMap" />
+                        }
+                    </div>
+                    <div class="changes-stage__file" hidden="@(!_page.IsFileShown)">
+                        <ChangesViewer @ref="_viewer"
+                                       Source="source"
+                                       File="file"
+                                       Revision="_revision"
+                                       IsSettled="IsViewerSettled"
+                                       IsPlaying="_page.Stop is { IsPlaying: true, IsNow: false }"
+                                       ReadAt="@_readAt"
+                                       OnShown="OnFileRead"
+                                       OnPastLastChange="WalkOnAsync"
+                                       OnShowCommit="ShowCommitAsync"
+                                       OnClose="() => ShowFileAsync(false)" />
+                    </div>
+                    <ChangesViewButtons IsPanelShown="_page.IsPanelShown"
+                                        IsPanelShownChanged="ShowPanelAsync"
+                                        IsFullPage="_page.IsFullPage"
+                                        IsFullPageChanged="isFullPage => _page = _page with { IsFullPage = isFullPage }"
+                                        IsFileShown="_page.IsFileShown"
+                                        IsFileShownChanged="ShowFileAsync"
+                                        LastFile="@(_page.File is { } last ? System.IO.Path.GetFileName(last.Path) : null)" />
+                    @* Last, so that it lies over the map or the viewer. The panel and the timeline are outside. *@
+                    <JobLogStrip Look="@(_page.IsFileShown ? JobLogStripLook.Viewer : JobLogStripLook.Map)" />
+                </div>
             </div>
         </div>
     }
-        @* Last, so that it lies over the map or the viewer. The playback is outside. *@
-        <JobLogStrip Look="@(IsActivityShown ? JobLogStripLook.Map : JobLogStripLook.Viewer)" />
-    </div>
-    @if (IsMapKept && _remembered is not null)
-    {
-        // In full page the numbers of the header are here.
-        RenderFragment? corner = null;
-        if (IsMapExpanded && _timelineState.Status.IsNow)
-        {
-            corner = @<ChangesCorner Now="@Now"
-                                     Stats="@ChangesStatus.StatsAtNow(_view, LineCount, Now)"
-                                     IsScanRunning="@IsScanRunning"
-                                     ScanText="@ScanStatus"
-                                     OnAbortScan="AbortScan"
-                                     IsLive="@_timelineState.Status.Live" />;
-        }
-        @* Outside of the map and below it, in the order of the keyboard too. Each map has controls of its own: the script of one that ends writes in no other. *@
-        <div class="changes-playback" style="@(IsActivityShown ? null : "display:none")">
-            <BranchActivityTimeline @key="_timelineState.MapNumber" @ref="_timeline"
+    <div class="changes-playback">
+        <RenderPart @ref="_timelinePart">
+            @{
+                // In full page the numbers of the header are here.
+                RenderFragment? corner = null;
+                if (_page is { IsFullPage: true, Stop.IsNow: true })
+                {
+                    corner = @<ChangesCorner Now="@Now"
+                                             Stats="@ChangesStatus.StatsAtNow(_view, LineCount, Now)"
+                                             IsScanRunning="@IsScanRunning"
+                                             ScanText="@ScanStatus"
+                                             OnAbortScan="AbortScan"
+                                             IsLive="@_timelineState.Status.Live" />;
+                }
+            }
+            @* Each map has controls of its own: the script of one that ends writes in no other. *@
+            <BranchActivityTimeline @key="(_pageContext, _timelineState.MapNumber)" @ref="_timeline"
                                     Status="_timelineState.Status"
                                     IsWaiting="_timelineState.IsWaiting"
                                     IsUnavailable="_timelineState.IsUnavailable"
+                                    UnavailableReason="@_timelineState.Reason"
                                     Corner="corner"
                                     OnPlay="@(() => RunOnMapAsync("play"))"
                                     OnPause="@(() => RunOnMapAsync("pause"))"
@@ -322,8 +202,8 @@
                                     OnReplay="@(() => RunOnMapAsync("replay"))"
                                     OnGoLive="@(() => RunOnMapAsync("goLive"))"
                                     OnSpeedChanged="@(speed => RunOnMapAsync("setSpeed", speed))" />
-        </div>
-    }
+        </RenderPart>
+    </div>
     </div>
 </div>
 
@@ -341,3 +221,38 @@
               ConfirmIsDanger="@_confirmModal.ConfirmIsDanger"
               OnConfirm="@OnConfirmModalYesAsync"
               OnCancel="@CloseConfirmModal" />
+
+@code {
+    private RenderFragment<RenderFragment> CommitBox => CommitBoxOf(_commitMessageBoxKey);
+
+    private RenderFragment<RenderFragment> CommitBoxOf(int box) => afterButtons =>
+        @<ChangesCommitBox Message="@_workspaceCommitMessage"
+                              MessageBoxKey="box"
+                              AfterButtons="afterButtons"
+                              Placeholder="@CommitMessagePlaceholder"
+                              OnMessageInput="e => OnWorkspaceCommitMessageInput(e, box)"
+                              GeneratesMessage="@CommitGeneratesMessage"
+                              OfferedMode="@OfferedCommitMode"
+                              HiddenFiles="FilesHiddenFromCommit"
+                              IsCommitDisabled="@IsCommitButtonDisabled"
+                              TitleOf="PrimaryCommitTitle"
+                              OnCommit="mode => CommitWorkspaceAsync(mode, PushAfterCommit)"
+                              AiMenu="_aiMenu"
+                              IsGenerating="_aiGenerating"
+                              IsAiDisabled="@IsAiControlDisabled"
+                              OnGenerate="GenerateCommitMessageAsync"
+                              OnCancelGeneration="CancelAiGeneration"
+                              OnPin="OnAiPinAsync"
+                              GenerateMessageOnCommitHint="@GenerateMessageOnCommitHint"
+                              GenerateMessageOnCommit="@GenerateMessageOnCommit"
+                              GenerateMessageOnCommitChanged="OnGenerateMessageOnCommitChanged"
+                              PushAfterCommit="@PushAfterCommit"
+                              PushAfterCommitChanged="OnPushAfterCommitChanged"
+                              AiError="@_aiError"
+                              OnDismissError="DismissAiError"
+                              AiWarning="_aiWarning"
+                              OnDismissWarning="DismissAiWarning"
+                              AiSuggestion="_aiSuggestion"
+                              OnReplaceWithSuggestion="ReplaceWithAiSuggestion"
+                              OnDismissSuggestion="DismissAiSuggestion" />;
+}

@@ -30,7 +30,7 @@ public sealed class ChangesPageLiveNewsTests
         await ShowsAsync(page, "src/a.cs", "src/b.cs");
 
         await page.ScanAsync();
-        await page.WhenAsync(h => h.Contains(">No changes<"));
+        await page.WhenAsync(h => h.Contains(">Nothing to commit<"));
     }
 
     /// <summary>The first load has read the files already, and is not shown yet.</summary>

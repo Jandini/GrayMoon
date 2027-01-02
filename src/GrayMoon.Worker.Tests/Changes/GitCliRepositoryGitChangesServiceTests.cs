@@ -915,6 +915,38 @@ public sealed class GitCliRepositoryGitChangesServiceTests : IDisposable
         Assert.Equal("line one\nline two\n", diff.ModifiedContent);
     }
 
+    /// <summary>The hub refuses a message over 10 MiB and closes the connection. Each side is below its own limit here.</summary>
+    [Theory]
+    [InlineData(GitDiffComparison.Unstaged, "An ordinary line of text.\n", 4_900_000)]
+    [InlineData(GitDiffComparison.Staged, "An ordinary line of text.\n", 4_900_000)]
+    [InlineData(GitDiffComparison.Unstaged, "\u0001", 1_000_000)]
+    [InlineData(GitDiffComparison.Staged, "\u0001", 1_000_000)]
+    public async Task GetDiff_of_two_sides_that_do_not_fit_in_one_message_is_too_large(GitDiffComparison comparison, string line, int size)
+    {
+        var text = string.Concat(Enumerable.Repeat(line, size / line.Length));
+        _repo.CommitInitial("file.txt", text);
+        _repo.WriteFile("file.txt", text + "changed\n");
+        if (comparison == GitDiffComparison.Staged)
+            _repo.RunGit("add", "file.txt");
+
+        var diff = await _service.GetDiffAsync(_repo.RepositoryPath, new GitDiffRequest("file.txt", comparison), CancellationToken.None);
+
+        Assert.Equal((GitDiffContentState.TooLarge, null, null), (diff.State, diff.OriginalContent, diff.ModifiedContent));
+        Assert.Equal((text.Length, text.Length + 8), (diff.OriginalSizeBytes, diff.ModifiedSizeBytes));
+    }
+
+    [Fact]
+    public async Task GetDiff_still_shows_a_new_ordinary_text_of_almost_five_megabytes()
+    {
+        var text = string.Concat(Enumerable.Repeat("An ordinary line of text.\n", 4_900_000 / 26));
+        _repo.CommitInitial("other.txt", "other\n");
+        _repo.WriteFile("file.txt", text);
+
+        var diff = await _service.GetDiffAsync(_repo.RepositoryPath, new GitDiffRequest("file.txt", GitDiffComparison.Unstaged), CancellationToken.None);
+
+        Assert.Equal((GitDiffContentState.NewFile, text), (diff.State, diff.ModifiedContent));
+    }
+
     [Fact]
     public async Task GetDiff_staged_compares_head_to_index()
     {

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Components.GitChanges;
 using GrayMoon.App.Services;
 using GrayMoon.App.Services.BranchActivity;
@@ -11,16 +12,6 @@ namespace GrayMoon.App.Components.Pages;
 
 public sealed partial class WorkspaceGitChanges
 {
-    private sealed record PageJobOptions
-    {
-        /// <summary>When true (default), calls LoadAsync inside InvokeAsync after work completes without exception.</summary>
-        public bool ReloadOnSuccess { get; init; } = true;
-        /// <summary>Toast message shown via ToastService.Show on OperationCanceledException. Null means no toast.</summary>
-        public string? CancelToast { get; init; }
-        /// <summary>Called with the exception on a general Exception catch. Null means no callback.</summary>
-        public Action<Exception>? OnError { get; init; }
-    }
-
     /// <summary>Also said by the Repositories page.</summary>
     internal const string NothingChangedInRemovedFeature = "This Feature was removed, so nothing was changed.";
 
@@ -114,8 +105,9 @@ public sealed partial class WorkspaceGitChanges
     /// The first thing such a click does, before any question, message or await. Null when nothing may be started. That the Worker is away
     /// is the one reason that is said: the page shows all the others.
     /// </summary>
-    private PageMutation? StartMutation() =>
-        _modeContext is { } context && _mode.StartMutation() is { IsAllowed: true } start && MayMutate(context.WorkspaceId, context.ContextId)
+    /// <param name="repositories">The WorkspaceRepositoryId of each row of the click. A row of a commit has none, and nothing may be started for it.</param>
+    private PageMutation? StartMutation(params IEnumerable<int> repositories) =>
+        repositories.All(id => id > 0) && _pageContext is { } context && _page.StartMutation() is { IsAllowed: true } start && MayMutate(context.WorkspaceId, context.ContextId)
             ? new PageMutation(start, context.WorkspaceId, context.ContextId, IsFeature: !_isSpecialWorkspace)
             : null;
 
@@ -123,30 +115,33 @@ public sealed partial class WorkspaceGitChanges
     /// The answer to a question, asked before its dialog closes: what waited for its end can change the view then. The page shows the same
     /// since the question, and everything that the click needed is still so.
     /// </summary>
-    private bool MayConfirm(PageMutation? mutation) => mutation is not null && _mode.MayConfirm(mutation.Start) && MayMutate(mutation.WorkspaceId, mutation.ContextId);
+    private bool MayConfirm(PageMutation? mutation) => mutation is not null && _page.MayConfirm(mutation.Start) && MayMutate(mutation.WorkspaceId, mutation.ContextId);
 
     /// <summary>Besides what the page shows: the files of the list are those of this context and were read, nothing else changes it, and the Worker is there.</summary>
     private bool MayMutate(int workspaceId, WorkspaceFeatureContextId contextId) =>
-        _view is not null && _treeContextId == contextId && _errorMessage is null
-        && !PausedContextNote.IsShownFor(MonitoringPause, contextId, _isSpecialWorkspace)
+        AreFilesKnown(contextId) && !IsPaused(contextId)
         && !JobService.IsBusyFor(PageJobKey, OperationScope.Context(workspaceId, contextId)) && !WorkerNotice.RefuseIfUnavailable();
+
+    private bool AreFilesKnown(WorkspaceFeatureContextId contextId) => _view is not null && _treeContextId == contextId && _errorMessage is null;
+
+    private bool IsPaused(WorkspaceFeatureContextId contextId) => PausedContextNote.IsShownFor(MonitoringPause, contextId, _isSpecialWorkspace);
 
     /// <summary>The page path plus the URL's <c>?context=</c> (<see cref="WorkspaceJobKeys.ContextPageKey"/>), as BackgroundJobOverlay builds it.</summary>
     private string PageJobKey => WorkspaceJobKeys.ContextPageKey(new Uri(NavigationManager.Uri));
 
     /// <summary>
-    /// Sibling of <see cref="PageJobKey"/> that does not match the URL path, so BackgroundJobOverlay
-    /// never shows LoadingOverlay for any Git Changes status rescan (empty-state, on-open warm-up, or
+    /// Sibling of <see cref="PageJobKey"/> that does not match the URL path, so nothing
+    /// covers the page for any Git Changes status rescan (empty-state, on-open warm-up, or
     /// manual Refresh). Shared with Repositories via <see cref="WorkspaceJobKeys.GitChangesScanKey"/>
     /// so StartJob idempotency coalesces overlapping requests.
     /// </summary>
     private string ScanJobKey => WorkspaceJobKeys.GitChangesScanKey(WorkspaceId);
 
     /// <summary>
-    /// True only when THIS page's overlay mutation job is actually running under <see cref="PageJobKey"/>
+    /// True only when THIS page's own job is actually running under <see cref="PageJobKey"/>
     /// (commit, bulk stage/unstage/discard, etc.).
     /// Uses <see cref="IBackgroundJobService.GetJob"/> so a Repositories Push Updated / Sync on the same
-    /// workspace (different overlay key) does NOT count.
+    /// workspace (another key) does NOT count.
     /// Feature-selector disable binds here - not to <see cref="IsJobRunning"/>.
     /// </summary>
     private bool IsOwnPageJobRunning =>
@@ -157,7 +152,7 @@ public sealed partial class WorkspaceGitChanges
 
     /// <summary>
     /// True when any process-wide workspace mutation is in flight for this workspace: this page's own
-    /// overlay job OR a Repositories Push/Update/Sync/etc. (via <see cref="IBackgroundJobService.IsRunning"/>
+    /// job OR a Repositories Push/Update/Sync/etc. (via <see cref="IBackgroundJobService.IsRunning"/>
     /// falling through to <c>IWorkspaceOperationRunner.IsBusy</c>).
     /// Use this to block starting another mutating action (commit buttons, stage-all, discard-all).
     /// Do NOT use this to disable the Feature selector - that falsely locks the selector while Push
@@ -181,7 +176,7 @@ public sealed partial class WorkspaceGitChanges
     private bool IsScanRunning => JobService.IsRunning(ScanJobKey);
 
     /// <summary>
-    /// Local Changes work owned by this page: own overlay mutation OR a status scan.
+    /// Local Changes work owned by this page: own mutation job OR a status scan.
     /// Used for refresh coalescing and line-stats warm-up gating - never for Feature-selector disable
     /// (that is <see cref="IsOwnPageJobRunning"/> only).
     /// </summary>
@@ -193,25 +188,43 @@ public sealed partial class WorkspaceGitChanges
             : null;
 
     /// <summary>
-    /// Starts a background job under PageJobKey - the globally-mounted BackgroundJobOverlay (keyed by the
-    /// same URL path) picks it up automatically and renders LoadingOverlay with the job's terminal, the
-    /// same pattern Workspace Repositories uses for push/update. Reserved for operations that touch many
+    /// Starts a background job under PageJobKey - the page shows it in its own place (<c>isShownInPlace</c>): a strip at
+    /// the bottom of the map or the file, with the log of the job (<see cref="JobLogStrip"/>). Reserved for operations that touch many
     /// files or repositories (commit, whole-repository/section/multi-repository stage-unstage, manual
     /// refresh) - single-file/folder stage/unstage stay on the lightweight inline indicator instead.
     /// </summary>
     /// <remarks>
     /// The job takes the lock of the context of the click (<paramref name="descriptor"/> is a
     /// per-context intent), so Git Changes work in two contexts of one Workspace runs at the same time. The key stays
-    /// the page path, so the overlay finds the job from the page's URL.
+    /// the page path, which a job of the Repositories page has in the same way.
     /// </remarks>
     private void StartPageJob(
         PageMutation mutation,
         string label,
         OperationDescriptor descriptor,
-        Func<BackgroundJobHandle, CancellationToken, Task> work,
-        PageJobOptions? options = null)
+        Func<BackgroundJobHandle, CancellationToken, Task> work)
     {
-        StartPageJobFor(mutation, PageJobKey, label, descriptor, work, options);
+        StartPageJobFor(mutation, PageJobKey, label, descriptor, async (job, ct) =>
+        {
+            if (await HasLeftAsync(mutation))
+                await SayFailureAsync(mutation, LeftReason);
+            else
+                await work(job, ct);
+        });
+    }
+
+    private const string LeftReason = "The timeline left Now, so nothing was changed.";
+
+    /// <summary>
+    /// Asked again right before the files are touched: the person went to a commit since the click, and the list is about that one now. Another context and the
+    /// end of the page are no such change: what was clicked is done in its own context then, as always.
+    /// </summary>
+    private async Task<bool> HasLeftAsync(PageMutation mutation)
+    {
+        var hasLeft = false;
+        await InvokeAsync(() => hasLeft =
+            !_disposed && !_page.IsContextRemoved && _pageContext == (mutation.WorkspaceId, mutation.ContextId) && !_page.MayConfirm(mutation.Start));
+        return hasLeft;
     }
 
     /// <summary>
@@ -224,10 +237,8 @@ public sealed partial class WorkspaceGitChanges
         string jobKey,
         string label,
         OperationDescriptor descriptor,
-        Func<BackgroundJobHandle, CancellationToken, Task> work,
-        PageJobOptions? options = null)
+        Func<BackgroundJobHandle, CancellationToken, Task> work)
     {
-        options ??= new PageJobOptions();
         var scope = descriptor.Structural
             ? OperationScope.Structural(mutation.WorkspaceId)
             : OperationScope.Context(mutation.WorkspaceId, mutation.ContextId);
@@ -242,18 +253,11 @@ public sealed partial class WorkspaceGitChanges
                     await work(job, ct);
                 await SayContextGoneAsync(mutation);
                 await SayWhereNoStripIsAsync(mutation, job, job.FailureText);
-                if (options.ReloadOnSuccess)
+                await InvokeAsync(async () =>
                 {
-                    await InvokeAsync(async () =>
-                    {
-                        if (_disposed)
-                        {
-                            return;
-                        }
-
+                    if (!_disposed)
                         await LoadAsync();
-                    });
-                }
+                });
 
                 // It did nothing, or only a part, or nobody knows: that is stored as a failure. The person has read why.
                 if (mutation.Progress.IsContextGone)
@@ -267,11 +271,6 @@ public sealed partial class WorkspaceGitChanges
             {
                 await SayContextGoneAsync(mutation);
                 await SayWhereNoStripIsAsync(mutation, job, job.FailureText, hasNoStrip: true);
-                if (options.CancelToast != null)
-                {
-                    SafeInvoke(() => ToastService.Show(options.CancelToast));
-                }
-
                 throw;
             }
             catch (Exception ex)
@@ -279,8 +278,6 @@ public sealed partial class WorkspaceGitChanges
                 Logger.LogError(ex, "Git Changes background job failed");
                 if (await IsFoundGoneAsync(mutation))
                     await SayContextGoneAsync(mutation);
-                else
-                    options.OnError?.Invoke(ex);
 
                 throw;
             }
@@ -288,7 +285,7 @@ public sealed partial class WorkspaceGitChanges
     }
 
     /// <summary>
-    /// Non-overlay workspace scan under ScanJobKey - used by the empty-state Refresh and the
+    /// Workspace scan under ScanJobKey, without a strip - used by the empty-state Refresh and the
     /// manual Refresh button (on-open warm-up is started by <see cref="IWorkspaceGitChangesActivation"/>).
     /// Survives page navigation (circuit-scoped BackgroundJobService); the empty-state UI
     /// and the header's scan indicator both bind to IsScanRunning / ScanStatus when the page is
@@ -349,7 +346,7 @@ public sealed partial class WorkspaceGitChanges
         if (_isScanAsked && !_disposed && !IsLocalGitChangesWorkRunning)
         {
             _isScanAsked = false;
-            if (!IsShownContextPaused && !_mode.IsContextRemoved && WorkerBridge.IsWorkerConnected)
+            if (!IsShownContextPaused && !_page.IsContextRemoved && WorkerBridge.IsWorkerConnected)
                 StartScanJob("Refreshing repositories...");
         }
 

@@ -32,7 +32,6 @@ public sealed class BranchActivityViewTests
         {
             [nameof(BranchActivityView.WorkspaceId)] = fixture.Rig.Ctx.WorkspaceId,
             [nameof(BranchActivityView.ContextId)] = fixture.Rig.Workspace,
-            [nameof(BranchActivityView.OnReviewRequested)] = EventCallback.Factory.Create<BranchActivityReview>(raised, r => raised.Add(r)),
             [nameof(BranchActivityView.OnSearchChanged)] = EventCallback.Factory.Create<BranchActivitySearch?>(raised, r => raised.Add(r)),
             [nameof(BranchActivityView.OnSearchRequested)] = EventCallback.Factory.Create(raised, () => raised.Add("search")),
         };
@@ -63,7 +62,7 @@ public sealed class BranchActivityViewTests
         }
 
         string[] ofAFile = ["kind", "net", "from"];
-        var report = Read<BranchActivityReport>("last()");
+        var report = Read<BranchActivityReport>("last()", "shown"); // made here of two others
         Assert.Equal((BranchActivityPhase.Open, "web2", BranchActivityNodeKind.Repository), (report.Phase, report.Moment!.Sha, report.Selection!.Kind));
         Read<BranchActivityCommit>("last().moment", ofAFile);
         Read<BranchActivitySelection>("last().selection");
@@ -75,23 +74,14 @@ public sealed class BranchActivityViewTests
         Assert.Equal(["name", "pendingCount", "repositoryId"], quiet.Get<string[]>("Object.keys(last().overview.withoutCommits[0]).sort()"));
         Read<BranchActivitySearch>("last().search");
         Read<BranchActivitySearchItem>("last().search.items[0]");
-        Read<BranchActivityOutlineRow>("host.outline(0, 9).rows[0]");
-        Read<BranchActivityPart<BranchActivityOutlineRow>>("host.outline(0, 9)");
+        Read<BranchActivityCommit>("host.commits(0, 9).rows[0]", ofAFile);
+        Read<BranchActivityPart<BranchActivityCommit>>("host.commits(0, 9)");
         Read<BranchActivityCommit>("host.history(1, 'src/api.cs', 0, 9).rows[0]");
         Read<BranchActivityFile>("host.files(1, 'api1', 0, 9).rows[0]");
-        host.Run("calls = []; host.review(null, null);");
-        Read<BranchActivityReview>("named('OnReview')[0]");
         host.Run("host.visit(1, 'src/not/there.cs');").Go(1000);
         Assert.Equal("src/not/there.cs", Read<BranchActivityMissingFile>("last().selection.missing").Path);
-        host.Run("calls = []; world.opensFiles = true; host.dispose(); gmMount();").Go(9000).Run("host.goLive();").Go(3000).Run("host.select(1, 'src/api.cs'); key('Enter');").Go();
+        host.Run("calls = []; host.dispose(); gmMount();").Go(9000).Run("host.goLive();").Go(3000).Run("host.select(1, 'src/api.cs'); key('Enter');").Go();
         Read<BranchActivityWorkingFile>("named('OnOpen')[0]");
-        Read<BranchActivityLastSeen>("(host.goLive(), 1) && { repositoryId: 1, sha: 'a', time: 1 }");
-    }
-
-    /// <summary>The panel is in the page: it gets what it shows from there, and only the map is here. It is the element that the script gets.</summary>
-    [Fact]
-    public async Task With_a_panel_of_the_page_there_is_only_the_map_here()
-    {
         const string Mount = "grayMoonActivity.host.mount";
         ElementReference? panel = null;
         var panels = new List<BranchActivityPanelState>();
@@ -109,7 +99,7 @@ public sealed class BranchActivityViewTests
         var options = Assert.Single(fixture.Browser.Calls, c => c.Name == Mount).Args[1]!;
         Assert.Equal(panel, options.GetType().GetProperty("panelElement")!.GetValue(options));
 
-        var html = await fixture.ReportAsync(Open);
+        var html = ElementWith(await fixture.ReportAsync(Open), "aria-label=\"Branch Activity\"");
         foreach (var part in new[] { "data-activity=\"panel\"", "data-activity=\"space\"", "data-activity=\"handle\"", "git-changes-splitter", "aria-label=\"Details and outline\"", "Give the map the whole page" })
             Assert.DoesNotContain(part, html, StringComparison.Ordinal);
         Assert.Contains("data-activity=\"stage\"", html, StringComparison.Ordinal);
@@ -142,6 +132,23 @@ public sealed class BranchActivityViewTests
         await fixture.ReportAsync(Open with { Stop = new(false, false, false, moment) });
         await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Failed, Error = "No." });
         Assert.Equal(new ChangesStop(true, true, false, null), stops[^1]);
+    }
+
+    /// <summary>A map that is not open yet, and one that plays, have no commit either.</summary>
+    [Fact]
+    public async Task Only_a_map_that_rests_before_the_first_commit_is_at_the_start_of_the_branch()
+    {
+        var stops = new List<ChangesStop>();
+        var (fixture, _) = await StartAsync(more: new()
+        {
+            [nameof(BranchActivityView.Remembered)] = BranchActivityRemembered.Nothing with { IsNow = false },
+            [nameof(BranchActivityView.OnStopChanged)] = EventCallback.Factory.Create<ChangesStop>(stops, stops.Add),
+        });
+        await using var _f = fixture;
+        await fixture.ReportAsync(Open with { Stop = new(false, false, true, null) });
+        await fixture.ReportAsync(Open with { Stop = new(false, false, false, null) });
+
+        Assert.Equal([false, false, true], stops.Select(s => s.IsStart));
     }
 
     /// <summary>A page that starts another map while it hears of this one has the state of the other one afterwards.</summary>
@@ -181,7 +188,9 @@ public sealed class BranchActivityViewTests
         await using var _f = fixture;
         await SetAsync(fixture, (nameof(BranchActivityView.IsCovered), false));
         await SetAsync(fixture, (nameof(BranchActivityView.IsCovered), false));
-        Assert.Equal(["setCovered(true)", "setCovered(false)"], fixture.Browser.Commands.Where(c => c.StartsWith("setCovered", StringComparison.Ordinal)));
+        var options = Assert.Single(fixture.Browser.Calls, c => c.Name == "grayMoonActivity.host.mount").Args[1]!;
+        Assert.Equal(true, options.GetType().GetProperty("isCovered")!.GetValue(options)); // not a moment later
+        Assert.Equal(["setCovered(false)"], fixture.Browser.Commands.Where(c => c.StartsWith("setCovered", StringComparison.Ordinal)));
         Assert.DoesNotContain("setShown(false)", fixture.Browser.Commands);
 
         var file = new BranchActivityWorkingFile(1, "a.cs");
@@ -193,28 +202,28 @@ public sealed class BranchActivityViewTests
     [Fact]
     public async Task The_details_say_why_a_file_is_not_on_the_map()
     {
-        var (fixture, _) = await StartAsync(more: new() { [nameof(BranchActivityView.Remembered)] = BranchActivityRemembered.Nothing with { ShowsOutline = false } });
+        var (fixture, _) = await StartAsync();
         await using var _f = fixture;
         var selection = new BranchActivitySelection { Kind = BranchActivityNodeKind.Folder, RepositoryId = 1, Path = "docs", Title = "docs", Missing = new("docs/a.md", "docs/a.md", "TooMany") };
         Assert.Matches("<bdi>docs/a\\.md</bdi> is in here\\. There are too many uncommitted files", await fixture.ReportAsync(Open with { Selection = selection }));
         Assert.DoesNotContain("is in here", await fixture.ReportAsync(Open with { Selection = selection with { Missing = null } }), StringComparison.Ordinal);
     }
 
-    /// <summary>It is one of the buttons of the map: the one before the last, and in nothing but its icon and words another one than its neighbor.</summary>
+    /// <summary>It is one of the buttons of the map: the last one, and in nothing but its icon and words another one than its neighbor.</summary>
     [Fact]
-    public async Task The_speaker_is_before_the_button_of_the_panel_which_is_the_last_and_looks_like_it()
+    public async Task The_speaker_is_the_last_button_and_looks_like_the_one_before_it()
     {
         var (fixture, _) = await StartAsync();
         await using var _f = fixture;
 
         foreach (var isOn in new[] { false, true })
         {
-            var tools = ToolsOf(await fixture.ReportAsync(Open with { IsSoundOn = isOn, IsInspectorOpen = isOn, SoundProblem = isOn ? "" : "Not said while it is off." }));
+            var tools = ToolsOf(await fixture.ReportAsync(Open with { IsSoundOn = isOn, IsTheatreOn = isOn, SoundProblem = isOn ? "" : "Not said while it is off." }));
             var last = Regex.Matches(tools, "<button[\\s\\S]*?</button>").Select(b => b.Value).TakeLast(2).ToList();
-            Assert.Equal(["Sound", "Details and outline"], last.Select(b => Regex.Match(b, "aria-label=\"([^\"]*)\"").Groups[1].Value));
-            Assert.Contains($"title=\"Sound (M)\" aria-label=\"Sound\" aria-pressed=\"{(isOn ? "true" : "false")}\"", last[0], StringComparison.Ordinal);
-            Assert.Contains($"<i class=\"bi {(isOn ? "bi-volume-up" : "bi-volume-mute")}\" aria-hidden=\"true\"></i>", last[0], StringComparison.Ordinal);
-            Assert.Equal(last[1].Replace("title=\"Details and outline\"", "title=\"Sound (M)\"", StringComparison.Ordinal).Replace("Details and outline", "Sound", StringComparison.Ordinal).Replace("bi-layout-sidebar", isOn ? "bi-volume-up" : "bi-volume-mute", StringComparison.Ordinal), last[0]);
+            Assert.Equal(["Theatre", "Sound"], last.Select(b => Regex.Match(b, "aria-label=\"([^\"]*)\"").Groups[1].Value));
+            Assert.Contains($"title=\"Sound (M)\" aria-label=\"Sound\" aria-pressed=\"{(isOn ? "true" : "false")}\"", last[1], StringComparison.Ordinal);
+            Assert.Contains($"<i class=\"bi {(isOn ? "bi-volume-up" : "bi-volume-mute")}\" aria-hidden=\"true\"></i>", last[1], StringComparison.Ordinal);
+            Assert.Equal(last[0].Replace("title=\"Theatre\"", "title=\"Sound (M)\"", StringComparison.Ordinal).Replace("Theatre", "Sound", StringComparison.Ordinal).Replace("bi-film", isOn ? "bi-volume-up" : "bi-volume-mute", StringComparison.Ordinal), last[1]);
         }
     }
 
@@ -231,21 +240,18 @@ public sealed class BranchActivityViewTests
         Assert.Contains("Space plays or pauses, ", help, StringComparison.Ordinal);
         Assert.Contains(" The map tools appear with the keyboard focus.", help, StringComparison.Ordinal);
         Assert.DoesNotContain("plays or stops", help, StringComparison.Ordinal);
+        Assert.Contains(" Enter opens the selected file. ", help, StringComparison.Ordinal);
     }
 
-    /// <summary>Only the tools of the map fade (<c>branch-activity.css</c>). While there is no map, the button of the full page is alone, and it stays.</summary>
+    /// <summary>The tools are for a map, and fade with it (<c>branch-activity.css</c>). The button of the full page is the page's.</summary>
     [Fact]
-    public async Task The_full_page_button_that_is_alone_is_not_marked_as_the_tools_of_the_map()
+    public async Task The_tools_are_there_with_the_map_and_not_before()
     {
         var (fixture, _) = await StartAsync(more: new() { [nameof(BranchActivityView.IsExpanded)] = true });
         await using var _f = fixture;
 
         foreach (var phase in new[] { BranchActivityPhase.Loading, BranchActivityPhase.Failed })
-        {
-            var alone = ToolsOf(await fixture.ReportAsync(new BranchActivityReport { Phase = phase }));
-            Assert.StartsWith("<div class=\"branch-activity__tools\">", alone, StringComparison.Ordinal);
-            Assert.Equal("Show the page header", Assert.Single(Regex.Matches(alone, "<button[^>]*aria-label=\"([^\"]*)\"")).Groups[1].Value);
-        }
+            Assert.Equal("", ToolsOf(await fixture.ReportAsync(new BranchActivityReport { Phase = phase })));
 
         Assert.Matches("^<div class=\"branch-activity__tools\"[^>]* data-activity=\"tools\">", ToolsOf(await fixture.ReportAsync(Open)));
     }
@@ -258,7 +264,7 @@ public sealed class BranchActivityViewTests
         await using var _f = fixture;
 
         var stages = new List<string>();
-        foreach (var report in new[] { new BranchActivityReport { Phase = BranchActivityPhase.Loading }, Open with { IsFollowing = false, IsInspectorOpen = false }, Open with { IsFollowing = true, IsSoundOn = true, IsInspectorOpen = true, ShowsCommit = true, ShowsAllDependencies = true }, new BranchActivityReport { Phase = BranchActivityPhase.Gone } })
+        foreach (var report in new[] { new BranchActivityReport { Phase = BranchActivityPhase.Loading }, Open with { IsFollowing = false }, Open with { IsFollowing = true, IsSoundOn = true, ShowsCommit = true, ShowsAllDependencies = true }, new BranchActivityReport { Phase = BranchActivityPhase.Gone } })
             stages.Add(Assert.Single(Regex.Matches(await fixture.ReportAsync(report), "<div [^>]*data-activity=\"stage\"[^>]*>")).Value);
 
         Assert.Single(stages.Distinct());
@@ -326,32 +332,27 @@ public sealed class BranchActivityViewTests
         throw new InvalidOperationException("It has no end: " + mark);
     }
 
-    /// <summary>One space can be behind the panel and the map, and the one of the full page behind the playback bar too. The page messages are in neither. The body is all of the view, and the playback comes after the section. The panel is beside the stage, so the map hears nothing of it.</summary>
+    /// <summary>The space of the full page is behind all that the view has. The page messages are in the section and not over the map. The map is all of the rest: the page has the panel, the space beside it and the playback.</summary>
     [Fact]
-    public async Task The_space_is_behind_the_panel_and_the_map_and_that_of_the_full_page_behind_all_of_it()
+    public async Task The_space_of_the_full_page_is_behind_the_section_which_has_the_messages_and_the_map_alone()
     {
         var (fixture, _) = await StartAsync();
         await using var _f = fixture;
         var html = await fixture.ReportAsync(Open with { Notice = "end" });
 
         // Before the section and not in it: the map of the next context comes in another section.
-        Assert.Matches("^\\s*<div class=\"branch-activity-space\" data-activity=\"pageSpace\" aria-hidden=\"true\"></div>\\s*<section ", html);
+        Assert.Matches("</aside>\\s*<div class=\"branch-activity-space\" data-activity=\"pageSpace\" aria-hidden=\"true\"></div>\\s*<section ", html);
         var section = ElementWith(html, "aria-label=\"Branch Activity\"");
         var view = ElementWith(section, "class=\"branch-activity__view\"");
         Assert.Matches("^<section [^>]*>\\s*<div class=\"gm-strips\">[\\s\\S]*</div>\\s*$", section[..section.IndexOf(view, StringComparison.Ordinal)]);
         Assert.Matches("^\\s*</section>$", section[(section.IndexOf(view, StringComparison.Ordinal) + view.Length)..]);
         Assert.DoesNotContain("gm-strips", view, StringComparison.Ordinal);
 
-        var body = ElementWith(view, "id=\"activity-splitter\"");
-        Assert.Matches("^<div class=\"branch-activity__view\">\\s*<div class=\"branch-activity__space\" data-activity=\"space\" aria-hidden=\"true\"></div>\\s*$", view[..view.IndexOf(body, StringComparison.Ordinal)]);
-        Assert.Matches("^\\s*</div>$", view[(view.IndexOf(body, StringComparison.Ordinal) + body.Length)..]);
+        var stage = ElementWith(view, "data-activity=\"stage\"");
+        Assert.Matches("^<div class=\"branch-activity__view\">\\s*$", view[..view.IndexOf(stage, StringComparison.Ordinal)]);
+        Assert.Matches("^\\s*</div>$", view[(view.IndexOf(stage, StringComparison.Ordinal) + stage.Length)..]);
         Assert.Matches("^\\s*<div class=\"branch-activity-timeline\"", html[(html.IndexOf(section, StringComparison.Ordinal) + section.Length)..]); // the page has it, outside of the map
 
-        var stage = ElementWith(body, "data-activity=\"stage\"");
-        Assert.Contains("branch-activity-panel__content", ElementWith(body, "data-activity=\"panel\""), StringComparison.Ordinal);
-        Assert.Matches("^<div class=\"graymoon-splitter__handle [^>]*></div>$", ElementWith(body, "data-activity=\"handle\""));
-        Assert.DoesNotContain("branch-activity-panel", stage, StringComparison.Ordinal);
-        Assert.DoesNotContain("data-activity=\"handle\"", stage, StringComparison.Ordinal);
         foreach (var inFreeArea in new[] { "canvas", "author", "minimap", "progressText", "tools" })
             Assert.Contains($"data-activity=\"{inFreeArea}\"", stage, StringComparison.Ordinal);
         Assert.Contains("No repositories", ElementWith(await fixture.ReportAsync(new BranchActivityReport { Phase = BranchActivityPhase.Empty }), "data-activity=\"stage\""), StringComparison.Ordinal);
@@ -439,52 +440,6 @@ public sealed class BranchActivityViewTests
         Assert.Empty(fixture.Browser.Commands);
     }
 
-    /// <summary>Now is no commit, so there is nothing to review. The button of the map in the header and Enter lead to the working changes.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task At_Now_the_panel_has_no_button_and_the_script_still_leads_to_the_changes(bool isMoment)
-    {
-        var asked = new List<BranchActivityWorkingFile>();
-        var (fixture, raised) = await StartAsync(more: new() { [nameof(BranchActivityView.OnChangesRequested)] = EventCallback.Factory.Create<BranchActivityWorkingFile>(this, asked.Add) });
-        await using var _f = fixture;
-        static string ActionOf(string html) => Regex.Match(html, "<button[^>]*branch-activity-switch__action[^>]*>[^<]*</button>").Value;
-        var report = Open with { Moment = isMoment ? Open.Moment : null };
-
-        var review = ActionOf(await fixture.ReportAsync(report));
-        Assert.Contains(">Review<", review);
-        Assert.Equal(!isMoment, review.Contains("disabled"));
-
-        Assert.Equal("", ActionOf(await fixture.ReportAsync(report with { IsNow = true, OpensChanges = true })));
-        await fixture.OnPageAsync(() => fixture.View.OnChanges(0, new(1, "src/a.cs")));
-        await fixture.OnPageAsync(() => fixture.View.OnChanges(7, new(1, "of a map that ended")));
-        Assert.Equal([new BranchActivityWorkingFile(1, "src/a.cs")], asked);
-        Assert.DoesNotContain(raised, r => r is BranchActivityReview);
-    }
-
-    /// <summary>The list of files is the tree of the page while the map shows what is not committed, and only then.</summary>
-    [Fact]
-    public async Task The_outline_lists_the_working_changes_while_the_map_shows_them()
-    {
-        RenderFragment<BranchActivitySelection?> tree = selected => builder => builder.AddContent(0, "the tree of the page, " + (selected?.Path ?? "nothing"));
-        var (fixture, _) = await StartAsync(f => f.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [new() { RepositoryId = 1, Name = "of the commits", Kind = BranchActivityNodeKind.Repository, State = "Ready" }])), new() { [nameof(BranchActivityView.WorkingChanges)] = tree, [nameof(BranchActivityView.WorkingFiles)] = BranchActivityWorkingFiles.Some });
-        await using var _f = fixture;
-        await fixture.ReportAsync(Open with { IsInspectorOpen = true });
-        await fixture.ClickAsync("Outline");
-
-        var html = await fixture.ReportAsync(Open with { IsInspectorOpen = true, IsNow = true, HasUncommitted = true, OpensChanges = true, Selection = new() { RepositoryId = 1, Path = "src/a.cs", Title = "a.cs", Kind = BranchActivityNodeKind.File } });
-        Assert.Contains("the tree of the page, src/a.cs", html);
-        Assert.DoesNotContain("of the commits", html);
-        await fixture.ClickAsync("Commits");
-        Assert.DoesNotContain("the tree of the page", await fixture.Page.HtmlAsync());
-        await fixture.ClickAsync("Files");
-        Assert.Contains("the tree of the page", await fixture.Page.HtmlAsync());
-
-        html = await fixture.ReportAsync(Open with { IsInspectorOpen = true });
-        Assert.DoesNotContain("the tree of the page", html);
-        Assert.Contains("of the commits", html);
-    }
-
     [Fact]
     public async Task Until_the_first_status_the_controls_take_no_command_and_keep_none()
     {
@@ -514,67 +469,6 @@ public sealed class BranchActivityViewTests
         Assert.DoesNotContain("play()", fixture.Browser.Commands);
         await PressAsync(isGrey: false);
         Assert.Single(fixture.Browser.Commands, "play()");
-    }
-
-    [Fact]
-    public async Task The_panel_is_the_left_side_of_the_splitter_and_stays_in_the_page_when_it_is_hidden()
-    {
-        var (fixture, _) = await StartAsync();
-        await using var _f = fixture;
-        await fixture.ReportAsync(Open);
-        var html = await fixture.Page.HtmlAsync();
-        // The parts git-changes-splitter.js looks for, in this order, and a width for each Workspace that the review has too.
-        Assert.Matches($"<div class=\"graymoon-splitter git-changes-splitter branch-activity__body *\" id=\"activity-splitter\" data-workspace-id=\"{fixture.Rig.Ctx.WorkspaceId}\" data-width-of=\"activity\" data-min-width-percent=\"\\d+\"", html);
-        Assert.Matches("<aside class=\"graymoon-splitter__left git-changes-splitter__left branch-activity-panel\"[\\s\\S]*</aside>\\s*<div class=\"graymoon-splitter__handle [^>]*></div>\\s*<div class=\"graymoon-splitter__right branch-activity__stage\" data-activity=\"stage\"", html);
-        Assert.Contains("Fix it", html);
-
-        // The script knows the element it set the width of.
-        await fixture.ReportAsync(Open with { IsInspectorOpen = false });
-        html = await fixture.Page.HtmlAsync();
-        Assert.Contains("branch-activity__body git-changes-splitter--review-expanded\"", html);
-        Assert.Matches("<aside class=\"graymoon-splitter__left [^>]*>\\s*</aside>", html);
-    }
-
-    [Fact]
-    public async Task Details_or_outline_and_files_or_commits_are_two_switches_in_one_row()
-    {
-        var (fixture, _) = await StartAsync();
-        await using var _f = fixture;
-        fixture.Browser.Answer("outline", _ => BranchActivityPart<BranchActivityOutlineRow>.Empty).Answer("commits", _ => new BranchActivityPart<BranchActivityCommit>(1, [Open.Moment!]));
-        await fixture.ReportAsync(Open);
-        Assert.DoesNotContain(">Commits</button>", await fixture.Page.HtmlAsync());
-
-        await fixture.Page.ClickAsync("Outline");
-        var html = await fixture.Page.HtmlAsync();
-        Assert.Matches("branch-activity-panel__switches\">\\s*<div class=\"branch-activity-switch\" role=\"group\" aria-label=\"What the panel shows\">[\\s\\S]*?</div>\\s*<div class=\"branch-activity-switch\" role=\"group\" aria-label=\"What the outline lists\">", html);
-        Assert.DoesNotMatch("branch-activity-switch[\\s\\S]*?btn-outline", html[html.IndexOf("branch-activity-panel__switches", StringComparison.Ordinal)..html.IndexOf("branch-activity-panel__content", StringComparison.Ordinal)]);
-        Assert.Contains("role=\"tree\"", html);
-
-        await fixture.Page.ClickAsync("Commits");
-        Assert.Contains("role=\"listbox\"", await fixture.Page.HtmlAsync());
-        // Details and back: the outline still lists what the person chose.
-        await fixture.Page.ClickAsync("Details");
-        await fixture.Page.ClickAsync("Outline");
-        Assert.Contains("role=\"listbox\"", await fixture.Page.HtmlAsync());
-    }
-
-    [Fact]
-    public async Task Review_is_at_the_end_of_the_line_of_the_switches_and_needs_a_commit()
-    {
-        var (fixture, _) = await StartAsync();
-        await using var _f = fixture;
-        fixture.Browser.Answer("outline", _ => BranchActivityPart<BranchActivityOutlineRow>.Empty);
-        const string Last = "<button type=\"button\" class=\"btn btn-primary branch-activity-switch__action text-nowrap\" title=\"{0}\"{1}>Review</button>\\s*</div>\\s*<div class=\"branch-activity-panel__content";
-        await fixture.ReportAsync(Open);
-        Assert.Matches(string.Format(Last, "Review this moment \\(Enter\\)", ""), await fixture.Page.HtmlAsync());
-
-        await fixture.Page.ClickAsync("Outline");
-        Assert.Matches(string.Format(Last, "Review this moment \\(Enter\\)", ""), await fixture.Page.HtmlAsync());
-        await fixture.Page.ClickAsync("Review");
-        Assert.Equal("review(null, null)", fixture.Browser.Commands[^1]);
-
-        await fixture.ReportAsync(Open with { Moment = null });
-        Assert.Matches(string.Format(Last, "There is no commit at this moment", " disabled(=\"[^\"]*\")?"), await fixture.Page.HtmlAsync());
     }
 
     [Fact]
@@ -632,42 +526,6 @@ public sealed class BranchActivityViewTests
         await changing;
 
         Assert.Equal([first, null, second], raised);
-    }
-
-    /// <summary>
-    /// The map ends while the bridge is open: the page went to another context, or (disposed) to the list of the working changes. A page that ends closes the
-    /// bridge first, see <c>ChangesPageModeTests.What_was_seen_last_is_known_after_the_map_ended</c>.
-    /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task What_was_seen_last_reaches_the_bridge_for_the_context_of_the_map_that_ends(bool isDisposed)
-    {
-        var (fixture, _) = await StartAsync();
-        await using var _f = fixture;
-        fixture.Rig.WorkspaceCheckout.Commits = [Rig.Commit("two", "one"), Rig.Commit("one")];
-        await fixture.Rig.OpenAsync(fixture.Rig.Workspace);
-        BranchActivityStatus? status = null;
-        // The page shows the update before the bridge is done with it. Held here, because it is a matter of luck otherwise.
-        var delivered = new TaskCompletionSource();
-        using var page = fixture.Bridge.Subscribe(async work => { await fixture.OnPageAsync(work); if (status is { UnseenCommits: 1 }) await delivered.Task; }, update => { status = update.Status; return Task.CompletedTask; });
-        fixture.Bridge.Open(fixture.Rig.Ctx.WorkspaceId, fixture.Rig.Workspace);
-        await fixture.UntilToldAsync(() => status is not null);
-        // The map says it while it ends.
-        fixture.Browser.Answer("dispose", _ => { fixture.View.OnLastSeen(0, [new(fixture.Rig.Ctx.RepositoryId, Rig.Commit("one").Sha, null)]); return null; });
-
-        if (isDisposed)
-            await fixture.OnPageAsync(async () => await fixture.View.DisposeAsync());
-        else
-            await SetAsync(fixture, ("ContextId", new WorkspaceFeatureContextId(77)));
-
-        await fixture.UntilToldAsync(() => status!.UnseenCommits == 1);
-        // Afterwards it is not heard any more: the bridge would begin to read at once. That the update above is still on its way out says nothing.
-        await fixture.OnPageAsync(() => { fixture.View.OnLastSeen(0, []); return Task.CompletedTask; });
-        Assert.False(fixture.Bridge.IsReading);
-        fixture.Bridge.SetLastSeen(fixture.Rig.Workspace, []);
-        Assert.True(fixture.Bridge.IsReading); // so it would have been noticed
-        delivered.SetResult();
     }
 
     [Fact]
@@ -778,7 +636,7 @@ public sealed class BranchActivityViewTests
         { "failed", new() { Phase = BranchActivityPhase.Failed, Error = "The database is busy." }, ["The history could not be loaded.", "The database is busy.", "Try again"] },
         { "empty", new() { Phase = BranchActivityPhase.Empty }, ["No repositories"] },
         { "gone", new() { Phase = BranchActivityPhase.Gone }, ["This Feature is not here any more"] },
-        { "no renderer", Open with { RendererError = "No renderer is loaded." }, ["The map cannot be drawn.", "No renderer is loaded.", "Try again", "Show the outline"] },
+        { "no renderer", Open with { RendererError = "No renderer is loaded." }, ["The map cannot be drawn.", "No renderer is loaded.", "Try again"] },
         { "newer data failed", Open with { LoadError = "GrayMoon did not answer." }, ["Newer commits could not be loaded.", "Try again"] },
         { "rewritten", Open with { Notice = "rewritten" }, ["no longer on the branch", "Close"] },
         { "storage", Open with { StorageProblem = "full" }, ["does not keep the position"] },
@@ -853,12 +711,12 @@ public sealed class BranchActivityViewTests
         await fixture.ReportAsync(Open with { IsFollowing = true });
         fixture.Browser.Forget();
 
-        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Next commit", "Previous commit", "First commit", "Now", "Replay", "Details and outline" })
+        foreach (var label in new[] { "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Play", "Next commit", "Previous commit", "First commit", "Now", "Replay" })
             await fixture.Page.ClickLabelledAsync(label);
         await fixture.Page.ClickWhereAsync(a => (a.GetValueOrDefault("aria-label") as string)?.StartsWith("Speed ", StringComparison.Ordinal) == true);
         await fixture.Page.ClickAsync("4x");
 
-        Assert.Equal(["zoom(1)", "zoom(-1)", "fit()", "setFollowing(false)", "setShowsCommit(true)", "setAllDependencies(true)", "resetLayout()", "play()", "next()", "previous()", "first()", "last()", "replay()", "setInspectorOpen(false)", "setSpeed(4)"],
+        Assert.Equal(["zoom(1)", "zoom(-1)", "fit()", "setFollowing(false)", "setShowsCommit(true)", "setAllDependencies(true)", "resetLayout()", "play()", "next()", "previous()", "first()", "last()", "replay()", "setSpeed(4)"],
             fixture.Browser.Commands.Where(c => !c.StartsWith("files(", StringComparison.Ordinal)));
 
         await fixture.ReportAsync(Open with { Playback = Open.Playback with { State = BranchActivityPlaybackState.Playing, IsPlaying = true } });
@@ -876,7 +734,7 @@ public sealed class BranchActivityViewTests
         static string Button(string html) => Regex.Match(ToolsOf(html), "<button[^>]*aria-label=\"This commit\"[^>]*>\\s*<i class=\"bi bi-layers-half\"[^>]*></i>").Value;
 
         var off = await fixture.ReportAsync(Open);
-        Assert.Equal(["Give the map the whole page", "Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Theatre", "Sound", "Details and outline"],
+        Assert.Equal(["Zoom in", "Zoom out", "Show the whole map", "Follow the changes", "This commit", "Show all dependencies", "Reset the layout", "Theatre", "Sound"],
             Regex.Matches(ToolsOf(off), "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
         Assert.Contains("aria-pressed=\"false\"", Button(off), StringComparison.Ordinal);
         Assert.DoesNotContain(" active", Button(off), StringComparison.Ordinal);
@@ -995,23 +853,6 @@ public sealed class BranchActivityViewTests
     }
 
     [Fact]
-    public async Task What_the_browser_saw_reaches_the_bridge()
-    {
-        var (fixture, _) = await StartAsync();
-        await using var _f = fixture;
-        fixture.Rig.WorkspaceCheckout.Commits = [Rig.Commit("two", "one"), Rig.Commit("one")];
-        await fixture.Rig.OpenAsync(fixture.Rig.Workspace);
-        BranchActivityStatus? status = null;
-        using var page = fixture.Bridge.Subscribe(work => fixture.OnPageAsync(work), update => { status = update.Status; return Task.CompletedTask; });
-        fixture.Bridge.Open(fixture.Rig.Ctx.WorkspaceId, fixture.Rig.Workspace);
-        await fixture.UntilAsync(() => status is not null);
-
-        await fixture.OnPageAsync(() => { fixture.View.OnLastSeen(0, [new(fixture.Rig.Ctx.RepositoryId, Rig.Commit("one").Sha, null)]); return Task.CompletedTask; });
-
-        await fixture.UntilAsync(() => status!.UnseenCommits == 1);
-    }
-
-    [Fact]
     public async Task Search_goes_to_the_map_and_its_results_to_the_page()
     {
         var (fixture, raised) = await StartAsync(more: new() { ["SearchText"] = " api " });
@@ -1036,33 +877,28 @@ public sealed class BranchActivityViewTests
     [Fact]
     public async Task While_the_page_shows_something_else_the_map_waits()
     {
-        var (fixture, raised) = await StartAsync();
+        var (fixture, _) = await StartAsync();
         await using var _f = fixture;
-        var review = new BranchActivityReview { Generation = "g", StepIndex = 1, RepositoryId = 1, Sha = "a" };
-        await fixture.OnPageAsync(() => fixture.View.OnReview(0, review));
-        Assert.Same(review, Assert.Single(raised));
-
         await SetAsync(fixture, ("IsShown", false));
         await SetAsync(fixture, ("IsShown", false));
         await SetAsync(fixture, ("IsShown", true));
         Assert.Equal(["setShown(false)", "setShown(true)"], fixture.Browser.Commands);
     }
 
-    // What the map takes over from the other views of the page.
+    // The file that the page wants to be shown.
 
-    private static readonly BranchActivityFileToShow Asked = new(1, "src/a.cs", IsUncommitted: false, Folders: [new(1, ""), new(1, "docs", IsClosed: false)]);
+    private static readonly BranchActivityFileToShow Asked = new(1, "src/a.cs", IsUncommitted: false);
 
     private static (string Name, object? Value) Tells(List<(BranchActivityFileToShow File, bool IsOnMap)> told) =>
         (nameof(BranchActivityView.OnFileShown), EventCallback.Factory.Create<(BranchActivityFileToShow File, bool IsOnMap)>(told, t => told.Add(t)));
 
     private static List<string> TakenOver(MapFixture fixture) =>
-        fixture.Browser.Commands.Where(c => c.StartsWith("showFile", StringComparison.Ordinal) || c.StartsWith("setOutlineFolders", StringComparison.Ordinal)).ToList();
+        fixture.Browser.Commands.Where(c => c.StartsWith("showFile", StringComparison.Ordinal)).ToList();
 
-    /// <summary>The file is shown after the folders, which would close the ones above it again.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_file_of_another_view_is_shown_once_as_soon_as_the_map_is_open(bool isOnMap)
+    public async Task The_file_that_the_page_wants_is_shown_once_as_soon_as_the_map_is_open(bool isOnMap)
     {
         var (fixture, _) = await StartAsync(f => f.Browser.Answer("showFile", _ => isOnMap));
         await using var _f = fixture;
@@ -1071,9 +907,7 @@ public sealed class BranchActivityViewTests
         Assert.Empty(TakenOver(fixture));
 
         await fixture.ReportAsync(Open);
-        Assert.Equal(
-            ["setOutlineFolders([{\"RepositoryId\":1,\"Path\":\"\",\"IsClosed\":true},{\"RepositoryId\":1,\"Path\":\"docs\",\"IsClosed\":false}])", "showFile(1, \"src/a.cs\", false, true)"],
-            TakenOver(fixture));
+        Assert.Equal(["showFile(1, \"src/a.cs\", false, true)"], TakenOver(fixture));
         var (file, wasOnMap) = Assert.Single(told);
         Assert.Same(Asked, file);
         Assert.Equal(isOnMap, wasOnMap);
@@ -1082,21 +916,9 @@ public sealed class BranchActivityViewTests
         await fixture.ReportAsync(Open with { OutlineVersion = "b" });
         await SetAsync(fixture, (nameof(BranchActivityView.IsExpanded), true));
         Assert.Single(told);
-        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked with { Folders = null }));
+        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked with { }));
         Assert.Equal(2, told.Count);
-        Assert.Equal(3, TakenOver(fixture).Count);
-    }
-
-    [Fact]
-    public async Task Without_a_file_only_the_folders_are_taken_over()
-    {
-        var (fixture, _) = await StartAsync();
-        await using var _f = fixture;
-        List<(BranchActivityFileToShow File, bool IsOnMap)> told = [];
-        await fixture.ReportAsync(Open);
-        await SetAsync(fixture, (nameof(BranchActivityView.FileToShow), Asked with { Path = null, IsAsked = false }), Tells(told));
-        Assert.StartsWith("setOutlineFolders(", Assert.Single(TakenOver(fixture)), StringComparison.Ordinal);
-        Assert.True(Assert.Single(told).IsOnMap);
+        Assert.Equal(2, TakenOver(fixture).Count);
     }
 
     [Fact]
@@ -1109,7 +931,7 @@ public sealed class BranchActivityViewTests
         Assert.Empty(TakenOver(fixture));
 
         await SetAsync(fixture, (nameof(BranchActivityView.IsShown), true));
-        Assert.Equal(2, TakenOver(fixture).Count);
+        Assert.Single(TakenOver(fixture));
         // The map is told first that it is shown: a hidden one would not go there.
         Assert.True(fixture.Browser.Commands.IndexOf("setShown(true)") < fixture.Browser.Commands.IndexOf(TakenOver(fixture)[0]));
     }
@@ -1184,15 +1006,13 @@ public sealed class BranchActivityViewTests
         Assert.Empty(told);
     }
 
-    /// <summary>The person chose another file while the map still looked for the first one, or for its folders.</summary>
-    [Theory]
-    [InlineData("showFile", 2)]
-    [InlineData("setOutlineFolders", 1)] // the late one must not take the map back
-    public async Task Only_the_file_that_the_page_wants_now_is_told(string slow, int shown)
+    /// <summary>The person chose another file while the map still looked for the first one. The late answer is not about this one.</summary>
+    [Fact]
+    public async Task Only_the_file_that_the_page_wants_now_is_told()
     {
         var held = new TaskCompletionSource();
         var waits = new Queue<Task>([held.Task]);
-        var (fixture, _) = await StartAsync(f => f.Browser.Wait = name => name == slow && waits.TryDequeue(out var wait) ? wait : Task.CompletedTask);
+        var (fixture, _) = await StartAsync(f => f.Browser.Wait = name => name == "showFile" && waits.TryDequeue(out var wait) ? wait : Task.CompletedTask);
         await using var _f = fixture;
         List<(BranchActivityFileToShow File, bool IsOnMap)> told = [];
         await fixture.ReportAsync(Open);
@@ -1204,32 +1024,8 @@ public sealed class BranchActivityViewTests
         await fixture.OnPageAsync(() => Task.CompletedTask); // after what was waiting
 
         Assert.Same(second, Assert.Single(told).File);
-        Assert.Equal(shown, fixture.Browser.Count("showFile"));
+        Assert.Equal(2, fixture.Browser.Count("showFile"));
         Assert.Equal("showFile(1, \"b.cs\", false, true)", TakenOver(fixture)[^1]);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task The_map_says_whether_it_leads_to_changes(bool hasData)
-    {
-        var (fixture, _) = await StartAsync(f => f.Browser.Answer("leaveToChanges", _ => hasData));
-        await using var _f = fixture;
-        var leads = !hasData;
-        await fixture.OnPageAsync(async () => leads = await fixture.View.LeaveToChangesAsync());
-        Assert.Equal(hasData, leads);
-        Assert.Contains("leaveToChanges()", fixture.Browser.Commands);
-    }
-
-    /// <summary>The page goes to Changes itself then.</summary>
-    [Fact]
-    public async Task A_map_that_could_not_start_does_not_lead_to_changes()
-    {
-        var (fixture, _) = await StartAsync(f => f.Browser.Failures["grayMoonActivity.host.mount"] = new JSException("Could not find 'grayMoonActivity.host.mount'."));
-        await using var _f = fixture;
-        var leads = true;
-        await fixture.OnPageAsync(async () => leads = await fixture.View.LeaveToChangesAsync());
-        Assert.False(leads);
     }
 
     [Fact]

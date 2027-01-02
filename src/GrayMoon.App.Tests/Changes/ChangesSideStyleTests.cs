@@ -2,7 +2,7 @@ using System.Text.RegularExpressions;
 
 namespace GrayMoon.App.Tests.Changes;
 
-/// <summary>The left side of Changes, of the map, of the review and of Documents: one width, and a first line of one height, so that nothing jumps from one view to the next.</summary>
+/// <summary>The left side of Changes and of Documents: one width, and a first line of one height, so that nothing jumps.</summary>
 public sealed class ChangesSideStyleTests
 {
     private static readonly string Css = FileTreeLookTests.Css("git-changes.css");
@@ -12,14 +12,14 @@ public sealed class ChangesSideStyleTests
     private static string Rule(string selector) => FileTreeLookTests.Rule(Css, selector);
 
     [Fact]
-    public void The_three_views_have_one_width_and_it_is_written_once()
+    public void The_page_has_one_splitter_and_its_width_is_written_once()
     {
-        foreach (var markup in new[] { Changes, FileTreeLookTests.Read("Components", "BranchActivity", "BranchActivityView.razor") + FileTreeLookTests.Read("Components", "Changes", "ChangesPanel.razor"), FileTreeLookTests.Read("Components", "GitChanges", "HistoricalChangesView.razor") })
-        {
-            Assert.Matches("<div class=\"graymoon-splitter git-changes-splitter [^>]*data-width-of=\"activity\" data-min-width-percent=\"10\"", markup);
-            Assert.Matches("class=\"graymoon-splitter__left git-changes-splitter__left[ \"]", markup);
-            Assert.DoesNotContain("branch-activity-side", markup, StringComparison.Ordinal);
-        }
+        var panel = FileTreeLookTests.Read("Components", "Changes", "ChangesListPanel.razor");
+        var markup = Changes + panel + FileTreeLookTests.Read("Components", "BranchActivity", "BranchActivityView.razor");
+        Assert.Single(Regex.Matches(markup, "class=\"graymoon-splitter[ \"]"));
+        Assert.Matches("<div class=\"graymoon-splitter git-changes-splitter [^>]*data-width-of=\"activity\" data-min-width-percent=\"10\"", markup);
+        Assert.Matches("class=\"graymoon-splitter__left git-changes-splitter__left[ \"]", panel);
+        Assert.DoesNotContain("branch-activity-side", markup, StringComparison.Ordinal);
 
         Assert.Matches("flex: 0 0 22rem;\\s*min-width: 20rem;", Rule(".git-changes-splitter__left"));
         Assert.DoesNotContain("git-changes-splitter__left", FileTreeLookTests.Css("branch-activity.css"), StringComparison.Ordinal);

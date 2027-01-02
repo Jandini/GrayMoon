@@ -81,7 +81,7 @@ public sealed class HistoricalChangesRowsTests
 
         public Task ScrollAsync(double top)
         {
-            Top = top;
+            Top = Math.Min(top, Math.Max(0, Math.Max(Rows.Count * Row, LongestEnd) - _high));
             return TellAsync();
         }
 
@@ -126,8 +126,14 @@ public sealed class HistoricalChangesRowsTests
             }
 
             if (!IsAhead)
+            {
+                Assert.True(Top <= Math.Max(0, Math.Max(Rows.Count * Row, LongestEnd) - _high), $"The list is at {Top}, behind the end of its {Rows.Count} rows.");
                 Assert.True(_empty <= Top && (_empty + _keys.Count * Row >= Top + _high || _keys.LastOrDefault() == Rows.LastOrDefault()?.Key), $"There is an empty place at {Top}: {_empty} and {_keys.Count} rows.");
+            }
         }
+
+        /// <summary>Where the list may end although it has less rows: a list that is shorter than its place has an empty part below it already.</summary>
+        public double LongestEnd { get; set; }
 
         private IReadOnlyList<GitChangesTreeRow> Rows => (IReadOnlyList<GitChangesTreeRow>)_given["Rows"]!;
 
@@ -218,6 +224,7 @@ public sealed class HistoricalChangesRowsTests
     {
         await using var browser = new Browser();
         await browser.OpenAsync(Of("a b3"), "b/1");
+        browser.LongestEnd = 10 * Row + High;
         var place = browser.PlaceOf("b/1");
 
         await browser.GiveAsync(Of("a10 b3"));
@@ -404,6 +411,107 @@ public sealed class HistoricalChangesRowsTests
 
         Assert.True(browser.IsDrawn("a/4"));
         Assert.Equal(1, made.Count(k => k == "b/3"));
+    }
+
+    // ---- the list gets shorter while it is scrolled
+
+    /// <summary>1,000 files were undone or deleted, and 14 stay. Nothing of what was in view is there any more.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_list_that_gets_much_shorter_shows_its_rows(bool isRead)
+    {
+        await using var browser = new Browser();
+        await browser.OpenAsync(Of("a1100"));
+        await browser.ScrollAsync(double.MaxValue);
+
+        await browser.GiveAsync(Of("a13"), isRead);
+
+        Assert.Equal((0, "a"), (browser.Top, browser.FirstInView));
+        await browser.TellAsync();
+        Assert.Equal((0, "a"), (browser.Top, browser.FirstInView));
+        // Afterwards it is a list as any other.
+        await browser.GiveAsync(Of("a500"), selected: "a/400", reveal: new(1, true));
+        Assert.InRange(browser.PlaceOf("a/400"), 0, High - Row);
+    }
+
+    /// <summary>At its end, in the middle and near the start; what goes is above, in, and below what is in view.</summary>
+    [Theory]
+    [InlineData(1100, 0, 1000)]
+    [InlineData(1100, 900, 1100)]
+    [InlineData(1100, 1000, 1085)]
+    [InlineData(1100, 1090, 1101)]
+    [InlineData(1100, 200, 1101)]
+    [InlineData(500, 0, 400)]
+    [InlineData(500, 490, 530)]
+    [InlineData(500, 450, 1101)]
+    [InlineData(500, 510, 1101)]
+    [InlineData(30, 20, 1101)]
+    [InlineData(30, 0, 1060)]
+    [InlineData(30, 1, 1101)]
+    public async Task A_list_that_gets_shorter_ends_with_its_last_row(int at, int from, int to)
+    {
+        foreach (var isRead in new[] { true, false })
+        {
+            await using var browser = new Browser();
+            await browser.OpenAsync(Of("a1100"));
+            await browser.ScrollAsync(Math.Min(at * Row, 1101 * Row - High));
+
+            await browser.GiveAsync([.. Of("a1100").Where((_, i) => i < from || i >= to)], isRead);
+            await browser.TellAsync();
+            await browser.GiveAsync(Of("a1100"), isRead);
+            await browser.TellAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_row_in_view_stays_when_rows_above_it_go()
+    {
+        await using var browser = new Browser();
+        await browser.OpenAsync(Of("a500 b300"));
+        await browser.ScrollAsync(600 * Row + 7);
+        var first = browser.FirstInView;
+
+        await browser.GiveAsync(Of("a20 b300"));
+
+        Assert.Equal((first, -7), (browser.FirstInView, browser.PlaceOf(first)));
+    }
+
+    /// <summary>The kept one is gone: the next one in view stays, and when none is left, the list stays at the rows before.</summary>
+    [Fact]
+    public async Task When_a_row_goes_its_neighbours_stay()
+    {
+        await using var browser = new Browser();
+        await browser.OpenAsync(Of("a500 b300"), "b/110");
+        await browser.ScrollAsync(600 * Row);
+        var place = browser.PlaceOf("b/111");
+
+        await browser.GiveAsync([.. Of("a20 b300").Where(r => r.Key != "b/110")]);
+        Assert.Equal(place, browser.PlaceOf("b/111"));
+
+        // All that is in view, and repository "a" above it.
+        var before = int.Parse(browser.FirstInView[2..]) - 1;
+        await browser.GiveAsync([.. Of("a b300").Where(r => r.FilePath is null || int.Parse(r.FilePath) is var i && (i <= before || i > before + 40))]);
+        Assert.Equal($"b/{before + 41}", browser.FirstInView);
+    }
+
+    /// <summary>The browser said its place before it had the shorter list.</summary>
+    [Theory]
+    [InlineData("a200")]
+    [InlineData("a13")]
+    public async Task A_place_behind_the_end_of_the_list_is_its_end(string rows)
+    {
+        await using var browser = new Browser();
+        await browser.OpenAsync(Of("a1100"));
+        await browser.ScrollAsync(1000 * Row);
+        await browser.GiveAsync(Of(rows), isRead: false);
+
+        await browser.TellAsync(1000 * Row);
+
+        Assert.True(browser.IsDrawn(Of(rows)[^1].Key));
+        var first = browser.FirstInView;
+        await browser.GiveAsync(Of("a1100"));
+        Assert.Equal(first, browser.FirstInView);
     }
 
     [Fact]

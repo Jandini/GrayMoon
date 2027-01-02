@@ -1176,15 +1176,15 @@ public sealed class CommitViewTests
             Regex.Match(html, "role=\"status\">([^<]*files?[^<]*)</span>").Groups[1].Value);
     }
 
-    /// <summary>The subject is text of anybody. The id is in the title, with the repository.</summary>
+    /// <summary>The subject is text of anybody. The short id stands beside it, and the whole one is in the title, with the repository.</summary>
     [Fact]
     public async Task The_head_names_the_commit_as_text()
     {
         await using var rig = await ReadAsync(TwoFiles());
         var html = await rig.HtmlAsync(); // decoded
-        Assert.Matches($"<div[^>]*title=\"api {Commit}\\s+Add <b>things</b>\"[^>]*><bdi>Add <b>things</b></bdi></div>\\s*<div[^>]*><bdi>Ada</bdi></div>", html);
+        Assert.Matches($"<div[^>]*title=\"api {Commit}\\s+Add <b>things</b>\"[^>]*>\\s*<span[^>]*><bdi>Add <b>things</b></bdi></span>\\s*<code[^>]*>{Commit[..7]}</code>\\s*</div>\\s*<div[^>]*>\\s*<span[^>]*><bdi>Ada</bdi></span>", html);
 
         await using var side = await ReadAsync(TwoFiles(), moment: Moment(isSide: true));
-        Assert.Contains($"<bdi>Ada</bdi>, merged by {Rig.Sha("merge")[..7]}</div>", await side.HtmlAsync());
+        Assert.Contains($"<bdi>Ada</bdi>, merged by {Rig.Sha("merge")[..7]}</span>", await side.HtmlAsync());
     }
 }

@@ -28,7 +28,7 @@ public enum BranchActivityNowKind
 }
 
 /// <summary>
-/// What is known of the uncommitted files of a context, in words. The one source for Working Changes, its header and the panel of Branch Activity. Beside
+/// What is known of the uncommitted files of a context, in words. The one source for the header and the panel of Changes. Beside
 /// files <see cref="Text"/> is one line, or null when there is nothing to add.
 /// </summary>
 /// <param name="Text">The reason, or what follows from the title.</param>

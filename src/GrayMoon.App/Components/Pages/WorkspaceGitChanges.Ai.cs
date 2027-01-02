@@ -54,7 +54,7 @@ public sealed partial class WorkspaceGitChanges
         CurrentCommitGenerationKey is { } key && CommitGeneration.IsRunning(key);
 
     /// <summary>
-    /// The AI provider control is off only while this page's own overlay job runs (a commit, which may itself be writing
+    /// The AI provider control is off only while this page's own job runs (a commit, which may itself be writing
     /// the message as its first step). Generation takes no Workspace lock, so another operation on the Workspace (for
     /// example Push Updated started on Repositories) does not disable it; <see cref="IsJobRunning"/> is for the
     /// mutating buttons. A result that overlapped such an operation is offered as a suggestion, never applied silently.
@@ -98,7 +98,7 @@ public sealed partial class WorkspaceGitChanges
     /// The first step of Commit with an empty message box: writes the message for exactly the commit's mode and
     /// repositories, as a <see cref="CommitGeneration"/> run that takes no lock (see <see cref="WorkspaceCommitMessageFirst"/>).
     /// It uses its own scope, not this circuit's, so it keeps going if the page or the context changes. A failure is
-    /// kept under the commit box for that context, and nothing is committed. <paramref name="progress"/> feeds the overlay.
+    /// kept under the commit box for that context, and nothing is committed. <paramref name="progress"/> is shown in the strip of the job.
     /// </summary>
     private async Task<WorkspaceGitChangesCommitGeneration.Outcome> WriteCommitMessageAsync(
         CommitMessageGeneration generation,
@@ -165,10 +165,13 @@ public sealed partial class WorkspaceGitChanges
     {
         var previous = _aiWorkerState;
         _aiWorkerState = state;
-        if (_disposed || state != WorkerConnectionState.Online || previous is null or WorkerConnectionState.Online)
+        if (_disposed || previous is null || previous == state)
             return;
 
-        _ = InvokeAsync(LoadAiMenuAsync);
+        // What needs the Worker is offered or not.
+        _ = InvokeAsync(StateHasChanged);
+        if (state == WorkerConnectionState.Online)
+            _ = InvokeAsync(LoadAiMenuAsync);
     }
 
     /// <summary>A workspace switch reloads the provider menu. An in-flight write for the previous scope keeps running.</summary>
@@ -326,7 +329,6 @@ public sealed partial class WorkspaceGitChanges
     {
         _workspaceCommitMessage = message;
         _workspaceCommitMessageHasContent = !string.IsNullOrWhiteSpace(message);
-        _ignoreStaleCommitMessage = null;
         // A new key re-creates the textarea so it shows the new value (its value is not two-way bound).
         _commitMessageBoxKey++;
     }

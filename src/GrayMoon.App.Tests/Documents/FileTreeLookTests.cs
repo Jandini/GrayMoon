@@ -9,10 +9,11 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace GrayMoon.App.Tests.Documents;
 
-/// <summary>The file trees of Changes, the review, Documents and the Outline of Branch Activity are one look, written once.</summary>
+/// <summary>The file trees of Changes, the review and Documents are one look, written once. The list of commits of Branch Activity has their rows.</summary>
 public sealed class FileTreeLookTests
 {
-    private static readonly string[] Trees = ["GitChanges/GitChangesTree.razor", "Documents/DocumentsTree.razor", "BranchActivity/BranchActivityOutline.razor"];
+    private static readonly string[] Trees = ["GitChanges/GitChangesTree.razor", "Documents/DocumentsTree.razor"];
+    private const string Commits = "BranchActivity/BranchActivityOutline.razor";
 
     internal static string Read(params string[] path) => File.ReadAllText(Path.Combine([ConventionSource.AppDirectory, .. path]));
 
@@ -30,7 +31,7 @@ public sealed class FileTreeLookTests
         Assert.Equal(28f, FileTree.RowHeightPx);
         Assert.Matches($"(^|\\s)height: {FileTree.RowHeightPx}px;", row);
         Assert.Contains("box-sizing: border-box;", row, StringComparison.Ordinal);
-        foreach (var tree in Trees)
+        foreach (var tree in Trees.Append(Commits))
         {
             var markup = Read(["Components", .. tree.Split('/')]);
             Assert.DoesNotMatch("RowHeightPx\\s*=|height:", markup);
@@ -197,16 +198,8 @@ public sealed class FileTreeLookTests
         return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
     }
 
-    /// <summary>The line of the shown files is drawn inside of the row, so a round corner would bend it.</summary>
     [Fact]
-    public void The_line_of_the_shown_files_is_straight()
-    {
-        var css = Css("git-changes.css");
-        Assert.Contains("box-shadow: inset 2px 0 0 var(--info);", Rule(css, ".git-changes-tree__row--current"), StringComparison.Ordinal);
-        Assert.Contains("border-radius: 0 0.25rem 0.25rem 0;", Rule(css, ".git-changes-tree__row--current"), StringComparison.Ordinal);
-        Assert.DoesNotContain("margin", Rule(css, ".git-changes-tree__row"), StringComparison.Ordinal);
-        Assert.True(css.IndexOf(".git-changes-tree__row {", StringComparison.Ordinal) < css.IndexOf(".git-changes-tree__row--current {", StringComparison.Ordinal)); // as strong, so the later one wins
-    }
+    public void The_rows_have_no_margin() => Assert.DoesNotContain("margin", Rule(Css("git-changes.css"), ".git-changes-tree__row"), StringComparison.Ordinal);
 
     /// <summary>The buttons fit into the row, and each is large enough to hit (WCAG 2.5.8: 24 px).</summary>
     [Fact]

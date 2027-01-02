@@ -357,29 +357,27 @@ public sealed class ActivityFileWalkScriptTests
 
     /// <summary>A newer commit came, and the person looks at a file of the one before.</summary>
     [Theory]
-    [InlineData("host.review(null, null);")]
     [InlineData("key('Enter');")]
     [InlineData("var p = gmScreen(2, 'w.ts'); press(p); release(p); press(p); release(p);")]
-    public void The_review_during_the_walk_is_that_of_its_commit(string open)
+    public void What_opens_during_the_walk_is_the_file_at_its_commit(string open)
     {
         var host = Host("host.goLive(); host.goLive(); host.previous();");
         Press(host, 1);
         host.Run(NewCommit).Go(9000).Run(open).Go(1000);
-        Assert.Equal("1 c4 w.ts false", host.Text("[named('OnReview').length, named('OnReview')[0].sha, named('OnReview')[0].path, named('OnReview')[0].isUncommitted].join(' ')"));
+        Assert.Equal("1 2 w.ts c4", host.Text("[named('OnOpen').length, named('OnOpen')[0].repositoryId, named('OnOpen')[0].path, last().stop.moment.sha].join(' ')"));
     }
 
-    /// <summary>The newer commit deleted the file, so the branch as a whole did not change it. Up to the commit of the walk it did, and that is what is opened.</summary>
+    /// <summary>The newer commit deleted the file. At the commit of the walk it is there, and that is what is opened.</summary>
     [Theory]
-    [InlineData("host.review(null, null);")]
     [InlineData("var p = gmScreen(2, 'w.ts'); press(p); release(p); press(p); release(p);")]
-    public void The_review_during_the_walk_compares_as_at_its_commit(string open)
+    public void What_opens_during_the_walk_is_there_also_when_a_newer_commit_deleted_it(string open)
     {
         var host = Host("host.goLive(); host.goLive(); host.previous();");
         Press(host, 1);
         host.Run(NewCommit.Replace("A far/away.ts", "D w.ts")).Go(9000);
         Assert.Equal("c4 5", host.Text("last().moment.sha + ' ' + last().stepCount"));
         host.Run(open).Go(1000);
-        Assert.Equal("1 c4 w.ts branch", host.Text("[named('OnReview').length, named('OnReview')[0].sha, named('OnReview')[0].path, named('OnReview')[0].comparison].join(' ')"));
+        Assert.Equal("1 w.ts c4 branch", host.Text("[named('OnOpen').length, named('OnOpen')[0].path, last().stop.moment.sha, last().stop.moment.comparison].join(' ')"));
     }
 
     [Theory]

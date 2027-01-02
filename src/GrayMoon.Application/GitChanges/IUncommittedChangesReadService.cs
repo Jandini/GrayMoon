@@ -12,7 +12,7 @@ public interface IUncommittedChangesReadService : IReviewSource
 
     /// <summary>
     /// The commit that took the changes of a file, from the stored history. None says nothing about where the changes are, and the history can also not reach
-    /// from one commit to the other (its read failed, or it was rewritten).
+    /// from one commit to the other (it was not read, or it was rewritten).
     /// </summary>
     /// <param name="fromSha">The last commit when the file was read; null when there was none.</param>
     /// <param name="toSha">The last commit of the newest list.</param>
@@ -20,7 +20,7 @@ public interface IUncommittedChangesReadService : IReviewSource
 }
 
 /// <param name="End">Null when no such commit is stored.</param>
-/// <param name="IsKnown">False while the history of the last commit is still to be read: there can be such a commit then. The read raises a change of the history when it ends.</param>
+/// <param name="IsKnown">False when the stored history is not of the last commit, for whatever reason and for however long: there can be such a commit then.</param>
 public sealed record UncommittedEndAnswer(UncommittedEnd? End, bool IsKnown = true);
 
 /// <param name="Sha">The newest commit that changed the file.</param>

@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using GrayMoon.App.Components.BranchActivity;
+using GrayMoon.App.Components.Changes;
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.Common.Git;
 using Microsoft.AspNetCore.Components;
@@ -7,218 +8,147 @@ using Microsoft.JSInterop;
 
 namespace GrayMoon.App.Tests.Activity;
 
-/// <summary>The panel beside a map that is not there yet, or that cannot be there, and what it says when nothing is uncommitted.</summary>
+/// <summary>What the view says to the page while the map is not there yet, or cannot be there, and what is said when nothing is uncommitted.</summary>
 public sealed class BranchActivityEarlyListTests
 {
-    private const string Tree = "the tree of the page";
-
-    private static readonly BranchActivityRemembered Files = new(ShowsOutline: true);
+    private static readonly ChangesStop AtNow = new(true, true, false, null), TowardNow = new(true, false, false, null), Elsewhere = new(false, false, false, null);
 
     private static readonly BranchActivityReport Open = new()
     {
-        Phase = BranchActivityPhase.Open, RepositoryCount = 1, StepCount = 3, OutlineVersion = "a", IsNow = true, OpensChanges = true, Overview = new() { Totals = [0, 1, 2, 0, 0, 0] },
+        Phase = BranchActivityPhase.Open, RepositoryCount = 1, StepCount = 3, OutlineVersion = "a", IsNow = true, Stop = new(true, true, false, null), Overview = new() { Totals = [0, 1, 2, 0, 0, 0] },
         Moment = new BranchActivityCommit { Position = 3, RepositoryId = 1, Repository = "api", Sha = "0123456789", Subject = "Fix it", Author = "Ada", FileCount = 1 },
     };
 
-    private static async Task<(MapFixture Fixture, List<string> Raised)> StartAsync(
-        BranchActivityRemembered remembered, BranchActivityWorkingFiles files = BranchActivityWorkingFiles.Some, bool isHistoryFailed = false, Action<MapFixture>? prepare = null, BranchActivityNowText? now = null)
+    private sealed record Told(List<ChangesStop> Stops, List<BranchActivityPanelState> Panels, List<string> Raised)
+    {
+        public ChangesStop Stop => Stops[^1];
+        public BranchActivityPanelState Panel => Panels[^1];
+    }
+
+    private static async Task<(MapFixture Fixture, Told Told)> StartAsync(BranchActivityRemembered remembered, bool isHistoryFailed = false, Action<MapFixture>? prepare = null)
     {
         var fixture = await MapFixture.CreateAsync();
         prepare?.Invoke(fixture);
-        var raised = new List<string>();
-        RenderFragment<BranchActivitySelection?> tree = selected => builder => builder.AddContent(0, $"{Tree}, {selected?.Path ?? "nothing"}");
-        await fixture.ShowAsync(new()
-        {
-            [nameof(BranchActivityView.WorkspaceId)] = fixture.Rig.Ctx.WorkspaceId,
-            [nameof(BranchActivityView.ContextId)] = fixture.Rig.Workspace,
-            [nameof(BranchActivityView.WorkingChanges)] = tree,
-            [nameof(BranchActivityView.Remembered)] = remembered,
-            [nameof(BranchActivityView.WorkingFiles)] = files,
-            [nameof(BranchActivityView.IsHistoryFailed)] = isHistoryFailed,
-            [nameof(BranchActivityView.Now)] = now ?? BranchActivityNowText.Of(null, files, isHistoryFailed),
-            [nameof(BranchActivityView.OnRetryHistory)] = EventCallback.Factory.Create(raised, () => raised.Add("retry")),
-        });
-        return (fixture, raised);
+        var told = new Told([], [], []);
+        await fixture.ShowAsync(Parameters(fixture, told, remembered, isHistoryFailed));
+        return (fixture, told);
     }
 
-    private static string PanelOf(string html) => Regex.Match(html, "<aside[^>]*data-activity=\"panel\"[\\s\\S]*?</aside>").Value;
-
-    private static async Task<string> PanelOf(MapFixture fixture) => PanelOf(await fixture.Page.HtmlAsync());
+    private static Dictionary<string, object?> Parameters(MapFixture fixture, Told told, BranchActivityRemembered remembered, bool isHistoryFailed = false) => new()
+    {
+        [nameof(BranchActivityView.WorkspaceId)] = fixture.Rig.Ctx.WorkspaceId,
+        [nameof(BranchActivityView.ContextId)] = fixture.Rig.Workspace,
+        [nameof(BranchActivityView.Remembered)] = remembered,
+        [nameof(BranchActivityView.IsHistoryFailed)] = isHistoryFailed,
+        [nameof(BranchActivityView.OnStopChanged)] = EventCallback.Factory.Create<ChangesStop>(told, told.Stops.Add),
+        [nameof(BranchActivityView.OnPanelChanged)] = EventCallback.Factory.Create<BranchActivityPanelState>(told, told.Panels.Add),
+        [nameof(BranchActivityView.OnRetryHistory)] = EventCallback.Factory.Create(told, () => told.Raised.Add("retry")),
+    };
 
     private static void NoMap(MapFixture fixture) => fixture.Browser.Failures["grayMoonActivity.host.mount"] = new JSException("missing");
 
-    // ---- the list before the map
+    // ---- before the map
 
+    /// <summary>The page lists the uncommitted files from this, so the list is there before the script and stays until the map is open.</summary>
     [Fact]
-    public async Task The_list_is_there_before_the_script_and_stays_until_the_map_is_open()
+    public async Task The_stop_is_now_before_the_script_and_until_the_map_is_open()
     {
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var fixture = await MapFixture.CreateAsync();
         await using var _f = fixture;
         fixture.Browser.HeldMount = held;
-        RenderFragment<BranchActivitySelection?> tree = _ => builder => builder.AddContent(0, Tree);
-        var rendering = fixture.ShowAsync(new()
-        {
-            ["WorkspaceId"] = fixture.Rig.Ctx.WorkspaceId, ["ContextId"] = fixture.Rig.Workspace, ["WorkingChanges"] = tree, ["Remembered"] = Files, ["WorkingFiles"] = BranchActivityWorkingFiles.Some,
-        });
+        var told = new Told([], [], []);
+        var rendering = fixture.ShowAsync(Parameters(fixture, told, BranchActivityRemembered.Nothing));
         await fixture.UntilAsync(() => fixture.Browser.Count("grayMoonActivity.host.mount") == 1);
-        Assert.Contains(Tree, await PanelOf(fixture));
+        Assert.Equal((TowardNow, false), (told.Stop, told.Panel.IsMapReady));
         held.SetResult();
         await rendering;
 
         foreach (var phase in new[] { BranchActivityPhase.Loading, BranchActivityPhase.Waiting, BranchActivityPhase.Failed })
-            Assert.Contains(Tree, PanelOf(await fixture.ReportAsync(new() { Phase = phase })));
+        {
+            await fixture.ReportAsync(new() { Phase = phase });
+            Assert.Equal((phase is BranchActivityPhase.Failed ? AtNow : TowardNow, false), (told.Stop, told.Panel.IsMapReady));
+        }
+
         // Toward Now, in a catch-up or in the first story.
-        Assert.Contains(Tree, PanelOf(await fixture.ReportAsync(Open with { OpensChanges = false })));
-        Assert.Contains(Tree, PanelOf(await fixture.ReportAsync(Open)));
-        Assert.DoesNotContain(Tree, PanelOf(await fixture.ReportAsync(Open with { IsNow = false, OpensChanges = false })));
+        await fixture.ReportAsync(Open with { Stop = new(true, false, true, null) });
+        Assert.Equal((new ChangesStop(true, false, true, null), true), (told.Stop, told.Panel.IsMapReady));
+        await fixture.ReportAsync(Open);
+        Assert.Equal(AtNow, told.Stop);
+        await fixture.ReportAsync(Open with { IsNow = false, Stop = new(false, false, false, null) });
+        Assert.Equal(Elsewhere with { IsStart = true }, told.Stop);
     }
 
     [Fact]
-    public async Task The_remembered_file_is_marked_until_the_map_says_what_is_selected()
+    public async Task The_remembered_file_is_selected_until_the_map_says_what_is()
     {
-        var (fixture, _) = await StartAsync(Files with { Selected = new(1, "src/a.cs") });
+        var (fixture, told) = await StartAsync(new(Selected: new(1, "src/a.cs")));
         await using var _f = fixture;
-        Assert.Contains($"{Tree}, src/a.cs", await PanelOf(fixture));
-        Assert.Contains($"{Tree}, src/a.cs", PanelOf(await fixture.ReportAsync(new() { Phase = BranchActivityPhase.Loading })));
-        Assert.Contains($"{Tree}, nothing", PanelOf(await fixture.ReportAsync(Open)));
-    }
-
-    [Fact]
-    public async Task A_panel_that_was_closed_is_closed_from_the_first_picture()
-    {
-        var (fixture, _) = await StartAsync(Files with { IsInspectorOpen = false });
-        await using var _f = fixture;
-        var html = await fixture.Page.HtmlAsync();
-        Assert.Contains("git-changes-splitter--review-expanded", html);
-        Assert.DoesNotContain("<button", PanelOf(html));
+        Assert.Equal((1, "src/a.cs"), (told.Panel.Selection!.RepositoryId, told.Panel.Selection.Path));
+        await fixture.ReportAsync(new() { Phase = BranchActivityPhase.Loading });
+        Assert.Equal("src/a.cs", told.Panel.Selection!.Path);
+        await fixture.ReportAsync(Open);
+        Assert.Null(told.Panel.Selection);
     }
 
     /// <summary>The list does not come first and go then. Without a map it is all there is, wherever the person was.</summary>
     [Fact]
-    public async Task At_an_earlier_stop_the_list_is_only_there_when_no_map_will_be()
+    public async Task At_an_earlier_stop_it_is_now_only_when_no_map_will_be()
     {
-        var earlier = Files with { IsNow = false };
-        var (fixture, _) = await StartAsync(earlier);
+        var earlier = BranchActivityRemembered.Nothing with { IsNow = false };
+        var (fixture, told) = await StartAsync(earlier);
         await using (fixture)
         {
-            var panel = await PanelOf(fixture);
-            Assert.DoesNotContain(Tree, panel);
-            Assert.Contains("The map is loading.", panel);
-            Assert.DoesNotContain("Show the files", panel);
+            Assert.Equal((Elsewhere, "The map is loading."), (told.Stop, told.Panel.NoMapText));
             // Its stored commit is gone, and it opens at Now.
-            Assert.Contains(Tree, PanelOf(await fixture.ReportAsync(Open with { Notice = "end" })));
+            await fixture.ReportAsync(Open with { Notice = "end" });
+            Assert.Equal(AtNow, told.Stop);
         }
 
-        (fixture, _) = await StartAsync(earlier);
-        await using (fixture)
-            Assert.Contains(Tree, PanelOf(await fixture.ReportAsync(new() { Phase = BranchActivityPhase.Failed })));
-        (fixture, _) = await StartAsync(earlier, prepare: NoMap);
-        await using (fixture)
-            Assert.Contains(Tree, await PanelOf(fixture));
-        (fixture, _) = await StartAsync(earlier, isHistoryFailed: true);
+        (fixture, told) = await StartAsync(earlier);
         await using (fixture)
         {
-            Assert.Contains(Tree, await PanelOf(fixture));
+            await fixture.ReportAsync(new() { Phase = BranchActivityPhase.Failed });
+            Assert.Equal(AtNow, told.Stop);
+        }
+
+        (fixture, told) = await StartAsync(earlier, prepare: NoMap);
+        await using (fixture)
+            Assert.Equal(AtNow, told.Stop);
+        (fixture, told) = await StartAsync(earlier, isHistoryFailed: true);
+        await using (fixture)
+        {
+            Assert.Equal(AtNow, told.Stop);
             Assert.Empty(fixture.Browser.Calls); // the record stays as it is
         }
     }
 
-    /// <summary>What the browser remembers is read by a script too, so it can be missing. Without a map the files are all that the panel has.</summary>
-    [Theory]
-    [InlineData("script")]
-    [InlineData("history")]
-    [InlineData("phase")]
-    public async Task Without_a_map_the_panel_opens_on_the_files(string failure)
-    {
-        foreach (var remembered in new[] { BranchActivityRemembered.Nothing, Files with { ListsCommits = true } })
-        {
-            var (fixture, _) = await StartAsync(remembered, isHistoryFailed: failure == "history", prepare: failure == "script" ? NoMap : null);
-            await using var _f = fixture;
-            if (failure == "phase")
-                await fixture.ReportAsync(new() { Phase = BranchActivityPhase.Failed, Panel = new(remembered.ShowsOutline, remembered.ListsCommits) });
-
-            Assert.Contains(Tree, await PanelOf(fixture));
-            Assert.DoesNotContain("keepPanel", string.Join(' ', fixture.Browser.Commands)); // nobody chose it
-            if (failure == "phase") // the next attempt worked
-                Assert.DoesNotContain(Tree, PanelOf(await fixture.ReportAsync(Open with { Panel = new(remembered.ShowsOutline, remembered.ListsCommits) })));
-        }
-    }
-
-    /// <summary>One try after the other: the panel does not go to and fro between the files and the tab of the last visit.</summary>
+    /// <summary>One try after the other: the page does not go to and fro between the files and the stop of the last visit.</summary>
     [Fact]
-    public async Task After_a_failure_the_files_stay_until_the_map_is_open()
+    public async Task After_a_failure_it_stays_at_now_until_the_map_is_open()
     {
-        var (fixture, _) = await StartAsync(Files with { ListsCommits = true, IsNow = false });
+        var (fixture, told) = await StartAsync(BranchActivityRemembered.Nothing with { IsNow = false });
         await using var _f = fixture;
-        var tabs = new BranchActivityPanelTabs(ShowsOutline: true, ListsCommits: true);
 
         foreach (var phase in new[] { BranchActivityPhase.Failed, BranchActivityPhase.Loading, BranchActivityPhase.Failed, BranchActivityPhase.Waiting })
-            Assert.Contains(Tree, PanelOf(await fixture.ReportAsync(new() { Phase = phase, Panel = tabs })));
+        {
+            await fixture.ReportAsync(new() { Phase = phase });
+            Assert.True(told.Stop.IsNow, phase.ToString());
+        }
 
-        Assert.DoesNotContain(Tree, PanelOf(await fixture.ReportAsync(Open with { Panel = tabs })));
+        await fixture.ReportAsync(Open with { IsNow = false, Stop = new(false, false, false, null) });
+        Assert.False(told.Stop.IsNow);
     }
 
     [Theory]
     [InlineData(false, "The map is loading.")]
-    [InlineData(true, "There is no map")]
-    public async Task A_tab_that_needs_the_map_says_why_it_is_empty_and_leads_to_the_list(bool hasFailed, string text)
+    [InlineData(true, "There is no map, so this cannot be shown.")]
+    public async Task What_needs_the_map_says_why_it_is_empty(bool hasFailed, string text)
     {
-        foreach (var remembered in new[] { Files with { ShowsOutline = false }, Files with { ListsCommits = true } })
-        {
-            var (fixture, _) = await StartAsync(remembered, prepare: hasFailed ? NoMap : null);
-            await using var _f = fixture;
-            if (hasFailed)
-                await fixture.ClickAsync(remembered.ListsCommits ? "Commits" : "Details");
-            var panel = await PanelOf(fixture);
-            Assert.Contains(text, panel);
-            Assert.DoesNotContain(Tree, panel);
-
-            await fixture.ClickAsync("Show the files");
-
-            Assert.Contains(Tree, await PanelOf(fixture));
-        }
-    }
-
-    /// <summary>The choice was made before the map was open. The map has an older one, and gets this one.</summary>
-    [Fact]
-    public async Task A_tab_that_is_chosen_early_stays_and_is_kept()
-    {
-        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var fixture = await MapFixture.CreateAsync();
+        var (fixture, told) = await StartAsync(BranchActivityRemembered.Nothing, prepare: hasFailed ? NoMap : null);
         await using var _f = fixture;
-        fixture.Browser.HeldMount = held;
-        RenderFragment<BranchActivitySelection?> tree = _ => builder => builder.AddContent(0, Tree);
-        var rendering = fixture.ShowAsync(new()
-        {
-            ["WorkspaceId"] = fixture.Rig.Ctx.WorkspaceId, ["ContextId"] = fixture.Rig.Workspace, ["WorkingChanges"] = tree, ["Remembered"] = BranchActivityRemembered.Nothing, ["WorkingFiles"] = BranchActivityWorkingFiles.Some,
-        });
-        await fixture.UntilAsync(() => fixture.Browser.Count("grayMoonActivity.host.mount") == 1);
-        await fixture.ClickAsync("Outline");
-        held.SetResult();
-        await rendering;
-
-        var panel = PanelOf(await fixture.ReportAsync(Open with { Panel = new(ShowsOutline: false, ListsCommits: false) }));
-
-        Assert.Contains(Tree, panel);
-        Assert.Contains("keepPanel(True, False)", fixture.Browser.Commands, StringComparer.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public async Task Without_a_choice_the_tabs_are_those_of_the_map()
-    {
-        var (fixture, _) = await StartAsync(Files);
-        await using var _f = fixture;
-        Assert.DoesNotContain(Tree, PanelOf(await fixture.ReportAsync(Open with { Panel = new(ShowsOutline: false, ListsCommits: false) })));
-        Assert.Equal(0, fixture.Browser.Count("keepPanel"));
-    }
-
-    [Fact]
-    public async Task At_Now_the_panel_has_no_button_to_leave_before_the_map_is_open_either()
-    {
-        var (fixture, _) = await StartAsync(Files);
-        await using var _f = fixture;
-        Assert.DoesNotContain("branch-activity-switch__action", PanelOf(await fixture.Page.HtmlAsync()));
+        Assert.Equal(text, told.Panel.NoMapText);
+        Assert.Null(told.Panel.Script);
     }
 
     // ---- a history that cannot be opened
@@ -226,14 +156,12 @@ public sealed class BranchActivityEarlyListTests
     [Fact]
     public async Task A_history_that_cannot_be_opened_is_said_in_the_place_of_the_map_and_starts_none()
     {
-        var (fixture, raised) = await StartAsync(Files, isHistoryFailed: true);
+        var (fixture, told) = await StartAsync(BranchActivityRemembered.Nothing, isHistoryFailed: true);
         await using var _f = fixture;
-        var html = await fixture.Page.HtmlAsync();
-        Assert.Matches("data-activity=\"stage\"[\\s\\S]*Branch Activity could not be opened\\.[\\s\\S]*Try again", html);
-        Assert.DoesNotContain("Try again", PanelOf(html)); // the files are there
+        Assert.Matches("data-activity=\"stage\"[\\s\\S]*Branch Activity could not be opened\\.[\\s\\S]*Try again", await fixture.Page.HtmlAsync());
         Assert.Equal(0, fixture.Browser.Count("grayMoonActivity.host.mount"));
         await fixture.ClickAsync("Try again");
-        Assert.Equal(["retry"], raised);
+        Assert.Equal(["retry"], told.Raised);
 
         await fixture.SetAsync(new() { ["IsHistoryFailed"] = false });
 
@@ -244,12 +172,13 @@ public sealed class BranchActivityEarlyListTests
     [Fact]
     public async Task A_history_that_fails_later_ends_the_map()
     {
-        var (fixture, _) = await StartAsync(Files);
+        var (fixture, told) = await StartAsync(BranchActivityRemembered.Nothing);
         await using var _f = fixture;
         await fixture.ReportAsync(Open);
         await fixture.SetAsync(new() { ["IsHistoryFailed"] = true });
         Assert.Equal(1, fixture.Browser.Count("dispose"));
         Assert.Contains("could not be opened", await fixture.Page.HtmlAsync());
+        Assert.Equal((AtNow, false), (told.Stop, told.Panel.IsMapReady));
     }
 
     // ---- nothing uncommitted
@@ -263,7 +192,7 @@ public sealed class BranchActivityEarlyListTests
 
     private static BranchActivityStatus Status(params BranchActivityRepositoryStatus[] repositories) => new()
     {
-        WorkspaceId = 1, ContextId = 1, Monitoring = BranchActivityMonitoring.Active, UnseenCommits = 0, HasCommits = true, Repositories = repositories,
+        WorkspaceId = 1, ContextId = 1, Monitoring = BranchActivityMonitoring.Active, HasCommits = true, Repositories = repositories,
         UncommittedFiles = repositories.Any(r => r.PendingState == BranchActivityPendingState.Unknown) ? null : 0,
     };
 
@@ -349,7 +278,7 @@ public sealed class BranchActivityEarlyListTests
         Assert.Equal((null, null, false, null), (between.Title, between.Text, between.IsZeroKnown, between.Label));
         Assert.Equal(between, Say(two, BranchActivityWorkingFiles.None, between)); // a render in between
         // The next answer of the bridge ends it, whatever it is.
-        Assert.Equal("2 uncommitted files are not shown yet", Say(two with { UnseenCommits = 1 }, BranchActivityWorkingFiles.None, between).Text);
+        Assert.Equal("2 uncommitted files are not shown yet", Say(two with { HasCommits = !two.HasCommits }, BranchActivityWorkingFiles.None, between).Text);
         var nothing = Say(clean, BranchActivityWorkingFiles.None, between);
         Assert.Equal(BranchActivityNowKind.Clean, nothing.Kind);
 
@@ -430,36 +359,18 @@ public sealed class BranchActivityEarlyListTests
     }
 
     [Fact]
-    public async Task Without_a_history_and_files_the_panel_says_why_it_knows_nothing_and_can_try_again()
+    public async Task Without_a_history_and_files_it_says_why_it_knows_nothing_and_can_try_again()
     {
-        var (fixture, raised) = await StartAsync(Files, BranchActivityWorkingFiles.None, isHistoryFailed: true);
-        await using var _f = fixture;
-        var panel = await PanelOf(fixture);
-        Assert.Contains(NotKnown, panel);
-        Assert.Contains("Branch Activity could not be opened.", panel);
-        Assert.DoesNotContain(Tree, panel);
-        await fixture.Page.ClickWhereAsync(a => a.TryGetValue("class", out var c) && c is "btn btn-sm btn-outline-secondary text-nowrap");
+        await using var fixture = await MapFixture.CreateAsync();
+        var raised = new List<string>();
+        await fixture.Page.RenderAsync<BranchActivityNowState>(new()
+        {
+            ["Now"] = BranchActivityNowText.Of(null, BranchActivityWorkingFiles.None, isHistoryFailed: true), ["OnRetryHistory"] = EventCallback.Factory.Create(raised, () => raised.Add("retry")),
+        });
+        var html = await fixture.Page.HtmlAsync();
+        Assert.Contains(NotKnown, html);
+        Assert.Contains("Branch Activity could not be opened.", html);
+        await fixture.ClickAsync("Try again");
         Assert.Equal(["retry"], raised);
-    }
-
-    /// <summary>At Now it is at the top in every tab, so that the files of commits below it do not look like uncommitted ones. At a commit it is not there.</summary>
-    [Fact]
-    public async Task The_panel_says_it_at_now_in_every_tab()
-    {
-        var (fixture, _) = await StartAsync(Files, BranchActivityWorkingFiles.None, prepare: f => f.Browser.Answer("outline", _ => new BranchActivityPart<BranchActivityOutlineRow>(1, [new() { RepositoryId = 1, Name = "of the commits", Kind = BranchActivityNodeKind.Repository, State = "Ready" }])),
-            now: BranchActivityNowText.Of(Status(Repository(1, "api", BranchActivityUnknownReason.NotRead)), BranchActivityWorkingFiles.None, false));
-        await using var _f = fixture;
-        var panel = PanelOf(await fixture.ReportAsync(Open));
-        Assert.Contains(NotKnown, panel);
-        Assert.DoesNotContain("of the commits", panel);
-        Assert.DoesNotContain(Tree, panel);
-        await fixture.ClickAsync("Details");
-        Assert.Contains(NotKnown, await PanelOf(fixture));
-        await fixture.ClickAsync("Outline");
-
-        panel = PanelOf(await fixture.ReportAsync(Open with { IsNow = false, OpensChanges = false }));
-
-        Assert.DoesNotContain(NotKnown, panel);
-        Assert.Contains("of the commits", panel);
     }
 }

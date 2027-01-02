@@ -69,20 +69,20 @@ public sealed class ChangesPageJobStripTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task The_strip_is_over_the_shown_view_and_not_over_the_playback(bool isMap)
+    public async Task The_strip_is_over_the_right_side_and_not_over_the_playback(bool isMap)
     {
         await using var page = await OpenChangedAsync("stage all");
         HoldCall<GitChangesMutationResult>(page, "StageAsync");
         await StartAsync(page, "stage all");
-        if (isMap)
-            await page.ToggleAsync();
+        if (!isMap)
+            await page.OpenFileAsync("src/a.cs");
 
         var html = await page.WhenAsync(h => h.Contains("<section class=\"job-log-strip "));
 
         Assert.Single(Regex.Matches(html, "<section class=\"job-log-strip "));
         Assert.Contains(isMap ? "job-log-strip--map" : "job-log-strip--viewer", html, StringComparison.Ordinal);
         var end = html.IndexOf("</section>", html.IndexOf("<section class=\"job-log-strip ", StringComparison.Ordinal), StringComparison.Ordinal);
-        Assert.Matches(isMap ? "^</section>\\s*</div>\\s*<div class=\"changes-playback\"" : "^</section>\\s*</div>\\s*</div>", html[end..]);
+        Assert.Matches("^</section>\\s*</div>\\s*</div>\\s*</div>\\s*<div class=\"changes-playback\"", html[end..]);
     }
 
     /// <summary>A repository that refuses does not fail the job. The lines stay, with what the Worker said about it.</summary>
@@ -107,6 +107,22 @@ public sealed class ChangesPageJobStripTests
         Assert.Contains(WorkerText.TrimEnd('.'), page.LastJob.FailureText, StringComparison.Ordinal);
         Assert.Contains(WorkerText.TrimEnd('.'), await page.WhenAsync(h => h.Contains("job-log-strip__text--failed")), StringComparison.Ordinal);
         Assert.Empty(page.Toasts.Toasts); // once is enough
+    }
+
+    /// <summary>One that refuses is finished too, and is not committed.</summary>
+    [Fact]
+    public async Task While_commit_all_runs_it_counts_the_repositories_that_are_finished()
+    {
+        await using var page = await OpenTwoAsync();
+        var first = page.Ctx.RepositoryId;
+        var last = page.Hold<GitChangesCommitResult>();
+        page.Operations.Answers["CommitAsync"] = args => (int)args[2]! == first ? Task.FromResult(new GitChangesCommitResult { ErrorMessage = WorkerText }) : last.Task;
+
+        await StartAsync(page, "commit all");
+        await AnswerAsync(page, "commit all");
+
+        await page.UntilAsync(() => page.LastJob?.Progress?.Message is "Finished 1 of 2 repositories...", "the repository that refused");
+        last.SetResult(new GitChangesCommitResult { Success = true });
     }
 
     public enum Away { NoPage, OtherContext, StoppedByThePerson }
@@ -136,7 +152,7 @@ public sealed class ChangesPageJobStripTests
         if (away == Away.NoPage)
             await page.OnPageAsync(() => page.Page.DisposeAsync().AsTask());
         else if (away == Away.OtherContext)
-            await page.CallAsync("SelectModeContext", feature);
+            await page.CallAsync("SelectPageContext", feature);
         else
             job.Abort();
         if (away == Away.StoppedByThePerson)
@@ -180,6 +196,7 @@ public sealed class ChangesPageJobStripTests
         await page.WaitForEarlierJobsAsync();
 
         Assert.NotNull(job.FailureText);
+        Assert.Null(page.Get<WorkspaceGitChangesCommitGeneration>().Error(new(page.Ctx.WorkspaceId, page.Workspace.Value))); // the line below the box
         if (isPageLeft)
             Assert.Equal("Claude could not write the commit message, so nothing was committed.", Assert.Single(page.Toasts.Toasts).Message);
         else
@@ -203,7 +220,9 @@ public sealed class ChangesPageJobStripTests
         var html = await page.Renderer.HtmlAsync();
         Assert.DoesNotContain("modal-dialog", html);
         Assert.Matches("data-primary-commit[^>]*disabled", html);
-        Assert.Matches("aria-label=\"Refresh\"[^>]*disabled", html);
+        // Refresh looks at the files after the job.
+        await page.Renderer.ClickLabelledAsync("Refresh");
+        Assert.Empty(page.Scanner.Named("ScanWorkspaceAsync"));
     }
 
     /// <summary>A repository in conflict is committed in neither mode, so its files, which git lists as staged, do not turn Commit All into Commit Staged.</summary>
@@ -256,5 +275,5 @@ public sealed class ChangesPageJobStripTests
     }
 
     private static Task TypeAsync(ChangesPageFixture page, string text) =>
-        page.CallAsync("OnWorkspaceCommitMessageInput", new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = text });
+        page.CallAsync("OnWorkspaceCommitMessageInput", new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = text }, page.Field<int>("_commitMessageBoxKey"));
 }

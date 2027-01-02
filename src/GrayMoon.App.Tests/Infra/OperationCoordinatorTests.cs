@@ -340,8 +340,9 @@ public sealed class OperationCoordinatorTests
         Assert.Equal(BackgroundJobState.Running, tabA2.GetJob(keyA)!.State);
         Assert.Equal(ExecutionState.Running, runner.GetRunningForContext(ContextA)!.ExecutionState);
 
+        var completed = runner.GetRunningForContext(ContextA)!.WhenCompleted; // once it ended, it is not found any more
         release.SetResult();
-        await runner.GetRunningForContext(ContextA)!.WhenCompleted;
+        await completed;
     }
 
     [Fact]
@@ -367,8 +368,9 @@ public sealed class OperationCoordinatorTests
         using var specialTab2 = new BackgroundJobService(coordinator, new ToastService(), NullLogger<BackgroundJobService>.Instance);
         Assert.Equal(BackgroundJobState.Running, specialTab2.FindOverlayJob(specialUri)!.State);
 
+        var completed = runner.GetRunningForContext(ContextA)!.WhenCompleted; // once it ended, it is not found any more
         release.SetResult();
-        await runner.GetRunningForContext(ContextA)!.WhenCompleted;
+        await completed;
     }
 
     [Fact]

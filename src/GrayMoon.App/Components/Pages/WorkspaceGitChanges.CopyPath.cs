@@ -10,13 +10,22 @@ public sealed partial class WorkspaceGitChanges
 {
     /// <summary>The copy button of a tree row: File rows copy their own full path, Folder/Repository/Section
     /// rows copy every contained file's full path as multiline text. Always computed from the full
-    /// underlying <see cref="_view"/> - like the section-wide Stage/Unstage all actions - so a collapsed
-    /// folder or an active text filter never changes what gets copied.</summary>
+    /// underlying <see cref="_view"/>, so a collapsed folder never changes what gets copied. While there is a text
+    /// in the search, only the paths that it found are copied - like the other buttons of the row.</summary>
     private async Task CopyPathAsync(GitChangesTreeRow row)
     {
         if (_workspace == null || _treeContextId is not { } contextId)
         {
             return;
+        }
+
+        List<(string RepositoryName, string Path)>? foundEntries = null;
+        if (IsSearched && row.Kind != GitChangesTreeRowKind.File && !row.IsDirectoryEntry)
+        {
+            // Those of the click: what follows waits. The button is off while this is not known, but a click can be on its way.
+            if (FoundFiles is not { } found)
+                return;
+            foundEntries = EntriesBelow(row, found);
         }
 
         // A path is copied only for a repository the context has: any other one has no folder there.
@@ -72,7 +81,7 @@ public sealed partial class WorkspaceGitChanges
         List<(string RepositoryName, string Path)> entries;
         try
         {
-            entries = (await GetContainedFileEntriesAsync(row, contextId)).Where(e => memberNames.Contains(e.RepositoryName)).ToList();
+            entries = (foundEntries ?? await GetContainedFileEntriesAsync(row, contextId)).Where(e => memberNames.Contains(e.RepositoryName)).ToList();
         }
         catch (Exception ex)
         {
@@ -148,8 +157,7 @@ public sealed partial class WorkspaceGitChanges
     }
 
     /// <summary>Gathers every File change contained under a Folder/Repository/Section row from the full
-    /// underlying view (not the rendered/collapsed rows), so collapsed subtrees and the active text
-    /// filter never affect what gets copied.</summary>
+    /// underlying view (not the rendered/collapsed rows), so collapsed subtrees never affect what gets copied.</summary>
     private List<(string RepositoryName, string Path)> GetContainedFileEntries(GitChangesTreeRow row)
     {
         var result = new List<(string RepositoryName, string Path)>();

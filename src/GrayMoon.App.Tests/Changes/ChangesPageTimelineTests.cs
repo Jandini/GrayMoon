@@ -15,7 +15,6 @@ public sealed class ChangesPageTimelineTests
         var page = await CreateAsync();
         await page.ScanAsync();
         await page.OpenAsync();
-        await page.WhenAsync(ShowsActivity);
         await page.UntilAsync(() => page.Browser.Count(Mount) == 1, "the map");
         return page;
     }
@@ -33,17 +32,17 @@ public sealed class ChangesPageTimelineTests
     }
 
     [Fact]
-    public async Task The_timeline_is_outside_of_the_map_and_below_it()
+    public async Task The_timeline_is_outside_of_the_panel_and_the_map_and_below_both()
     {
         await using var page = await OpenAsync();
         await page.OnPageAsync(() => page.Map.OnReport(0, Report));
         var html = await page.Renderer.HtmlAsync();
 
         Assert.Single(Regex.Matches(html, "class=\"branch-activity-timeline\""));
-        var start = html.IndexOf("<section class=\"branch-activity", StringComparison.Ordinal);
+        var start = html.IndexOf("<div class=\"graymoon-splitter ", StringComparison.Ordinal);
         var depth = 0;
-        var end = Regex.Matches(html[start..], "<(/?)section\\b").First(tag => (depth += tag.Groups[1].Length == 0 ? 1 : -1) == 0).Index + start; // the map has sections in it
-        Assert.Matches("^</section>\\s*(</div>\\s*){2}<div class=\"changes-playback\"[^>]*>\\s*<div class=\"branch-activity-timeline\"", html[end..]);
+        var end = Regex.Matches(html[start..], "<(/?)div\\b").First(tag => (depth += tag.Groups[1].Length == 0 ? 1 : -1) == 0).Index + start;
+        Assert.Matches("^</div>\\s*<div class=\"changes-playback\"[^>]*>\\s*<div class=\"branch-activity-timeline\"", html[end..]);
 
         // The script gets both elements: it looks for neither in its root.
         var ids = new[] { "timelineElement", "panelElement" }.Select(name => ElementOf(page, 0, name).Id).ToList();

@@ -50,7 +50,7 @@ public sealed class FeatureMembershipCallSiteTests
         ["delete branch"] = async a => (await a.Get<IWorkspaceBranchOperations>().DeleteBranchAsync(a.Ctx.WorkspaceId, a.Feature, a.RepositoryId, "old", false, false)).ErrorText,
         ["stage"] = async a => (await a.Get<IWorkspaceGitChangesOperations>().StageAsync(a.Ctx.WorkspaceId, a.Feature, a.RepositoryId, GitChangeOperationScope.Repository, [], default)).ErrorMessage,
         ["unstage"] = async a => (await a.Get<IWorkspaceGitChangesOperations>().UnstageAsync(a.Ctx.WorkspaceId, a.Feature, a.RepositoryId, GitChangeOperationScope.Repository, [], default)).ErrorMessage,
-        ["discard"] = async a => (await a.Get<IWorkspaceGitChangesOperations>().DiscardAsync(a.Ctx.WorkspaceId, a.Feature, a.RepositoryId, GitChangeOperationScope.Repository, [], default)).ErrorMessage,
+        ["discard"] = async a => (await a.Get<IWorkspaceGitChangesOperations>().DiscardAsync(a.Ctx.WorkspaceId, a.Feature, a.RepositoryId, GitChangeOperationScope.Repository, [], [], default)).ErrorMessage,
         ["commit"] = async a => (await a.Get<IWorkspaceGitChangesOperations>().CommitAsync(a.Ctx.WorkspaceId, a.Feature, a.RepositoryId, "message", true, default)).ErrorMessage,
         ["historical file"] = async a => (await a.Get<GitRevisionWorkerClient>()
             .GetFileAsync(a.Feature, a.Name, new HistoricalSide(a.RepositoryId, new string('a', 40), "a.md", HistoricalSideKind.After), default)).Error,

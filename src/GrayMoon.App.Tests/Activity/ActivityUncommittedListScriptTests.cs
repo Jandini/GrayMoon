@@ -64,7 +64,7 @@ public sealed class ActivityUncommittedListScriptTests
         // At the newest commit, and with the scrubber held over an earlier one.
         host.Run("host.previous();").Go(1000);
         Assert.Equal("false true", host.Text("last().selection.isThere + ' ' + last().selection.isShownAtNow"));
-        host.Run("timelineCalls.begin(); timelineCalls.preview(2); host.setInspectorOpen(true);").Go(1000);
+        host.Run("timelineCalls.begin(); timelineCalls.preview(2); host.setAllDependencies(true);").Go(1000);
         Assert.Equal("false false", host.Text("last().selection.isThere + ' ' + last().selection.isShownAtNow"));
     }
 

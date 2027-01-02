@@ -1208,87 +1208,24 @@ public sealed class ActivitySceneScriptTests
         Assert.Equal(hasRest, scripts.Number("reach") > 0);
     }
 
-    [Fact]
-    public void A_name_keeps_its_place_while_it_goes_below_the_panel()
-    {
-        var scripts = new ActivityScripts().Run(Twelve + Reach + """
-            function slide(reach) {
-                var scene = sceneOf(reach), k = 3, from = viewAt(k, 400), now = 1000; S.update(scene, from, now); S.update(scene, from, now += 1000);
-                var first = namesOf(scene, from).filter(function (o) { return o.x >= 0 && o.x < 500; }), places = new Map(first.map(function (o) { return [o.id, scene.named.get(o.id)]; })), lost = new Set(), moved = new Set();
-                for (var d = 0; d <= 800; d += 20) {
-                    S.update(scene, { k: k, x: from.x - d, y: from.y }, now += 16);
-                    first.forEach(function (o) { if (o.x - d <= -REACH) return; if (!scene.named.has(o.id)) lost.add(o.id); else if (scene.named.get(o.id) !== places.get(o.id)) moved.add(o.id); });
-                }
-                // With a new list what is further left than the reach has no name any more.
-                scene.dirty = true; var end = { k: k, x: from.x - 800, y: from.y }; S.update(scene, end, now += 16);
-                return { count: first.length, repositories: first.filter(function (o) { return o.id >= 0 && o.id < 12; }).length, lost: lost.size, moved: moved.size, beyond: namesOf(scene, end).filter(function (o) { return o.x < -reach - 250; }).length };
-            }
-            var reaching = slide(REACH), without = slide(0);
-            """);
-
-        Assert.InRange(scripts.Number("reaching.count"), 10, 220);
-        Assert.True(scripts.Number("reaching.repositories") > 0);
-        Assert.Equal([0, 0, 0], scripts.Get<int[]>("[reaching.lost, reaching.moved, reaching.beyond]"));
-        Assert.True(scripts.Number("without.lost") > 0);
-    }
-
-    [Fact]
-    public void Names_below_the_panel_go_around_the_marks_there()
-    {
-        var scripts = new ActivityScripts().Run(Twelve + Reach + """
-            var across = [], names = 0;
-            [0.8, 1.6, 3].forEach(function (k) {
-                var b = both(k, 100), marks = marksOf(b.reaching, b.view).filter(function (m) { return !m.under && m.r > 2; }), l = b.reaching.list.labels;
-                for (var i = 0; i < l.count; i++) {
-                    // Only the middle of the text, which is surely covered whatever the font is.
-                    var x = l.x[i] * k + b.view.x, y = l.y[i] * k + b.view.y + l.offset[i] + 7, half = l.text[i].length * 2;
-                    if (l.align[i] !== 0 || x + half > -110 || x - half < -REACH) continue;
-                    names++;
-                    marks.forEach(function (m) { if (m.x > x - half && m.x < x + half && Math.abs(m.y - y) < 4) across.push(k + ' ' + l.text[i]); });
-                }
-            });
-            """);
-
-        Assert.Empty(scripts.Get<string[]>("across"));
-        Assert.True(scripts.Number("names") > 10);
-    }
-
+    /// <summary>The list of the page is there, with text of its own. The names are those of a map that ends with the picture, also of what is selected or was found.</summary>
     [Theory]
     [InlineData(0.8, 100)]
     [InlineData(1.6, 400)]
-    [InlineData(3, 400)]
-    public void The_names_of_the_picture_come_before_those_below_the_panel(double k, int left)
+    [InlineData(3, 100)]
+    public void Below_the_panel_there_are_marks_and_no_names(double k, int left)
     {
-        var scripts = new ActivityScripts().Run(Twelve + Reach + FormattableString.Invariant($"var b = both({k}, {left});") + """
-            // A repository can have its circle on both sides (see below), so the order is that of the files and folders.
-            var names = namesOf(b.reaching, b.view), order = names.filter(function (o) { return o.id < 0 || o.id >= model.repoCount; }).map(isInPicture);
+        var scripts = new ActivityScripts().Run(Twelve + Reach + FormattableString.Invariant($"var k = {k}, left = {left};") + """
+            var view = viewAt(k, left), found = Array.from({ length: model.nodeCount }, function (_, n) { return n; }).filter(function (n) { var x = layout.x[n] * k + view.x, y = layout.y[n] * k + view.y; return model.isFile[n] && model.net[n] > 0 && x < -150 && x > -REACH + 20 && y > 50 && y < 850; }).slice(0, 5);
+            var pending = new Map(model.manifest.repositories.map(function (r) { return [r.id, 5]; }));
+            var results = [{}, { matches: found, selected: found[0], pending: pending }].map(function (state) {
+                var b = both(k, left, state), names = namesOf(b.reaching, b.view);
+                return { added: missing(names, namesOf(b.without, b.view)), lost: missing(namesOf(b.without, b.view), names), names: names.length, marks: marksOf(b.reaching, b.view).filter(function (m) { return m.x < -150; }).length };
+            });
             """);
 
-        // Nothing in the picture went for a name below the panel, and those follow all the others.
-        Assert.Empty(scripts.Get<string[]>("missing(namesOf(b.without, b.view).filter(isInPicture), names)"));
-        Assert.True(scripts.Is("order.lastIndexOf(true) < order.indexOf(false)"));
-        Assert.True(scripts.Number("names.filter(function (o) { return o.x < -100; }).length") > 0);
-        Assert.InRange(scripts.Number("names.length"), 1, 220);
-    }
-
-    [Fact]
-    public void When_the_picture_needs_all_the_names_there_is_none_below_the_panel()
-    {
-        // With reduced detail there are 110. With the selection of a file, and with one that was found, in the reach too: also these wait.
-        var scripts = new ActivityScripts().Run(Twelve + Reach + """
-            var k = 0.8, view = viewAt(k, 700), found = Array.from({ length: model.nodeCount }, function (_, n) { return n; }).filter(function (n) { var x = layout.x[n] * k + view.x, y = layout.y[n] * k + view.y; return model.isFile[n] && model.net[n] > 0 && x < -50 && x > -REACH + 50 && y > 50 && y < 850; }).slice(0, 5);
-            var full = both(k, 700, { reducedDetail: true }), more = both(k, 700, { reducedDetail: true, matches: found, selected: found[0] }), room = both(k, 700, { matches: found, selected: found[0] });
-            function below(b) { return namesOf(b.reaching, b.view).filter(function (o) { return o.x < 0; }); }
-            function inPicture(b) { return namesOf(b.reaching, b.view).filter(isInPicture).length; }
-            """);
-
-        Assert.Equal(5, scripts.Number("found.length"));
-        Assert.Equal([110, 0], scripts.Get<int[]>("[inPicture(full), below(full).length]"));
-        Assert.Equal([110, 0], scripts.Get<int[]>("[inPicture(more), below(more).length]"));
-        Assert.Empty(scripts.Get<string[]>("missing(namesOf(full.without, full.view).filter(isInPicture), namesOf(full.reaching, full.view))"));
-        // Where there is room they have their names, the selected one in its style.
-        Assert.True(scripts.Is("below(room).some(function (o) { return o.id === found[0] && o.style === S.LABEL_STYLES.indexOf('selected'); })"));
-        Assert.True(scripts.Is("below(room).some(function (o) { return found.indexOf(o.id) > 0 && o.style === S.LABEL_STYLES.indexOf('highlighted'); })"));
+        Assert.True(scripts.Is("found.length > 0 && results.every(function (r) { return r.names > 5 && r.marks > 10; })"), scripts.Text("JSON.stringify(results)"));
+        Assert.Empty(scripts.Get<string[]>("results.flatMap(function (r) { return r.added.concat(r.lost); })"));
     }
 
     [Fact]
@@ -1318,10 +1255,10 @@ public sealed class ActivitySceneScriptTests
     [Theory]
     [InlineData(0.25, -300, 0.6)]
     [InlineData(0.35, -300, 0.5)]
-    [InlineData(0.3, -500, 0.6)]
-    public void A_name_that_went_below_the_panel_comes_back_when_the_view_rests(double k, int left, double zoom)
+    [InlineData(0.3, 0, 0.6)]
+    public void A_name_at_the_edge_of_the_panel_comes_back_when_the_view_rests(double k, int left, double zoom)
     {
-        // Circles come nearer to each other while the view zooms out, and some lose their names. After that nothing but the time can bring them back.
+        // Circles come nearer to each other while the view zooms out, and some lose their names. After that nothing but the time can bring them back. One that is just below the panel can have its name beside it.
         var scripts = new ActivityScripts().Run("""
             var model = gmModel(gmData('g', gmWorkspace(60, 3, 6).map(function (r) { return Object.assign(r, { name: 'a-rather-long-repository-name-' + r.id }); }))), layout = L.create(model, null); M.seek(model, model.stepCount);
             """ + Reach + FormattableString.Invariant($"var k = {k}, left = {left}, zoom = {zoom};") + """
@@ -1333,7 +1270,7 @@ public sealed class ActivitySceneScriptTests
             """);
 
         Assert.Equal(scripts.Get<int[]>("names()"), scripts.Get<int[]>("rested"));
-        Assert.True(scripts.Number("rested.length") > 2);
+        Assert.True(scripts.Number("rested.length") > 1);
         Assert.False(scripts.Is("S.isAnimating(scene, now)"));
     }
 
@@ -1350,8 +1287,8 @@ public sealed class ActivitySceneScriptTests
             """);
 
         Assert.Equal([false, true], scripts.Get<bool[]>("told"));
-        // Below the panel its name is where any name is. In the picture all of it is there.
-        Assert.True(scripts.Is("names[0] !== null && names[0].x < 0 && !names[0].isIn"));
+        // Below the panel it has no name. In the picture all of it is there.
+        Assert.True(scripts.Is("names[0] === null"));
         Assert.True(scripts.Is("names[1] !== null && names[1].isIn && names[1].style === 'selected'"));
     }
 }

@@ -278,7 +278,7 @@ public sealed class ActivityHostScriptTests
         var host = new HostScripts().Run("server.change = function () { return 'never'; };").Open();
         host.Run("[' ', 'l', 'f', ']', 'Home', 'End', 'Enter', '/'].forEach(function (key) { page.fire('keydown', { key: key, target: page.body, preventDefault: function () { throw new Error(key); } }); });").Go();
         Assert.Equal("loading", host.Text("last().phase.toLowerCase()"));
-        Assert.Equal(0, host.Number("named('OnFocusSearch').length + named('OnReview').length"));
+        Assert.Equal(0, host.Number("named('OnFocusSearch').length + named('OnOpen').length"));
         host.Run("server.change = function () { return null; };").Go(400);
         Assert.Equal(expected, host.Text(Now));
     }
@@ -301,6 +301,25 @@ public sealed class ActivityHostScriptTests
         // Uncommitted files are about now.
         host.Run("host.goTo(1, 'c1'); host.previous();").Go(1000);
         Assert.Equal("2 parent ,3 none ,4 edited ", host.Text(Quiet));
+    }
+
+    /// <summary>The words are about the commit that the person was at. At Now there is none, and a later stop is another one.</summary>
+    [Fact]
+    public void Now_has_no_word_about_a_commit_that_a_rewrite_removed()
+    {
+        var host = Rested().Run("host.goTo(1, 'api5');").Go().Run("server.data = gmThree('g2', 5); host.load();").Go(1000);
+        Assert.Equal("rewritten", host.Text("last().notice"));
+        host.Run("host.last();").Go(1000);
+        Assert.True(host.Is("last().isNow && last().notice === null"));
+        host.Run("host.previous();").Go(1000);
+        Assert.True(host.Is("!last().isNow && last().notice === null"));
+
+        // The newest commits are rewritten while the map is at Now, also with Live.
+        foreach (var way in new[] { "host.last();", "host.goLive();" })
+        {
+            host = Rested().Run(way + " var told = reports.length;").Go(6000).Run("server.data = gmThree('g2', 5); host.load();").Go(3000);
+            Assert.True(host.Is("last().isNow && reports.slice(told).every(function (r) { return r.notice === null; })"), way);
+        }
     }
 
     [Fact]
@@ -395,6 +414,54 @@ public sealed class ActivityHostScriptTests
         Assert.True(host.Is("!parts.stage.inert && drawing.draws > draws"));
     }
 
+    /// <summary>
+    /// After a reload with a file open the stars are behind the panel as they were before it, and the person sees no other panel until the file is closed. One picture is enough for that:
+    /// the map itself is not seen. In the usual look nothing of it is, so nothing is drawn.
+    /// </summary>
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public void A_map_that_begins_covered_draws_one_still_picture_for_the_space_of_the_theatre_mode(bool isTheatre, int draws)
+    {
+        var host = new HostScripts("gmThree('g1', 6)").Run("world.isCovered = true;" + (isTheatre ? "" : "stored.set('graymoon.activity.v1.sky', '0');")).Open().Go(6000);
+        Assert.Equal("open", host.Text("last().phase"));
+        Assert.True(host.Is($"parts.stage.inert && ('data-activity-theatre' in root.attributes) === {(isTheatre ? "true" : "false")}"));
+        Assert.Equal(draws, host.Number("drawing.draws"));
+
+        host.Run("host.pause();").Go(1000);
+        Assert.Equal([draws, 0], host.Get<int[]>("[drawing.draws, world.frames.size]"));
+
+        host.Run("host.setCovered(false);").Go(1000);
+        Assert.True(host.Is($"!parts.stage.inert && drawing.draws > {draws}"));
+    }
+
+    /// <summary>The fade of a commit and its circles are on their way when the file opens, and the next change of the size comes before they end: the picture stays, so it has their end.</summary>
+    [Theory]
+    [InlineData("drawing.list.pulses.count > 0")]
+    [InlineData("drawing.list.fade < 0.5")]
+    public void The_still_picture_has_every_fade_and_circle_at_its_end(string isOnItsWay)
+    {
+        var host = Rested().Run("host.setFollowing(true); host.goTo(1, 'api0');").Go(3000).Run("host.next(); gmTurn(16);");
+        for (var i = 0; i < 100 && !host.Is(isOnItsWay); i++)
+            host.Run("gmTurn(16);");
+        Assert.True(host.Is(isOnItsWay));
+
+        host.Run("host.setCovered(true); var draws = drawing.draws; gmStageAt(10, 20, 1100, 720); gmSized(parts.stage, parts.space); gmTurn(16);");
+        Assert.Equal([1, 1, 0], host.Get<int[]>("[drawing.draws - draws, drawing.list.fade, drawing.list.pulses.count]"));
+    }
+
+    /// <summary>A renderer that is not ready goes on with the same picture. With another list for each moment of a playback it would begin again each time.</summary>
+    [Fact]
+    public void A_renderer_that_is_not_ready_gets_the_same_still_picture_again_while_it_plays()
+    {
+        var host = Rested().Run("host.goTo(1, 'api0'); host.setCovered(true);").Go(1000)
+            .Run("host.play(); var draws = drawing.draws, moments = shown.length; drawing.unready = 200; gmStageAt(10, 20, 1100, 720); gmSized(parts.stage, parts.space); gmTurn(16); var version = drawing.list.version;").Go(2500);
+        Assert.True(host.Is("drawing.draws - draws > 50 && shown.length > moments + 1 && drawing.list.version === version"));
+
+        host.Run("drawing.unready = 0;").Go(100).Run("draws = drawing.draws;").Go(1000);
+        Assert.Equal(0, host.Number("drawing.draws - draws"));
+    }
+
     /// <summary>The camera goes to what the playback showed meanwhile, and not before the map is seen again.</summary>
     [Theory]
     [InlineData("host.goTo(1, 'api0');")]
@@ -422,7 +489,7 @@ public sealed class ActivityHostScriptTests
             if (key('ArrowDown', null, { altKey: true }).defaultPrevented) taken.push('the next file');
             """).Go();
         Assert.Equal("", host.Text("taken.join()"));
-        Assert.True(host.Is("told() === before && named('OnReview').length + calls.filter(function (c) { return c[0] === 'OnFocusSearch'; }).length === 0"));
+        Assert.True(host.Is("told() === before && named('OnOpen').length + calls.filter(function (c) { return c[0] === 'OnFocusSearch'; }).length === 0"));
 
         Assert.True(host.Is("[' ', ' ', '[', ']', 'End', 'l', 'Home'].every(function (k) { return key(k).defaultPrevented; })"));
         Assert.Equal(0, host.Go().Number("shown[shown.length - 1][0]"));
@@ -442,20 +509,37 @@ public sealed class ActivityHostScriptTests
         Assert.Equal([true, true, true, false], host.Get<bool[]>("[root, world.timeline, parts.panel, null].map(function (place) { return key('f', from(place)).defaultPrevented; })"));
     }
 
-    /// <summary>The timeline is for the whole page: in the viewer beside it its keys work, those of the map do not, and a text that is written or read keeps all of its own.</summary>
+    /// <summary>
+    /// Where the focus is decides. The brackets and l are the timeline's in the whole page. Space, Home and End scroll or press in a document, a picture, a tree and the panel, and there
+    /// they stay. A text that is written or read keeps all of them.
+    /// </summary>
     [Fact]
-    public void The_keys_of_the_timeline_work_in_the_whole_page_and_not_in_a_text()
+    public void The_keys_of_the_timeline_leave_space_home_and_end_to_what_has_the_focus()
     {
         var host = Rested().Run("""
-            root.contains = world.timeline.contains = parts.panel.contains = function () { return false; };
-            article.contains = function (e) { return e.place === article; };
-            function from(tag, more) { return Object.assign(gmElement(tag), { place: article, up: null }, more || {}); }
-            function taken(target) { return [' ', '[', ']', 'End', 'l', 'f', '0'].filter(function (k) { return key(k, target).defaultPrevented; }).join(''); }
+            [root, article, parts.stage, world.timeline, parts.panel].forEach(function (part) { part.contains = function (e) { return (e.places || []).indexOf(this) >= 0; }; });
+            function from(tag, places, more) { return Object.assign(gmElement(tag), { places: places, up: null }, more || {}); }
+            function taken(target) { return [' ', 'Home', '[', ']', 'End', 'l', 'f', '0'].filter(function (k) { return key(k, target).defaultPrevented; }).join(''); }
             """);
-        Assert.Equal(" []Endl", host.Text("taken(from('article'))"));
-        Assert.Equal("", host.Text("taken(from('article', { place: null }))")); // the menu of the App
+        foreach (var nowhere in new[] { "page.body", "page.documentElement", "from('div', [root, article, parts.stage])", "from('div', [article, world.timeline])" })
+            Assert.Equal(" Home[]Endlf0", host.Text($"taken({nowhere})"));
+        Assert.Equal("[]lf0", host.Text("taken(from('div', [article, parts.panel]))"));
+        Assert.Equal("[]lf0", host.Text("taken(from('div', [root, article, parts.panel]))")); // the panel inside of the map
+        Assert.Equal("[]l", host.Text("taken(from('article', [article]))")); // a rendered document, a picture or a tree beside the map
+        Assert.Equal("[]l", host.Text("taken(from('a', []))")); // the menu of the App
+        // A button that was clicked keeps the focus. Space presses it, and the rest is as without it.
+        Assert.Equal("Home[]Endlf0", host.Text("taken(from('button', [article, world.timeline]))"));
+        Assert.Equal("Home[]Endlf0", host.Text("taken(from('button', [root, article, parts.stage]))"));
+        Assert.Equal("[]lf0", host.Text("taken(from('button', [root, article, parts.panel]))")); // the icon of a file, in a list that scrolls
+        Assert.Equal("[]l", host.Text("taken(from('button', [article]))")); // of the viewer
+        host.Run("host.setCovered(true);").Go();
+        Assert.Equal("[]l", host.Text("taken(from('article', [article]))"));
+        Assert.Equal(" Home[]Endl", host.Text("taken(page.body)"));
+        host.Run("page.over = [Object.assign(gmElement(), { mark: '[aria-modal=\"true\"]', getClientRects: function () { return [1]; } })]; window.getComputedStyle = function () { return { visibility: 'visible' }; };");
+        Assert.Equal("", host.Text("taken(from('article', [article])) + taken(page.body)"));
+        host.Run("page.over = [];");
         foreach (var field in new[] { "input", "textarea", "[contenteditable]", "[role=\"textbox\"]", ".monaco-editor" })
-            Assert.Equal("", host.Text($"taken(from('article', {{ closest: function (s) {{ return s.split(', ').indexOf({System.Text.Json.JsonSerializer.Serialize(field)}) >= 0 ? this : null; }} }}))"));
+            Assert.Equal("", host.Text($"taken(from('article', [article], {{ closest: function (s) {{ return s.split(', ').indexOf({System.Text.Json.JsonSerializer.Serialize(field)}) >= 0 ? this : null; }} }}))"));
     }
 
     /// <summary>What the page does at a stop: a moment only where the playback rests at a commit.</summary>
@@ -483,17 +567,21 @@ public sealed class ActivityHostScriptTests
         Assert.Equal("true,false,true,", host.Text(Stop)); // new commits are on their way
     }
 
-    /// <summary>With the viewer of the page there is no review: Enter and a double click open the file as the stop has it, and nothing without one.</summary>
+    /// <summary>Enter and a double click open the file as the stop has it, and nothing without one.</summary>
     [Fact]
     public void Enter_and_a_double_click_open_the_file_in_the_page()
     {
-        const string Called = "JSON.stringify(calls.filter(function (c) { return c[0] !== 'OnLastSeen'; }))", Opened = """[["OnOpen",{"repositoryId":1,"path":"src/api.cs"}]]""";
-        var host = new HostScripts("gmThree('g1', 6)").Run("world.opensFiles = true;").Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000).Run("host.goTo(1, 'api2');").Go(3000);
+        const string Called = "JSON.stringify(calls)", Opened = """[["OnOpen",{"repositoryId":1,"path":"src/api.cs"}]]""";
+        var host = new HostScripts("gmThree('g1', 6)").Open().Run("host.setSpeed(2); host.goLive(); host.goLive();").Go(6000).Run("host.goTo(1, 'api2');").Go(3000);
         host.Run("calls = []; key('Enter'); host.select(1, 'src');").Go(1000).Run("key('Enter');").Go();
         Assert.Equal("[]", host.Text(Called));
 
         host.Run("host.select(1, 'src/api.cs');").Go(3000).Run("key('Enter');").Go();
         Assert.Equal(Opened, host.Text(Called));
+        // A key that is held sends itself again and again.
+        host.Run("calls = []; key('Enter'); var held = [1, 2, 3].map(function () { return key('Enter', null, { repeat: true }).defaultPrevented; });").Go();
+        Assert.Equal(Opened, host.Text(Called));
+        Assert.True(host.Is("held.every(Boolean)"));
         host.Run("calls = []; var f = gmScreen(1, 'src/api.cs'); press(f); release(f); press(f); release(f);").Go(500);
         Assert.Equal(Opened, host.Text(Called));
 
@@ -513,17 +601,23 @@ public sealed class ActivityHostScriptTests
         Assert.Equal(inside.Number("drawing.area.free"), outside.Number("drawing.area.free"));
     }
 
-    /// <summary>After a click on a button it has the focus. It needs Space, Enter and the arrows, and no letter.</summary>
+    /// <summary>After a click on a button it has the focus. It needs Space and Enter and no other key. In the panel the arrows are for the list that it is in.</summary>
     [Fact]
-    public void The_letters_work_while_a_button_has_the_focus_and_no_key_does_in_a_field()
+    public void A_button_with_the_focus_keeps_what_presses_it_and_a_field_keeps_every_key()
     {
-        var host = Rested().Run("""
+        var host = Rested().Run("host.select(1, 'src/api.cs');").Go(3000).Run("""
             function told() { return [last().isFollowing, last().isSoundOn].join(); }
             var before = told(), log = [], button = gmElement('button'), at = shown.length;
-            [' ', 'Enter', 'Home', 'ArrowLeft', '[', '+', '0'].forEach(function (k) { log.push(key(k, button).defaultPrevented); });
-            var calm = shown.length === at && calls.every(function (c) { return c[0] !== 'OnReview'; });
+            [' ', 'Enter'].forEach(function (k) { log.push(key(k, button).defaultPrevented); });
+            parts.stage.contains = world.timeline.contains = function (e) { return !e.isInPanel; };
+            var inPanel = Object.assign(gmElement('button'), { isInPanel: true });
+            ['ArrowDown', 'ArrowLeft', 'Home', 'End'].forEach(function (k) { log.push(key(k, inPanel).defaultPrevented); });
+            var calm = shown.length === at && calls.every(function (c) { return c[0] !== 'OnOpen'; });
             """);
         Assert.True(host.Is("calm && !log.some(Boolean)"));
+        host.Run("var x = drawing.at.x; log = ['ArrowLeft', '+'].map(function (k) { return key(k, button).defaultPrevented; });").Go(1000);
+        Assert.True(host.Is("log.every(Boolean) && drawing.at.x !== x"));
+        host.Run("host.setFollowing(true);").Go(1000);
 
         Assert.Equal("true true", host.Run("var one = key('f', button).defaultPrevented, two = key('M', button).defaultPrevented;").Go().Text("one + ' ' + two"));
         Assert.True(host.Is("told() !== before && last().isSoundOn"));
@@ -538,7 +632,7 @@ public sealed class ActivityHostScriptTests
             function at() { var s = shown[shown.length - 1]; return s[2] ? 'Now' : String(s[0]); }
             var log = [];
             key('['); log.push(at()); key('['); log.push(at()); key(']'); log.push(at()); key('Home'); log.push(at()); key('End'); log.push(at());
-            ['input', 'select', 'button'].forEach(function (tag) { key('Home', gmElement(tag)); log.push(at()); });
+            ['input', 'select', 'textarea'].forEach(function (tag) { key('Home', gmElement(tag)); log.push(at()); });
             key('Home', Object.assign(gmElement('div'), { isOutside: true })); log.push(at());
             key('Home', null, { ctrlKey: true }); log.push(at());
             page.over = [gmOver('[aria-modal="true"]')]; key('Home'); log.push(at()); page.over = [];
@@ -562,7 +656,7 @@ public sealed class ActivityHostScriptTests
         Assert.True(host.Is("last().isFollowing"));
         host.Run("key('/'); key('Enter');").Go();
         Assert.Equal(1, host.Number("named('OnFocusSearch').length"));
-        Assert.Equal([1, 0], host.Get<int[]>("[named('OnChanges').length, named('OnReview').length]")); // Now is no commit
+        Assert.Equal(0, host.Number("named('OnOpen').length")); // no file is selected
     }
 
     /// <summary>Space with the focus on no control, and the buttons: the same two commands.</summary>
@@ -918,10 +1012,8 @@ public sealed class ActivityHostScriptTests
         host.Run("host.pause();").Go(3000).Run("world.cut = 0;").Go(5000);
         Assert.Equal(0, host.Number("world.cut"));
 
-        host.Run("isCut = false; host.dismissNotice(); window.fire('pagehide');").Go();
-        Assert.Equal("open 1", host.Text("last().phase + ' ' + named('OnLastSeen').length"));
-        host.Run("window.fire('pagehide');").Go(2000);
-        Assert.Equal(1, host.Number("named('OnLastSeen').length"));
+        host.Run("isCut = false; host.dismissNotice();").Go();
+        Assert.Equal("open", host.Text("last().phase"));
     }
 
     [Fact]
@@ -941,16 +1033,17 @@ public sealed class ActivityHostScriptTests
     public void Another_visit_has_the_panel_and_the_open_folders_of_the_outline()
     {
         const string Rows = "host.outline(0, 100).rows.map(function (r) { return r.name; })";
+        static string Lists(int context) => $"String(window.grayMoonActivity.host.remembered(1, {context}).listsCommits)";
         var host = Rested();
-        Assert.Equal("false false", host.Text("last().panel.showsOutline + ' ' + last().panel.listsCommits"));
-        host.Run($"host.goTo(1, 'api3');").Go().Run($"host.toggleOutline(1, ''); host.toggleOutline(1, 'docs'); host.toggleOutline(2, ''); host.toggleOutline(2, ''); host.keepPanel(true, true); var before = {Rows}; host.dispose(); gmMount();").Go(400);
+        Assert.Equal("false", host.Text(Lists(1)));
+        host.Run($"host.goTo(1, 'api3');").Go().Run($"host.toggleOutline(1, ''); host.toggleOutline(1, 'docs'); host.toggleOutline(2, ''); host.toggleOutline(2, ''); host.keepPanel(true); var before = {Rows}; host.dispose(); gmMount();").Go(400);
 
-        Assert.Equal("true true", host.Text("last().panel.showsOutline + ' ' + last().panel.listsCommits"));
+        Assert.Equal("true", host.Text(Lists(1)));
         Assert.Contains("api0.md", host.Get<string[]>("before"));
         Assert.Equal(host.Get<string[]>("before"), host.Get<string[]>(Rows));
 
         host.Run("host.dispose(); server.data.manifest.contextId = 2; gmMount(2);").Go(400);
-        Assert.Equal("false false", host.Text("last().panel.showsOutline + ' ' + last().panel.listsCommits"));
+        Assert.Equal("false", host.Text(Lists(2)));
     }
 
     /// <summary>A visit that opens with a review has the map behind it, without a size, until the person goes back to it.</summary>
@@ -995,11 +1088,10 @@ public sealed class ActivityHostScriptTests
     }
 
     [Fact]
-    public void What_was_seen_is_said_and_stored_when_the_map_opens()
+    public void What_was_seen_is_stored_when_the_map_opens()
     {
         var host = new HostScripts().Run("gmMount();").Go(200);
-        Assert.Equal(["api5", "web5", "lib5"], host.Get<string[]>("named('OnLastSeen')[0].map(function (s) { return s.sha; })"));
-        Assert.True(host.Is("Array.from(stored.keys()).some(function (k) { return /1\\.1$/.test(k); })"));
+        Assert.Equal(["api5", "web5", "lib5"], host.Get<string[]>("JSON.parse(stored.get(Array.from(stored.keys()).find(function (k) { return /1\\.1$/.test(k); }))).lastSeen.map(function (s) { return s[1]; })"));
     }
 
     [Fact]
@@ -1044,22 +1136,42 @@ public sealed class ActivityHostScriptTests
         Assert.True(host.Is("camera.following && sees(2, 'src/web.cs')"));
     }
 
+    /// <summary>What a merge brought in is no step of the map. The page lists its files all the same, and the map stays at the merge.</summary>
     [Fact]
-    public void Review_waits_and_says_which_commit_and_file()
+    public void A_merged_commit_is_the_moment_of_the_page_until_the_person_goes_on()
     {
-        var host = Rested().Run("host.goTo(1, 'api2'); host.select(1, 'src/api.cs'); host.play(); host.review(null, null);").Go();
-        Assert.Equal("Paused", host.Text("last().playback.state"));
-        Assert.Equal("g1 1 api src/api.cs branch", host.Text("(function (r) { return [r.generation, r.repositoryId, r.sha.slice(0, 3), r.path, r.comparison].join(' '); })(named('OnReview')[0])"));
+        const string Moment = "JSON.stringify(last().stop.moment)", Merge = """{"generation":"g1","stepIndex":9,"repositoryId":1,"sha":"api3","path":null,"comparison":"branch"}""";
+        var host = Rested().Run("""
+            server.change = function (url) {
+                return /side\/g1\/1\/api3\?offset=0/.test(url) ? { status: 200, body: { schemaVersion: 1, projectionGeneration: 'g1', repositoryId: 1, mergeSha: 'api3', commits: [{ sha: 's0', author: 'Eve', committedAt: 5, subject: 'x', flags: 0, fileCount: 2 }], nextOffset: null } } : null;
+            };
+            host.goTo(1, 'api3'); host.sideCommits(1, 'api3', false);
+            """).Go(1000);
+        Assert.Equal(Merge, host.Text(Moment));
 
-        // The file belongs to another repository than this commit.
-        host.Run("calls = []; host.review(2, 'web4');").Go();
-        Assert.Equal("web4 null web4", host.Text("named('OnReview')[0].sha + ' ' + named('OnReview')[0].path + ' ' + last().moment.sha"));
-        // One that a merge brought in is not a step: the map stays where it is, and waits too.
-        host.Run("calls = []; host.play(); host.review(2, 'side1');").Go();
-        Assert.Equal("{\"generation\":null,\"stepIndex\":null,\"repositoryId\":2,\"sha\":\"side1\",\"path\":null,\"comparison\":\"branch\",\"isUncommitted\":false,\"closed\":null} web4 Paused", host.Text("JSON.stringify(named('OnReview')[0]) + ' ' + last().moment.sha + ' ' + last().playback.state"));
-        // Before the first commit there is nothing to review.
-        host.Run("calls = []; key('Home'); key('Enter');").Go();
-        Assert.Equal(0, host.Number("named('OnReview').length"));
+        host.Run("host.showSideCommit(1, 's0');").Go();
+        Assert.Equal("""{"generation":null,"stepIndex":null,"repositoryId":1,"sha":"s0","path":null,"comparison":"branch"}""", host.Text(Moment));
+        // The page names this one and not the merge, from the first moment on.
+        const string Side = "(function (c) { return c === null ? 'none' : [c.repositoryId, c.repository, c.sha, c.subject, c.author, c.fileCount, c.mergedBySha].join(); })(last().sideCommit)";
+        Assert.Equal("1,api,s0,x,Eve,2,api3", host.Text(Side));
+        Assert.Equal("api3 Paused", host.Text("last().moment.sha + ' ' + last().playback.state"));
+        host.Run("host.setShowsCommit(true);").Go();
+        Assert.Equal("s0 commit", host.Text("last().stop.moment.sha + ' ' + last().stop.moment.comparison"));
+        host.Run("host.setShowsCommit(false); host.showSideCommit(1, 's0');").Go(); // the same one again leads back
+        Assert.Equal(Merge, host.Text(Moment));
+        Assert.Equal("none", host.Text(Side));
+
+        // One that the merge did not bring in, and one of another repository.
+        host.Run("host.showSideCommit(1, 'other'); host.showSideCommit(2, 's0');").Go();
+        Assert.Equal(Merge, host.Text(Moment));
+
+        // It is gone with the next step, and does not come back with the merge.
+        host.Run("host.showSideCommit(1, 's0');").Go().Run("key(']');").Go(1000);
+        Assert.False(host.Is("last().stop.moment.sha === 's0' || last().sideCommit !== null || last().moment.sha === 'api3'"));
+        host.Run("host.goTo(1, 'api3');").Go(1000);
+        Assert.Equal(Merge, host.Text(Moment));
+        host.Run("host.goLive(); host.showSideCommit(1, 's0');").Go(1000);
+        Assert.True(host.Is("last().stop.moment === null"));
     }
 
     [Fact]
@@ -1127,6 +1239,21 @@ public sealed class ActivityHostScriptTests
     }
 
     [Fact]
+    public void Repositories_whose_arrangement_has_no_room_are_counted_and_the_one_in_the_middle_is_remembered()
+    {
+        var host = Rested().Run("""
+            var save = window.grayMoonActivity.state.save, cut = 2, looked = [];
+            window.grayMoonActivity.state.save = function (store, state) { var r = save.apply(null, arguments); r.dropped.whole = cut; looked = state.looked; return r; };
+            host.zoom(1);
+            """).Go(1000).Run("host.zoom(1);").Go(1000);
+        Assert.Equal(2, host.Number("last().forgottenPlaces"));
+        host.Run("cut = 0; host.visit(1, 'src/api.cs');").Go(5000).Run("var first = looked.join(); host.visit(2, 'src/web.cs');").Go(5000);
+        Assert.Equal(0, host.Number("last().forgottenPlaces"));
+        Assert.Equal("1 2", host.Text("first.split(',').pop() + ' ' + looked[looked.length - 1]"));
+        Assert.True(host.Is("new Set(looked).size === looked.length"));
+    }
+
+    [Fact]
     public void Edits_are_marked_only_where_the_newest_commit_is_shown()
     {
         var host = Rested().Run("""
@@ -1160,7 +1287,7 @@ public sealed class ActivityHostScriptTests
     {
         var host = Rested().Run("""
             function badges() { return last().hasUncommitted ? 1 : 0; }
-            function now() { return badges() + ' ' + last().selection.about.pendingCount + ' ' + last().opensChanges; }
+            function now() { return badges() + ' ' + last().selection.about.pendingCount + ' ' + last().stop.arrived; }
             host.select(1, ''); host.setPending([{ repositoryId: 1, count: 4 }]);
             """).Go(3000);
         Assert.Equal("1 4 true", host.Text("now()"));
@@ -1432,7 +1559,7 @@ public sealed class ActivityHostScriptTests
         Assert.Equal(file, host.Text("gmGoal()"));
         // The files of the newest commit are in view at Now too, and there it is not the shown one.
         Assert.Contains(file, host.Text("gmRows()"));
-        Assert.Equal(!host.Is("last().opensChanges"), host.Text("gmRows()").Contains(file + "*", StringComparison.Ordinal));
+        Assert.Equal(!host.Is("last().stop.arrived"), host.Text("gmRows()").Contains(file + "*", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1891,34 +2018,14 @@ public sealed class ActivityHostScriptTests
         Assert.Equal("Playing", quiet.Text("last().playback.state"));
     }
 
-    [Fact]
-    public void The_page_can_remember_its_view_while_the_map_is_open()
-    {
-        var host = Rested().Run("window.grayMoonActivity.host.remember(1, 1, { intent: 'ExplicitActivity' }); host.goTo(1, 'api1');").Go(2000);
-        Assert.Equal("ExplicitActivity", host.Text("window.grayMoonActivity.host.remembered(1, 1).intent"));
-    }
-
     /// <summary>The panel is drawn from it before there is a map.</summary>
     [Fact]
     public void The_page_learns_what_the_panel_shows_without_a_map()
     {
         const string told = "JSON.stringify(window.grayMoonActivity.host.remembered(1, 1))";
-        const string first = "{\"intent\":\"Auto\",\"lastSeen\":[],\"isNow\":true,\"selected\":null,\"inspectorOpen\":true,\"showsOutline\":false,\"listsCommits\":false}";
-        Assert.Equal(first, new HostScripts().Text(told));
-        var host = Rested().Run("host.goTo(1, 'api1'); host.select(1, 'src/api.cs'); host.setInspectorOpen(false); host.keepPanel(true, true); host.dispose();");
-        Assert.EndsWith("\"isNow\":false,\"selected\":{\"repositoryId\":1,\"path\":\"src/api.cs\"},\"inspectorOpen\":false,\"showsOutline\":true,\"listsCommits\":true}", host.Text(told));
-    }
-
-    /// <summary>At Now and on the way there, where the commit that was shown last is another one.</summary>
-    [Fact]
-    public void The_newest_commit_is_reviewed_from_now_and_is_the_stop_to_come_back_to()
-    {
-        foreach (var before in new[] { "", "host.pause();", "host.visit(1, 'src/api.cs');" })
-        {
-            var host = Rested().Run(before + "calls = []; host.reviewNewest();").Go(1000);
-            Assert.Equal(host.Text("last().moment.sha"), host.Text("named('OnReview')[0].sha"));
-            Assert.Equal("false true", host.Text("last().isNow + ' ' + (last().moment.position === last().stepCount)"));
-        }
+        Assert.Equal("""{"isNow":true,"selected":null,"listsCommits":false}""", new HostScripts().Text(told));
+        var host = Rested().Run("host.goTo(1, 'api1'); host.select(1, 'src/api.cs'); host.keepPanel(true); host.dispose();");
+        Assert.EndsWith("\"isNow\":false,\"selected\":{\"repositoryId\":1,\"path\":\"src/api.cs\"},\"listsCommits\":true}", host.Text(told));
     }
 
     // The stars behind the map (activity-sky.js). `placeOfStars()`: where they are in the last picture.
@@ -2370,6 +2477,58 @@ public sealed class ActivityHostScriptTests
         Assert.Equal((1d, 0d), (host.Number("drawing.made"), host.Number("world.frames.size")));
     }
 
+    /// <summary>A file is open over the map. The space is still seen below the panel, so each change of it is one picture, with the camera where it was.</summary>
+    [Theory]
+    [InlineData("gmExpand(true);", "page", "1400,844,1", 188)]
+    [InlineData("places.panel = [0, 0, 0, 0]; gmStageAt(10, 20, 1358, 700); gmSized(parts.stage);", "view", "1360,702,1", 0)]
+    [InlineData("gmStageAt(368, 20, 1200, 760); places.body = [9, 19, 1560, 762]; gmSized(parts.stage, parts.space, main);", "view", "1560,762,1", 359)]
+    [InlineData("places.body = [9, 19, 1360, 790]; gmSized(parts.space);", "view", "1360,790,1", 359)]
+    [InlineData("host.setTheatre(false);", "stage", "1000,700,1", -1)]
+    public void The_space_of_a_covered_map_follows_its_size_and_look(string change, string holder, string size, int belowPanel)
+    {
+        var host = BesideThePanel().Run("places.main = [180, 0, 1400, 900]; places.article = [180, 56, 1400, 844]; host.setCovered(true);").Go(1000)
+            .Run($"var draws = drawing.draws, at = JSON.stringify(drawing.at); {change}").Go(1000);
+
+        Assert.Equal((holder, size, belowPanel), (host.Text("holderNow()"), host.Text("sizeNow()"), (int)host.Number("drawing.area ? drawing.area.free : -1")));
+        Assert.Equal(belowPanel >= 0, host.Is("isTheatre()"));
+        Assert.Equal([1, 0], host.Get<int[]>("[drawing.draws - draws, world.frames.size]"));
+        Assert.True(host.Is("JSON.stringify(drawing.at) === at"));
+
+        // What runs below the file draws nothing more.
+        host.Run("host.play();").Go(2000);
+        Assert.Equal(1, host.Number("drawing.draws - draws"));
+    }
+
+    [Fact]
+    public void The_theatre_mode_that_is_switched_on_over_a_covered_map_is_there_at_once()
+    {
+        var host = BesideThePanel().Run("host.setTheatre(false);").Go(500).Run("host.setCovered(true);").Go(500).Run("var draws = drawing.draws; host.setTheatre(true);").Go(500);
+
+        Assert.Equal(("view", "1360,702,1", true), (host.Text("holderNow()"), host.Text("sizeNow()"), host.Is("isTheatre()")));
+        Assert.Equal([1, 0], host.Get<int[]>("[drawing.draws - draws, world.frames.size]"));
+    }
+
+    /// <summary>After the graphics card was lost the canvas is empty, and the letters can come later.</summary>
+    [Fact]
+    public void A_covered_map_is_drawn_when_its_renderer_asks_for_it_until_it_is_ready()
+    {
+        var host = BesideThePanel().Run("host.setCovered(true);").Go(500).Run("var draws = drawing.draws; drawing.unready = 2; drawing.ask();").Go(500);
+
+        Assert.Equal([3, 0], host.Get<int[]>("[drawing.draws - draws, world.frames.size]"));
+    }
+
+    /// <summary>In the usual look the canvas is only where the file lies over it.</summary>
+    [Fact]
+    public void Without_the_theatre_mode_a_covered_map_is_not_drawn_for_a_new_size()
+    {
+        var host = BesideThePanel().Run("host.setTheatre(false);").Go(500).Run("host.setCovered(true);").Go(500)
+            .Run("var draws = drawing.draws; gmStageAt(368, 20, 1200, 760); gmSized(parts.stage, parts.space, main); drawing.ask();").Go(500);
+        Assert.Equal(0, host.Number("drawing.draws - draws"));
+
+        host.Run("host.setCovered(false);").Go(500);
+        Assert.Equal("1200,760,1", host.Text("sizeNow()"));
+    }
+
     [Fact]
     public void The_offsets_are_those_of_the_real_box_of_the_page_host()
     {
@@ -2580,28 +2739,28 @@ public sealed class ActivityHostScriptTests
 
     // Now: the stop after the newest commit.
 
-    private const string Stop = "[last().playback.state, last().moment ? last().moment.sha : '-', last().opensChanges ? 'Changes' : 'Review', last().playback.live ? 'on' : 'off'].join(' ')";
+    private const string Stop = "[last().playback.state, last().moment ? last().moment.sha : '-', last().stop.arrived ? 'Now' : 'Commit', last().playback.live ? 'on' : 'off'].join(' ')";
 
-    /// <summary>At Now the button opens Changes, also when nothing is uncommitted. One step back is the review of the newest commit.</summary>
+    /// <summary>Enter opens the selected file and nothing else. At Now it is that of the page's own list, and one step back that of the newest commit.</summary>
     [Fact]
-    public void The_button_beside_the_tabs_leads_to_changes_at_now_and_to_the_review_at_a_commit()
+    public void Enter_opens_the_selected_file_at_now_and_at_a_commit_and_leaves_the_stop()
     {
         var host = Rested();
-        Assert.Equal("Live lib5 Changes on", host.Text(Stop));
+        Assert.Equal("Live lib5 Now on", host.Text(Stop));
         host.Run("key('Enter');").Go();
-        Assert.Equal([1, 0], host.Get<int[]>("[named('OnChanges').length, named('OnReview').length]"));
+        Assert.Equal(0, host.Number("named('OnOpen').length")); // no file is selected
+        host.Run("host.select(1, 'src/api.cs');").Go(3000).Run("key('Enter');").Go();
+        Assert.Equal("1 src/api.cs Live lib5 Now on", host.Text($"named('OnOpen').length + ' ' + named('OnOpen')[0].path + ' ' + {Stop}"));
         host.Run("key('[');").Go();
-        Assert.Equal("Paused lib5 Review on", host.Text(Stop));
+        Assert.Equal("Paused lib5 Commit on", host.Text(Stop));
         host.Run("key('Enter');").Go();
-        Assert.Equal("1 lib5", host.Text("named('OnChanges').length + ' ' + named('OnReview')[0].sha"));
-        Assert.Equal("Live lib5 Changes on", host.Run("key(']');").Go().Text(Stop));
+        Assert.Equal("2 src/api.cs Paused lib5 Commit on", host.Text($"named('OnOpen').length + ' ' + named('OnOpen')[1].path + ' ' + {Stop}"));
+        Assert.Equal("Live lib5 Now on", host.Run("key(']');").Go().Text(Stop));
     }
 
     /// <summary>What leads away from Now does not switch Live off: the next End is as before.</summary>
     [Theory]
-    [InlineData("host.review(3, 'lib5');")]
-    [InlineData("host.review(2, 'web3');")]
-    [InlineData("host.select(1, 'src/api.cs'); host.reviewFile(1, 'src/api.cs');")]
+    [InlineData("host.goTo(2, 'web3');")]
     [InlineData("host.first();")]
     [InlineData("host.goTo(3, 'lib5');")]
     [InlineData("host.previous();")]
@@ -2612,25 +2771,25 @@ public sealed class ActivityHostScriptTests
         foreach (var (choice, state, live) in new[] { ("", "Live", "on"), ("host.pause();", "Paused", "off") })
         {
             var host = Rested().Run(choice).Go().Run(act).Go(3000);
-            Assert.Matches($"^Paused \\S+ Review {live}$", host.Text(Stop));
+            Assert.Matches($"^Paused \\S+ Commit {live}$", host.Text(Stop));
             Assert.False(host.Is("last().isNow"));
-            Assert.Equal($"{state} lib5 Changes {live}", host.Run("host.last();").Go(6000).Text(Stop));
+            Assert.Equal($"{state} lib5 Now {live}", host.Run("host.last();").Go(6000).Text(Stop));
         }
     }
 
-    /// <summary>The icon of a row is the review of that file, also where the button leads to Changes.</summary>
+    /// <summary>The icon of a row opens that file, and the map stays at Now.</summary>
     [Fact]
-    public void The_icon_of_a_file_opens_its_review_at_now()
+    public void The_icon_of_a_file_opens_it_at_now()
     {
-        var host = Rested().Run("host.reviewFile(1, 'src/api.cs');").Go();
-        Assert.Equal("0 src/api.cs", host.Text("named('OnChanges').length + ' ' + named('OnReview')[0].path"));
+        var host = Rested().Run("host.openFile(1, 'src/api.cs');").Go();
+        Assert.Equal("1 src/api.cs src/api.cs Live lib5 Now on", host.Text($"named('OnOpen').length + ' ' + named('OnOpen')[0].path + ' ' + last().selection.path + ' ' + {Stop}"));
     }
 
-    /// <summary>On the way to Now the panel has the list already. The map shows the files, and the button leads to Changes, when it arrived.</summary>
+    /// <summary>On the way to Now the panel has the list already. The map shows the files when it arrived.</summary>
     [Fact]
-    public void On_the_way_to_now_the_panel_lists_the_uncommitted_files_and_the_button_reviews()
+    public void On_the_way_to_now_the_panel_lists_the_uncommitted_files_and_the_map_shows_them_when_it_arrived()
     {
-        const string shown = "[last().hasUncommitted, last().opensChanges, last().isNow].join(' ')";
+        const string shown = "[last().hasUncommitted, last().stop.arrived, last().isNow].join(' ')";
         var host = Rested().Run("host.setPending([{ repositoryId: 1, count: 4 }]);").Go(1000);
         Assert.Equal("true true true", host.Text(shown));
         host.Run("server.data = gmThree('g2', 9); host.load();").Go(1500);
@@ -2644,10 +2803,10 @@ public sealed class ActivityHostScriptTests
     }
 
     [Theory]
-    [InlineData("", "Live lib5 Changes on")]
-    [InlineData("host.pause();", "Paused lib5 Changes off")]
-    [InlineData("host.previous();", "Paused lib5 Review on")]
-    [InlineData("host.pause(); host.goTo(1, 'api2');", "Paused api2 Review off")]
+    [InlineData("", "Live lib5 Now on")]
+    [InlineData("host.pause();", "Paused lib5 Now off")]
+    [InlineData("host.previous();", "Paused lib5 Commit on")]
+    [InlineData("host.pause(); host.goTo(1, 'api2');", "Paused api2 Commit off")]
     public void The_end_of_a_search_is_the_stop_from_before_it(string before, string expected)
     {
         foreach (var during in new[] { "host.stepResult(1);", "host.goLive();", "host.stepResult(1); host.last(); host.pause();" })
@@ -2661,9 +2820,9 @@ public sealed class ActivityHostScriptTests
 
     /// <summary>The commit of the stop was rewritten meanwhile, so the end of the search is Now, as after a reload. Live is as it was before, and the map does what it says.</summary>
     [Theory]
-    [InlineData("", "host.last(); key(' ');", "Live lib5 Changes on")]
-    [InlineData("host.pause();", "host.goLive();", "Paused lib5 Changes off")]
-    [InlineData("", "host.stepResult(1); key(' '); key(' ');", "Live lib5 Changes on")]
+    [InlineData("", "host.last(); key(' ');", "Live lib5 Now on")]
+    [InlineData("host.pause();", "host.goLive();", "Paused lib5 Now off")]
+    [InlineData("", "host.stepResult(1); key(' '); key(' ');", "Live lib5 Now on")]
     public void The_end_of_a_search_whose_stop_is_gone_is_now(string before, string during, string expected)
     {
         var host = Rested().Run(before + " host.goTo(1, 'api2');").Go(3000).Run("host.search('web3');").Go().Run(during).Go(3000)
@@ -2740,7 +2899,7 @@ public sealed class ActivityHostScriptTests
     public void Space_switches_live_on_a_branch_without_commits()
     {
         var host = new HostScripts("gmData('g1', [{ id: 1, name: 'api', commits: [] }])").Open();
-        const string live = "last().playback.state + ' ' + last().playback.live + ' ' + last().opensChanges";
+        const string live = "last().playback.state + ' ' + last().playback.live + ' ' + last().stop.arrived";
         Assert.Equal("Idle true true", host.Text(live));
         Assert.Equal("Idle false true", host.Run("key(' ');").Go().Text(live));
         Assert.Equal("Idle true true", host.Run("key(' ');").Go().Text(live));
@@ -2750,7 +2909,7 @@ public sealed class ActivityHostScriptTests
     public void Now_with_live_off_is_there_again_after_a_reload()
     {
         var host = Rested().Run("host.pause();").Go(3000).Run("host.dispose(); server.data = gmThree('g2', 7);").Open(3000);
-        Assert.Equal("Paused lib6 Changes off", host.Text(Stop));
+        Assert.Equal("Paused lib6 Now off", host.Text(Stop));
         Assert.Equal("3 null", host.Text("shown[shown.length - 1][1] + ' ' + last().notice"));
     }
 }

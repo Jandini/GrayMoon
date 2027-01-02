@@ -310,7 +310,8 @@ public sealed class GitCliRepositoryGitChangesService(
         var originalBytes = originalContent != null ? Encoding.UTF8.GetByteCount(originalContent) : 0;
         var modifiedBytes = modifiedContent != null ? Encoding.UTF8.GetByteCount(modifiedContent) : 0;
 
-        if (originalBytes > SoftSizeLimitBytes || modifiedBytes > SoftSizeLimitBytes)
+        if (originalBytes > SoftSizeLimitBytes || modifiedBytes > SoftSizeLimitBytes
+            || GitRevisionReader.JsonSizeOf(originalContent) + GitRevisionReader.JsonSizeOf(modifiedContent) > GitRevisionReader.MaxDiffJsonBytes)
         {
             return new GitDiffDocument
             {
@@ -353,7 +354,7 @@ public sealed class GitCliRepositoryGitChangesService(
         {
             var error = await runner.WithRepoWriteLockAsync(repoPath, async ct =>
             {
-                if (await GetStageRefusalAsync(repoPath, null, ct) is { } refusal)
+                if (await GetStageRefusalAsync(repoPath, null, isNamed: false, ct) is { } refusal)
                 {
                     return refusal;
                 }
@@ -403,12 +404,23 @@ public sealed class GitCliRepositoryGitChangesService(
             {
                 var error = await runner.WithRepoWriteLockAsync(repoPath, async ct =>
                 {
-                    if (await GetStageRefusalAsync(repoPath, selection.Stageable, ct) is { } refusal)
+                    if (await GetStageRefusalAsync(repoPath, selection.Stageable, request.Scope == GitChangeOperationScope.ExplicitPaths, ct) is { } refusal)
                     {
                         return refusal;
                     }
 
-                    var (exitCode, stdout, stderr) = await RunPathspecOperationHoldingLockAsync(repoPath, ["--literal-pathspecs", "add"], selection.Stageable, ct);
+                    var (there, readFailure) = await FindStillThereHoldingLockAsync(repoPath, selection.Stageable, ct);
+                    if (readFailure is not null)
+                    {
+                        return new GitRefusal("StageFailed", readFailure);
+                    }
+
+                    if (there.Count == 0)
+                    {
+                        return new GitRefusal("StageFailed", "Nothing was staged: the files have changed meanwhile.");
+                    }
+
+                    var (exitCode, stdout, stderr) = await RunPathspecOperationHoldingLockAsync(repoPath, ["--literal-pathspecs", "add"], there, ct);
                     return exitCode == 0 ? null : new GitRefusal("StageFailed", (stderr ?? stdout ?? "git add failed").Trim());
                 }, cancellationToken);
                 if (error != null)
@@ -464,20 +476,34 @@ public sealed class GitCliRepositoryGitChangesService(
             return new GitMutationResult { Success = false, ErrorCode = "RepositoryNotFound", ErrorMessage = "Repository not found." };
         }
 
+        // Each is compared with what git lists, and never given to git.
+        ValidateAndNormalizePaths(repoPath, request.ConfirmedPaths, out var confirmedError);
+        if (confirmedError != null)
+        {
+            return new GitMutationResult { Success = false, ErrorCode = "InvalidPath", ErrorMessage = confirmedError };
+        }
+
         if (IsWholeRepositoryScope(request.Scope))
         {
             var error = await runner.WithRepoWriteLockAsync(repoPath, async ct =>
             {
-                var plan = await LinkGuard(repoPath).PrepareDiscardOfEverythingAsync(ct);
+                var plan = await LinkGuard(repoPath).PrepareDiscardOfEverythingAsync(ConfirmedFiles.Of(request.ConfirmedPaths), ct);
                 if (plan.Refusal is not null)
                 {
                     return plan.Refusal;
                 }
 
-                var (cleanExit, cleanOut, cleanErr) = await runner.RunHoldingLockAsync("git", ["clean", "-f", "-d"], repoPath, null, ct);
+                var (cleanExit, cleanOut, cleanErr) = request.ConfirmedPaths is null
+                    ? await runner.RunHoldingLockAsync("git", ["clean", "-f", "-d"], repoPath, null, ct)
+                    : await RunBoundedBatchesHoldingLockAsync(repoPath, ["--literal-pathspecs", "clean", "-f", "-d"], plan.NewFiles, ct);
                 if (cleanExit != 0)
                 {
                     return WithDeleted(repoPath, (cleanErr ?? cleanOut ?? "git clean failed").Trim(), plan.RemovedLinks, plan.NewFiles);
+                }
+
+                if (request.ConfirmedPaths is not null)
+                {
+                    RemoveEmptyFolders(repoPath, plan.NewFiles);
                 }
 
                 if (plan.Restore.Count == 0)
@@ -510,7 +536,10 @@ public sealed class GitCliRepositoryGitChangesService(
 
             var error = await runner.WithRepoWriteLockAsync(repoPath, async ct =>
             {
-                var (changes, classifyError) = await ListUnstagedAsync(repoPath, normalized, ct);
+                var confirmed = request.Scope == GitChangeOperationScope.ExplicitPaths
+                    ? ConfirmedFiles.Of([.. request.Paths.Select(p => p.Replace('\\', '/'))])
+                    : ConfirmedFiles.Of(request.ConfirmedPaths);
+                var (changes, classifyError) = await ListUnstagedAsync(repoPath, normalized, confirmed, ct);
                 if ((classifyError ?? LinkGuard(repoPath).GetDiscardRefusal(changes)) is { } refusal)
                 {
                     return refusal;
@@ -764,9 +793,10 @@ public sealed class GitCliRepositoryGitChangesService(
 
     /// <summary>The caller holds the write lock of the repository.</summary>
     /// <param name="paths">What is staged, files and folders; null for everything.</param>
-    private async Task<GitRefusal?> GetStageRefusalAsync(string repoPath, IReadOnlyList<string>? paths, CancellationToken cancellationToken)
+    /// <param name="isNamed"><see cref="GitConflictGuard.GetStageRefusalAsync"/></param>
+    private async Task<GitRefusal?> GetStageRefusalAsync(string repoPath, IReadOnlyList<string>? paths, bool isNamed, CancellationToken cancellationToken)
     {
-        if (await ConflictGuard(repoPath).GetStageRefusalAsync(paths, "StageFailed", cancellationToken) is { } conflict)
+        if (await ConflictGuard(repoPath).GetStageRefusalAsync(paths, isNamed, "StageFailed", cancellationToken) is { } conflict)
         {
             return conflict;
         }
@@ -789,6 +819,43 @@ public sealed class GitCliRepositoryGitChangesService(
                 : await UnstagePathsHoldingLockAsync(repoPath, paths, ct);
             return exitCode == 0 ? null : new GitRefusal("UnstageFailed", (stderr ?? stdout ?? "git restore failed").Trim());
         }, cancellationToken);
+
+    /// <summary>
+    /// The paths, files and folders, that "git add" still finds: on the disk, or in the index when they were deleted. The list of the page is as old as the last
+    /// scan, and for one path that is gone since Git refuses all of them ("pathspec did not match any files"). The caller holds the write lock of the repository.
+    /// </summary>
+    private async Task<(IReadOnlyList<string> Paths, string? Failure)> FindStillThereHoldingLockAsync(
+        string repoPath, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var missing = paths.Where(path => !IsOnDisk(Path.Combine(repoPath, path))).ToHashSet(StringComparer.Ordinal);
+        if (missing.Count == 0)
+        {
+            return (paths, null);
+        }
+
+        var (exitCode, stdout, stderr) = await runner.RunHoldingLockAsync("git", ["ls-files", "--cached", "-z"], repoPath, null, cancellationToken);
+        if (exitCode != 0)
+        {
+            return ([], (stderr ?? stdout ?? "git ls-files failed").Trim());
+        }
+
+        // With their folders, up to one that is there already. In the case that Git knows: it does not find another one.
+        var known = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in (stdout ?? "").Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var path = file;
+            while (known.Add(path) && path.LastIndexOf('/') is > 0 and var slash)
+            {
+                path = path[..slash];
+            }
+        }
+
+        missing.RemoveWhere(path => known.Contains(path.TrimEnd('/')));
+        return ([.. paths.Where(path => !missing.Contains(path))], null);
+
+        // A link that leads to nothing is there too.
+        static bool IsOnDisk(string path) => File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null;
+    }
 
     /// <summary>The caller holds the write lock of the repository.</summary>
     private async Task<(int ExitCode, string? Stdout, string? Stderr)> RunPathspecOperationHoldingLockAsync(
@@ -941,16 +1008,88 @@ public sealed class GitCliRepositoryGitChangesService(
     /// The unstaged changes of the given (already-validated) paths: worktree edits and deletes to restore from the index, and new
     /// files to delete. Conflicted entries are skipped entirely - they must be resolved manually, never discarded.
     /// </summary>
+    /// <param name="confirmed">The only ones of them that are taken; null for all.</param>
     private async Task<(IReadOnlyList<GitChangeEntry> Changes, string? Error)> ListUnstagedAsync(
-        string repoPath, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+        string repoPath, IReadOnlyList<string> paths, ConfirmedFiles? confirmed, CancellationToken cancellationToken)
     {
-        var args = new List<string> { "--no-optional-locks", "--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--" };
-        args.AddRange(paths);
+        var changes = new List<GitChangeEntry>();
+        foreach (var batch in GitPathspecStdinWriter.BuildBoundedBatches(paths))
+        {
+            if (await AddAsync(batch) is { } error)
+            {
+                return ([], error);
+            }
+        }
 
-        var (exitCode, stdout, stderr) = await runner.RunAsync("git", [.. args], repoPath, null, cancellationToken, GitLockIntent.Read);
-        return exitCode == 0
-            ? (GitPorcelainV2Parser.Parse(stdout).Changes.Where(c => !c.IsConflicted && c.WorktreeChange != GitChangeKind.None).ToList(), null)
-            : ([], (stderr ?? stdout ?? "git status failed").Trim());
+        if (confirmed is null)
+        {
+            return ([.. changes.Where(c => !c.IsConflicted)], null);
+        }
+
+        // Git finds the old path of a renamed file only when it looks at both, and a page names the new one.
+        if (changes.Exists(c => c is { IsTracked: true, WorktreeChange: GitChangeKind.Added }))
+        {
+            var named = changes.Select(c => c.Path).ToHashSet(StringComparer.Ordinal);
+            changes.Clear();
+            if (await AddAsync([]) is { } error)
+            {
+                return ([], error);
+            }
+
+            changes.RemoveAll(c => !named.Contains(c.Path));
+        }
+
+        var taken = confirmed.Take(changes);
+        return ([.. taken.Where(c => !c.IsConflicted)], confirmed.GetNothingLeftRefusal(taken));
+
+        async Task<string?> AddAsync(IReadOnlyList<string> pathspecs)
+        {
+            var (exitCode, stdout, stderr) = await runner.RunAsync(
+                "git",
+                ["--no-optional-locks", "--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", .. pathspecs],
+                repoPath, null, cancellationToken, GitLockIntent.Read);
+            if (exitCode != 0)
+            {
+                return (stderr ?? stdout ?? "git status failed").Trim();
+            }
+
+            changes.AddRange(GitPorcelainV2Parser.Parse(stdout).Changes.Where(c => c.IsConflicted || c.WorktreeChange != GitChangeKind.None));
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Git clean takes the folders of new files with them only when it is given the folder. Here it is given files, so the folders that are empty
+    /// now go afterwards. Best effort: git lists no empty folder, and one that another program holds open stays.
+    /// </summary>
+    private void RemoveEmptyFolders(string repoPath, IReadOnlyList<string> deletedFiles)
+    {
+        foreach (var path in deletedFiles)
+        {
+            for (var end = path.LastIndexOf('/'); end > 0; end = path.LastIndexOf('/', end - 1))
+            {
+                var folder = new DirectoryInfo(Path.Combine(repoPath, path[..end]));
+                try
+                {
+                    if (!folder.Exists)
+                    {
+                        continue;
+                    }
+
+                    if (folder.Attributes.HasFlag(FileAttributes.ReparsePoint) || folder.EnumerateFileSystemInfos().Any())
+                    {
+                        break;
+                    }
+
+                    folder.Delete(recursive: false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogDebug(ex, "The empty folder {Folder} stays", folder.FullName);
+                    break;
+                }
+            }
+        }
     }
 
     /// <summary>
