@@ -83,6 +83,10 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         : screen.At.Name != source.Name ? screen.ShownAt
         : $"shown as in {screen.At.Comparison}";
 
+    /// <summary>The text on screen is the last one of this file: the page went to another stop with it, or the person opens the file again there.</summary>
+    private bool HasTextOf(ViewerFile file, Way way) => _screen is { Document.File: var shown }
+        && (way == Way.OtherStop || way == Way.Asked && (shown.RepositoryId, shown.Path) == (file.RepositoryId, file.Path));
+
     /// <param name="Retry">Does the same again.</param>
     /// <param name="Href">The link that could not be followed, when it was one.</param>
     private sealed record Failure(string Text, bool IsWorkerAway, Func<Task> Retry, string? Href = null);
@@ -256,7 +260,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         Hear(source);
         (_wanted, _isReading, _linkRead) = ((file, way), true, null);
         // Back at the stop that the text is from: it is what this stop has until the read says something else.
-        if (way == Way.OtherStop && _screen is { } screen && ShownAs(screen, source) is null)
+        if (HasTextOf(file, way) && ShownAs(_screen!, source) is null)
             _stale = null;
         var readAt = way == Way.Newer ? _readAt : _reloaded?.ReadAt;
 
@@ -327,7 +331,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
             // The changes are not there any more, so there is nothing newer to read of them. What the person reads stays.
             (_news, _wanted, _failure) = (toSay, null, null);
         }
-        else if (way is Way.Asked or Way.Back)
+        else if (way is Way.Asked or Way.Back && !(answer.Outcome == HistoricalOutcome.FileMissing && HasTextOf(file, way)))
         {
             var isMissing = answer.Outcome == HistoricalOutcome.FileMissing;
             (_screen, _stale, _walk) = (null, null, 0);
@@ -337,7 +341,7 @@ public sealed partial class ChangesViewer : ComponentBase, IDisposable
         }
         else if (answer.Outcome == HistoricalOutcome.FileMissing)
         {
-            (_news, _wanted, _failure) = (null, null, null);
+            (_news, _wanted, _failure, _walk) = (null, null, null, 0);
             _stale = ShownAs(_screen!, source) is { } shown ? $"{answer.Error} - {shown}" : $"{answer.Error} any more";
         }
         else if (way == Way.Newer && answer.Outcome == HistoricalOutcome.WorkerUnavailable)

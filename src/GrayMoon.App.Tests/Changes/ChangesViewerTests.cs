@@ -63,6 +63,26 @@ public sealed class ChangesViewerTests
         Assert.Equal(("before", "4", true), page.LastDiff);
     }
 
+    /// <summary>F-3 as the page has it since another stop leads back to the map: the button "File" opens the last file again, as the new stop has it. Another file has no text to keep.</summary>
+    [Fact]
+    public async Task The_last_file_opened_again_at_a_stop_without_it_keeps_its_text_and_another_file_does_not()
+    {
+        await using var page = await Page.OpenAsync(new Stop("one").Has("a.cs", "1"), "a.cs");
+
+        await page.SetAsync(p => (p.Source, p.File) = (new Stop("two"), Stop.File("a.cs") with { Sha = "2" }));
+        Assert.Contains("Not in this commit - shown as at one", await page.HtmlAsync());
+        Assert.Single(page.Js.Named("setDiff"));
+        Assert.DoesNotContain("clear", page.Js.Calls.Select(c => c.Name));
+
+        await page.SetAsync(p => (p.Source, p.File) = (new Stop("three").Has("a.cs", "3"), Stop.File("a.cs") with { Sha = "3" }));
+        Assert.DoesNotContain("shown as at", await page.HtmlAsync());
+        Assert.Equal("3", page.LastDiff.After);
+
+        await page.ClickAsync("b.cs");
+        Assert.Contains("Not in this commit", await page.HtmlAsync());
+        Assert.DoesNotContain("shown as at", await page.HtmlAsync());
+    }
+
     /// <summary>With a newer history the page has another object for the commit at which it still is.</summary>
     [Theory]
     [InlineData(null, "Not in this commit - shown as at one")]

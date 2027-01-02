@@ -923,6 +923,19 @@ public sealed class BranchActivityViewTests
         Assert.DoesNotContain("showFile", fixture.Browser.Limited);
     }
 
+    /// <summary>A click on a row of the list. On its way to Now the map answers when the list is there. After a limit it would still go to the file, when nobody waits for it any more.</summary>
+    [Fact]
+    public async Task A_file_of_the_list_is_asked_for_without_a_time_limit()
+    {
+        var (fixture, _) = await StartAsync(f => f.Browser.Answer("visit", _ => true));
+        await using var _f = fixture;
+        await fixture.ReportAsync(Open);
+
+        Assert.True(await fixture.View.SelectFileAsync(1, "new.cs"));
+        Assert.Equal(1, fixture.Browser.Count("visit"));
+        Assert.DoesNotContain("visit", fixture.Browser.Limited);
+    }
+
     /// <summary>The script sends its next report only after the answer to this one, and the bridge the next status, which the map needs to answer.</summary>
     [Fact]
     public async Task While_the_map_looks_for_the_file_reports_and_statuses_go_on()
@@ -986,7 +999,7 @@ public sealed class BranchActivityViewTests
     {
         var held = new TaskCompletionSource();
         var waits = new Queue<Task>([held.Task]);
-        var (fixture, _) = await StartAsync(f => f.Browser.Wait = name => name == "showFile" && waits.TryDequeue(out var wait) ? wait : Task.CompletedTask);
+        var (fixture, _) = await StartAsync(f => { f.Browser.Wait = name => name == "showFile" && waits.TryDequeue(out var wait) ? wait : Task.CompletedTask; f.Browser.Answer("showFile", _ => true); });
         await using var _f = fixture;
         List<(BranchActivityFileToShow File, bool IsOnMap)> told = [];
         await fixture.ReportAsync(Open);

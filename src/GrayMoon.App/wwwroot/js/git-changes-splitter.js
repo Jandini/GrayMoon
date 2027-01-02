@@ -240,7 +240,7 @@
                 editor.trigger('graymoon', 'closeFindWidget', null);
                 return;
             }
-            dotNetRef.invokeMethodAsync('BackFromEscapeAsync');
+            dotNetRef.invokeMethodAsync('BackFromEscapeAsync').catch(function () { /* the page is gone */ });
         };
         window.addEventListener('keydown', handler);
     };

@@ -27,6 +27,18 @@ public sealed class WorkerRepositoryPathsTests
         Assert.False(WorkerRepositoryPaths.IsWorkspaceRepository("Api", "Workspace-Repo"));
     }
 
+    /// <summary>A root that is a whole drive keeps its separator: "C:ws" is relative to the current folder of the process.</summary>
+    [Fact]
+    public void A_workspace_right_below_the_root_of_a_drive_has_a_full_path()
+    {
+        var drive = Path.GetPathRoot(Path.GetFullPath(Path.GetTempPath()))!;
+
+        Assert.Equal(drive + "ws", WorkerRepositoryPaths.GetWorkspacePath(drive, "ws"));
+        Assert.True(Path.IsPathFullyQualified(WorkerRepositoryPaths.GetWorkspacePath(drive, "ws")));
+        var folder = Path.Combine(drive, "roots");
+        Assert.Equal(Path.Combine(folder, "ws"), WorkerRepositoryPaths.GetWorkspacePath(folder + Path.DirectorySeparatorChar, "ws"));
+    }
+
     [Fact]
     public void HasGitMetadata_true_for_dir_and_file()
     {

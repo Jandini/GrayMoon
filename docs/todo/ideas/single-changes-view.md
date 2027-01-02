@@ -1,6 +1,6 @@
 # One view for Changes, the map and the review
 
-Status: plan. The first delivery (V1, V1b, V2, V2b, V3 and C-1) has the go of the person (2027-01-01), is built in the Feature `single-view` and waits for the merge; it is not in main. The steps V4 to V12, C-3 and C-4 have no specification and no go. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
+Status: V1 to V10, V12 and C-1 are built in the Feature `single-view` and go into main with its pull requests. Their specification is in the work items `changes-now-stop` and `single-view` of the workspace repository. V11, C-3 and C-4 stay open: they have no specification and no go. The rest of this text is the plan as it was before the work. Decisions of the person: 2027-01-01. Read from the source of `589804775fd0`; nothing was run or measured.
 
 The first delivery (V1, V1b, V2, V2b, V3, C-1) has its own specification: work item `changes-now-stop` in `docs/engineering/work-items/` of the workspace repository. That work item says what is built, and which choices the coordinator made for the person.
 
@@ -80,7 +80,7 @@ When every repository is known to be clean, the whole map steps back: repositori
 ### Map growth
 
 - The map grows already: new files get free places, circles are fitted around their folders, and neighbours are pushed apart.
-- The limit of 200 new files per folder is the cause of the message in decision 10. Raise or remove it after a measurement with 1,500 files in one folder.
+- The limit of 200 new files per folder is the cause of the message in decision 10. It is removed; the measurement is in the specification of `single-view` (R-4).
 - The circle of a repository changes its size smoothly; with reduced motion at once.
 - The size means the number of files. It does not follow activity or the shown moment, because the neighbours would then move all the time.
 
@@ -142,7 +142,6 @@ Files that commits touched have no limit of 200: a test lays out 8,000 in one fo
 
 ## Open checks
 
-- Measure the map with 1,500 new files in one folder, then decide the two limits.
 - Look at the clean look, the strip on the map and the narrow panel on screen, with Theatre on and off.
 - How long the overlay "Loading changes..." covers the early list.
 - The cost of C-3 with many large files.

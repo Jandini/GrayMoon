@@ -54,6 +54,11 @@ public sealed class WorkerPathTests
         Assert.Equal(@"C:\Users\test\.graymoon\feat\1", result);
     }
 
+    [Theory]
+    [InlineData(@"C:\", @"C:\ws")]
+    [InlineData("/", "/ws")]
+    public void Combine_below_the_root_of_a_drive_has_one_separator(string root, string expected) => Assert.Equal(expected, WorkerPath.Combine(root, "ws"));
+
     [Fact]
     public void Combine_SkipsEmptyOrWhitespaceSegments()
     {
@@ -80,7 +85,11 @@ public sealed class WorkerPathTests
     [Theory]
     [InlineData(@"C:\a\b\c", @"C:\a\b")]
     [InlineData("/home/dev/repo", "/home/dev")]
-    public void GetDirectoryName_ReturnsParent(string path, string expected)
+    [InlineData(@"C:\ws", @"C:\")] // "C:" is the current folder of the drive
+    [InlineData("/ws", "/")]
+    [InlineData(@"C:\", null)]
+    [InlineData("/", null)]
+    public void GetDirectoryName_ReturnsParent(string path, string? expected)
     {
         Assert.Equal(expected, WorkerPath.GetDirectoryName(path));
     }

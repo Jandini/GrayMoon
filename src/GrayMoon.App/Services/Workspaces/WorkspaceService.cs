@@ -28,7 +28,7 @@ public sealed class WorkspaceService(IWorkerBridge workerBridge, ILogger<Workspa
             var dbOverride = await appSettingRepository.GetValueAsync(AppSettingRepository.WorkspaceRootPathKey);
             if (!string.IsNullOrWhiteSpace(dbOverride))
             {
-                _cachedRootPath = dbOverride.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                _cachedRootPath = Path.TrimEndingDirectorySeparator(dbOverride);
                 logger.LogInformation("Using configured workspace root: {RootPath}", _cachedRootPath);
                 return _cachedRootPath;
             }
@@ -173,7 +173,7 @@ public sealed class WorkspaceService(IWorkerBridge workerBridge, ILogger<Workspa
             var dbOverride = await appSettingRepository.GetValueAsync(AppSettingRepository.WorkspaceRootPathKey);
             if (!string.IsNullOrWhiteSpace(dbOverride))
             {
-                _cachedRootPath = dbOverride.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                _cachedRootPath = Path.TrimEndingDirectorySeparator(dbOverride);
                 logger.LogInformation("Using configured workspace root: {RootPath}", _cachedRootPath);
             }
             else

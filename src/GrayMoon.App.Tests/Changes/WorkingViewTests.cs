@@ -352,6 +352,7 @@ public sealed class WorkingViewTests : IAsyncLifetime
     public async Task With_a_history_that_does_not_come_the_text_is_renewed_and_changes_that_are_gone_are_said_to_be(BranchHistoryState? state)
     {
         await OpenAsync("a.cs");
+        await _rig.SettleAsync(); // a read that the stop cuts off would count as running after the next start
         await _rig.Hydrator.StopAsync(CancellationToken.None);
         await using (var db = await _rig.OpenDbAsync())
         {

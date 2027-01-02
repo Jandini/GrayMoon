@@ -61,7 +61,8 @@ public static class WorkerRepositoryPaths
         // Every command resolves its workspace here, so this is where the Worker learns which roots it manages.
         KnownWorkspaceRoots.Shared.Add(root);
         var safe = SanitizeDirectoryName(workspaceName ?? "");
-        return Path.Combine(root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), safe);
+        // The separator of "C:\" or "/" belongs to the root: without it the path would be relative to the current folder.
+        return Path.Combine(Path.TrimEndingDirectorySeparator(root), safe);
     }
 
     /// <summary>Names (not paths) of the immediate sub-folders of <paramref name="path"/>; empty when it does not exist.</summary>

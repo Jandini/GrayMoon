@@ -25,6 +25,20 @@ public sealed class WorkspaceContextPathResolverRoleTests
         Assert.Equal(WorkerPath.Combine(contextRoot, "graymoon-api"), path);
     }
 
+    /// <summary>The Worker joins the two, and "C:" with a name is a path below its current folder.</summary>
+    [Fact]
+    public async Task A_workspace_right_below_the_root_of_a_drive_is_given_to_the_worker_with_the_whole_root()
+    {
+        await using var ctx = await SyncStateTestContext.CreateAsync();
+        await using var scope = ctx.CreateScope();
+        var drive = Path.GetPathRoot(Path.GetFullPath(Path.GetTempPath()))!;
+        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Workspaces.ExecuteUpdateAsync(s => s.SetProperty(w => w.RootPath, drive));
+
+        var args = await scope.ServiceProvider.GetRequiredService<IWorkspaceContextPathResolver>().GetWorkerArgsAsync(await ctx.GetSpecialContextIdAsync());
+
+        Assert.Equal((drive, "test-ws"), (args.WorkspaceRoot, args.WorkspaceFolderName));
+    }
+
     [Fact]
     public async Task Special_context_workspace_role_resolves_to_root()
     {

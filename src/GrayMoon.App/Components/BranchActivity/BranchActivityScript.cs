@@ -95,29 +95,35 @@ public sealed class BranchActivityScript(IJSObjectReference map, ILogger logger)
     /// <summary>Selects a file by its path below the folder of the context. False when the map does not have it.</summary>
     public Task<bool> SelectFileAsync(string path) => AskAsync(false, "selectFile", path);
 
-    /// <summary>Selects a file by its repository and path. The camera goes on following when it does. False when it has no place on the map: then nothing is selected there.</summary>
-    public Task<bool> VisitAsync(int repositoryId, string path) => AskAsync(false, "visit", repositoryId, path);
+    /// <summary>
+    /// Selects a file by its repository and path. The camera goes on following when it does. On its way to Now the map answers when the list is there. False when it has no place on the map:
+    /// then the nearest folder above it is selected, else its repository.
+    /// </summary>
+    public async Task<bool> VisitAsync(int repositoryId, string path) => await AskWithoutLimitAsync("visit", repositoryId, path) ?? false;
 
     /// <summary>
     /// Selects a file of another view of the page and goes to it. An uncommitted one is shown at the newest moment, and the answer waits for the list that has it, however
     /// long that takes. False when the map says that it has no place there: then nothing is selected. Null when nobody answered.
     /// </summary>
-    public async Task<bool?> ShowFileAsync(BranchActivityFileToShow file)
+    public Task<bool?> ShowFileAsync(BranchActivityFileToShow file) => AskWithoutLimitAsync("showFile", file.RepositoryId, file.Path, file.IsUncommitted, file.IsAsked);
+
+    /// <summary>The map answers when it is there, however long that takes. Null when nobody answered.</summary>
+    private async Task<bool?> AskWithoutLimitAsync(string question, params object?[] arguments)
     {
         if (_isDisposed)
             return null;
         try
         {
             // With a token there is no time limit of Blazor, after which the map would still go there.
-            return await map.InvokeAsync<bool>("showFile", CancellationToken.None, [file.RepositoryId, file.Path, file.IsUncommitted, file.IsAsked]);
+            return await map.InvokeAsync<bool?>(question, CancellationToken.None, arguments);
         }
         catch (Exception ex) when (IsGone(ex))
         {
-            logger.LogDebug(ex, "Branch Activity: the browser is gone, the file was not shown");
+            logger.LogDebug(ex, "Branch Activity: the browser is gone, {Question} was not answered", question);
         }
         catch (JSException ex)
         {
-            logger.LogError(ex, "Branch Activity: showFile failed in the browser");
+            logger.LogError(ex, "Branch Activity: {Question} failed in the browser", question);
         }
 
         return null;

@@ -344,7 +344,7 @@ public sealed class ChangesPageStopTests
         await page.OpenFileAsync(Work);
         await page.GoToCommitAsync();
         await page.Renderer.ClickLabelledAsync("File");
-        await page.WhenAsync(h => h.Contains(NotHere));
+        await page.WhenAsync(h => h.Contains(NotHere + " - shown as at")); // with the last text
         await page.ReportAsync(At(comparison: "branch"));
         Assert.Equal((Work, true), Open(page)); // it is a file of this commit now
         var held = page.Hold<GitChangesDiffResult>();

@@ -1094,6 +1094,17 @@ public sealed class ActivityHostScriptTests
         Assert.Equal(["api5", "web5", "lib5"], host.Get<string[]>("JSON.parse(stored.get(Array.from(stored.keys()).find(function (k) { return /1\\.1$/.test(k); }))).lastSeen.map(function (s) { return s[1]; })"));
     }
 
+    /// <summary>B-13: a file lies over the map, and a commit arrives with Live on. The playback has it, the person has not seen it.</summary>
+    [Theory]
+    [InlineData(true, "api5")]
+    [InlineData(false, "api7")]
+    public void What_arrives_at_a_covered_map_does_not_count_as_seen(bool isCovered, string seen)
+    {
+        var host = Rested().Run($"host.setCovered({(isCovered ? "true" : "false")}); server.data = gmThree('g2', 8); host.load();").Go(UntilRest).Run("host.dispose();");
+        Assert.Equal("Live true 24", host.Text("last().playback.state + ' ' + last().playback.atEnd + ' ' + last().stepCount"));
+        Assert.Equal(seen, host.Text("JSON.parse(stored.get(Array.from(stored.keys()).find(function (k) { return /1\\.1$/.test(k); }))).lastSeen[0][1]"));
+    }
+
     [Fact]
     public void Reset_clears_the_arrangement_and_not_the_time()
     {

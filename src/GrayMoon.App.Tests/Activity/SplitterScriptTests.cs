@@ -181,7 +181,7 @@ public sealed class SplitterScriptTests
 
     /// <summary>A page with what lies over it, and a key as the browser gives it after everything under the document had its turn.</summary>
     private static Engine Review() => Run("""
-        var over = [], asked = [], triggered = [], used = 0, phases = {};
+        var over = [], asked = [], triggered = [], used = 0, caught = 0, phases = {};
         window.getComputedStyle = function (e) { return { visibility: e.visibility || 'visible' }; };
         var all = document.querySelectorAll, add = document.addEventListener;
         document.querySelectorAll = function (s) { return s === '.graymoon-splitter' ? all(s) : over.filter(function (o) { return s.split(',').some(function (p) { return p.trim() === o.is; }); }); };
@@ -195,7 +195,7 @@ public sealed class SplitterScriptTests
     private static Engine Bound()
     {
         var engine = Review();
-        engine.Execute("graymoonGitChangesBindReviewEscape({ invokeMethodAsync: function (name) { asked.push(name); } });");
+        engine.Execute("graymoonGitChangesBindReviewEscape({ invokeMethodAsync: function (name) { asked.push(name); return { catch: function (heard) { heard(); caught++; } }; } });");
         return engine;
     }
 
@@ -204,7 +204,7 @@ public sealed class SplitterScriptTests
     public void Escape_goes_back_from_a_review_wherever_the_focus_is()
     {
         var engine = Bound();
-        Assert.Equal("1 BackFromEscapeAsync 1", engine.Evaluate("gmKey() + ' ' + asked[0] + ' ' + used").AsString());
+        Assert.Equal("1 BackFromEscapeAsync 1 1", engine.Evaluate("gmKey() + ' ' + asked[0] + ' ' + used + ' ' + caught").AsString()); // a lost connection is no error of the script
     }
 
     /// <summary>The map ends a drag with the key and marks it. It is heard at the document, and can be there after the page bound the key.</summary>

@@ -126,6 +126,22 @@ public sealed class ChangesPageMutationTests
         await AssertNothingAsync(page);
     }
 
+    /// <summary>B-8: a file is staged while the click on "Commit All" is on its way. The button that is there then is another one, so the click is for nobody and not for "Commit Staged".</summary>
+    [Fact]
+    public async Task A_click_on_commit_all_does_not_start_commit_staged()
+    {
+        await using var page = await OpenChangedAsync("commit all");
+        await page.ScanAsync(null, "feature/x", ChangesPageFixture.Changed("src/a.cs"));
+        await page.WhenAsync(h => h.Contains("Commit All"));
+        var click = page.Renderer.KeptClick("Commit All");
+
+        await page.ScanAsync(null, "feature/x", ChangesPageFixture.Staged("src/a.cs"));
+        await page.WhenAsync(h => h.Contains("Commit Staged"));
+
+        await Assert.ThrowsAsync<ArgumentException>(click); // nobody has this handler any more
+        await AssertNothingAsync(page);
+    }
+
     [Fact]
     public async Task A_commit_that_waits_for_its_message_is_made_after_the_person_went_to_a_commit()
     {
