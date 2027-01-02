@@ -550,8 +550,9 @@ public sealed class GitCliRepositoryGitChangesServiceTests : IDisposable
         Assert.Equal("staged change\n", _repo.ReadFile("staged.txt"));
     }
 
+    /// <summary>A success would say that the file was undone. The markers of the merge stay as they are.</summary>
     [Fact]
-    public async Task Discard_ignores_conflicted_entries()
+    public async Task Discard_refuses_a_conflicted_file_and_names_it()
     {
         _repo.CommitInitial("file.txt", "base\n");
         _repo.RunGit("checkout", "-b", "feature");
@@ -561,6 +562,7 @@ public sealed class GitCliRepositoryGitChangesServiceTests : IDisposable
         _repo.WriteFile("file.txt", "main change\n");
         _repo.RunGit("commit", "-am", "main change");
         _repo.RunGit("merge", "feature");
+        var merged = _repo.ReadFile("file.txt");
 
         var discardResult = await _service.DiscardAsync(
             _repo.RepositoryPath,
@@ -568,9 +570,10 @@ public sealed class GitCliRepositoryGitChangesServiceTests : IDisposable
             2,
             CancellationToken.None);
 
-        Assert.True(discardResult.Success);
-        var change = Assert.Single(discardResult.Snapshot!.Changes);
-        Assert.True(change.IsConflicted);
+        Assert.False(discardResult.Success);
+        Assert.StartsWith("file.txt: This file has a conflict.", discardResult.ErrorMessage, StringComparison.Ordinal);
+        Assert.Contains("<<<<<<<", merged, StringComparison.Ordinal);
+        Assert.Equal(merged, _repo.ReadFile("file.txt"));
     }
 
     [Fact]
