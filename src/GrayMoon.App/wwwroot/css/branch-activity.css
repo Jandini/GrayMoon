@@ -429,6 +429,7 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 }
 
 .branch-activity-panel__item {
+    min-width: 0; /* beside the icon of a file, a long name would else make the panel wider than it is */
     border: 0;
     border-radius: 0.25rem;
     background: transparent;
@@ -663,8 +664,19 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
     }
 }
 
-/* The buttons of the view fade with the tools of the map, and are not pressed then. Without this mode they stay. */
-.changes-view-buttons[data-activity-theatre][data-activity-tools-faded] {
+/* The moon of a clean context (messages.css) is among the stars here: a full crescent with light from one side, in place of its outline. Nothing of it moves. */
+.branch-activity-panel[data-activity-theatre] .gm-moon__bg {
+    background: linear-gradient(75deg, var(--activity-theatre-moon), var(--activity-theatre-moon-dark) 75%);
+    background-clip: text;
+    color: transparent;
+}
+
+.branch-activity-panel[data-activity-theatre] .gm-moon__bg::before {
+    content: "\f494"; /* bi-moon-fill, as large as bi-moon */
+}
+
+/* The buttons of the view fade with the tools of the map, and are not pressed then. Without this mode they stay, and in the bar of the viewer, where they cover nothing. */
+.changes-view-buttons:not(.changes-view-buttons--in-viewer)[data-activity-theatre][data-activity-tools-faded] {
     opacity: 0;
     pointer-events: none;
 }

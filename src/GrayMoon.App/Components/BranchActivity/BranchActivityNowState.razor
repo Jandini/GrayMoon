@@ -1,5 +1,5 @@
 @* What is known of the uncommitted files at Now, above everything that scrolls in the panel. Without a file it is what the panel has to say; beside files it is one line about the
-   repositories whose state is not known. The buttons are outside the text that is spoken. *@
+   repositories whose state is not known. The buttons are outside the text that is spoken. A clean context leaves the whole panel empty: it has the moon of the pages that are not there. *@
 @if (HasFiles)
 {
     @if (Now is { Kind: not BranchActivityNowKind.HistoryFailed, Text: { } line })
@@ -13,7 +13,11 @@
 }
 else if (Title is not null || Text is not null)
 {
-    <div class="branch-activity-panel__now">
+    <div class="@(IsClean ? "gm-moon gm-moon--panel" : "branch-activity-panel__now")">
+        @if (IsClean)
+        {
+            <i class="bi bi-moon gm-moon__bg" aria-hidden="true"></i>
+        }
         <div role="status">
             @if (Title is not null)
             {
@@ -21,7 +25,7 @@ else if (Title is not null || Text is not null)
             }
             @if (Text is not null)
             {
-                <p class="branch-activity-panel__quiet" title="@Now.Tooltip">@Text</p>
+                <p class="@(IsClean ? "gm-moon__text" : "branch-activity-panel__quiet")" title="@Now.Tooltip">@Text</p>
             }
         </div>
         @if (Now.Kind == BranchActivityNowKind.HistoryFailed)

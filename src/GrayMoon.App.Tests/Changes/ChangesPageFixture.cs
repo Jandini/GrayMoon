@@ -634,7 +634,7 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     }
 
     /// <summary>The list has files, or what is known is said in their place. Not while it reads.</summary>
-    public static bool ShowsFiles(string html) => html.Contains("git-changes-tree__row--section") || (html.Contains("branch-activity-panel__now") && !html.Contains("Reading the uncommitted files"));
+    public static bool ShowsFiles(string html) => html.Contains("git-changes-tree__row--section") || ((html.Contains("branch-activity-panel__now") || html.Contains("gm-moon--panel")) && !html.Contains("Reading the uncommitted files"));
 
     /// <summary>The viewer lies over the map.</summary>
     public static bool ShowsFile(string html) => html.Contains("class=\"changes-stage__file\"") && !html.Contains("class=\"changes-stage__file\" hidden");

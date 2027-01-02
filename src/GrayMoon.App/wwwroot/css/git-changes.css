@@ -262,6 +262,20 @@
     transition: opacity 0.2s linear; /* in theatre mode, see branch-activity.css */
 }
 
+/* In the bar of the viewer: as far from each other as the icons of the zoom beside them. */
+.changes-view-buttons--in-viewer {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 1.5rem;
+}
+
+.changes-view-buttons > .git-diff-expand-btn[aria-disabled="true"] {
+    color: var(--text-secondary);
+    opacity: 0.4;
+    cursor: default;
+}
+
 /* Their place, for what lies beside them. In full page there are two more. */
 .changes-stage {
     --view-buttons-room: 9rem;
@@ -269,6 +283,14 @@
 
 .changes-stage--full-page {
     --view-buttons-room: 13rem;
+}
+
+.changes-stage--file {
+    --view-buttons-room: 7.9rem;
+}
+
+.changes-stage--file.changes-stage--full-page {
+    --view-buttons-room: 11.6rem;
 }
 
 /* The messages in the first row end before them. */
@@ -665,6 +687,12 @@ textarea.git-changes-workspace-commit__message {
     z-index: 0;
 }
 
+/* Monaco draws a blue line around each of the two texts, always and not only with the focus. Its own background covers most of it, and in theatre mode there is none. The caret and
+   the current line say where the keyboard is. */
+.git-diff-viewer .monaco-editor {
+    outline: none;
+}
+
 /* Tree scrolls inside the left column; flex-basis 0 keeps overflow-y active when rows exceed panel height. */
 .git-changes-tree {
     flex: 1 1 0;
@@ -933,9 +961,9 @@ textarea.git-changes-workspace-commit__message {
 .git-changes-tree__status--conflict { color: var(--error); font-weight: 900; }
 
 /* The letter and the number of files are at the end of the row, as in the views without buttons. The buttons have no place of their own at rest (and are
-   there for Tab), and under the pointer, with the keyboard and while one of them works they take the place of the letter or the number. After a click
-   the focus stays, and :focus-visible does not. A row without a button keeps what it shows. No transition: the buttons would fade
-   over the letter that is back. The margin puts the middle of the last button on the middle of the letters. */
+   there for Tab). They take the place of the letter or the number when the pointer is in the right part of the row (.git-changes-tree__near) or rests on the row for a second, with
+   the keyboard and while one of them works. So a pointer that goes over the list leaves the letters. After a click the focus stays, and :focus-visible does not. A row without a button
+   keeps what it shows. They do not fade: that would be over the letter. The margin puts the middle of the last button on the middle of the letters. */
 .git-changes-tree__row:has(> .git-changes-tree__actions) {
     position: relative;
 }
@@ -952,7 +980,8 @@ textarea.git-changes-workspace-commit__message {
 }
 
 .git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__at-work)):has(.git-changes-tree__action-btn) > .git-changes-tree__actions {
-    position: static;
+    position: relative; /* over .git-changes-tree__near */
+    inset: auto;
     flex: 0 0 auto;
     opacity: 1;
     pointer-events: auto;
@@ -960,6 +989,24 @@ textarea.git-changes-workspace-commit__message {
 
 .git-changes-tree__row:is(:hover, :has(.git-changes-tree__action-btn:focus-visible), :has(.git-changes-tree__at-work)):has(.git-changes-tree__action-btn) > :is(.git-changes-tree__detail, .git-changes-tree__status) {
     display: none;
+}
+
+/* The second. Only the way in waits. "none" ends a wait that began when the pointer goes on to the right part: with the initial value, "all", it would go on to its end. */
+.git-changes-tree__row > :is(.git-changes-tree__actions, .git-changes-tree__detail, .git-changes-tree__status) {
+    transition: none;
+}
+
+.git-changes-tree__row:hover:not(:has(:is(.git-changes-tree__near, .git-changes-tree__actions):hover, .git-changes-tree__action-btn:focus-visible, .git-changes-tree__at-work)) > :is(.git-changes-tree__actions, .git-changes-tree__detail, .git-changes-tree__status) {
+    transition: position 0s 1s, inset 0s 1s, opacity 0s 1s, pointer-events 0s 1s, display 0s 1s;
+    transition-behavior: allow-discrete;
+}
+
+/* At least as wide as three buttons. */
+.git-changes-tree__near {
+    position: absolute;
+    inset-block: 0;
+    right: 0;
+    width: max(5.5rem, 33%);
 }
 
 /* Fixed-size square box (not sized by its glyph/spinner content) so swapping the +/- icon for the

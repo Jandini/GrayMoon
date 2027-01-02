@@ -138,29 +138,48 @@ public sealed class ChangesShellPartsTests
     [Theory]
     [InlineData(false, "File")]
     [InlineData(true, "Map")]
-    public async Task The_buttons_have_the_same_order_on_both_sides(bool isFileShown, string third)
+    public async Task The_buttons_have_the_same_order_on_both_sides_and_the_switch_is_in_the_corner(bool isFileShown, string last)
     {
         await using var buttons = new Buttons();
         await buttons.ShowAsync(isFileShown: isFileShown);
 
         var html = await buttons.Renderer.HtmlAsync();
-        Assert.Equal(["Side panel", "Full page", third, "Theatre"], Regex.Matches(html, "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
+        Assert.Equal(["Side panel", "Full page", "Theatre", last], Regex.Matches(html, "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
     }
 
     /// <summary>The header with the two buttons is hidden then. They come first, and the others keep their order.</summary>
     [Theory]
     [InlineData(false, "file", "File")]
     [InlineData(true, "change", "Map")]
-    public async Task In_full_page_next_and_previous_come_before_the_side_panel(bool isFileShown, string what, string third)
+    public async Task In_full_page_next_and_previous_come_before_the_side_panel(bool isFileShown, string what, string last)
     {
         await using var buttons = new Buttons();
         await buttons.ShowAsync(isFullPage: true, isFileShown: isFileShown);
 
-        Assert.Equal([$"Next {what}", $"Previous {what}", "Side panel", "Full page", third, "Theatre"],
+        Assert.Equal([$"Next {what}", $"Previous {what}", "Side panel", "Full page", "Theatre", last],
             Regex.Matches(await buttons.Renderer.HtmlAsync(), "<button[^>]*aria-label=\"([^\"]*)\"").Select(m => m.Groups[1].Value));
         await buttons.Renderer.ClickLabelledAsync($"Next {what}");
         await buttons.Renderer.ClickLabelledAsync($"Previous {what}"); // there is none
         Assert.Equal(["next"], buttons.Raised);
+    }
+
+    /// <summary>In the bar of the viewer they are icons like those of the zoom beside them. Over the map they are buttons. The file has the plain icon of the list, and not the one of Versions in the menu.</summary>
+    [Fact]
+    public async Task In_the_viewer_the_buttons_are_plain_icons()
+    {
+        await using var buttons = new Buttons();
+        await buttons.ShowAsync(isFullPage: true, isFileShown: true);
+        var html = await buttons.Renderer.HtmlAsync();
+        Assert.Equal(6, Regex.Count(html, "<button"));
+        Assert.Equal(6, Regex.Count(html, "<button[^>]*class=\"git-diff-expand-btn[ \"]"));
+        Assert.DoesNotMatch("class=\"[^\"]*\\bbtn(-[a-z]+)?\\b(?<!expand-btn)", html);
+        Assert.Contains("changes-view-buttons--in-viewer", html, StringComparison.Ordinal);
+
+        await buttons.ShowAsync(isFullPage: true, isFileShown: false);
+        html = await buttons.Renderer.HtmlAsync();
+        Assert.Equal(6, Regex.Count(html, "<button[^>]*class=\"btn btn-sm btn-secondary[ \"]"));
+        Assert.DoesNotContain("changes-view-buttons--in-viewer", html, StringComparison.Ordinal);
+        Assert.Matches("aria-label=\"File\"[^>]*>\\s*<i class=\"bi bi-file-earmark\"", html);
     }
 
     /// <summary>What a press did is seen in the page. A button that stays lit would be the brightest thing beside the map.</summary>

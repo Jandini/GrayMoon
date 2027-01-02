@@ -364,7 +364,19 @@ public sealed class ChangesListPanelTests
         var html = await rig.HtmlAsync();
         Assert.Contains("Nothing to commit", html);
         Assert.DoesNotMatch("<h\\d[^>]*>\\s*Nothing to commit", html); // a line of text, and no heading
+        Assert.Matches("<div class=\"gm-moon gm-moon--panel\"[^>]*>\\s*<i class=\"bi bi-moon gm-moon__bg\" aria-hidden=\"true\"", html);
         Assert.DoesNotContain("<button", html);
+    }
+
+    /// <summary>The moon is for a context that is proven clean. What is not known has its words at the top, and no picture that looks like all is well.</summary>
+    [Fact]
+    public async Task What_is_not_known_has_no_moon()
+    {
+        await using var rig = await Rig.OpenAsync(AtNow, new Files(), ("Now", new BranchActivityNowText(BranchActivityNowKind.HistoryFailed, "The history was not read", "Git said no.")));
+
+        var html = await rig.HtmlAsync();
+        Assert.Contains("The history was not read", html);
+        Assert.DoesNotContain("gm-moon", html);
     }
 
     [Fact]

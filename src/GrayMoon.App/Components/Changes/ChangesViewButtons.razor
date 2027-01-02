@@ -1,27 +1,29 @@
 @* How the page is divided and looks. The buttons stand together, at the same place beside the map and beside the viewer, and none changes what another one does. What is on is seen in
-   the page itself, so no button stays lit. In theatre mode they fade with the tools of the map: activity-host.js hears this element and writes the marks on it. *@
-<div class="btn-group changes-view-buttons" role="group" aria-label="View" @ref="Element">
+   the page itself, so no button stays lit. The switch between the map and the file is the last one, in the corner.
+   Over the map they are buttons, and in theatre mode they fade with its tools: activity-host.js hears this element and writes the marks on it. In the bar of the viewer they are icons
+   like those of the zoom, and always there. *@
+<div class="@(IsFileShown ? "changes-view-buttons--in-viewer" : "btn-group") changes-view-buttons" role="group" aria-label="View" @ref="Element">
     @if (IsFullPage)
     {
         @* The header has them, and it is not there now. *@
-        <ChangesStepButtons ButtonClass="btn-sm btn-secondary" StepsInFile="IsFileShown" OnPrevious="OnPrevious" OnNext="OnNext" IsPreviousDisabled="IsPreviousDisabled" IsNextDisabled="IsNextDisabled" />
+        <ChangesStepButtons ButtonClass="@ButtonClass" StepsInFile="IsFileShown" OnPrevious="OnPrevious" OnNext="OnNext" IsPreviousDisabled="IsPreviousDisabled" IsNextDisabled="IsNextDisabled" />
     }
-    <button type="button" class="btn btn-sm btn-secondary" title="@(IsPanelShown ? "Hide the side panel" : "Show the side panel")" aria-label="Side panel"
+    <button type="button" class="@ButtonClass" title="@(IsPanelShown ? "Hide the side panel" : "Show the side panel")" aria-label="Side panel"
             aria-pressed="@Bool(IsPanelShown)" @onclick="() => IsPanelShownChanged.InvokeAsync(!IsPanelShown)">
         <i class="bi bi-layout-sidebar" aria-hidden="true"></i>
     </button>
-    <button type="button" class="btn btn-sm btn-secondary" title="@(IsFullPage ? "Show the page header (Esc)" : "Hide the page header")" aria-label="Full page"
+    <button type="button" class="@ButtonClass" title="@(IsFullPage ? "Show the page header (Esc)" : "Hide the page header")" aria-label="Full page"
             aria-pressed="@Bool(IsFullPage)" @onclick="() => IsFullPageChanged.InvokeAsync(!IsFullPage)">
         <i class="bi @(IsFullPage ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")" aria-hidden="true"></i>
     </button>
-    @* Not disabled without a file: a button that is disabled loses the focus, and the file can go while the button has it. *@
-    <button type="button" class="btn btn-sm btn-secondary @(IsSwitchOff ? "disabled" : null)" title="@SwitchTitle" aria-label="@(IsFileShown ? "Map" : "File")"
-            aria-disabled="@(IsSwitchOff ? "true" : null)" @onclick="SwitchAsync">
-        <i class="bi @(IsFileShown ? "bi-diagram-3" : "bi-file-earmark-diff")" aria-hidden="true"></i>
-    </button>
-    <button type="button" class="btn btn-sm btn-secondary @(IsMapReady ? null : "disabled")" title="@TheatreTitle" aria-label="Theatre" aria-pressed="@Bool(IsTheatreOn)"
+    <button type="button" class="@ButtonClass @(IsMapReady ? null : "disabled")" title="@TheatreTitle" aria-label="Theatre" aria-pressed="@Bool(IsTheatreOn)"
             aria-disabled="@(IsMapReady ? null : "true")" @onclick="() => IsMapReady ? IsTheatreOnChanged.InvokeAsync(!IsTheatreOn) : Task.CompletedTask">
         <i class="bi bi-film" aria-hidden="true"></i>
+    </button>
+    @* Not disabled without a file: a button that is disabled loses the focus, and the file can go while the button has it. The icon is that of a file in the list. *@
+    <button type="button" class="@ButtonClass @(IsSwitchOff ? "disabled" : null)" title="@SwitchTitle" aria-label="@(IsFileShown ? "Map" : "File")"
+            aria-disabled="@(IsSwitchOff ? "true" : null)" @onclick="SwitchAsync">
+        <i class="bi @(IsFileShown ? "bi-diagram-3" : "bi-file-earmark")" aria-hidden="true"></i>
     </button>
 </div>
 
@@ -55,6 +57,8 @@
     [Parameter] public EventCallback OnNext { get; set; }
     [Parameter] public bool IsPreviousDisabled { get; set; }
     [Parameter] public bool IsNextDisabled { get; set; }
+
+    private string ButtonClass => IsFileShown ? "git-diff-expand-btn" : "btn btn-sm btn-secondary";
 
     private bool IsSwitchOff => !IsFileShown && LastFile is null;
 

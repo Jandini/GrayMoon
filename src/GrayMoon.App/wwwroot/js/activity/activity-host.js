@@ -26,7 +26,7 @@
 //   timeline          the module BranchActivityTimeline.razor.js, and timelineElement its element. It is outside of `root`, and its keys are those of the map
 //   panelElement      the panel with the details and the outline, or nothing. It can be in `root`, or outside of it beside the map: then the element around both can have "space" and "handle"
 //   viewButtonsElement  the buttons of the view, or nothing. They lie over the map and over what covers it, in an element around both. Their fade is that of the tools of the map, and while
-//                     the map is covered a movement anywhere in that element shows them. They get the same marks as the stage and `root`, and only the theatre mode lets them fade
+//                     the map is covered a movement anywhere in that element shows them. They get the same marks as the stage and `root`, and only the theatre mode lets them fade, over the map only
 //   isCovered         the map begins covered, see setCovered
 //   pageSpace         the element that can hold the canvas on the full page, or nothing. It is not in `root`, and the next map uses it too: the host never empties it
 // Elements of the view have data-activity="...": stage, canvas, author, minimap (with map and window in it), progress and progressText. What is in them is

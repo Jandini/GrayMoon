@@ -118,7 +118,7 @@
             <div class="graymoon-splitter__handle git-changes-splitter__handle" data-activity="handle" aria-hidden="true"></div>
 
             <div class="graymoon-splitter__right git-changes-splitter__right">
-                <div class="changes-stage @(_page.IsFullPage ? "changes-stage--full-page" : null)">
+                <div class="changes-stage @(_page.IsFullPage ? "changes-stage--full-page" : null) @(_page.IsFileShown ? "changes-stage--file" : null)">
                     @* Below the file the map stays as it is, and takes no input. Its messages are above both. *@
                     <div class="changes-stage__map">
                         @if (_remembered is not null)

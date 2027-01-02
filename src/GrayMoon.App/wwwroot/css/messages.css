@@ -472,3 +472,18 @@
 .gm-moon .btn {
     position: relative;
 }
+
+/* In a panel: what is left of its height, and a moon that the least width of the side has room for. */
+.gm-moon--panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 1rem;
+}
+
+.gm-moon--panel > .gm-moon__bg {
+    font-size: 13rem;
+}
+
+.gm-moon--panel .gm-moon__text {
+    margin: 0;
+}

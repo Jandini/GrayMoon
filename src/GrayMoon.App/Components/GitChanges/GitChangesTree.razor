@@ -84,6 +84,11 @@
                           <span class="git-changes-tree__rename-from text-muted">&larr; @row.OriginalPath</span>
                       }
                   }
+                  @if (CanCopy(row) || HasActions(row))
+                  {
+                      @* The right part of the row, where the pointer brings the buttons at once. It is in the label, so that a click there is one on the label. *@
+                      <span class="git-changes-tree__near" aria-hidden="true"></span>
+                  }
               </span>
 
               @if (row.Kind is GitChangesTreeRowKind.Section or GitChangesTreeRowKind.Repository && row.Count is { } count)

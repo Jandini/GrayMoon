@@ -326,13 +326,13 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("--activity-theatre-file: rgba(5, 7, 12, 0.84);", app, StringComparison.Ordinal);
 
         var users = Rules.Where(r => r.Body.Contains("--activity-", StringComparison.Ordinal)).ToList();
-        Assert.Equal(new HashSet<string> { ThePanel, TheFile }, users.Select(r => r.Selector).ToHashSet());
-        Assert.All(users, r => Assert.Equal([r.Selector == TheFile ? "--activity-theatre-file" : "--activity-theatre-tint"], Regex.Matches(r.Body, "--activity-[a-z-]+").Select(m => m.Value).Distinct()));
+        Assert.Equal(new HashSet<string> { ThePanel, TheFile, TheMoon }, users.Select(r => r.Selector).ToHashSet());
+        Assert.All(users, r => Assert.Equal(r.Selector == TheFile ? ["--activity-theatre-file"] : r.Selector == TheMoon ? ["--activity-theatre-moon", "--activity-theatre-moon-dark"] : ["--activity-theatre-tint"], Regex.Matches(r.Body, "--activity-[a-z-]+").Select(m => m.Value).Distinct()));
     }
 
-    private const string Theatre = ".branch-activity[data-activity-theatre]", ThePanel = ".branch-activity-panel[data-activity-theatre]";
+    private const string Theatre = ".branch-activity[data-activity-theatre]", ThePanel = ".branch-activity-panel[data-activity-theatre]", TheMoon = ThePanel + " .gm-moon__bg";
     private const string Splitter = ".git-changes-splitter", Around = Splitter + ":has(" + Theatre + ")";
-    private const string TheFile = Around + " .changes-stage__file", FadedView = ".changes-view-buttons[data-activity-theatre][data-activity-tools-faded]";
+    private const string TheFile = Around + " .changes-stage__file", FadedView = ".changes-view-buttons:not(.changes-view-buttons--in-viewer)[data-activity-theatre][data-activity-tools-faded]";
     private const string OnTheFile = TheFile + " :is(.changes-viewer__bar, .git-diff-pane-headers, .git-diff-markdown-container, .markdown-diff-viewer-header, .monaco-editor, .monaco-diff-editor, .monaco-editor-background, .monaco-editor .margin)";
     private const string Messages = ".git-changes-page:has(.branch-activity--expanded[data-activity-theatre]) .gm-strips";
     private const string Scrolling = ":is(.branch-activity-panel__content, .branch-activity-outline__rows, .git-changes-tree)";
@@ -380,7 +380,7 @@ public sealed class BranchActivityStyleConventionTests
     [Fact]
     public void The_theatre_mode_changes_only_what_is_painted()
     {
-        string[] paint = ["background", "background-color", "border-color", "border-top-color", "border-right-color", "transition", ThumbColor];
+        string[] paint = ["background", "background-color", "border-color", "border-top-color", "border-right-color", "background-clip", "color", "content", "transition", ThumbColor];
         foreach (var rule in TheatreRules)
             Assert.All(rule.Body.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries), d => Assert.Contains(d.Split(':')[0], paint));
     }
@@ -396,6 +396,8 @@ public sealed class BranchActivityStyleConventionTests
                 Around + ":not(:has(.branch-activity__stage:focus-visible))",
                 Theatre + " .branch-activity__stage",
                 ThePanel + " " + Scrolling,
+                TheMoon,
+                TheMoon + "::before",
                 LineAtRest,
                 ThumbAtRest,
                 TheFile,
@@ -416,6 +418,16 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Equal("background: linear-gradient(to top, var(--activity-theatre-tint) calc(100% - 8px), transparent) no-repeat;", Only(Panel, Narrow));
         Assert.True(Rules.FindIndex(r => r.Selector == Panel && r.Condition == "") < Rules.FindIndex(r => r.Selector == Panel && r.Condition == Narrow)); // as strong, so the later one wins
     }
+
+    /// <summary>Monaco draws a blue line around each text at all times, and its own background hides most of it. Here that background is gone.</summary>
+    [Fact]
+    public void The_text_of_a_file_has_no_frame() =>
+        Assert.Contains("outline: none;", FileTreeLookTests.Rule(InChanges, ".git-diff-viewer .monaco-editor"), StringComparison.Ordinal);
+
+    /// <summary>A flex item with a width of its own is at least that wide: beside the icon of a file a long name made the panel wider than it is, with a scrollbar for nothing.</summary>
+    [Fact]
+    public void A_long_name_beside_an_icon_gives_way() =>
+        Assert.Contains("min-width: 0;", FileTreeLookTests.Rule(Css, ".branch-activity-panel__item"), StringComparison.Ordinal);
 
     /// <summary>The rule for the frame of the focus is as strong as one for the splitter in theatre mode. So the frame loses its color only without the focus.</summary>
     [Fact]

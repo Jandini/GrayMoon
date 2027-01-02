@@ -124,8 +124,8 @@ public sealed class FileTreeLookTests
     }
 
     /// <summary>
-    /// The letter and the number of files stand where they stand in the views without buttons. The buttons come in their place under the pointer, with the
-    /// keyboard, and while one of them works. :focus-within would keep them after a click, and display: none at rest would keep the keyboard out.
+    /// The letter and the number of files stand where they stand in the views without buttons. The buttons come in their place when the pointer is in the
+    /// right part of the row or rests on the row for a second, with the keyboard, and while one of them works. :focus-within would keep them after a click, and display: none at rest would keep the keyboard out.
     /// </summary>
     [Fact]
     public void The_buttons_of_a_row_have_no_place_of_their_own_and_take_the_one_of_the_letter()
@@ -139,10 +139,20 @@ public sealed class FileTreeLookTests
         Assert.Contains("position: relative;", Rule(css, ".git-changes-tree__row:has(> .git-changes-tree__actions)"), StringComparison.Ordinal);
 
         var shown = Rule(css, Shown + " > .git-changes-tree__actions");
-        foreach (var declaration in new[] { "position: static;", "opacity: 1;", "pointer-events: auto;" })
+        foreach (var declaration in new[] { "position: relative;", "inset: auto;", "opacity: 1;", "pointer-events: auto;" })
             Assert.Contains(declaration, shown, StringComparison.Ordinal);
         Assert.Contains("display: none;", Rule(css, Shown + " > :is(.git-changes-tree__detail, .git-changes-tree__status)"), StringComparison.Ordinal);
         Assert.Equal(3, Regex.Matches(css, "[^{}]*git-changes-tree__actions[^{}]*(?=\\{)").Count(m => !m.Value.Contains("> :is", StringComparison.Ordinal))); // no other rule for them
+
+        // A pointer that goes over the list leaves the letters: only the way in waits, and not in the right part of the row.
+        var waits = Assert.Single(Regex.Matches(css, "(?<selector>[^{}]*)\\{(?<body>[^{}]*transition-behavior: allow-discrete;[^{}]*)\\}"));
+        Assert.Equal(".git-changes-tree__row:hover:not(:has(:is(.git-changes-tree__near, .git-changes-tree__actions):hover, .git-changes-tree__action-btn:focus-visible, .git-changes-tree__at-work)) > :is(.git-changes-tree__actions, .git-changes-tree__detail, .git-changes-tree__status)",
+            waits.Groups["selector"].Value.Trim());
+        // Without this a wait that began goes on also when the pointer comes to the right part.
+        Assert.Contains("transition: none;", Rule(css, ".git-changes-tree__row > :is(.git-changes-tree__actions, .git-changes-tree__detail, .git-changes-tree__status)"), StringComparison.Ordinal);
+        foreach (var property in new[] { "position", "inset", "opacity", "pointer-events", "display" }) // all that the two rules above change
+            Assert.Contains(property + " 0s 1s", waits.Groups["body"].Value, StringComparison.Ordinal);
+        Assert.Matches("class=\"git-changes-tree__label\"(?:(?!</span>\\s*@if \\(row\\.Kind is).)*class=\"git-changes-tree__near\"", Regex.Replace(Read("Components", "GitChanges", "GitChangesTree.razor"), "\\s+", " ")); // a click there is one on the name
         Assert.DoesNotMatch("git-changes-tree__[^{}]*focus-within", css);
         // One home for them, and no rule for the spinner that there was.
         Assert.DoesNotContain("git-changes-tree__actions", Read("Components", "GitChanges", "GitChangesTree.razor.css"), StringComparison.Ordinal);
