@@ -18,7 +18,7 @@ public sealed class BranchActivityIconConventionTests
         Assert.Contains("BranchActivityView.razor", map.Keys);
         Assert.Empty(map.Where(f => Regex.IsMatch(f.Value, Stars)).Select(f => f.Key));
         var page = SourcesOf("Changes");
-        foreach (var name in new[] { "ChangesListPanel.razor", "ChangesCommitHead.razor", "ChangesDetailsButton.razor", "ChangesViewButtons.razor" })
+        foreach (var name in new[] { "ChangesListPanel.razor", "ChangesCommitHead.razor", "ChangesViewButtons.razor" })
             Assert.DoesNotMatch(Stars, page[name]);
         Assert.Matches("\\bbi-film\\b", page["ChangesViewButtons.razor"]);
     }

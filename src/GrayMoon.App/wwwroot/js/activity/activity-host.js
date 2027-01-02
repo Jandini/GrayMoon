@@ -34,8 +34,9 @@
 // map comes and goes with the page, so it is never kept. While these buttons are faded, the stage has the mark data-activity-tools-faded; without it they are visible.
 // The minimap has the mark data-activity-preview-faded there in the same way, and "hidden" itself while nobody needs it.
 // "space" can hold the canvas behind the panel and the map; without it there is no theatre look. "handle" is the splitter, and like the panel only listened to.
-// `root` has the mark data-activity-theatre while the picture has the theatre look, also while the page hides the map, and data-activity-panel-used while the person scrolls or touches the panel or drags the
-// splitter. The class branch-activity--expanded of `root` says that the map has the full page.
+// `root` has the mark data-activity-theatre while the theatre mode is chosen and the map loads, and then while the picture has that look, also while the page hides the map. It has the mark data-activity-panel-used while the person scrolls or touches the panel or drags the
+// splitter. It has the mark data-activity-opened from the mount on. Before it the document has the mark data-activity-sky when the theatre mode is chosen, so the place of the map
+// is dark before there is a map. The class branch-activity--expanded of `root` says that the map has the full page.
 //
 // .NET hears of discrete events only. A report is the whole state and not a difference, one is under way at a time, and one that says nothing new is not
 // sent. While the playback runs, the commit in it follows at most once in REPORT_MS; the timeline shows every step without .NET.
@@ -104,7 +105,7 @@
     }
 
     function mount(root, options) {
-        const M = activity.model, L = activity.layout, S = activity.scene, C = activity.camera, P = activity.playback, State = activity.state, Sound = activity.sound, Sky = activity.sky;
+        const M = activity.model, L = activity.layout, S = activity.scene, C = activity.camera, Mo = activity.moment, P = activity.playback, State = activity.state, Sound = activity.sound, Sky = activity.sky;
         if (!options.timelineElement) throw new Error('The map needs the element of its timeline (timelineElement): without it nothing can be played. Mount it when the timeline is in the page.');
         const page = root.ownerDocument, base = 'api/workspaces/' + options.workspaceId + '/contexts/' + options.contextId + '/activity/';
         const parts = {}, viewButtons = options.viewButtonsElement || null;
@@ -124,6 +125,7 @@
         const inSight = new Set([root, options.timelineElement]); // of the map and its timeline, those that are on the screen. Both, until the browser says otherwise
         let state = store.state, isSaveDue = false, storageProblem = store.problem, droppedPins = 0, unsavedPins = 0, unsavedPlaces = 0, sideCommit = null; // { repositoryId, merge, sha }: see showSideCommit
         let model = null, layout = null, scene = null; // null until the first data is open
+        let moment = null, placed = null; // placed: the places that are shown, those of `moment` at a commit and `layout` at Now. What is stored is always the layout
         let phase = 'loading', error = null, loadError = null, notice = null;
         let shareRead = 0; // of the first histories: the most that was shown
         let loading = null, needsLoad = false, isMakingUp = false; // the next new data is what came while the page was hidden
@@ -171,7 +173,7 @@
         let miniPointer = null, pointer = null, hovered = -1, drawnFade = 1, gesture = null, lastClick = null, unnamed = '', timeline = null, isSending = false, isNoted = false, isNoting = false, sent = '';
         const watch = machine = machine && machine.visit === options.visit ? machine : newMachine(options.visit);
         restWatch();
-        const mini = { revision: -1, hidden: true }; // the revision of the layout that is drawn, and not the layout: hidden it would hold an old one with its model
+        const mini = { revision: -1, hidden: true }; // the revision of the places that are drawn, and not the places: hidden it would hold old ones with their model
 
         const playback = P.create({ speed: state.speed, reducedMotion: motion.matches });
         const camera = C.create({ reducedMotion: motion.matches });
@@ -184,6 +186,7 @@
         let holder = null, space = null, given = null, area = null, reach, isSpaceOld = true, isExpanded = root.classList.contains(EXPANDED), isMarked = false;
         const heard = []; // what the playback answered and the sound does not know yet: { model, result, status, now, isSilent }. Empty while the sound is off
         let madeUp = null, stateBefore = ''; // the data that was made up for: what it brings in Live was not made just now. The state of the playback a tick ago
+        let isFirstArriving = false; // the first commits of an empty map came while it was open, and are played: the person is at Now and works there
         let firstCommits = null; // the data with the first commits of a branch, made while the map was open: at the first visit they are played as a story, and are heard as what they are
 
         function listen(target, type, handler, how) {
@@ -255,7 +258,7 @@
             if (isOpen && P.status(playback).isNow && !playback.drag) notice = null;
             return {
                 phase: phase, error: error, loadError: loadError, rendererError: rendererError, notice: notice,
-                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, forgottenPlaces: unsavedPlaces, isNow: isOpen && P.status(playback).isNow, stop: stop,
+                storageProblem: storageProblem, forgottenPins: droppedPins + unsavedPins, forgottenPlaces: unsavedPlaces, isNow: stop.isNow, stop: stop,
                 repositoryCount: isOpen ? model.repoCount : 0, stepCount: isOpen ? model.stepCount : 0, playback: P.status(playback),
                 isFollowing: camera.following, isHolding: hold, showsAllDependencies: state.showAllEdges, showsCommit: state.showsCommit,
                 moment: isOpen && position > 0 ? commitRow(position - 1) : null, sideCommit: sideCommit ? sideRow() : null,
@@ -273,14 +276,16 @@
 
         /**
          * Where the timeline is, for the page. isPlaying: it does not rest there. That is also the way to new commits, and a scrubber that is held, and not Live alone. moment:
-         * the commit, as the page opens it; null at Now, at the start and on the way. At a merge it can be one of the commits that it brought in, which is no step.
+         * the commit, as the page opens it, also while commits are played; null at Now, on the way to new commits, at the start and under a held scrubber. At a merge it can be one of the commits that it brought in, which is no step.
          */
         function describeStop() {
             if (!scene) return { isNow: false, arrived: false, isPlaying: false, moment: null };
-            const status = P.status(playback), isPlaying = status.state === 'Playing' || isCatchingUp() || playback.drag !== null, s = model.position - 1, isAtCommit = !status.isNow && !isPlaying && s >= 0;
-            if (sideCommit && !(isAtCommit && model.manifest.repositories[model.stepRepo[s]].id === sideCommit.repositoryId && model.stepSha[s] === sideCommit.merge)) sideCommit = null; // the person went on
+            const status = P.status(playback), isPlaying = status.state === 'Playing' || isCatchingUp() || playback.drag !== null, s = model.position - 1;
+            // A story that began with the map is read as a replay is. Commits that arrive take nothing from the one who works at Now.
+            const isNow = status.isNow && (status.state !== 'Playing' || isFirstArriving), isAtCommit = !isNow && playback.drag === null && s >= 0;
+            if (sideCommit && !(isAtCommit && !isPlaying && model.manifest.repositories[model.stepRepo[s]].id === sideCommit.repositoryId && model.stepSha[s] === sideCommit.merge)) sideCommit = null; // the person went on
             return {
-                isNow: status.isNow, arrived: arrived(), isPlaying: isPlaying,
+                isNow: isNow, arrived: arrived(), isPlaying: isPlaying,
                 moment: !isAtCommit ? null : {
                     generation: sideCommit ? null : model.generation, stepIndex: sideCommit ? null : s, repositoryId: model.manifest.repositories[model.stepRepo[s]].id, sha: sideCommit ? sideCommit.sha : model.stepSha[s],
                     path: null, comparison: state.showsCommit ? 'commit' : 'branch'
@@ -546,11 +551,15 @@
             const begun = State.begin(state, next);
             if (!begun) throw new Error('The map cannot begin with this data.');
             P.open(playback, next, begun.how);
+            hearStory(true); // one that begins by itself, or that was left while it played
             state = begun.state;
             if (begun.notice) notice = begun.notice;
             model = next;
             layout = places;
-            scene = S.create(model, layout);
+            moment = Mo.create(layout);
+            M.seek(model, playback.position);
+            placed = findPlaced();
+            scene = S.create(model, placed);
             S.set(scene, { reducedDetail: watch.isReduced, reducedMotion: motion.matches });
             if (size) S.resize(scene, size.width, size.height); // how far the marks go is measured with the first frame
             camera.following = state.followCamera;
@@ -573,8 +582,11 @@
             keepRings();
             hovered = -1;
             if (isNewData) {
-                const moved = P.adopt(playback, next);
+                const wasEmpty = model.stepCount === 0, moved = P.adopt(playback, next);
                 if (!moved) throw new Error('New data arrived while the position was held.'); // whenFree waits for the end of a drag
+                // A map can open before the histories were read. Their story is the one of a first visit.
+                if (wasEmpty) isFirstArriving = moved.arrived.length > 0;
+                if (wasEmpty && !isFirstArriving) hearStory(true);
                 if (!moved.exact) notice = 'rewritten';
                 outline.version++;
                 if (hold && wasLive) news = moved.shown;
@@ -590,6 +602,8 @@
             if (isNewData) isCleanPlayed = wasClean && isCatchingUp();
             model = next;
             layout = places;
+            moment = Mo.create(layout);
+            if (isNewData) query.nodes = []; // numbers of the data before; the search runs again
             if (isNewData) endTakenBack();
             news.forEach(function (s) { missed.push(commitAt(s)); });
             mini.revision = -1;
@@ -633,6 +647,7 @@
 
         /** What is the same for the first data and for every later one. */
         function begin() {
+            M.seek(model, playback.position); // the circles have the size of this moment
             goToPlaces();
             findSelected();
             S.set(scene, { showAllDependencies: state.showAllEdges, step: -1 });
@@ -706,7 +721,8 @@
 
         // Holding: while something is dragged, nothing under the hand is replaced.
 
-        function isHeld() { return playback.drag !== null || (gesture !== null && gesture.kind === 'node'); }
+        function isHeldNode() { return gesture !== null && gesture.kind === 'node'; }
+        function isHeld() { return playback.drag !== null || isHeldNode(); }
         async function whenFree() { while (isHeld() && !disposed) await new Promise(function (resolve) { waiters.push(resolve); }); }
         function free() { if (!isHeld()) waiters.splice(0).forEach(function (resolve) { resolve(); }); }
 
@@ -729,19 +745,43 @@
             if (parts.author.textContent !== author) { parts.author.textContent = author; isMeasured = false; }
         }
 
+        /** At a commit the circles have the size for the files up to there. At Now and on the way to it in Live it is the layout: new commits change no circle and bring it back. */
+        function isWhole() { return P.arrived(playback) || isCatchingUp(); }
+        function findPlaced() {
+            if (isWhole()) return layout;
+            const node = selectedAt ? nodeAt(selectedAt.repositoryId, selectedAt.path) : -1;
+            return Mo.fit(moment, node >= 0 ? query.nodes.concat(node) : query.nodes);
+        }
+
+        /** The moment, or what is drawn without being touched yet, is another one: the circles go to their places for it. True when something does. */
+        function showPlaces() {
+            if (!scene || isHeldNode()) return false; // nothing moves under the hand: afterwards
+            const before = placed, revision = placed.revision;
+            placed = findPlaced();
+            if (placed === before && placed.revision === revision) return false;
+            glide(-1, true);
+            return true;
+        }
+
         function step() {
             const now = clock(), r = P.advance(playback, now), status = P.status(playback);
             if (r.changed) {
                 S.dropWaiting(scene);
                 M.seek(model, r.position);
             }
+            const isOther = (r.changed || isWhole() !== (placed === layout)) && showPlaces(); // first: the camera goes to where everything will be
             markShown(false);
             if (r.focus) trail.steps = r.focus === 'overview' ? null : { first: r.focus.first, last: r.focus.last, generation: model.generation };
             // While a file is held the camera stays there, and only knows where following goes on.
             if (r.focus && isMapCovered) isAimLate = true;
-            if (r.focus && (hold || isMapCovered)) C.expect(camera, r.focus === 'overview' ? r.focus : C.boundsFor(layout, P.focusNodes(model, r.focus)));
+            if (r.focus && (hold || isMapCovered)) C.expect(camera, r.focus === 'overview' ? r.focus : C.boundsFor(placed, P.focusNodes(model, r.focus)));
             else if (r.focus === 'overview') moveCamera(now, function () { C.overview(camera, now); });
-            else if (r.focus) { const bounds = C.boundsFor(layout, P.focusNodes(model, r.focus)); if (bounds) moveCamera(now, function () { C.target(camera, bounds, now, timeToArrive()); }); }
+            else if (r.focus) { const bounds = C.boundsFor(placed, P.focusNodes(model, r.focus)); if (bounds) moveCamera(now, function () { C.target(camera, bounds, now, timeToArrive()); }); }
+            // The camera shows several commits together, and what it shows has gone on with one of them.
+            else if (isOther && !r.focus && trail.steps && trail.steps.generation === model.generation && !arrived()) {
+                const bounds = C.boundsFor(placed, P.focusNodes(model, trail.steps));
+                if (hold || isMapCovered) C.expect(camera, bounds); else C.keep(camera, bounds, now);
+            }
             // What the camera is on its way to is seen when it is there.
             // Of several steps in one frame only the last one is shown.
             const passed = new Set(r.steps.slice(0, -1));
@@ -762,7 +802,7 @@
             if (status.state === 'Paused') firstCommits = null;
             const answered = model === firstCommits ? Object.assign({ isLive: true }, r) : r;
             if (sound.isOn) heard.push({ model: model, result: answered, status: status, now: now, isSilent: model === madeUp && stateBefore === 'Live' && status.state === 'Live' }); // by Next it can become Live, too
-            if (status.state !== 'Playing') firstCommits = null;
+            if (status.state !== 'Playing') { firstCommits = null; isFirstArriving = false; }
             stateBefore = status.state;
         }
 
@@ -772,7 +812,7 @@
          */
         function hear() {
             heard.splice(0).forEach(function (h) {
-                Sound.feed(sound, playback, h.model === playback.model && !h.isSilent ? h.result : Object.assign({}, h.result, { steps: [] }), h.status, layout, camera, h.now);
+                Sound.feed(sound, playback, h.model === playback.model && !h.isSilent ? h.result : Object.assign({}, h.result, { steps: [] }), h.status, placed, camera, h.now);
             });
         }
         function hearFrame(now) {
@@ -786,12 +826,12 @@
         /** The files whose ring begins in this frame, so that the ear hears what the eye sees. */
         function hearSaves(begun, now) {
             if (begun.length === 0) return;
-            const list = begun.map(function (b) { const at = placeOf(b.node), place = L.placeOf(layout, b.node); return { key: keyOf(at.repositoryId, at.path), kind: b.kind, x: place ? place.x : L.placeOf(layout, model.repoOf[b.node]).x }; });
-            Sound.feed(sound, playback, { steps: [], position: playback.position, changed: false, settled: false, saves: list }, P.status(playback), layout, camera, now);
+            const list = begun.map(function (b) { const at = placeOf(b.node), place = L.placeOf(placed, b.node); return { key: keyOf(at.repositoryId, at.path), kind: b.kind, x: place ? place.x : L.placeOf(placed, model.repoOf[b.node]).x }; });
+            Sound.feed(sound, playback, { steps: [], position: playback.position, changed: false, settled: false, saves: list }, P.status(playback), placed, camera, now);
         }
 
-        /** The person asked for the story: it is heard from here on. Commits that arrive in Live are no story. */
-        function hearStory() { if (P.status(playback).state === 'Playing') Sound.start(sound, playback); }
+        /** The story is heard from here on. Commits that arrive in Live are no story. `isByItself`: nobody pressed anything for it. */
+        function hearStory(isByItself) { if (P.status(playback).state === 'Playing') Sound.start(sound, playback, isByItself === true); }
 
         /** A browser begins with sound only after the person did something in the page. */
         function allowSound() {
@@ -832,7 +872,7 @@
         /** Following goes to the shown commit next, where it is on the map now. */
         function expectCommit() {
             const at = playback.position;
-            if (at > 0) C.expect(camera, C.boundsFor(layout, P.focusNodes(model, { first: at - 1, last: at })));
+            if (at > 0) C.expect(camera, C.boundsFor(placed, P.focusNodes(model, { first: at - 1, last: at })));
         }
 
         /** Runs a command of the playback. */
@@ -1159,7 +1199,7 @@
             const now = clock(), wait = Math.max(wantsFrame ? 0 : movedAt + BETWEEN_MOVES_MS - now, S.timeOfCircles(scene, now));
             // The rings of what is out of view wait for this move, also when it does not come.
             if (wait > 0) { isLooking = true; later(function () { isLooking = false; lookAtSaves(); leaveEmptyPlace(); wake(); }, wait); return; }
-            let bounds = C.boundsForSaves(layout, wantsFrame ? all : recentNodes(now).concat(commits));
+            let bounds = C.boundsForSaves(placed, wantsFrame ? all : recentNodes(now).concat(commits));
             missed = [];
             if (!bounds) return;
             const last = !wantsFrame && saveFrame && saveFrame.layout === layout ? saveFrame : null, isNewPlace = !last || !C.isWithin(last.bounds, bounds), at = isNewPlace ? now : last.at;
@@ -1188,15 +1228,22 @@
         }
 
         /** After each change of the places: everything goes there, and the camera goes with the held file, or without Follow with what is selected when its middle is seen, or else with the repository in the middle of the picture. */
-        function goToPlaces() {
+        function goToPlaces(still) {
+            placed = findPlaced();
+            glide(still === undefined ? -1 : still, false);
+        }
+
+        /** `still`: a repository that the hand has just let go, which stands still before all others, or -1. `isStep`: only the moment is another one. */
+        function glide(still, isStep) {
             const now = clock(), view = camera.view, node = selectedAt ? nodeAt(selectedAt.repositoryId, selectedAt.path) : -1;
-            const by = S.glide(scene, now, { held: hold ? node : -1, selected: camera.following ? -1 : node, transform: C.transformOf(camera), middle: { x: view.cx, y: view.cy }, isStill: !isDrawn() });
+            const how = { held: hold ? node : -1, selected: camera.following ? -1 : node, transform: C.transformOf(camera), middle: { x: view.cx, y: view.cy }, isStill: !isDrawn(), target: placed, still: still, isStep: isStep };
+            const by = isStep && S.glideSizes(scene, now, how) || S.glide(scene, now, how);
             if (by.x !== 0 || by.y !== 0) {
                 C.carry(camera, by.x, by.y);
                 if (saveFrame) saveFrame = Object.assign({}, saveFrame, { bounds: C.shifted(saveFrame.bounds, by.x, by.y) });
                 if (near) near = Object.assign({}, near, { bounds: near.bounds && C.shifted(near.bounds, by.x, by.y), view: near.view && { cx: near.view.cx + by.x, cy: near.view.cy + by.y, k: near.view.k } });
             }
-            C.setWorld(camera, L.boundsOf(layout), now);
+            C.setWorld(camera, L.boundsOf(placed), now);
         }
 
         let calmTimer = 0;
@@ -1477,7 +1524,16 @@
         function onSpace() {
             if (!isTheatreOn || !parts.space) return;
             isSpaceOld = true;
+            awaitLook();
             wake();
+        }
+
+        /** Before the first picture the page has the look that the map will have, with a sky without stars. From then on the page and the picture change together. */
+        function awaitLook() {
+            if (renderer || rendererError) return;
+            const isTheatre = isTheatreOn && parts.space !== null;
+            if (isTheatre && isExpanded && pageSpace) fitPageSpace();
+            markTheatre(isTheatre);
         }
 
         function markTheatre(on) {
@@ -1638,10 +1694,10 @@
                 if (selected >= 0) requestNext(); // its name can be below it now
             }
             if (hidden) return;
-            if (mini.revision !== layout.revision) {
-                mini.revision = layout.revision;
+            if (mini.revision !== placed.revision) {
+                mini.revision = placed.revision;
                 parts.minimap.setAttribute('viewBox', [world.left, world.top, world.right - world.left, world.bottom - world.top].join(' '));
-                parts.map.replaceChildren.apply(parts.map, layout.repositories.map(function (area) {
+                parts.map.replaceChildren.apply(parts.map, placed.repositories.map(function (area) {
                     const dot = page.createElementNS(SVG, 'circle');
                     dot.setAttribute('cx', area.x + area.cx);
                     dot.setAttribute('cy', area.y + area.cy);
@@ -1678,6 +1734,7 @@
             isMeasured = false;
             selectedAt = node >= 0 ? placeOf(node) : null;
             S.set(scene, { selected: node });
+            showPlaces(); // a folder is there for what is selected, also before something touched it
             outline.version++;
             save();
             note();
@@ -1689,11 +1746,20 @@
         // Where the camera went last for one node: { key, bounds, view, isRestored }, view: the goal of that movement. isRestored: it was there when the page was opened again.
         let near = null, isReopened = false;
 
+        /**
+         * What the camera shows for a node. For a file it is as large as at Now, at every moment: with a held file the folder grows around it, and the camera stands still.
+         */
+        function boundsOfNode(node) {
+            if (kindOf(node) !== 'File' || placed === layout) return C.boundsFor(placed, [node]);
+            const bounds = C.boundsFor(layout, [node]), r = model.repoOf[node], from = layout.repositories[r], to = placed.repositories[r];
+            return bounds && C.shifted(bounds, to.x - from.x, to.y - from.y);
+        }
+
         function rememberNear(node, bounds) { near = { key: keyOfNode(node), bounds: bounds, view: C.snapshot(camera).view }; }
 
         /** The camera is at this node, or on its way there. Not after the person moved the map, the playback took it elsewhere, or the node has another place. */
         function isNear(node) {
-            return isStillThere(node) && !near.isRestored && isSamePlace(C.boundsFor(layout, [node]));
+            return isStillThere(node) && !near.isRestored && isSamePlace(boundsOfNode(node));
         }
         /** The camera went to this node last and was not moved since. The node can have another place. */
         function isStillThere(node) {
@@ -1714,9 +1780,9 @@
                 return;
             }
             if (!isFilePlaced(selected)) return;
-            if (isReopened && isInFront(selected)) { rememberNear(selected, C.boundsFor(layout, [selected])); near.isRestored = true; }
+            if (isReopened && isInFront(selected)) { rememberNear(selected, boundsOfNode(selected)); near.isRestored = true; }
             isReopened = false;
-            if (isStillThere(selected) && !isSamePlace(C.boundsFor(layout, [selected]))) lookAt(selected);
+            if (isStillThere(selected) && !isSamePlace(boundsOfNode(selected))) lookAt(selected);
         }
 
         let lookedAt = null; // the places that the camera was last known to show some of: { layout, revision }
@@ -1727,12 +1793,12 @@
          */
         function leaveEmptyPlace() {
             if (!scene || !camera.following || isHeld() || !isDrawn() || P.isRunning(playback) || isCatchingUp()) return;
-            if (lookedAt && lookedAt.layout === layout && lookedAt.revision === layout.revision) return;
+            if (lookedAt && lookedAt.layout === placed && lookedAt.revision === placed.revision) return;
             // Before the first status nobody knows which lists there are. After it only those that were asked for, or will be, can still come. A move to what was saved goes first.
             if (isLooking || uncommitted.size === 0 || listing.size > 0 || State.wantedPending(uncommitted).length > 0) return;
-            lookedAt = { layout: layout, revision: layout.revision };
+            lookedAt = { layout: placed, revision: placed.revision };
             const places = [];
-            for (let node = 0; node < model.nodeCount; node++) { const at = M.isUnlisted(model, node) ? null : L.placeOf(layout, node); if (at) places.push(at); }
+            for (let node = 0; node < model.nodeCount; node++) { const at = M.isUnlisted(model, node) ? null : L.placeOf(placed, node); if (at) places.push(at); }
             if (places.length === 0 || C.shows(camera, places)) return;
             C.lookAtWhole(camera, clock());
             save();
@@ -1745,7 +1811,7 @@
         }
 
         function focusNode(node) {
-            const bounds = C.boundsFor(layout, [node]);
+            const bounds = boundsOfNode(node);
             if (bounds) { C.focus(camera, bounds, clock()); rememberNear(node, bounds); }
             save();
             note();
@@ -1863,7 +1929,7 @@
 
         /** The camera follows, and looks there meanwhile. */
         function lookAt(node) {
-            const bounds = C.boundsFor(layout, [node]);
+            const bounds = boundsOfNode(node);
             if (bounds) { C.look(camera, bounds, clock()); rememberNear(node, bounds); }
             save();
             note();
@@ -1959,19 +2025,21 @@
             if (gesture.kind === 'pan') dragMap(function () { C.panBy(camera, p.x - gesture.at.x, p.y - gesture.at.y); });
             else {
                 const w = worldOf(p);
-                if (L.move(layout, gesture.node, w.x + gesture.dx, w.y + gesture.dy)) droppedPins++;
+                if (gesture.isAtMoment ? Mo.drag(moment, gesture.node, w.x + gesture.dx, w.y + gesture.dy) : L.move(layout, gesture.node, w.x + gesture.dx, w.y + gesture.dy)) droppedPins++;
                 wake();
             }
             gesture.at = p;
         }
 
         function beginDrag() {
-            const node = gesture.hit ? gesture.hit.node : -1, place = node < 0 ? null : node < model.repoCount ? layout.repositories[node] : L.placeOf(layout, node);
+            const node = gesture.hit ? gesture.hit.node : -1;
+            function placeIn(places) { return node < 0 ? null : node < model.repoCount ? places.repositories[node] : L.placeOf(places, node); }
+            const place = placeIn(placed), own = placeIn(layout);
             if (!place) { gesture.kind = 'pan'; return; }
             C.setFollowing(camera, false); // the map stands still under the hand
             setHold(false);
             const w = worldOf(gesture.start);
-            Object.assign(gesture, { kind: 'node', node: node, dx: place.x - w.x, dy: place.y - w.y, from: { x: place.x, y: place.y }, wasPinned: L.isPinned(layout, node) });
+            Object.assign(gesture, { kind: 'node', node: node, dx: place.x - w.x, dy: place.y - w.y, isAtMoment: placed !== layout, from: { x: own.x, y: own.y }, wasPinned: L.isPinned(layout, node) });
             note();
         }
 
@@ -1991,9 +2059,12 @@
             gesture = null;
             preview.release('pan');
             if (!done || done.kind !== 'node') return;
+            const isArea = done.node < model.repoCount;
+            if (isKept && done.isAtMoment && isArea && Mo.drop(moment, done.node)) droppedPins++;
             if (isKept) L.makeRoom(layout, done.node);
+            else if (done.isAtMoment && isArea) Mo.forget(moment); // the layout knows nothing of it
             else { L.move(layout, done.node, done.from.x, done.from.y); if (!done.wasPinned) L.unpin(layout, done.node); }
-            goToPlaces();
+            goToPlaces(isKept && done.isAtMoment ? model.repoOf[done.node] : -1);
             free();
             save();
             note();
@@ -2002,7 +2073,7 @@
 
         /** The camera has nothing to do for this file. */
         function isInFront(node) {
-            const bounds = kindOf(node) === 'File' ? C.boundsFor(layout, [node]) : null, at = bounds && L.placeOf(layout, node);
+            const bounds = kindOf(node) === 'File' ? boundsOfNode(node) : null, at = bounds && L.placeOf(placed, node);
             return !!at && C.isClose(camera, bounds, { left: at.x - at.r, top: at.y - at.r, right: at.x + at.r, bottom: at.y + at.r });
         }
 
@@ -2207,7 +2278,7 @@
          * before: where the person was when the search began. The lists show only what was found: tree is that of the files, see matching. open and shut are the
          * folders that the person opened and closed in it; those of the whole outline stay as they are and are there again afterwards.
          */
-        function newQuery() { return { text: '', result: null, items: [], index: -1, before: null, isStale: false, tree: null, open: new Set(), shut: new Set() }; }
+        function newQuery() { return { text: '', result: null, nodes: [], items: [], index: -1, before: null, isStale: false, tree: null, open: new Set(), shut: new Set() }; }
 
         function find(text) {
             const result = M.search(model, text, MOST_RESULTS), kept = query.result && query.index >= 0 ? nameOfResult(query.items[query.index]) : null;
@@ -2220,6 +2291,8 @@
             });
             query.index = kept ? query.items.findIndex(function (item) { return nameOfResult(item) === kept; }) : -1;
             S.set(scene, { matches: result.nodes });
+            query.nodes = result.nodes;
+            showPlaces();
             outline.version++;
         }
         function nameOfResult(item) { return [item.kind, item.repository, item.label, item.sha].join('\n'); }
@@ -2256,6 +2329,7 @@
             outline.version++;
             if (!scene) return;
             S.set(scene, { matches: [] });
+            showPlaces();
             if (!before) return;
             const node = before.selected ? nodeAt(before.selected.repositoryId, before.selected.path) : -1;
             endAsked(true);
@@ -2600,7 +2674,7 @@
 
         /** The id of the repository that the person looks at: the one in the middle of the picture, when it is at least a third as high as that, or else the selected one. */
         function watchedRepository() {
-            const view = camera.view, near = isDrawn() && size ? layout.repositories.findIndex(function (a) { return Math.hypot(a.x + a.cx - view.cx, a.y + a.cy - view.cy) < a.r && 2 * a.r * view.k >= size.height / 3; }) : -1;
+            const view = camera.view, near = isDrawn() && size ? placed.repositories.findIndex(function (a) { return Math.hypot(a.x + a.cx - view.cx, a.y + a.cy - view.cy) < a.r && 2 * a.r * view.k >= size.height / 3; }) : -1;
             const r = near >= 0 || selected < 0 ? near : model.repoOf[selected];
             return r < 0 ? null : model.manifest.repositories[r].id;
         }
@@ -2671,7 +2745,7 @@
             load: function () { load(); },
             /** Everything that the App has now is read, or could not be. */
             newest: function () { return new Promise(function (resolve) { readers.push(resolve); load(); }); },
-            tryAgain: function () { if (rendererError) { rendererError = null; wake(); } if (phase === 'failed') setPhase('loading'); loadError = null; note(); load(); },
+            tryAgain: function () { if (rendererError) { rendererError = null; awaitLook(); wake(); } if (phase === 'failed') setPhase('loading'); loadError = null; note(); load(); },
             /** False while something else is shown in place of the map. Nothing is loaded or drawn then. */
             setShown: function (on) { if (shown === on) return; shown = on; if (!on) endAsked(false); onVisibility(); if (on) onSize(); },
             /**
@@ -2720,6 +2794,8 @@
             setTheatre: function (on) {
                 unkeptTheatre = State.keepTheatre(storage, on) ? null : on;
                 isTheatreOn = on;
+                markSky();
+                awaitLook();
                 Sky.rest(sky);
                 note();
                 wake();
@@ -2932,8 +3008,9 @@
                 waiters.length = readers.length = 0;
                 pointers.clear();
                 stopRenderer();
+                root.toggleAttribute('data-activity-opened', false);
                 parts.map.replaceChildren();
-                scene = layout = model = madeUp = firstCommits = null;
+                scene = layout = moment = placed = model = madeUp = firstCommits = null;
                 heard.length = 0;
                 Sound.dispose(sound);
             }
@@ -3020,6 +3097,8 @@
         [root, options.timelineElement].forEach(function (part) { sights.observe(part); }); // and not only the map: in a low window it can be scrolled away while the timeline is used
         removals.push(function () { sizes.disconnect(); sights.disconnect(); looks.disconnect(); });
         onSize();
+        awaitLook();
+        root.toggleAttribute('data-activity-opened', true);
         Sound.setVisible(sound, isVisible());
         // After a change of the page this is a new map in the same document. What the person pressed there before still counts for the browser, and in Live perhaps nobody presses anything more.
         const activation = window.navigator.userActivation;
@@ -3031,7 +3110,11 @@
 
     // For the page, also without a view.
 
+    /** The page can be on the screen for seconds before it has a map, so the choice has to be known before. */
+    function markSky() { window.document.documentElement.toggleAttribute('data-activity-sky', unkeptTheatre ?? activity.state.hasTheatre(storage)); }
+
     function remembered(workspaceId, contextId) {
+        markSky(); // another tab can have changed it
         const state = activity.state.open(storage, workspaceId, contextId).state;
         // The panel is drawn with the rest before the map is there.
         return { isNow: state.isNow, selected: state.selected, listsCommits: state.listsCommits };
@@ -3046,5 +3129,7 @@
     /** For every map that opens from now on. False when the browser does not keep it. */
     function keepSoundTheme(name) { return activity.state.keepSoundTheme(storage, name); }
 
+    markSky();
+    window.Blazor?.addEventListener('enhancedload', markSky); // a navigation gives the document the attributes of the new page
     activity.host = { mount: mount, remembered: remembered, soundThemes: soundThemes, keepSoundTheme: keepSoundTheme };
 })();

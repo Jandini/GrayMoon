@@ -52,8 +52,7 @@ public sealed class ChangesSideStyleTests
         Assert.Contains("height: calc(var(--side-control-height) + 1rem);", switches, StringComparison.Ordinal);
         Assert.Matches("(^|\\s)padding: 0 0.5rem;", switches);
         Assert.Matches("(^|\\s)padding: 0.5rem;", area);
-        foreach (var control in new[] { ".branch-activity-switch__option", ".branch-activity-switch__action" })
-            Assert.Contains("height: 1.5rem;", FileTreeLookTests.Rule(map, control), StringComparison.Ordinal);
+        Assert.Contains("height: 1.5rem;", FileTreeLookTests.Rule(map, ".branch-activity-switch__option"), StringComparison.Ordinal);
         foreach (var rule in new[] { switches, area })
             Assert.DoesNotContain("border", rule, StringComparison.Ordinal);
 
@@ -61,7 +60,7 @@ public sealed class ChangesSideStyleTests
         var button = Rule(".git-changes-workspace-commit__buttons > .btn");
         foreach (var part in new[] { box, button })
             Assert.Matches("(^|\\s)(min-)?height: var\\(--side-control-height\\);", part);
-        foreach (var part in new[] { box, button, FileTreeLookTests.Rule(map, ".branch-activity-switch__action") })
+        foreach (var part in new[] { box, button })
         {
             Assert.Matches("(^|\\s)padding: (0|calc\\(.*\\)) 0.5rem;", part);
             Assert.Matches("(^|\\s)border: 0( !important)?;", part);

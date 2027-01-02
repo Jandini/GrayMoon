@@ -103,7 +103,133 @@ public sealed class ChangesCommitStopTests : IDisposable
         await AssertEndedAsync(second);
     }
 
-    /// <summary>Now, and while the playback runs.</summary>
+    private Task PlayAsync(int step) => _stop.GoToAsync(1, Context, Step(step), isPlaying: true);
+
+    /// <summary>The list goes with the playback. It is never empty in between, and each commit is one change of the page.</summary>
+    [Fact]
+    public async Task While_commits_are_played_each_is_shown_when_its_files_are_there()
+    {
+        await PlayAsync(0);
+        Assert.Equal((Commit, ChangeListPhase.Ready, 1), (_stop.Moment!.Commit.Sha, _stop.Files!.State.Phase, _heard));
+        var files = _stop.Files;
+
+        var held = _history.Hold("repo:api");
+        var next = PlayAsync(1);
+        Assert.Same(files, _stop.Files);
+        Assert.Equal(Commit, _stop.Moment!.Commit.Sha);
+        Assert.Equal(1, _heard);
+
+        held.SetResult();
+        await next.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal((Other, ChangeListPhase.Ready, 2), (_stop.Moment!.Commit.Sha, _stop.Files!.State.Phase, _heard));
+    }
+
+    /// <summary>A list that took longer than the next commit is shown all the same, or none would ever be.</summary>
+    [Fact]
+    public async Task Commits_that_come_faster_than_their_files_are_left_out_and_the_list_still_goes_on()
+    {
+        List<string> shown = [];
+        _stop.Changed += () => shown.Add(_stop.Moment!.Commit.Sha);
+        _reads.Answers["OpenStepAsync"] = args => Ok(Moment(Rig.Sha($"step {args[3]}")));
+        var held = _history.Hold("repo:api");
+        var all = Enumerable.Range(0, 5).Select(PlayAsync).ToList();
+
+        _history.Held.Clear();
+        held.SetResult();
+        await Task.WhenAll(all).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal([Rig.Sha("step 0"), Rig.Sha("step 4")], shown);
+        Assert.Equal(2, _history.TreeReads);
+    }
+
+    /// <summary>What is still being prepared is not where the person is any more.</summary>
+    [Theory]
+    [InlineData("rest")]
+    [InlineData("now")]
+    [InlineData("start")]
+    public async Task A_playback_that_ends_leaves_the_commit_that_was_being_prepared(string end)
+    {
+        var held = _history.Hold("repo:api");
+        var played = PlayAsync(0);
+        _history.Held.Clear();
+        if (end == "start")
+            _stop.GoToStart(1, Context);
+        else
+            await GoToAsync(end == "rest" ? Step(1) : null);
+        held.SetResult();
+        await played.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(end == "rest" ? Other : null, _stop.Moment?.Commit.Sha);
+        Assert.Equal(end == "now", _stop.Files is null);
+    }
+
+    /// <summary>Play is pressed at a commit that is not open yet, and the playback goes on from there or rests there again.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_commit_that_was_still_being_opened_when_the_playback_began_is_shown(bool isPlayed)
+    {
+        var late = new TaskCompletionSource<HistoricalAnswer<HistoricalMoment>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _reads.Answers["OpenStepAsync"] = _ => late.Task;
+        var opened = GoToAsync(Step(0));
+        _reads.Answers["OpenStepAsync"] = _ => Ok(Moment(Commit));
+
+        if (isPlayed)
+            await PlayAsync(0);
+        else
+            await Task.WhenAll(PlayAsync(0), GoToAsync(Step(0)));
+        late.SetResult(new(HistoricalOutcome.Ok, Moment(Commit)));
+        await opened.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal((Commit, ChangeListPhase.Ready), (_stop.Moment?.Commit.Sha, _stop.Files?.State.Phase));
+    }
+
+    /// <summary>Pause and Play again, before the files of the first playback were there.</summary>
+    [Fact]
+    public async Task What_an_earlier_playback_prepared_is_not_shown_in_the_next_one()
+    {
+        List<string> shown = [];
+        _stop.Changed += () => shown.Add(_stop.Moment!.Commit.Sha);
+        _reads.Answers["OpenStepAsync"] = args => Ok(Moment(Rig.Sha($"step {args[3]}")));
+        var held = _history.Hold("repo:api");
+        var first = PlayAsync(0);
+        _history.Held.Clear();
+
+        await GoToAsync(Step(1));
+        await PlayAsync(2);
+        held.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal([Rig.Sha("step 1"), Rig.Sha("step 2")], shown.Distinct());
+    }
+
+    /// <summary>The list is there already: the end of the playback reads and changes nothing.</summary>
+    [Fact]
+    public async Task At_the_commit_where_the_playback_rests_the_list_stays_the_same()
+    {
+        await PlayAsync(1);
+        var (files, reads) = (_stop.Files, _history.TreeReads);
+
+        await GoToAsync(Step(1));
+
+        Assert.Same(files, _stop.Files);
+        Assert.Equal((reads, 1), (_history.TreeReads, _heard));
+    }
+
+    [Fact]
+    public async Task A_commit_that_cannot_be_opened_is_passed_over_while_commits_are_played()
+    {
+        await PlayAsync(0);
+        var files = _stop.Files;
+        _reads.Answers["OpenStepAsync"] = args => (int)args[3]! == 1 ? throw new InvalidOperationException("no") : Ok(Moment(Rig.Sha("third")));
+
+        await PlayAsync(1);
+        Assert.Same(files, _stop.Files);
+        await PlayAsync(2);
+        Assert.Equal(Rig.Sha("third"), _stop.Moment!.Commit.Sha);
+    }
+
+    /// <summary>Now, and under the hand on the timeline.</summary>
     [Fact]
     public async Task Without_a_commit_there_is_no_list_and_the_read_ends()
     {

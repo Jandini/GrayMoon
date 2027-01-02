@@ -1,6 +1,7 @@
 using GrayMoon.App.Services.BranchActivity;
 using GrayMoon.Application.BranchActivity;
 using GrayMoon.App.Services.BranchHistory;
+using GrayMoon.Common.Git;
 
 namespace GrayMoon.App.Tests.Activity;
 
@@ -56,6 +57,62 @@ public sealed class GitOracleTests
             played.UnionWith(touched.Where(t => t.Value.Net == ActivityNetState.Added).Select(t => t.Key));
             Assert.Equal(tree.Keys.Order(StringComparer.Ordinal), played.Order(StringComparer.Ordinal));
         }
+    }
+
+    /// <summary>What a list shows of each step: of the commit alone, and of the branch up to it. Renames apart, both have to be what Git finds.</summary>
+    private static void AssertEveryListIsWhatGitHas(GitStory git, RepositoryTimeline timeline)
+    {
+        foreach (var commit in timeline.Commits)
+        {
+            var at = timeline.IndexOf(commit.Sha);
+            var parent = at == 0 ? timeline.AnchorSha : timeline.Commits[at - 1].Sha;
+            Assert.Equal(Sorted(git.Diff(parent, commit.Sha)), Sorted(Apart(timeline.FilesOfCommit(at))));
+            Assert.Equal(Sorted(git.Diff(timeline.AnchorSha, commit.Sha)), Sorted(Apart(timeline.FilesUpTo(at))));
+        }
+
+        static IEnumerable<KeyValuePair<string, char>> Sorted(Dictionary<string, char> files) => files.OrderBy(f => f.Key, StringComparer.Ordinal);
+
+        // A rename is a deleted and a new file for a diff without renames, and a copy is a new one.
+        static Dictionary<string, char> Apart(List<GitRevisionFileChange> files) => files
+            .SelectMany(f => f.Kind switch
+            {
+                GitChangeKind.Renamed => [(f.OriginalPath!, 'D'), (f.Path, 'A')],
+                GitChangeKind.Copied or GitChangeKind.Added => [(f.Path, 'A')],
+                GitChangeKind.Deleted => [(f.Path, 'D')],
+                GitChangeKind.TypeChanged => [(f.Path, 'T')],
+                _ => new[] { (f.Path, 'M') },
+            })
+            .ToDictionary(f => f.Item1, f => f.Item2, StringComparer.Ordinal);
+    }
+
+    private static string Listed(List<GitRevisionFileChange> files) => string.Join(", ", files.Select(f => $"{f.Kind} {(f.OriginalPath is { } from ? from + " > " : "")}{f.Path}"));
+
+    [Fact]
+    public void The_lists_follow_a_file_through_renames_and_changes_that_are_taken_back()
+    {
+        using var git = new GitStory();
+        git.Commit("base", t => t.Put("a", Text).Put("b", "b\n").Put("link", "link\n").Put("run", "run\n").Put("gone", "gone\n"))
+            .Commit("rename", t => t.Move("a", "dir/a").Delete("gone"))
+            .Commit("again", t => t.Move("dir/a", "c").Put("new", "new\n"))
+            .Commit("rewrite", t => t.Put("c", "all of it is another text\n").Delete("new"))
+            .Commit("types", t => t.Put("link", "b", StoryTree.Symlink).Mode("run", StoryTree.Executable))
+            .Commit("replace", t => t.Put("a", "a new file at the old place\n"))
+            .Commit("back", t => t.Delete("a").Delete("c").Put("a", Text).Put("link", "link\n").Mode("run", StoryTree.Regular).Put("gone", "gone\n"));
+        var (timeline, _) = git.Timeline(1, "api", "back", "base");
+
+        AssertEveryListIsWhatGitHas(git, timeline);
+
+        string UpTo(string name) => Listed(timeline.FilesUpTo(timeline.IndexOf(git[name])));
+        Assert.Equal("Renamed a > dir/a, Deleted gone", UpTo("rename"));
+        Assert.Equal("Renamed a > c, Deleted gone, Added new", UpTo("again"));
+        // Git finds no rename between the ends, because nothing of the text is left. The history knows it.
+        Assert.Equal("Renamed a > c, Deleted gone", UpTo("rewrite"));
+        Assert.Equal("Renamed a > c, Deleted gone, TypeChanged link, Modified run", UpTo("types"));
+        // Another file is at the old place: what left it is a copy of what was there.
+        Assert.Equal("Modified a, Copied a > c, Deleted gone, TypeChanged link, Modified run", UpTo("replace"));
+        Assert.Equal("", UpTo("back"));
+        Assert.Equal("Renamed dir/a > c, Added new", Listed(timeline.FilesOfCommit(timeline.IndexOf(git["again"]))));
+        Assert.Equal(-1, timeline.IndexOf(git["base"]));
     }
 
     private static (Playback Playback, BranchHistoryLayout Layout) Play(GitStory git, string tip, params string[] excluded)
@@ -347,6 +404,7 @@ public sealed class GitOracleTests
                 var line = played[r].Layout.Commits.Where(c => c.SpineIndex > 0).OrderBy(c => c.SpineIndex).Select(c => c.Commit.Sha);
                 Assert.Equal(line, sha.Where((_, i) => repoIndex[i] == r));
                 AssertEveryStepIsWhatGitHas(played[r].Git, playback, r, played[r].Layout, every: 9);
+                AssertEveryListIsWhatGitHas(played[r].Git, played[r].Timeline);
             }
 
             var time = playback.Steps(s => s.Time);

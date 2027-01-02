@@ -1006,9 +1006,9 @@ public sealed class GitCliRepositoryGitChangesService(
 
     /// <summary>
     /// The unstaged changes of the given (already-validated) paths: worktree edits and deletes to restore from the index, and new
-    /// files to delete. Conflicted entries are skipped entirely - they must be resolved manually, never discarded.
+    /// files to delete. A file with a conflict among them is an error, as for the whole repository.
     /// </summary>
-    /// <param name="confirmed">The only ones of them that are taken; null for all.</param>
+    /// <param name="confirmed">The only ones of them that are taken; null for all. A conflict refuses whether it is one of them or not.</param>
     private async Task<(IReadOnlyList<GitChangeEntry> Changes, string? Error)> ListUnstagedAsync(
         string repoPath, IReadOnlyList<string> paths, ConfirmedFiles? confirmed, CancellationToken cancellationToken)
     {
@@ -1023,7 +1023,7 @@ public sealed class GitCliRepositoryGitChangesService(
 
         if (confirmed is null)
         {
-            return ([.. changes.Where(c => !c.IsConflicted)], null);
+            return (changes, GitLinkGuard.GetConflictRefusal(changes));
         }
 
         // Git finds the old path of a renamed file only when it looks at both, and a page names the new one.
@@ -1040,7 +1040,7 @@ public sealed class GitCliRepositoryGitChangesService(
         }
 
         var taken = confirmed.Take(changes);
-        return ([.. taken.Where(c => !c.IsConflicted)], confirmed.GetNothingLeftRefusal(taken));
+        return (taken, GitLinkGuard.GetConflictRefusal(changes) ?? confirmed.GetNothingLeftRefusal(taken));
 
         async Task<string?> AddAsync(IReadOnlyList<string> pathspecs)
         {

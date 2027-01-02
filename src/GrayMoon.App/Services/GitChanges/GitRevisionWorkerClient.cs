@@ -11,40 +11,12 @@ using Microsoft.EntityFrameworkCore;
 namespace GrayMoon.App.Services.GitChanges;
 
 /// <summary>
-/// The three reads of commits the historical Changes view needs from the Worker. The commands take full commit ids and
+/// The two reads of commits the historical Changes view needs from the Worker. The commands take full commit ids and
 /// repository paths and read Git objects only; there is none here that reads or changes a checkout.
 /// </summary>
 public sealed class GitRevisionWorkerClient(
     IWorkerBridge workerBridge, IWorkspaceContextPathResolver pathResolver, IDbContextFactory<AppDbContext> dbContextFactory, ILogger<GitRevisionWorkerClient> logger)
 {
-    /// <summary>All files that differ, whatever the number of pages.</summary>
-    public async Task<HistoricalAnswer<List<GitRevisionFileChange>>> CompareAsync(
-        WorkspaceFeatureContextId contextId, HistoricalRange range, CancellationToken cancellationToken)
-    {
-        var files = new List<GitRevisionFileChange>();
-        for (var offset = 0; ;)
-        {
-            var at = offset;
-            var answer = await SendAsync<CompareResult, GitRevisionComparison>(
-                contextId, range.RepositoryName, WorkerHubMethods.CompareGitRevisions,
-                w => new
-                {
-                    workspaceRoot = w.WorkspaceRoot, workspaceName = w.WorkspaceFolderName, workspaceRepositoryName = w.WorkspaceRepositoryName,
-                    repositoryName = range.RepositoryName, fromSha = range.FromSha, toSha = range.ToSha, offset = at,
-                },
-                r => r.Comparison, cancellationToken);
-            if (answer.Value is not { } page)
-                return new(answer.Outcome, Error: answer.Error);
-
-            files.AddRange(page.Files);
-            if (page.NextOffset is not { } next)
-                return new(HistoricalOutcome.Ok, files);
-            if (next != files.Count)
-                return new(HistoricalOutcome.Failed, Error: "The Worker returned an incomplete list of files.");
-            offset = next;
-        }
-    }
-
     public Task<HistoricalAnswer<GitRevisionFileDiff>> GetFileDiffAsync(
         WorkspaceFeatureContextId contextId, HistoricalFile file, CancellationToken cancellationToken) =>
         SendAsync<DiffResult, GitRevisionFileDiff>(
@@ -118,11 +90,6 @@ public sealed class GitRevisionWorkerClient(
 
         /// <summary>One of <see cref="GitRevisionErrorCodes"/>, or null.</summary>
         public string? ErrorCode { get; set; }
-    }
-
-    private sealed class CompareResult : RevisionResult
-    {
-        public GitRevisionComparison? Comparison { get; set; }
     }
 
     private sealed class DiffResult : RevisionResult

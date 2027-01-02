@@ -297,6 +297,18 @@
         return true;
     }
 
+    /**
+     * What the last target was for is at another place or has another size, and nothing else is shown. Where that is in view nothing moves; else the camera goes there, never nearer than it
+     * is. This is no target of its own: it is not one of the last ones.
+     */
+    function keep(c, bounds, now) {
+        if (!areBounds(bounds)) return false;
+        c.wanted = bounds;
+        if (c.recent.length > 0) c.recent[0] = { bounds: bounds, at: c.recent[0].at };
+        if (c.following && !c.looked && c.world && !contains(c, goal(c), bounds)) moveTo(c, { bounds: bounds, most: goal(c).k }, now);
+        return true;
+    }
+
     /** Both can be read when they are framed as a part of `wide`. */
     function areReadable(c, wide, a, b) { return Math.max(frame(c, a).k, frame(c, b).k) / frame(c, wide).k <= READABLE; }
 
@@ -496,7 +508,7 @@
     }
 
     activity.camera = {
-        create: create, setWorld: setWorld, carry: carry, shifted: shifted, resize: resize, restore: restore, setReducedMotion: setReducedMotion, target: target, overview: overview, follow: follow, setFollowing: setFollowing,
+        create: create, setWorld: setWorld, carry: carry, shifted: shifted, resize: resize, restore: restore, setReducedMotion: setReducedMotion, target: target, overview: overview, follow: follow, setFollowing: setFollowing, keep: keep,
         panBy: panBy, zoomAt: zoomAt, fit: fit, focus: focus, look: look, lookAtWhole: lookAtWhole, stay: stay, expect: expect, resume: resume, update: update, isMoving: isMoving, snapshot: snapshot, transformOf: transformOf, frame: frame, contains: contains, isClose: isClose, shows: shows, boundsFor: boundsFor, boundsForSaves: boundsForSaves, join: join, isWithin: isWithin, isWholeMap: isWholeMap, limits: limits,
         PAN_LIMIT: PAN_LIMIT, ZOOM_LIMIT: ZOOM_LIMIT
     };

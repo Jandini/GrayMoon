@@ -12,12 +12,19 @@ public sealed record ChangesClosedFolders(string Sha, IReadOnlyCollection<string
 
 /// <summary>
 /// The commit at which the timeline rests: its moment, and one read of its changes that the list and the viewer share. The page has one of these and tells
-/// it every stop. Another moment or comparison ends the read before. Everything is called on the circuit, and <see cref="Changed"/> is raised there.
+/// it every stop. Another moment or comparison ends the read before. While commits are played it goes with them, as fast as lists can be made. Everything is called on the circuit, and <see cref="Changed"/> is raised there.
 /// </summary>
 public sealed class ChangesCommitStop(IHistoricalChangesReadService history, HistoricalMarkdownRenderer documents, WorkerNoticeService workerNotice, ILogger logger) : IDisposable
 {
     private (int WorkspaceId, WorkspaceFeatureContextId ContextId, BranchActivityReview At)? _asked;
     private object? _opening;
+
+    /// <summary>The newest commit that the playback came to and that is not being opened yet. Only that one counts.</summary>
+    private (int WorkspaceId, WorkspaceFeatureContextId ContextId, BranchActivityReview At)? _passed;
+
+    /// <summary>The playback that runs, until it rests. What was prepared for an earlier one is not shown in the next.</summary>
+    private object? _play;
+    private Task _following = Task.CompletedTask;
     private CommitListSource? _list;
     private Refused? _refused;
     private NoFiles? _start;
@@ -27,7 +34,7 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
     /// <summary>What the commit of this stop was when it was opened, also after it was refused. For the question whether the branch still has it.</summary>
     private HistoricalMoment? _opened;
 
-    /// <summary>Null until it is read, at Now, and while the playback runs.</summary>
+    /// <summary>Null until it is read, and at Now. While the playback runs it is the last one that was ready, with its files.</summary>
     public HistoricalMoment? Moment { get; private set; }
 
     /// <summary>The choice is that of the map: its button and the one in the head of the panel are one.</summary>
@@ -41,20 +48,29 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
     /// <summary>At the start of the branch the files as they were there.</summary>
     public IFileViewerSource? Viewer { get; private set; }
 
-    /// <summary>The repository of the open or selected file at the moment when a commit is opened. It is read first.</summary>
-    public Func<int?>? Wanted { get; init; }
-
     /// <summary>What the person closed last. At that commit it is closed again.</summary>
     public ChangesClosedFolders? Closed { get; set; }
 
     /// <summary>There are other <see cref="Files"/>, or <see cref="Closed"/> is another one. Who adds a handler removes it in Dispose.</summary>
     public event Action? Changed;
 
-    /// <param name="at">Null at Now and while the playback runs.</param>
-    public Task GoToAsync(int workspaceId, WorkspaceFeatureContextId contextId, BranchActivityReview? at)
+    /// <param name="at">Null at Now, and while the timeline is dragged.</param>
+    /// <param name="isPlaying">The playback goes on from there. What is shown stays until the files of a later commit are ready, and commits that come faster are left out.</param>
+    public Task GoToAsync(int workspaceId, WorkspaceFeatureContextId contextId, BranchActivityReview? at, bool isPlaying = false)
     {
         if (_isDisposed)
             return Task.CompletedTask;
+        if (isPlaying && at is not null)
+        {
+            if (_opening is not null)
+                (_opening, _asked) = (null, null); // the playback went on from a commit that was not open yet
+            _passed = (workspaceId, contextId, at);
+            if (_play is null || _following.IsCompleted)
+                _following = FollowAsync(_play ??= new());
+            return _following;
+        }
+
+        (_play, _passed) = (null, null);
         if (at is null)
         {
             _asked = null;
@@ -65,6 +81,7 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
 
         var before = _asked;
         _asked = (workspaceId, contextId, at);
+        // During the playback the one that was asked for last is the one that is shown.
         var isSameCommit = before is { } last && (last.WorkspaceId, last.ContextId, last.At.RepositoryId, last.At.Sha) == (workspaceId, contextId, at.RepositoryId, at.Sha);
         if (!isSameCommit || (before!.Value.At.Generation, before.Value.At.StepIndex) != (at.Generation, at.StepIndex))
             return OpenAsync(isSameCommit);
@@ -82,6 +99,7 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
 
         _asked = null;
         _opening = null;
+        (_play, _passed) = (null, null);
         End(isTold: false);
         _start = new NoFiles(new([], ChangeListPhase.Ready, null, 0, new ChangeListIdentity(workspaceId, contextId.Value)));
         Viewer = new StartViewerSource(workspaceId, contextId, history, documents);
@@ -97,6 +115,59 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
 
     private static HistoricalComparison ComparisonOf(BranchActivityReview at) => at.Comparison == "branch" ? HistoricalComparison.BranchToHere : HistoricalComparison.ThisCommit;
 
+    /// <summary>Opens the commits that the playback comes to, one at a time and always the newest. Each is shown when its files are there, in one change.</summary>
+    /// <remarks>A commit that cannot be opened is passed over: the next one comes, and the one at which the playback rests says why.</remarks>
+    private async Task FollowAsync(object play)
+    {
+        while (ReferenceEquals(_play, play) && _passed is { } next)
+        {
+            _passed = null;
+            if (_asked == next)
+                continue;
+            var (workspaceId, contextId, at) = next;
+            HistoricalMoment? moment;
+            try
+            {
+                moment = (await ReadMomentAsync(workspaceId, contextId, at)).Value;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "A commit that is played could not be opened. WorkspaceId={WorkspaceId}, ContextId={ContextId}", workspaceId, contextId.Value);
+                continue;
+            }
+
+            if (!ReferenceEquals(_play, play))
+                return;
+            if (moment is null)
+                continue;
+            var comparison = ComparisonOf(at);
+            if (_list is not null && moment.Equals(Moment) && comparison == Comparison)
+            {
+                _asked = next;
+                continue;
+            }
+
+            var closed = Closed is { } before && before.Sha == Moment?.Commit.Sha ? before with { Sha = moment.Commit.Sha } : Closed;
+            var (reader, list) = Read(moment, comparison, closed);
+            await reader.ReadAsync(); // a failure is an answer, not an exception
+            if (!ReferenceEquals(_play, play))
+            {
+                list.Dispose();
+                reader.Dispose();
+                return;
+            }
+
+            _asked = next;
+            Closed = closed;
+            Show(moment, comparison, reader, list);
+        }
+    }
+
+    private Task<HistoricalAnswer<HistoricalMoment>> ReadMomentAsync(int workspaceId, WorkspaceFeatureContextId contextId, BranchActivityReview at) =>
+        at is { Generation: { } generation, StepIndex: { } step }
+            ? history.OpenStepAsync(workspaceId, contextId, generation, step)
+            : history.OpenSideCommitAsync(workspaceId, contextId, at.RepositoryId, at.Sha);
+
     /// <param name="isSameCommit">Only the history around it is newer. What is shown stays until it is known whether the moment is another one.</param>
     private async Task OpenAsync(bool isSameCommit)
     {
@@ -111,9 +182,7 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
         HistoricalAnswer<HistoricalMoment> answer;
         try
         {
-            answer = at is { Generation: { } generation, StepIndex: { } step }
-                ? await history.OpenStepAsync(workspaceId, contextId, generation, step)
-                : await history.OpenSideCommitAsync(workspaceId, contextId, at.RepositoryId, at.Sha);
+            answer = await ReadMomentAsync(workspaceId, contextId, at);
         }
         catch (Exception ex)
         {
@@ -161,14 +230,25 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
     private void Show(HistoricalMoment moment, HistoricalComparison comparison)
     {
         End(isTold: false);
-        (Moment, _opened, Comparison) = (moment, moment, comparison);
-        Reader = new CommitChangesReader(history, moment, comparison, logger) { Wanted = Wanted?.Invoke() };
-        Viewer = new CommitViewerSource(Reader, history, documents);
-        _list = new CommitListSource(Reader, workerNotice, Closed is { } closed && closed.Sha == moment.Commit.Sha ? closed.Folders : null);
-        _list.ClosedChanged += OnClosedChanged;
+        var (reader, list) = Read(moment, comparison, Closed);
+        Show(moment, comparison, reader, list);
+    }
+
+    private void Show(HistoricalMoment moment, HistoricalComparison comparison, CommitChangesReader reader, CommitListSource list)
+    {
+        End(isTold: false);
+        (Moment, _opened, Comparison, Reader, _list) = (moment, moment, comparison, reader, list);
+        Viewer = new CommitViewerSource(reader, history, documents);
+        list.ClosedChanged += OnClosedChanged;
         if (!string.IsNullOrWhiteSpace(_search))
-            _ = _list.SearchAsync(_search);
+            _ = list.SearchAsync(_search);
         Changed?.Invoke();
+    }
+
+    private (CommitChangesReader Reader, CommitListSource List) Read(HistoricalMoment moment, HistoricalComparison comparison, ChangesClosedFolders? closed)
+    {
+        var reader = new CommitChangesReader(history, moment, comparison, logger);
+        return (reader, new CommitListSource(reader, workerNotice, closed?.Sha == moment.Commit.Sha ? closed.Folders : null));
     }
 
     private void Refuse(HistoricalAnswer<HistoricalMoment> answer, ChangeListIdentity identity)
@@ -216,6 +296,7 @@ public sealed class ChangesCommitStop(IHistoricalChangesReadService history, His
             return;
         _isDisposed = true;
         _opening = null;
+        _play = null;
         End(isTold: false);
     }
 

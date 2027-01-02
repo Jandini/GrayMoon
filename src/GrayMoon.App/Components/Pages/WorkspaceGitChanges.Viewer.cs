@@ -30,8 +30,8 @@ public sealed partial class WorkspaceGitChanges
     /// <summary>The walk from file to file is on its way through the stops. The viewer waits for the one at which it ends.</summary>
     private object? _walk;
 
-    /// <summary>The file to open when the page is at this commit, and whether the map still has to go there.</summary>
-    private (string Sha, ViewerFile File, bool IsOwed)? _openAtCommit;
+    /// <summary>The file to open when the page is at this commit, and whether the map still has to go there. The commit can be one of another repository than the file.</summary>
+    private (int RepositoryId, string Sha, ViewerFile File, bool IsOwed)? _openAtCommit;
 
     private IFileViewerSource? SourceOfStop => !IsStopKnown ? null : _page.Stop.IsNow ? _workingViewer : _commitStop?.Viewer;
 
@@ -84,6 +84,14 @@ public sealed partial class WorkspaceGitChanges
             ClearMultiSelection();
         SelectRow(row, file);
         Open(row, file);
+        if (_page.Stop is { IsNow: false, IsPlaying: true } && CommitStop.Moment is { } moment)
+        {
+            // The playback waits at the commit of the list, which can be one that it has passed. Else the next commit would take the file away.
+            Open(_page.File! with { Sha = moment.Commit.Sha });
+            _openAtCommit = (moment.Commit.RepositoryId, moment.Commit.Sha, _page.File!, IsOwed: true);
+            return Task.WhenAll(GoToOwedCommitAsync(), SelectOnMapAsync(file));
+        }
+
         return SelectOnMapAsync(file);
     }
 
@@ -143,7 +151,7 @@ public sealed partial class WorkspaceGitChanges
             return Task.CompletedTask;
 
         // The commit can have the file under another name.
-        _openAtCommit = (sha, new ViewerFile(file.RepositoryId, news.Path ?? file.Path, null, IsStagedSide: false, sha), IsOwed: true);
+        _openAtCommit = (file.RepositoryId, sha, new ViewerFile(file.RepositoryId, news.Path ?? file.Path, null, IsStagedSide: false, sha), IsOwed: true);
         return GoToOwedCommitAsync();
     }
 
@@ -154,13 +162,13 @@ public sealed partial class WorkspaceGitChanges
         if (_panelState.IsMapReady && _activityView is { } map)
         {
             _openAtCommit = wanted with { IsOwed = false };
-            var isThere = await map.GoToAsync(wanted.File.RepositoryId, wanted.Sha);
+            var isThere = await map.GoToAsync(wanted.RepositoryId, wanted.Sha);
             if (isThere == false && IsStillWanted())
             {
                 // The page can hear of a commit before the map has loaded it.
                 await map.ReadNewestAsync();
                 if (IsStillWanted())
-                    isThere = await map.GoToAsync(wanted.File.RepositoryId, wanted.Sha);
+                    isThere = await map.GoToAsync(wanted.RepositoryId, wanted.Sha);
             }
 
             if (isThere == true || !IsStillWanted())
@@ -212,10 +220,10 @@ public sealed partial class WorkspaceGitChanges
         return Task.WhenAll(OpenFromMapAsync(new(click.RepositoryId, click.Path)), SelectOnMapAsync(file));
     }
 
-    /// <summary>At the commit of "Show the commit" its file is opened. At another one the person went on.</summary>
+    /// <summary>At the commit of "Show the commit" its file is opened. At another one the person went on, but not where the playback only passes.</summary>
     private void OpenAtCommit()
     {
-        if (_openAtCommit is not { } wanted || _page.Stop.Moment is not { } at)
+        if (_openAtCommit is not { } wanted || _page.Stop is not { IsPlaying: false, Moment: { } at })
             return;
         if (at.Sha == wanted.Sha && _page.IsFileShown)
             Open(wanted.File);

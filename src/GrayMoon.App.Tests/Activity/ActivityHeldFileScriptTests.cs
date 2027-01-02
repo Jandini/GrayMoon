@@ -233,7 +233,8 @@ public sealed class ActivityHeldFileScriptTests
     [InlineData("host.first();")]
     public void What_changes_nothing_at_the_start_shows_the_start(string press)
     {
-        var host = Host().Run("host.first();").Go(4000);
+        // The folder of what is selected is there before something touched it, so the whole map is a little wider with it.
+        var host = Host().Run("host.select(1, 'src/api.cs'); host.first(); host.fit();").Go(4000);
         var start = host.Text("drawn()");
         host.Run("host.setFollowing(false); host.zoom(1); host.goTo(3, 'lib5'); host.first(); host.visit(1, 'src/api.cs');").Go(4000);
         Assert.NotEqual(start, host.Text("drawn()"));
@@ -248,7 +249,8 @@ public sealed class ActivityHeldFileScriptTests
     [InlineData("host.goTo(1, 'api5');", "host.goTo(1, 'api5');")]
     public void After_a_reload_it_goes_to_what_is_shown(string stop, string press)
     {
-        var host = Host().Run(stop).Go(4000);
+        // What is selected is on the map before something touched it: also in the picture to compare with.
+        var host = Host().Run("host.select(3, 'src/lib.cs'); host.setFollowing(false); host.setFollowing(true);" + stop).Go(4000);
         var there = host.Text("drawn()");
         host.Run("host.visit(3, 'src/lib.cs');").Go(4000).Run(Reload).Go(2000).Run(Publish).Go(3000);
         Assert.Equal("held src/lib.cs", host.Text("follow()"));
@@ -412,10 +414,12 @@ public sealed class ActivityHeldFileScriptTests
     public void A_replay_goes_on_and_the_camera_stays_at_the_file()
     {
         var host = Host(Away).Run("host.setSpeed(1); host.replay();").Go(1500).Run("host.visit(3, 'src/lib.cs');").Go(3000);
-        var there = host.Text("drawn()");
+        // The circles get larger on the way, and its repository goes to another place on the map: the picture of the file stays where it is.
+        const string There = "(function () { var at = gmScreen(3, 'src/lib.cs'); return [drawing.at.k, at.x, at.y].map(function (n) { return n.toFixed(2); }).join(' '); })()";
+        var there = host.Text(There);
         Assert.Equal("Playing", host.Text("last().playback.state"));
         host.Go(30_000);
-        Assert.Equal(there + " held src/lib.cs Live", host.Text("drawn() + ' ' + follow() + ' ' + last().playback.state"));
+        Assert.Equal(there + " held src/lib.cs Live", host.Text(There + " + ' ' + follow() + ' ' + last().playback.state"));
     }
 
     /// <summary>A file that no commit has is on the map at Now only.</summary>

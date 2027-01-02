@@ -11,10 +11,10 @@
         <div hidden="@(!Stop.IsNow)">@CommitBox</div>
         @if (!Stop.IsNow)
         {
-            <ChangesCommitHead Moment="Moment" Commit="Report.Shown" Comparison="Comparison" ComparisonChanged="ComparisonChanged" ListsCommits="ListsCommits" ListsCommitsChanged="ListsCommitsChanged"
-                               CountText="@((Files as CommitListSource)?.CountText)" ShowsDetails="ShowsDetails" OnDetails="ToggleDetailsAsync" />
+            <ChangesCommitHead Moment="Moment" Commit="Report.Shown" Comparison="Comparison" ComparisonChanged="ComparisonChanged" View="View" ViewChanged="ViewChanged"
+                               CountText="@((Files as CommitListSource)?.CountText)" />
         }
-        @if (ShowsDetails && !Stop.IsNow)
+        @if (!Stop.IsNow && View == ChangesPanelView.Details)
         {
             <div class="branch-activity-panel__content gm-thin-scrollbar">
                 @if (IsMapReady)
@@ -39,7 +39,7 @@
                 }
             </div>
         }
-        else if (!Stop.IsNow && ListsCommits)
+        else if (!Stop.IsNow && View == ChangesPanelView.Commits)
         {
             <div class="branch-activity-panel__content gm-thin-scrollbar">
                 @if (IsMapReady)
@@ -90,10 +90,10 @@
                 {
                     @* The rows of the stop before are only looked at until the new ones are there: a press would be about the wrong commit. *@
                     <div class="changes-list-panel__list mx-2" inert="@_isKept" aria-busy="@(_isKept ? "true" : null)">
-                        <GitChangesTree @key="_shownFiles"
+                        <GitChangesTree @key="_tree"
                                         Actions="@(CanChangeFiles ? Actions : ChangeListActions.None)"
                                         Rows="shown.Rows"
-                                        Arrivals="shown.Arrivals"
+                                        Arrivals="_arrivals"
                                         StaysAtStart="@(SelectedRow is null && !_isTouched)"
                                         Reveal="Reveal"
                                         SelectedRow="marked"

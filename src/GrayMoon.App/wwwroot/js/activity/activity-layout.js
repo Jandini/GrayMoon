@@ -450,9 +450,14 @@
 
     function bubblesOfFolder(layout, area, folder) { return area.bubbles.filter(function (n) { return layout.bubbles[n].folder === folder; }); }
 
+    /** How far the file at this place is from the middle of its bubble. */
+    function slotDistance(bubble, slot) { return FILE_STEP * bubble.scale * Math.sqrt(slot + bubble.inner / (bubble.scale * bubble.scale)); }
+    /** How large a bubble is that has no file of its own. */
+    function emptyRadiusOf(bubble) { return radiusFor(0, bubble.scale, bubble.inner); }
+
     /** The place of a file, relative to the repository. */
     function slotIn(bubble, slot) {
-        const angle = slot * GOLDEN + bubble.turn, d = FILE_STEP * bubble.scale * Math.sqrt(slot + bubble.inner / (bubble.scale * bubble.scale));
+        const angle = slot * GOLDEN + bubble.turn, d = slotDistance(bubble, slot);
         return { x: bubble.rx + Math.cos(angle) * d, y: bubble.ry + Math.sin(angle) * d };
     }
 
@@ -1694,7 +1699,7 @@
             const at = placeOf(layout, node);
             if (!at) return;
             add(at.x, at.y, at.r);
-            if (layout.bubblesIn[node] > 0) layout.repositories[model.repoOf[node]].bubbles.forEach(function (n) { const o = layout.bubbles[n]; if (inside(o.folder, node)) add(o.x, o.y, o.r); });
+            if (layout.bubblesIn[node] > 0) layout.repositories[model.repoOf[node]].bubbles.forEach(function (n) { const o = layout.bubbles[n]; if (o.r > 0 && inside(o.folder, node)) add(o.x, o.y, o.r); });
         });
         return b.left === Infinity ? { left: -1, top: -1, right: 1, bottom: 1 } : b;
     }
@@ -1703,7 +1708,7 @@
     function distance(ax, ay, bx, by) { return Math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by)); }
 
     activity.layout = {
-        create: create, update: update, begin: begin, advance: advance, isPinned: isPinned, move: move, makeRoom: makeRoom, unpin: unpin, keep: keep, tighten: tighten, snapshot: snapshotOf, placeOf: placeOf, bubbleFor: bubbleFor, boundsOf: boundsOf, isArrangement: isArrangement,
-        FILE_R: FILE_R, FOLDER_R: FOLDER_R, REPOSITORY_R: REPOSITORY_R, RIM: RIM
+        create: create, update: update, begin: begin, advance: advance, isPinned: isPinned, move: move, makeRoom: makeRoom, unpin: unpin, keep: keep, tighten: tighten, snapshot: snapshotOf, placeOf: placeOf, bubbleFor: bubbleFor, boundsOf: boundsOf, isArrangement: isArrangement, slotDistance: slotDistance, emptyRadiusOf: emptyRadiusOf,
+        EMPTY_R: EMPTY_R, FILE_R: FILE_R, FOLDER_R: FOLDER_R, REPOSITORY_R: REPOSITORY_R, RIM: RIM
     };
 })();

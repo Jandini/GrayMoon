@@ -5,7 +5,7 @@
    the script only reads and hears them. *@
 @* Holds the map on the full page in theatre mode. It is before the section and not in its @key: it stays when a new map replaces the old one, and two maps can have their picture in it for a moment. *@
 <div class="branch-activity-space" data-activity="pageSpace" aria-hidden="true" @ref="_pageSpace"></div>
-<section class="branch-activity @(IsExpanded ? "branch-activity--expanded" : "")" aria-label="Branch Activity" @key="_mapNumber" @ref="_root">
+<section class="branch-activity @LookOfSection" aria-label="Branch Activity" @key="_mapNumber" @ref="_root">
     @if (HasStrips)
     {
         <div class="gm-strips">

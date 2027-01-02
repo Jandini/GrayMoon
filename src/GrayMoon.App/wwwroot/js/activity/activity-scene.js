@@ -60,7 +60,7 @@
     const BESIDE_PX = 5, NEARER_PX = 6, STILL_NEARER_PX = 4, SMALL_PX = 14, STILL_SMALL_PX = 17, INSIDE = 4; // the number of the place in the circle
     const REST_MS = 300, REPLAY_REST_MS = 2000, REPLAY_MS = 4000, PAUSE_MS = 250, FADE_MS = 200, LIVE_FADE_MS = 600, LIVE_OFF_MS = 300, GONE_MS = 150, LEAST_ZOOM = 0.0002, NAMES_ZOOM = 1.6; // when the view rests after a zoom, and what a zoom is
 
-    const GLIDE_MS = 600, MOST_PAIRS = 200000; // how long the way to another place takes; folders of one repository that are compared on it in each frame: with more they are there at once
+    const GLIDE_MS = 600, MOST_PAIRS = 200000, UNSEEN_PX = 0.25; // how long the way to another place takes; folders of one repository that are compared on it in each frame: with more they are there at once
 
     function columns(fields, capacity) {
         const c = { count: 0, capacity: capacity }, names = Object.keys(fields);
@@ -92,16 +92,17 @@
         list.nodes.under = 0;
         list.fade = 1;
         return {
-            list: list, model: model, layout: layout, width: 0, height: 0, reach: 0, built: null, named: new Map(), left: new Map(), returns: Infinity, fadedAt: Infinity, dirty: true, seen: { model: -1, layout: -1 }, target: layout, rest: null, glide: null, live: [], told: [], leaving: [], saved: new Map(), summary: null, levels: null, looks: null, spots: new Map(), sums: new Map(), shows: new Set(), forced: new Set(), small: new Set(), places: new Map(), shortNames: null, names: createNames(), chosen: null,
+            list: list, model: model, layout: layout, width: 0, height: 0, reach: 0, built: null, named: new Map(), left: new Map(), returns: Infinity, fadedAt: Infinity, dirty: true, seen: { model: -1, layout: -1 }, target: layout, rest: null, glide: null, sized: null, live: [], told: [], leaving: [], saved: new Map(), summary: null, levels: null, looks: null, spots: new Map(), sums: new Map(), shows: new Set(), forced: new Set(), small: new Set(), places: new Map(), shortNames: null, names: createNames(), chosen: null,
             state: { selected: -1, matches: [], step: -1, showAllDependencies: false, pending: new Map(), reducedDetail: false, isPlaying: false, lit: [], isAlone: false, isClean: false, hovered: -1, reducedMotion: false, edits: new Map(), statuses: new Map(), live: null, fresh: new Set(), freshSteps: [], covered: [] }
         };
     }
 
     /**
      * What the names of repositories remember. known: what decided about each of them the last time. unnamed: those that had none. heldAt, chosenAt: the zoom at
-     * which the names that are there, and the others, were tested. zoom, at, zoomedAt: the last frame, and when the view last zoomed. isWaiting: until it rests.
+     * which the names that are there, and the others, were tested. zoom, at, zoomedAt: the last frame, and when the view last zoomed. isWaiting: until it rests. givenAt: when those that were not
+     * there could get a place the last time.
      */
-    function createNames() { return { known: new Map(), unnamed: new Set(), heldAt: 0, chosenAt: 0, zoom: 0, at: -Infinity, zoomedAt: -Infinity, step: -1, steppedAt: -Infinity, isWaiting: false }; }
+    function createNames() { return { known: new Map(), unnamed: new Set(), heldAt: 0, chosenAt: 0, zoom: 0, at: -Infinity, zoomedAt: -Infinity, step: -1, steppedAt: -Infinity, givenAt: -Infinity, isWaiting: false }; }
 
     /**
      * New data of the same context. The state that names nodes has to be set again: the numbers of nodes changed. `state`: what makes something stand out in
@@ -118,6 +119,7 @@
         scene.glide = null;
         scene.model = model;
         scene.layout = scene.target = layout;
+        scene.sized = null;
         scene.summary = null;
         scene.looks = null;
         scene.live = [];
@@ -194,10 +196,12 @@
     /**
      * After a change of the layout: everything goes to its new place from where it is on the screen. Without this call it is there at once. `held` and `selected`: a node, or -1, and `middle`: a point of the map.
      * The held file, or else what is selected when its middle is seen with `transform`, or else the repository at that point, stands still for the person: the result { x, y } says how far the camera has to go with it, at once. `isStill`:
-     * nobody sees it, so nothing moves. Also with reduced motion everything is there at once.
+     * nobody sees it, so nothing moves. Also with reduced motion everything is there at once. `target`: the places that it goes to from now on, when these are another object: a layout, or those of a moment
+     * (`activity-moment.js`). `still`: a repository that stands still before all others, because the hand has just let it go.
+     * `isStep`: only the moment is another one, and the places of the layout are still on their way.
      */
     function glide(scene, now, options) {
-        const target = scene.target, model = scene.model, from = scene.glide ? record(scene.layout) : scene.rest;
+        const model = scene.model, was = scene.glide, from = was || !scene.rest && options.target ? record(scene.layout) : scene.rest, target = scene.target = options.target || scene.target;
         scene.glide = null;
         scene.layout = target;
         scene.rest = record(target);
@@ -207,9 +211,7 @@
         function before(node) { return numbers ? numbers[node] : node < from.has.length ? node : -1; }
         const by = shiftFor(scene, from, before, options);
         function shifted(p) { return Object.assign({}, p, { x: p.x + by.x, y: p.y + by.y }); }
-        scene.leaving = scene.leaving.map(shifted);
-        if (scene.levels) scene.levels.ended = new Map(Array.from(scene.levels.ended, function (e) { return [e[0], shifted(e[1])]; }));
-        scene.live.forEach(function (p) { if (p.spot) p.spot = shifted(p.spot); });
+        shiftMarks(scene, shifted);
         if (scene.state.reducedMotion || options.isStill) return by;
 
         const areas = [], bubbles = new Array(target.bubbles.length), files = [], late = [];
@@ -231,7 +233,7 @@
             }
             [area.x, area.y, area.cx, area.cy, area.r].forEach(differs);
             a.bubbles.forEach(function (n) {
-                const b = target.bubbles[n], was = bubbleBefore(b), way = bubbles[n] = was ? { x: was.x - s.x - b.x + a.x, y: was.y - s.y - b.y + a.y, r: was.r - b.r, scale: was.scale - b.scale, isNew: was.isNew, files: 0 } : { x: 0, y: 0, r: -b.r, scale: 0, isNew: true, files: 0 };
+                const b = target.bubbles[n], was = bubbleBefore(b), way = bubbles[n] = was ? { x: was.x - s.x - b.x + a.x, y: was.y - s.y - b.y + a.y, r: was.r - b.r, scale: was.scale - b.scale, isNew: was.isNew || was.r === 0, files: 0 } : { x: 0, y: 0, r: -b.r, scale: 0, isNew: true, files: 0 };
                 const isMoved = [way.x, way.y].map(differs).indexOf(true) >= 0;
                 differs(way.r);
                 if (way.isNew) added.push(n); else if (isMoved) moving.push(n); else if (way.r > 0) isLess = true;
@@ -247,7 +249,7 @@
             // A folder that is not there any more goes softly.
             if (s) s.folders.forEach(function (all) { all.forEach(function (b) { if (!b.isFound && b.r > 0 && scene.leaving.length < MAX_PULSES) scene.leaving.push(shifted({ x: b.x, y: b.y, r: b.r, net: 0, start: null })); }); });
         });
-        const way = scene.glide = { start: now, areas: areas, bubbles: bubbles, files: [], late: [], filled: target.filled, revision: target.revision, shown: null };
+        const way = scene.glide = { start: now, since: options.isStep && was && !was.isSizes ? was.since : now, areas: areas, bubbles: bubbles, files: [], late: [], filled: target.filled, revision: target.revision, shown: null };
         // The layout changes what it has in place: everything that `record` reads is a copy.
         way.shown = Object.assign({}, target, {
             bubbleOf: target.bubbleOf.slice(), x: new Float64Array(target.x.length), y: new Float64Array(target.y.length), part: null, revision: 0,
@@ -261,7 +263,7 @@
                 target.bubbles[n].files.forEach(function (node) {
                     const was = before(node), isThere = was >= 0 && from.has[was] >= 0;
                     if ((!isThere || from.part && from.part[was] < 1) && bubbles[n].r < 0) late.push(node);
-                    if (!isThere) return;
+                    if (!isThere || from.part && from.part[was] === 0) return; // one that nobody saw is at its place
                     const x = from.x[was] + by.x - way.shown.x[node], y = from.y[was] + by.y - way.shown.y[node];
                     if (!far(x) && !far(y)) return;
                     files.push({ node: node, x: x, y: y });
@@ -278,6 +280,121 @@
         place(scene, 0);
         scene.layout = way.shown;
         return by;
+    }
+
+    /** What is not a part of the places goes with the camera. */
+    function shiftMarks(scene, shifted) {
+        scene.leaving = scene.leaving.map(shifted);
+        if (scene.levels) scene.levels.ended = new Map(Array.from(scene.levels.ended, function (e) { return [e[0], shifted(e[1])]; }));
+        scene.live.forEach(function (p) { if (p.spot) p.spot = shifted(p.spot); });
+    }
+
+    /**
+     * The same after a step through the history (`activity-moment.js`). The circles get another size and go nearer to each other or farther apart, and in a repository everything stays where it
+     * is: that is much less to do, and a step can be shown for 30 ms only. Each one begins at what is on the screen, so they run into each other. `options`: those of `glide`, with
+     * `target`. Null, and nothing is changed, when more than that is different: then it is the work of `glide`. So it is while the places of a layout
+     * that changed are still on their way; but not for longer than that way takes, or steps that follow each other would keep it up.
+     */
+    function glideSizes(scene, now, options) {
+        const was = scene.glide, from = scene.layout, target = options.target, rules = activity.layout, model = scene.model;
+        if (was && !was.isSizes && now - was.since < GLIDE_MS || from.model !== model || from.filled !== target.filled || from.bubbles.length !== target.bubbles.length || from.repositories.length !== target.repositories.length) return null;
+        function shiftOfArea(r) { const a = target.repositories[r], b = from.repositories[r]; return { x: a.x - b.x, y: a.y - b.y }; }
+        function shift() {
+            const own = options.selected >= 0 ? rules.placeOf(from, options.selected) : null, p = options.middle;
+            if (options.held >= 0 && model.isFile[options.held] && from.bubbleOf[options.held] >= 0) return shiftOfArea(model.repoOf[options.held]);
+            if (own && options.selected < model.repoCount) { const a = from.repositories[options.selected]; own.x = a.x + a.cx; own.y = a.y + a.cy; }
+            if (own && isSeen(scene, options.transform, own.x, own.y)) return shiftOfArea(model.repoOf[options.selected]);
+            const r = p ? from.repositories.findIndex(function (a) { return Math.hypot(p.x - a.x - a.cx, p.y - a.y - a.cy) <= a.r; }) : -1;
+            return r >= 0 ? shiftOfArea(r) : { x: 0, y: 0 };
+        }
+        const by = shift(), known = scene.sized, late = [], isNew = new Uint8Array(target.bubbles.length), sizes = new Float64Array(target.bubbles.length);
+        scene.target = target;
+        scene.glide = null;
+        scene.layout = target;
+        shiftMarks(scene, function (p) { return Object.assign({}, p, { x: p.x + by.x, y: p.y + by.y }); });
+        scene.rest = null;
+        if (scene.state.reducedMotion || options.isStill) { scene.rest = record(target); return by; }
+        let most = 0;
+        const least = Math.max(1e-3, UNSEEN_PX / options.transform.k), areas = target.repositories.map(function (a, r) {
+            const s = from.repositories[r], area = { x: s.x + by.x - a.x, y: s.y + by.y - a.y, cx: s.cx - a.cx, cy: s.cy - a.cy, r: s.r - a.r, reach: 0, isPlaced: false };
+            let way = Math.hypot(area.x + area.cx, area.y + area.cy) + Math.hypot(area.x, area.y) + Math.abs(area.r);
+            a.bubbles.forEach(function (n) {
+                const b = target.bubbles[n], before = from.bubbles[n];
+                sizes[n] = b.r > 0 ? before.r - b.r : 0; // what has no file any more is not drawn at once, as its files
+                if (b.r > 0 && before.r === 0 || before.isNew && sizes[n] < 0) isNew[n] = 1;
+                area.reach = Math.max(area.reach, Math.abs(sizes[n]));
+                if (!(sizes[n] < 0) || !from.part) return;
+                for (let slot = 0; slot < b.files.length; slot++) { const node = b.files[slot]; if (node >= 0 && from.part[node] < 1 && (!target.part || target.part[node] > 0)) late.push(node); }
+            });
+            way += area.reach;
+            // So little that nobody can see it: it is there at once. On a large map most circles go that far only with one commit.
+            area.isStill = way < least;
+            if (!area.isStill) { most = Math.max(most, way); return area; }
+            a.bubbles.forEach(function (n) { sizes[n] = 0; });
+            return Object.assign(area, { x: 0, y: 0, cx: 0, cy: 0, r: 0, reach: 0 });
+        });
+        if (most === 0) { scene.rest = record(target); return by; }
+        // The copy on the way is kept for the next step. The layout changes what it has in place: everything that `record` reads is its own.
+        const shown = known && known.of === target.bubbleOf && known.places.filled === target.filled ? known.places : Object.assign({}, target, {
+            bubbleOf: target.bubbleOf.slice(), x: new Float64Array(target.x.length), y: new Float64Array(target.y.length), part: new Float32Array(target.x.length), revision: 0,
+            repositories: target.repositories.map(function (a) { return Object.assign({}, a, { bubbles: a.bubbles.slice() }); }), bubbles: target.bubbles.map(function (b) { return Object.assign({}, b); })
+        });
+        if (target.part) shown.part.set(target.part); else shown.part.fill(1);
+        scene.sized = { of: target.bubbleOf, places: shown };
+        scene.glide = { isSizes: true, start: now, areas: areas, sizes: sizes, isNew: isNew, late: late, most: most, filled: target.filled, revision: target.revision, shown: shown };
+        placeSizes(scene, 0);
+        scene.layout = shown;
+        return by;
+    }
+
+    /** The places of such a movement: `s` as for `place`. */
+    function placeSizes(scene, s) {
+        const way = scene.glide, target = scene.target, shown = way.shown, u = 1 - s, RIM = activity.layout.RIM, circles = circlesAt(scene, s), isOther = way.revision !== target.revision; // the hand moves something
+        const fromX = target.x, fromY = target.y, toX = shown.x, toY = shown.y;
+        way.revision = target.revision;
+        target.repositories.forEach(function (a, r) {
+            const o = way.areas[r], c = circles[r], area = shown.repositories[r], isWhole = c.part === 1;
+            if (o.isStill && o.isPlaced && !isOther && isWhole && !o.wasLess) return;
+            o.isPlaced = true;
+            o.wasLess = !isWhole;
+            area.cx = c.cx;
+            area.cy = c.cy;
+            area.x = c.x - c.cx;
+            area.y = c.y - c.cy;
+            area.r = c.r * c.part;
+            area.reach = a.reach + Math.abs(o.r) + Math.hypot(o.cx, o.cy) + o.reach * u;
+            for (let i = 0; i < a.bubbles.length; i++) {
+                const n = a.bubbles[i], b = target.bubbles[n], own = shown.bubbles[n], x = area.x + b.x - a.x, y = area.y + b.y - a.y;
+                let size = Math.max(0, b.r + way.sizes[n] * u);
+                own.isNew = way.isNew[n] === 1;
+                // One that a person moved out of the circle does not wait for it.
+                if (own.isNew && Math.hypot(b.x - a.x - a.cx, b.y - a.y - a.cy) + b.r <= a.r - RIM + 0.01) size = Math.max(0, Math.min(size, c.r - RIM - Math.hypot(x - c.x, y - c.y)));
+                own.x = c.x + (x - c.x) * c.part;
+                own.y = c.y + (y - c.y) * c.part;
+                own.r = size * c.part;
+                own.scale = b.scale * c.part;
+                own.reach = b.reach + Math.abs(way.sizes[n]) * u;
+                if (b.r === 0 && way.sizes[n] === 0) continue; // nothing in it is there, before and after: its files stand anywhere
+                const files = b.files, part = c.part, dx = own.x - b.x * part, dy = own.y - b.y * part;
+                for (let slot = 0; slot < files.length; slot++) {
+                    const node = files[slot];
+                    if (!(node >= 0)) continue;
+                    toX[node] = fromX[node] * part + dx;
+                    toY[node] = fromY[node] * part + dy;
+                }
+            }
+        });
+        showLate(scene);
+        shown.revision = -1 - (-shown.revision + 1) % 1e9;
+    }
+
+    /** A file that is new on the map is there when the edge of its folder has come by. */
+    function showLate(scene) {
+        const way = scene.glide, shown = way.shown;
+        way.late.forEach(function (node) {
+            const b = shown.bubbles[shown.bubbleOf[node]], r = activity.layout.FILE_R * b.scale;
+            shown.part[node] = r > 0 ? Math.max(0, Math.min(1, (b.r - Math.hypot(shown.x[node] - b.x, shown.y[node] - b.y)) / r)) : 0;
+        });
     }
 
     /** Whether a point of the map is in the picture, where nothing covers it. */
@@ -300,6 +417,8 @@
 
     /** How far what has to stand still goes. */
     function shiftFor(scene, from, before, options) {
+        const still = options.still >= 0 ? from.repositories.get(scene.target.repositories[options.still].id) : null, to = still ? scene.target.repositories[options.still] : null;
+        if (still) return { x: to.x - still.x, y: to.y - still.y };
         const held = options.held >= 0 ? before(options.held) : -1, at = held >= 0 && from.has[held] >= 0 ? activity.layout.placeOf(scene.target, options.held) : null, p = options.middle;
         if (at && scene.model.isFile[options.held]) return { x: at.x - from.x[held], y: at.y - from.y[held] };
         const own = options.selected >= 0 ? shiftOf(scene, from, before, options.selected, options.transform) : null;
@@ -311,30 +430,40 @@
         return { x: 0, y: 0 };
     }
 
-    /** The places at this moment: `s` from 0, where it began, to 1. */
-    function place(scene, s) {
-        const way = scene.glide, target = scene.target, shown = way.shown, u = 1 - s, RIM = activity.layout.RIM;
-        /**
-         * How much of their size two circles can have. Those that cover each other before or after, because a person laid them so, do so on the way as well.
-         * p, q: { x, y, r } now. a, b: how far these were from the end when it began.
-         */
-        function share(p, q, a, b) {
-            const both = p.r + q.r, d = Math.hypot(p.x - q.x, p.y - q.y);
-            if (both <= d || both === 0) return 1;
-            const end = Math.hypot(p.x - a.x * u - q.x + b.x * u, p.y - a.y * u - q.y + b.y * u), start = Math.hypot(p.x + a.x * s - q.x - b.x * s, p.y + a.y * s - q.y - b.y * s);
-            const over = u * Math.max(0, both + (a.r + b.r) * s - start) + s * Math.max(0, both - (a.r + b.r) * u - end);
-            return Math.min(1, (d + over) / both);
-        }
-        const circles = target.repositories.map(function (a, r) { const o = way.areas[r], cx = a.cx + o.cx * u, cy = a.cy + o.cy * u; return { x: a.x + o.x * u + cx, y: a.y + o.y * u + cy, cx: cx, cy: cy, r: Math.max(0, a.r + o.r * u), part: 1, way: { x: o.x + o.cx, y: o.y + o.cy, r: o.r } }; });
+    /**
+     * How much of their size two circles can have. Those that cover each other before or after, because a person laid them so, do so on the way as well.
+     * p, q: { x, y, r } now. a, b: how far these were from the end when it began. `s` as for `place`.
+     */
+    function share(p, q, a, b, s) {
+        const both = p.r + q.r, d = Math.hypot(p.x - q.x, p.y - q.y), u = 1 - s;
+        if (both <= d || both === 0) return 1;
+        const end = Math.hypot(p.x - a.x * u - q.x + b.x * u, p.y - a.y * u - q.y + b.y * u), start = Math.hypot(p.x + a.x * s - q.x - b.x * s, p.y + a.y * s - q.y - b.y * s);
+        const over = u * Math.max(0, both + (a.r + b.r) * s - start) + s * Math.max(0, both - (a.r + b.r) * u - end);
+        return Math.min(1, (d + over) / both);
+    }
+
+    /** The circles of the repositories on the way, with the `part` of its size that each can have. */
+    function circlesAt(scene, s) {
+        const way = scene.glide, u = 1 - s;
+        const circles = scene.target.repositories.map(function (a, r) { const o = way.areas[r], cx = a.cx + o.cx * u, cy = a.cy + o.cy * u; return { x: a.x + o.x * u + cx, y: a.y + o.y * u + cy, cx: cx, cy: cy, r: Math.max(0, a.r + o.r * u), part: 1, way: { x: o.x + o.cx, y: o.y + o.cy, r: o.r } }; });
+        const all = new Float64Array(3 * circles.length);
+        circles.forEach(function (p, i) { all.set([p.x, p.y, p.r], 3 * i); });
         circles.forEach(function (p, i) {
             for (let j = i + 1; j < circles.length; j++) {
+                const both = p.r + all[3 * j + 2], dx = p.x - all[3 * j], dy = p.y - all[3 * j + 1];
+                if (dx >= both || -dx >= both || dx * dx + dy * dy >= both * both) continue;
                 const q = circles[j];
-                if (Math.abs(p.x - q.x) >= p.r + q.r) continue;
-                const part = share(p, q, p.way, q.way);
+                const part = share(p, q, p.way, q.way, s);
                 p.part = Math.min(p.part, part);
                 q.part = Math.min(q.part, part);
             }
         });
+        return circles;
+    }
+
+    /** The places at this moment: `s` from 0, where it began, to 1. */
+    function place(scene, s) {
+        const way = scene.glide, target = scene.target, shown = way.shown, u = 1 - s, RIM = activity.layout.RIM, circles = circlesAt(scene, s);
         target.repositories.forEach(function (a, r) {
             const o = way.areas[r], c = circles[r], area = shown.repositories[r], inside = new Map();
             if (o.isStill && s > 0 && c.part === 1 && way.revision === target.revision && !o.wasLess) return;
@@ -353,11 +482,11 @@
             });
             o.active.forEach(function (n) {
                 const p = inside.get(n);
-                if (!p.way.isNew) inside.forEach(function (q) { if (q === p || q.way.isNew) return; const part = share(p, q, p.way, q.way); p.part = Math.min(p.part, part); q.part = Math.min(q.part, part); });
+                if (!p.way.isNew) inside.forEach(function (q) { if (q === p || q.way.isNew) return; const part = share(p, q, p.way, q.way, s); p.part = Math.min(p.part, part); q.part = Math.min(q.part, part); });
             });
             o.active.forEach(function (n) {
                 const p = inside.get(n);
-                if (p.way.isNew) inside.forEach(function (q) { if (q !== p) p.r = Math.min(p.r, Math.max(0, share(p, q, p.way, q.way) < 1 ? Math.hypot(p.x - q.x, p.y - q.y) - q.r * q.part : p.r)); });
+                if (p.way.isNew) inside.forEach(function (q) { if (q !== p) p.r = Math.min(p.r, Math.max(0, share(p, q, p.way, q.way, s) < 1 ? Math.hypot(p.x - q.x, p.y - q.y) - q.r * q.part : p.r)); });
             });
             inside.forEach(function (p, n) {
                 const b = target.bubbles[n], own = shown.bubbles[n], part = c.part * p.part;
@@ -373,20 +502,17 @@
             });
         });
         way.files.forEach(function (f) { shown.x[f.node] += f.x * u; shown.y[f.node] += f.y * u; });
-        way.late.forEach(function (node) {
-            const b = shown.bubbles[target.bubbleOf[node]], r = activity.layout.FILE_R * b.scale;
-            shown.part[node] = r > 0 ? Math.max(0, Math.min(1, (b.r - Math.hypot(shown.x[node] - b.x, shown.y[node] - b.y)) / r)) : 0;
-        });
+        showLate(scene);
         shown.revision = -1 - (-shown.revision + 1) % 1e9; // no layout has such a number, so each picture is another one
     }
 
-    /** What is on its way goes on, and ends. */
-    function goOn(scene, now) {
+    /** What is on its way goes on, and ends. `k`: the zoom. The last bit of a way that nobody can see is left out: a picture is not built again for it. */
+    function goOn(scene, now, k) {
         const way = scene.glide, target = scene.target;
         if (way) {
-            const t = Math.max(0, now - way.start) / GLIDE_MS;
-            if (t >= 1 || scene.state.reducedMotion || way.filled !== target.filled) { scene.glide = null; scene.layout = target; } else place(scene, 1 - Math.pow(1 - t, 3));
-            scene.names.zoomedAt = now; // as with a zoom, the names that are there stay and the others wait until it rests
+            const t = Math.max(0, now - way.start) / GLIDE_MS, u = Math.pow(1 - Math.min(1, t), 3);
+            if (t >= 1 || scene.state.reducedMotion || way.filled !== target.filled || way.isSizes && way.most * u * k < UNSEEN_PX) { scene.glide = null; scene.layout = target; } else if (way.isSizes) placeSizes(scene, 1 - u); else place(scene, 1 - u);
+            if (!way.isSizes) scene.names.zoomedAt = now; // as with a zoom, the names that are there stay and the others wait until it rests
         }
         if (!scene.glide && !(scene.rest && scene.rest.layout === target && scene.rest.revision === target.revision)) scene.rest = record(target);
     }
@@ -562,7 +688,7 @@
     /** The files of each bubble by net state, and their events. After a step only the bubbles are touched whose files it changed. */
     function summarize(scene) {
         const model = scene.model, layout = scene.layout, bubbles = layout.bubbles, nets = activity.model.NETS, changes = model.changes, known = scene.summary;
-        if (known && known.layout === scene.target && known.filled === layout.filled && known.changes === changes) {
+        if (known && known.bubbleOf === scene.target.bubbleOf && known.filled === layout.filled && known.changes === changes) {
             for (; known.read < changes.node.length; known.read++) {
                 const i = known.read, n = layout.bubbleOf[changes.node[i]], before = changes.before[i], after = changes.after[i];
                 if (n === undefined || n < 0) continue;
@@ -573,7 +699,7 @@
             }
             return known;
         }
-        const s = { layout: scene.target, filled: layout.filled, changes: changes, read: changes.node.length, totals: new Int32Array(bubbles.length * nets), touched: new Int32Array(bubbles.length), events: new Int32Array(bubbles.length) };
+        const s = { bubbleOf: scene.target.bubbleOf, filled: layout.filled, changes: changes, read: changes.node.length, totals: new Int32Array(bubbles.length * nets), touched: new Int32Array(bubbles.length), events: new Int32Array(bubbles.length) };
         for (let n = 0; n < bubbles.length; n++) {
             bubbles[n].files.forEach(function (node) {
                 const net = model.net[node];
@@ -997,6 +1123,7 @@
      * moves: of the same importance, one that is there already comes first, at the place it has, and one that went stays away for AWAY_MS. The name of
      * what is active, selected or found does not wait. The names of repositories hold their places before any other is placed: one that is new goes around
      * them, and only what is active, selected or found takes the place of one when it has no other. The others get theirs when the view does not zoom.
+     * While circles get another size no name is new but those (`isResizing`).
      * Before all of them comes the selected file or folder (`chosenName`): as long as its mark is in the picture it has its name, whole and inside of it.
      * What lies in the reach has no names: the panel over it has text of its own. The renderer takes away what of a name comes below the panel while the view moves.
      */
@@ -1008,7 +1135,8 @@
         scene.named = new Map();
         scene.returns = scene.fadedAt = Infinity;
         gone.forEach(function (since, id) { if (!(now - since < AWAY_MS)) gone.delete(id); });
-        const levels = scene.levels, isFading = fadeAt(scene, now) < 1;
+        const levels = scene.levels, isFading = fadeAt(scene, now) < 1, isWaiting = isResizing(scene, now), areas = new Float64Array(3 * layout.repositories.length); // the circles of the repositories on the screen: x, y, r
+        layout.repositories.forEach(function (area, r) { areas.set([(area.x + area.cx) * k + transform.x, (area.y + area.cy) * k + transform.y, area.r * k], 3 * r); });
         /**
          * The levels of a name: those of its node, except where `levelsOf` says another. The name of a file that is not fresh any more goes when it had it only for that. Null for one that is not drawn: it is at the last level.
          */
@@ -1062,12 +1190,17 @@
 
         /** Only for what belongs to repository `r`: that many pixels nearer to its circle than to that of any other one. */
         function isBesideItsOwn(box, r, nearer) {
-            const most = distanceTo(box, layout.repositories[r]) + nearer;
-            return layout.repositories.every(function (area, other) { return other === r || distanceTo(box, area) >= most; });
+            const most = distanceTo(box, r) + nearer;
+            if (most === 0) return true; // none is nearer than that
+            return layout.repositories.every(function (_, other) {
+                const x = areas[3 * other], y = areas[3 * other + 1], dx = x < box.x0 ? box.x0 - x : x > box.x1 ? x - box.x1 : 0, dy = y < box.y0 ? box.y0 - y : y > box.y1 ? y - box.y1 : 0, far = most + areas[3 * other + 2];
+                return other === r || dx >= far || dy >= far || dx * dx + dy * dy >= far * far;
+            });
         }
-        function distanceTo(box, area) {
-            const x = (area.x + area.cx) * k + transform.x, y = (area.y + area.cy) * k + transform.y, dx = Math.max(box.x0 - x, 0, x - box.x1), dy = Math.max(box.y0 - y, 0, y - box.y1);
-            return Math.max(0, Math.sqrt(dx * dx + dy * dy) - area.r * k);
+        /** From a box to the circle of a repository. */
+        function distanceTo(box, r) {
+            const x = areas[3 * r], y = areas[3 * r + 1], dx = Math.max(box.x0 - x, 0, x - box.x1), dy = Math.max(box.y0 - y, 0, y - box.y1);
+            return Math.max(0, Math.sqrt(dx * dx + dy * dy) - areas[3 * r + 2]);
         }
 
         /**
@@ -1077,6 +1210,7 @@
         function put(id, text, style, places, near, node) {
             const shade = list.count >= most || text === '' ? null : levelsOfName(node, style);
             if (!shade) return false;
+            if (style < 2 && isWaiting && !before.has(id)) return false;
             if (style < 2 && gone.has(id)) { scene.returns = Math.min(scene.returns, gone.get(id) + AWAY_MS); return false; }
             const had = before.get(id), order = places.map(function (_, p) { return p; });
             if (had < places.length) order.unshift(order.splice(had, 1)[0]);
@@ -1109,12 +1243,12 @@
         // The names of repositories. One that is there keeps its place. While the view zooms it only has to be free of other names and not nearer to another
         // circle, and names that are not there wait until the view rests, or they would come and go with every movement of the camera. Only what can have
         // another result than the last time is tested.
-        const names = scene.names, isZooming = names.chosenAt > 0 && now < restOf(scene), isSame = names.heldAt === k && scene.seen.layout === layout.revision;
+        const names = scene.names, isZooming = names.chosenAt > 0 && (now < restOf(scene) || isWaiting), isSame = names.heldAt === k && scene.seen.layout === layout.revision;
         const isChosen = names.chosenAt === k && scene.seen.layout === layout.revision, unnamed = names.unnamed, known = names.known, lost = new Set();
         names.known = new Map();
         names.heldAt = isZooming ? 0 : k; // while it zooms they are not tested as at rest
         names.isWaiting = isZooming;
-        if (!isZooming) names.chosenAt = k;
+        if (!isZooming) { names.chosenAt = k; names.givenAt = now; }
         wanted.repositories.sort(function (a, b) { return (active.has(b) ? 1 : 0) - (active.has(a) ? 1 : 0) || layout.repositories[b].r - layout.repositories[a].r || a - b; });
         if (!scene.shortNames) scene.shortNames = shortNames(model.manifest.repositories.map(function (r) { return r.name; })).map(function (n) { return displayText(n, 32); });
         // A selected file or folder has the gold name itself, and that of its repository stays as it is.
@@ -1436,6 +1570,9 @@
     /** When the view rests: after a zoom, and later while a replay goes from commit to commit, because the camera goes on with one of the next then. */
     function restOf(scene) { const names = scene.names; return names.zoomedAt + (scene.state.isPlaying && names.zoomedAt - names.steppedAt < REPLAY_MS ? REPLAY_REST_MS : REST_MS); }
 
+    /** While circles get another size new names wait too, but not longer than this: when commits are played, one such movement can follow the other for the whole way. */
+    function isResizing(scene, now) { return scene.glide !== null && !!scene.glide.isSizes && now - scene.names.givenAt < REPLAY_REST_MS; }
+
     /** A zoom is a movement when the frames follow each other. After a pause it is another view. */
     function watchZoom(names, k, step, now) {
         if (step !== names.step) { names.step = step; names.steppedAt = now; }
@@ -1453,7 +1590,7 @@
     /** Brings the DrawList up to date for this frame. Returns true when it was built again. `transform`: screen = world * k + (x, y). */
     function update(scene, transform, now) {
         watchZoom(scene.names, transform.k, scene.state.step, now);
-        goOn(scene, now);
+        goOn(scene, now, transform.k);
         const again = needsBuild(scene, transform, now), pulses = scene.list.pulses, k = transform.k;
         if (again) build(scene, transform, now);
         scene.list.fade = fadeAt(scene, now);
@@ -1501,7 +1638,7 @@
     }
 
     activity.scene = {
-        create: create, replace: replace, resize: resize, set: set, discard: discard, update: update, still: still, glide: glide, pulse: pulse, touch: touch, together: together, begun: begun, timeOfCircles: timeOfCircles, arrive: arrive, dropWaiting: dropWaiting, dropSaved: dropSaved, takeWaiting: takeWaiting, wakesAt: wakesAt, isAnimating: isAnimating, hit: hit, displayText: displayText, shortNames: shortNames, titleOf: titleOf,
+        create: create, replace: replace, resize: resize, set: set, discard: discard, update: update, still: still, glide: glide, glideSizes: glideSizes, pulse: pulse, touch: touch, together: together, begun: begun, timeOfCircles: timeOfCircles, arrive: arrive, dropWaiting: dropWaiting, dropSaved: dropSaved, takeWaiting: takeWaiting, wakesAt: wakesAt, isAnimating: isAnimating, hit: hit, displayText: displayText, shortNames: shortNames, titleOf: titleOf,
         NODE_STYLES: NODE_STYLES, EDGE_STYLES: EDGE_STYLES, RING_STYLES: RING_STYLES, LABEL_STYLES: LABEL_STYLES, PULSE_STYLES: PULSE_STYLES, EDIT_KINDS: EDIT_KINDS, MAX_NODE_PULSES: MAX_NODE_PULSES, STRENGTHS: STRENGTHS, CLEAN: CLEAN, levelOf: levelOf, SIGNS: SIGNS, PULSE_MS: PULSE_MS, FADE_MS: FADE_MS, BESIDE_PX: BESIDE_PX
     };
 })();

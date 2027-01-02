@@ -67,8 +67,8 @@ public sealed record ChangesPageState
     public ChangesPageState Escape() => IsFileShown ? ShowFile(false) : IsFullPage ? this with { IsFullPage = false } : this;
 
     /// <summary>
-    /// The first thing a click that starts a mutation asks, before the first await. Toward Now counts too: neither the first story nor commits that arrive
-    /// take the files away.
+    /// The first thing a click that starts a mutation asks, before the first await. Toward Now counts too: commits that arrive
+    /// do not take the files away.
     /// </summary>
     public ChangesMutationStart StartMutation() => new(Stop.IsNow && !IsContextRemoved, Lineage, Epoch);
 

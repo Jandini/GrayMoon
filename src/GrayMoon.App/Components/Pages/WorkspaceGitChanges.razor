@@ -74,10 +74,8 @@
                                   Moment="_commitStop?.Moment"
                                   Comparison="Comparison"
                                   ComparisonChanged="CompareAsync"
-                                  ListsCommits="_listsCommits"
-                                  ListsCommitsChanged="ListCommitsAsync"
-                                  ShowsDetails="_showsDetails"
-                                  ShowsDetailsChanged="isShown => _showsDetails = isShown"
+                                  View="PanelView"
+                                  ViewChanged="ShowInPanelAsync"
                                   Now="@Now"
                                   OnRetryHistory="RetryActivityAsync"
                                   Report="_panelState.Report"
@@ -178,7 +176,7 @@
                                             IsNextDisabled="@(!CanStep(1))" />
                     </RenderPart>
                     @* Last, so that it lies over the map or the viewer. The panel and the timeline are outside. *@
-                    <JobLogStrip Look="@(_page.IsFileShown ? JobLogStripLook.Viewer : JobLogStripLook.Map)" />
+                    <JobLogStrip />
                 </div>
             </div>
         </div>

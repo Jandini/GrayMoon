@@ -208,8 +208,7 @@
     font-size: 0.85rem;
 }
 
-/* The line of the panel with its switches and "Details", with all of its measures here. The commit box (.git-changes-workspace-commit) is as high. Both switches and
-   "Details" have room in the least width of the side, 320px. */
+/* A line of the panel with one switch, with all of its measures here. The commit box (.git-changes-workspace-commit) is as high. */
 .branch-activity-panel__switches {
     display: flex;
     flex-shrink: 0;
@@ -221,12 +220,11 @@
 }
 
 /* The controls are lower than those of Changes. */
-.branch-activity-switch__option,
-.branch-activity-switch__action {
+.branch-activity-switch__option {
     height: 1.5rem;
 }
 
-/* With a larger font the words end with an ellipsis, and the button at the end stays whole. */
+/* With a larger font the words end with an ellipsis. */
 .branch-activity-switch {
     display: flex;
     gap: 0.125rem;
@@ -249,8 +247,7 @@
     color: var(--text-primary);
 }
 
-.branch-activity-switch__option[aria-pressed="true"],
-.branch-activity-panel__switches > .branch-activity-switch__action[aria-pressed="true"]:not(:disabled) {
+.branch-activity-switch__option[aria-pressed="true"] {
     background: var(--accent-blue-light);
     color: var(--text-primary);
 }
@@ -259,16 +256,6 @@
     background: transparent;
     color: var(--text-secondary);
     opacity: 0.5;
-}
-
-/* "Details" beside the switches: as high as they are, at the
-   right end. Must win over .btn (Bootstrap), which comes before this stylesheet. */
-.branch-activity-switch__action {
-    flex: 0 0 auto;
-    margin-left: auto;
-    padding: 0 0.5rem;
-    border: 0;
-    font-size: inherit;
 }
 
 /* A button keeps the focus after a click, and Bootstrap and app.css (.btn:focus, .btn:active:focus, .btn-secondary:focus) frame and color it for that.
@@ -611,7 +598,7 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 }
 
 /*
-   Theatre mode. The host writes the mark on the map and on the panel, after the first frame that has this look. The canvas is then behind the splitter, or behind all of the
+   Theatre mode. The host writes the mark on the map and on the panel: when the map opens, and later with the first frame that has this look. The canvas is then behind the splitter, or behind all of the
    full page, so everything over it only loses its solid background. Only paint changes: a border keeps its width, and nothing moves. A file that is open covers the map as usual.
 */
 
@@ -626,6 +613,23 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 
 .branch-activity[data-activity-theatre] .branch-activity__stage {
     background: transparent;
+}
+
+/* Before there is a map: the document has the choice of the person from its scripts on, and a map that runs speaks for itself. */
+[data-activity-sky] .git-changes-splitter:not(:has(.branch-activity[data-activity-opened], .branch-activity--none)),
+[data-activity-sky] .branch-activity:not([data-activity-opened], .branch-activity--none) .branch-activity__stage {
+    background: transparent;
+}
+
+[data-activity-sky] .git-changes-splitter:not(:has(.branch-activity[data-activity-opened], .branch-activity--none)) {
+    border-color: transparent;
+}
+
+/* The sky until the first picture: the place that will hold the canvas has the color that the canvas begins with. */
+[data-activity-sky] .git-changes-splitter:not(:has(.branch-activity[data-activity-opened], .branch-activity--none)) > .branch-activity__space,
+.git-changes-splitter:has(.branch-activity[data-activity-theatre]):not(:has(.branch-activity--expanded)) > .branch-activity__space,
+.branch-activity-space:has(+ .branch-activity--expanded[data-activity-theatre]) {
+    background: var(--activity-sky-back);
 }
 
 /* The tint ends softly in the last 8px before the border, where no text is. It does not repeat, or it would start again below the border. */
@@ -673,6 +677,13 @@ details[open] > .branch-activity-details__summary > .branch-activity-details__ch
 
 .branch-activity-panel[data-activity-theatre] .gm-moon__bg::before {
     content: "\f494"; /* bi-moon-fill, as large as bi-moon */
+}
+
+/* Its words have the same light: they fade to the right, and the last letters can still be read. */
+.branch-activity-panel[data-activity-theatre] .gm-moon__text {
+    background: linear-gradient(to right, var(--text-secondary) 35%, var(--activity-theatre-words-dark));
+    background-clip: text;
+    color: transparent;
 }
 
 /* The buttons of the view fade with the tools of the map, and are not pressed then. Without this mode they stay, and in the bar of the viewer, where they cover nothing. */

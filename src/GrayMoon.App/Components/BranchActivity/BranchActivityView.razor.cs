@@ -130,6 +130,15 @@ public sealed partial class BranchActivityView(
     /// <summary>No map was started, or could be.</summary>
     private bool HasNoMap => IsHistoryFailed || _startError is not null;
 
+    /// <summary>It is the full page, and no map will come: then nothing waits for the sky.</summary>
+    private string LookOfSection => (IsExpanded, HasNoMap) switch
+    {
+        (true, true) => "branch-activity--expanded branch-activity--none",
+        (true, false) => "branch-activity--expanded",
+        (false, true) => "branch-activity--none",
+        _ => "",
+    };
+
     /// <summary>There is no timeline, and none is on its way.</summary>
     private bool HasFailed => HasNoMap || _report.Phase is BranchActivityPhase.Failed;
 

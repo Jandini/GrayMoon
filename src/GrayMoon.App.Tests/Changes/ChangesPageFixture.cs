@@ -405,10 +405,10 @@ internal sealed class ChangesPageFixture : IAsyncDisposable
     /// <summary>The timeline rests before the first commit.</summary>
     public static BranchActivityReport AtStart => At() with { Stop = new(false, false, false, null), Playback = new() { StepCount = 3, AtStart = true, AtEnd = false } };
 
-    /// <summary>Commits are played, which is no stop.</summary>
-    public static BranchActivityReport Playing(int step = 1) => At(step) with
+    /// <summary>Commits are played, and the map is at this one.</summary>
+    public static BranchActivityReport Playing(int step = 1, string? sha = null) => At(step) with
     {
-        Stop = new(false, false, true, null), Playback = new() { StepCount = 3, State = BranchActivityPlaybackState.Playing, IsPlaying = true, AtStart = false, AtEnd = false },
+        Stop = At(step, sha).Stop with { IsPlaying = true }, Playback = new() { StepCount = 3, State = BranchActivityPlaybackState.Playing, IsPlaying = true, AtStart = false, AtEnd = false },
     };
 
     /// <summary>What the script of the map that runs tells. The answer of the page is waited for.</summary>

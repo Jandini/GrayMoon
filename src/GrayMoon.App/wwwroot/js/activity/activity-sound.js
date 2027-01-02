@@ -659,14 +659,17 @@
         if (g.context.state === 'running' && !g.isAsleep && !g.isWaking) endWith(g, ms, ms, shut); else shut();
     }
 
-    /** The person started the story, or switched the sound on while it runs. Nothing happens when it does not run. */
-    function start(sound, playback) {
+    /**
+     * The person started the story, or switched the sound on while it runs. Nothing happens when it does not run. `isByItself`: it runs since the map opened, and nobody pressed anything for
+     * it. Then no engine is made here: without one it is heard from the next press in the page on.
+     */
+    function start(sound, playback, isByItself) {
         if (!sound.isOn || !activity.playback.isRunning(playback)) return;
         sound.playback = playback;
         sound.isReplay = true;
         sound.endsAt = -Infinity;
         sound.flight = null;
-        unlock(sound);
+        if (!isByItself) unlock(sound);
         if (!sound.graph) return;
         sound.graph.voices.forEach(function (v) { v.release(); });
         if (sound.score) Object.assign(sound.score.memory, { ringing: [], struck: [], pads: [], shift: null });

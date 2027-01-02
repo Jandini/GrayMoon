@@ -197,23 +197,22 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("padding-inline: 0.125rem;", File.ReadAllText(Path.Combine(Components, "BranchActivityTimeline.razor.css")), StringComparison.Ordinal);
 
     /// <summary>
-    /// The two switches with "Changes", which was the widest button, needed 314.5px with the frame and the padding of the line, in Arial at 16px (measured in Chrome). The splitter stops at the least width.
+    /// Two switches with a button needed 314.5px with the frame and the padding of the line, in Arial at 16px (measured in Chrome). Each line has one switch since, which is less. The splitter stops at the least width.
     /// </summary>
     [Fact]
-    public void Both_switches_and_the_button_fit_into_the_least_width()
+    public void A_switch_fits_into_the_least_width()
     {
         Assert.Contains("gap: 0.5rem;", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
         Assert.Contains("padding: 0 0.3125rem;", Rule(".branch-activity-switch__option"), StringComparison.Ordinal);
         Assert.Contains("min-width: 20rem;", FileTreeLookTests.Rule(FileTreeLookTests.Css("git-changes.css"), ".git-changes-splitter__left"), StringComparison.Ordinal);
     }
 
-    /// <summary>With a larger or another font the switches give way, and "Details" is never cut off.</summary>
+    /// <summary>With a larger or another font the words are cut, and nothing goes over the edge.</summary>
     [Fact]
-    public void The_switches_give_way_and_the_button_does_not()
+    public void The_switches_give_way()
     {
         Assert.Contains("min-width: 0;", Rule(".branch-activity-switch"), StringComparison.Ordinal);
         Assert.Matches("min-width: 0;\\s*overflow: hidden;\\s*text-overflow: ellipsis;", Rule(".branch-activity-switch__option"));
-        Assert.Contains("flex: 0 0 auto;", Rule(".branch-activity-switch__action"), StringComparison.Ordinal);
     }
 
     /// <summary>Below the map the panel is as wide as the page. This has to win over the least width of the side.</summary>
@@ -221,7 +220,7 @@ public sealed class BranchActivityStyleConventionTests
     public void Below_the_map_the_panel_has_all_of_the_width() =>
         Assert.Matches("@media \\(max-width: 56rem\\) \\{[\\s\\S]*?\\.git-changes-splitter > \\.git-changes-splitter__left \\{[^}]*min-width: 100%;", InChanges);
 
-    /// <summary>"Details" and the switches of a commit have this line, and nothing else has it.</summary>
+    /// <summary>The switches of a commit have this line, and nothing else has it.</summary>
     [Fact]
     public void The_line_of_the_panel_has_measures_of_its_own()
     {
@@ -248,9 +247,7 @@ public sealed class BranchActivityStyleConventionTests
     public void The_switches_are_flat()
     {
         Assert.Contains("border: 0;", Rule(".branch-activity-switch__option"), StringComparison.Ordinal);
-        // With "Details" at the end, all in one line at the least width of the panel.
         Assert.DoesNotContain("flex-wrap", Rule(".branch-activity-panel__switches"), StringComparison.Ordinal);
-        Assert.Contains("margin-left: auto;", Rule(".branch-activity-switch__action"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -326,12 +323,22 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("--activity-theatre-file: rgba(5, 7, 12, 0.84);", app, StringComparison.Ordinal);
 
         var users = Rules.Where(r => r.Body.Contains("--activity-", StringComparison.Ordinal)).ToList();
-        Assert.Equal(new HashSet<string> { ThePanel, TheFile, TheMoon }, users.Select(r => r.Selector).ToHashSet());
-        Assert.All(users, r => Assert.Equal(r.Selector == TheFile ? ["--activity-theatre-file"] : r.Selector == TheMoon ? ["--activity-theatre-moon", "--activity-theatre-moon-dark"] : ["--activity-theatre-tint"], Regex.Matches(r.Body, "--activity-[a-z-]+").Select(m => m.Value).Distinct()));
+        Assert.Equal(new HashSet<string> { ThePanel, TheFile, TheMoon, TheMoonWords, TheSky, ThePageSky, TheEarlySky }, users.Select(r => r.Selector).ToHashSet());
+        Assert.All(users, r => Assert.Equal(r.Selector == TheFile ? ["--activity-theatre-file"] : r.Selector == TheMoon ? ["--activity-theatre-moon", "--activity-theatre-moon-dark"] : r.Selector == TheMoonWords ? ["--activity-theatre-words-dark"] : r.Selector is TheSky or ThePageSky or TheEarlySky ? ["--activity-sky-back"] : ["--activity-theatre-tint"], Regex.Matches(r.Body, "--activity-[a-z-]+").Select(m => m.Value).Distinct()));
     }
 
-    private const string Theatre = ".branch-activity[data-activity-theatre]", ThePanel = ".branch-activity-panel[data-activity-theatre]", TheMoon = ThePanel + " .gm-moon__bg";
+    /// <summary>"Nothing to commit" fades to the right as the moon behind it does, and only in theatre mode. Its end is not gone.</summary>
+    [Fact]
+    public void The_words_on_the_moon_fade_to_the_right_in_theatre_mode()
+    {
+        Assert.Equal("background: linear-gradient(to right, var(--text-secondary) 35%, var(--activity-theatre-words-dark)); background-clip: text; color: transparent;", Only(TheMoonWords));
+        Assert.Contains("--activity-theatre-words-dark: rgba(214, 226, 255, 0.2);", File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "wwwroot", "app.css")), StringComparison.Ordinal);
+    }
+
+    private const string Theatre = ".branch-activity[data-activity-theatre]", ThePanel = ".branch-activity-panel[data-activity-theatre]", TheMoon = ThePanel + " .gm-moon__bg", TheMoonWords = ThePanel + " .gm-moon__text";
     private const string Splitter = ".git-changes-splitter", Around = Splitter + ":has(" + Theatre + ")";
+    private const string TheSky = Around + ":not(:has(.branch-activity--expanded)) > .branch-activity__space", ThePageSky = ".branch-activity-space:has(+ .branch-activity--expanded[data-activity-theatre])";
+    private const string NoMapYet = "[data-activity-sky] " + Splitter + ":not(:has(.branch-activity[data-activity-opened], .branch-activity--none))", TheEarlySky = NoMapYet + " > .branch-activity__space";
     private const string TheFile = Around + " .changes-stage__file", FadedView = ".changes-view-buttons:not(.changes-view-buttons--in-viewer)[data-activity-theatre][data-activity-tools-faded]";
     private const string OnTheFile = TheFile + " :is(.changes-viewer__bar, .git-diff-pane-headers, .git-diff-markdown-container, .markdown-diff-viewer-header, .monaco-editor, .monaco-diff-editor, .monaco-editor-background, .monaco-editor .margin)";
     private const string Messages = ".git-changes-page:has(.branch-activity--expanded[data-activity-theatre]) .gm-strips";
@@ -364,7 +371,7 @@ public sealed class BranchActivityStyleConventionTests
     {
         Assert.NotEmpty(TheatreRules);
         // The page messages are outside of the section, and only the full page has stars behind them.
-        Assert.Equal([FadedView, Messages], Rules.Where(r => Regex.IsMatch(r.Selector, "theatre|panel-used")).Except(TheatreRules).Select(r => r.Selector));
+        Assert.Equal([ThePageSky, FadedView, Messages], Rules.Where(r => Regex.IsMatch(r.Selector, "theatre|panel-used")).Except(TheatreRules).Select(r => r.Selector));
         Assert.Equal("position: relative; z-index: 1;", Only(Messages));
         // The class of the full page is that of the page itself.
         Assert.Contains("IsExpanded=\"_page.IsFullPage\"", File.ReadAllText(Page), StringComparison.Ordinal);
@@ -395,9 +402,11 @@ public sealed class BranchActivityStyleConventionTests
                 Around,
                 Around + ":not(:has(.branch-activity__stage:focus-visible))",
                 Theatre + " .branch-activity__stage",
+                TheSky,
                 ThePanel + " " + Scrolling,
                 TheMoon,
                 TheMoon + "::before",
+                TheMoonWords,
                 LineAtRest,
                 ThumbAtRest,
                 TheFile,
@@ -417,6 +426,16 @@ public sealed class BranchActivityStyleConventionTests
         Assert.Contains("border-top-color: transparent;", Only(Panel), StringComparison.Ordinal); // the line between the map and the panel below it
         Assert.Equal("background: linear-gradient(to top, var(--activity-theatre-tint) calc(100% - 8px), transparent) no-repeat;", Only(Panel, Narrow));
         Assert.True(Rules.FindIndex(r => r.Selector == Panel && r.Condition == "") < Rules.FindIndex(r => r.Selector == Panel && r.Condition == Narrow)); // as strong, so the later one wins
+    }
+
+    /// <summary>The page is there for a while before its map. A map that runs, and a page that will have none, are not meant.</summary>
+    [Fact]
+    public void Before_there_is_a_map_the_place_for_it_is_dark_too()
+    {
+        Assert.Equal(["background: transparent;", "border-color: transparent;"], Rules.Where(r => r.Selector == NoMapYet).Select(r => r.Body));
+        Assert.Equal("background: transparent;", Only("[data-activity-sky] .branch-activity:not([data-activity-opened], .branch-activity--none) .branch-activity__stage"));
+        foreach (var sky in new[] { TheEarlySky, TheSky, ThePageSky })
+            Assert.Equal("background: var(--activity-sky-back);", Only(sky));
     }
 
     /// <summary>Monaco draws a blue line around each text at all times, and its own background hides most of it. Here that background is gone.</summary>
@@ -528,8 +547,8 @@ public sealed class BranchActivityStyleConventionTests
         Assert.True(splitter >= 0 && splitter < space && space < side && side < playback, $"{splitter} {space} {side} {playback}");
         Assert.Equal("container: branch-activity / inline-size; position: relative; flex: 0 0 auto; margin-top: 0.5rem;", Line(FileTreeLookTests.Rule(InChanges, ".changes-playback")));
 
-        // In no other rule, and nothing else in the view has a place of its own.
-        Assert.Equal([".branch-activity__space", ".branch-activity__view"], Rules.Where(r => Regex.IsMatch(r.Selector, "branch-activity__(space|view)(?![\\w-])")).Select(r => r.Selector).Order(StringComparer.Ordinal));
+        // In no other rule but that of its color, and nothing else in the view has a place of its own.
+        Assert.Equal([".branch-activity__space", ".branch-activity__view", TheSky, TheEarlySky], Rules.Where(r => Regex.IsMatch(r.Selector, "branch-activity__(space|view)(?![\\w-])")).Select(r => r.Selector).Order(StringComparer.Ordinal));
         var timeline = File.ReadAllText(Path.Combine(ConventionSource.AppDirectory, "Components", "BranchActivity", "BranchActivityTimeline.razor.css"));
         Assert.DoesNotMatch("\\.branch-activity-timeline\\s*[,{]", Css + timeline);
         Assert.DoesNotContain(Rules, r => r.Selector.StartsWith(Splitter, StringComparison.Ordinal) && Regex.IsMatch(r.Body, "(^|; )(position|order|margin[\\w-]*|grid-(area|row|column)[\\w-]*):"));

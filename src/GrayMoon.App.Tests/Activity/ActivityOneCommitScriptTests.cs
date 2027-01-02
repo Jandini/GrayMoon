@@ -216,8 +216,8 @@ public sealed class ActivityOneCommitScriptTests
     public void The_choice_stops_nothing()
     {
         var host = Host().Run("host.replay(); host.setFollowing(false); host.select(1, 'src/api.cs');").Go(3000)
-            .Run("var before = last(), at = drawing.at, spot = [at.x, at.y, at.k].join(); host.setShowsCommit(true);").Go(1500);
-        Assert.True(host.Is("last().playback.state === 'Playing' && last().isHolding && last().selection.path === 'src/api.cs' && [drawing.at.x, drawing.at.y, drawing.at.k].join() === spot"));
+            .Run("function spot() { var at = gmScreen(1, 'src/api.cs'); return [at.x, at.y, drawing.at.k].map(function (v) { return v.toFixed(3); }).join(); } var before = last(), was = spot(); host.setShowsCommit(true);").Go(1500); // what the camera shows, which goes along with the circles
+        Assert.True(host.Is("last().playback.state === 'Playing' && last().isHolding && last().selection.path === 'src/api.cs' && spot() === was"));
         Assert.True(host.Is("last().moment.position > before.moment.position"));
     }
 

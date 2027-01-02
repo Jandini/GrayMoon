@@ -306,9 +306,10 @@ public sealed class ActivitySwitchViewScriptTests
     [InlineData("a1", "src/web/page.ts")] // not there yet
     public void The_icon_of_a_file_opens_it_and_the_map_does_not_move(string sha, string path)
     {
-        var host = Host().Run($"host.goTo(1, '{sha}');").Go(3000).Run($"var was = JSON.stringify(drawing.at); host.openFile(1, '{path}');").Go(1000);
+        var host = Host().Run($"host.goTo(1, '{sha}');").Go(3000).Run($"function spot() {{ var at = gmScreen(1, 'src/core/two.cs'); return [at.x, at.y, drawing.at.k].map(function (v) {{ return v.toFixed(3); }}).join(); }} var was = spot(); host.openFile(1, '{path}');").Go(1000);
         Assert.Equal($"1 {path} {sha} {path}", host.Text("[named('OnOpen')[0].repositoryId, named('OnOpen')[0].path, last().stop.moment.sha, last().selection.path].join(' ')"));
-        Assert.True(host.Is("JSON.stringify(drawing.at) === was"));
+        // The folder of a file that is not there yet comes, and its circle gets room for it: what was in the picture stands still.
+        Assert.True(host.Is("spot() === was"), host.Text("was + ' ' + spot()"));
         host.Run("host.openFile(1, 'not/here.cs'); host.openFile(1, 'src/core');").Go();
         Assert.Equal(1, host.Number("named('OnOpen').length"));
     }

@@ -20,7 +20,7 @@ internal sealed class ActivityScripts
                 options.MaxStatements(maxStatements);
         });
         _engine.Execute("var window = globalThis;");
-        foreach (var name in new[] { "model", "layout", "scene" })
+        foreach (var name in new[] { "model", "layout", "moment", "scene" })
             _engine.Execute(File.ReadAllText(Path.Combine(Conventions.ConventionSource.AppDirectory, "wwwroot", "js", "activity", $"activity-{name}.js")), $"activity-{name}.js");
         _engine.Execute(Helpers);
     }

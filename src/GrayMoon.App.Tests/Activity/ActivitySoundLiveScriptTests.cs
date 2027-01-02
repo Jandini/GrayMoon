@@ -532,16 +532,28 @@ public sealed class ActivitySoundLiveScriptTests
         Assert.Equal("", host.Text("world.warnings.join()"));
     }
 
-    /// <summary>A history that is read for the first time is a story that begins by itself, and what is made up for was not made just now.</summary>
-    [Theory]
-    [InlineData("server.data = gmFirst('g1', 0); server.data.manifest.repositories[0].state = 'Failed';", "server.data = gmFirst('g2', 9); host.load();")]
-    [InlineData("", "page.hidden = true; page.fire('visibilitychange'); server.data = gmFirst('g2', 1); host.load(); page.hidden = false; page.fire('visibilitychange');")]
-    public void Commits_that_were_not_made_just_now_are_silent_in_it(string before, string act)
+    /// <summary>What is made up for was not made just now.</summary>
+    [Fact]
+    public void Commits_that_were_not_made_just_now_are_silent_in_it()
     {
-        var host = Map().Run("server.data = gmFirst('g1', 0);").Run(before).Open().Run("host.setSpeed(2); host.setSound(true);").Go(1000).Run("gmRun(2);").Run(act).Go(9000);
+        var host = Map().Run("server.data = gmFirst('g1', 0);").Open().Run("host.setSpeed(2); host.setSound(true);").Go(1000)
+            .Run("gmRun(2); page.hidden = true; page.fire('visibilitychange'); server.data = gmFirst('g2', 1); host.load(); page.hidden = false; page.fire('visibilitychange');").Go(9000);
 
         Assert.Equal("Live 0", host.Text("last().playback.state + ' ' + bells()"));
         Assert.True(host.Is("last().stepCount > 0 && engine() === 'suspended'"), host.Text("engine()"));
+    }
+
+    /// <summary>A history that is read for the first time after the map opened is the story of a first visit, and is heard as one.</summary>
+    [Fact]
+    public void A_history_that_is_read_for_the_first_time_is_heard_as_a_story()
+    {
+        var host = Map().Run("server.data = gmFirst('g1', 0); server.data.manifest.repositories[0].state = 'Failed';").Open().Run("host.setSpeed(2); host.setSound(true);").Go(1000)
+            .Run("gmRun(2); server.data = gmFirst('g2', 9); host.load();").Go(1500);
+
+        Assert.True(host.Is("last().playback.state === 'Playing' && sound.isReplay && engine() === 'running'"), host.Text("last().playback.state + ' ' + engine()"));
+        host.Go(8000);
+        Assert.Equal("Live", host.Text("last().playback.state"));
+        Assert.True(host.Number("bells()") > 0);
     }
 
     [Fact]
